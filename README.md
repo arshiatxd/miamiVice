@@ -121,6 +121,7 @@ Measured in-game at **1280x720 (DLSS Performance, Frame Generation OFF, raw FPS)
 | **Command-List Translation (`thin`)** | 385.5 ms (all threads) | **240.5 - 258.0 ms** | **-38%** |
 
 Even on an RTX 3080, GPU wait time sits near `0 ms` (`~88%` busy) -- confirming that raw performance on older 6-core CPUs is strictly CPU-bound. Faster single-thread CPUs and NVMe storage scale directly from these reductions.
+
 Similar results during 1080p DLSS Quality (Xbos Series X) Preset.
 ---
 
@@ -142,8 +143,6 @@ MiamiVice builds on the work of the broader open-source compatibility-layer comm
 - **[trustno1-coder/VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA)** (Ethan Anderson) -- Streamline DLSS / frame-generation integration and GPU tuning
 - **[fxceless/victory-fork](https://github.com/fxceless/victory-fork)** (Yve) -- fast-core CPU sets, helper priority, and joined submission work
 - **[edsuuu/VI-BR-PORT](https://github.com/edsuuu/VI-BR-PORT)** (qlfu) & **[TaynanGT/Vice-Tay](https://github.com/TaynanGT/Vice-Tay)** (DoubleGhosty) -- community compatibility and shader/runtime enhancements
-- **[lobomfz/VIctory-xmem](https://github.com/lobomfz/VIctory-xmem)**, **[ProjectLeonida/mandy](https://github.com/ProjectLeonida/mandy)**, and **[ReTerryDavis/ReVIctory](https://github.com/ReTerryDavis/ReVIctory)** -- architectural inspiration, benchmarks, and repository standards
-- **Microsoft (`silicon-rans`)** -- underlying runtime reference tooling
 
 ---
 
