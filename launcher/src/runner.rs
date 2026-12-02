@@ -1,4 +1,4 @@
-// Upstream attribution: Built for MiamiVice Launcher v1.0.1
+// Upstream attribution: Built for MiamiVice Launcher v1.0.3
 // (Marvisak/VIctory, trustno1-coder/VIctory-NVIDIA play-nvidia.ps1 tuning,
 // readmet3xt-lab/foxhound DXGI tearing, fxceless/victory-fork; GPL-3.0).
 //! Embedded profile runner, vendor-split NVIDIA/AMD shader & texture cache
@@ -23,7 +23,7 @@ fn hide_window(cmd: &mut Command) {
 
 use crate::config::{
     ControlsMode, DisplayMode, FRAME_LOCK_MAX_CAP, FRAME_LOCK_VSYNC, FrameGenChoice,
-    HardwarePreset, LauncherConfig, Resolution, UpscalerChoice,
+    HardwarePreset, LauncherConfig, Resolution, UpscaleQuality, UpscalerChoice,
 };
 use crate::gpu::{GpuVendor, HardwareInfo};
 
@@ -45,9 +45,24 @@ pub struct CacheStats {
     pub dstorage_toc_mb: f64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ActiveTask {
+    #[default]
+    Idle,
+    GameRunning,
+    CompilingShaders,
+    WarmingPsos,
+    InstallingSdk,
+}
+
 #[derive(Debug, Default)]
 pub struct WorkerState {
     pub busy: bool,
+    pub active_task: ActiveTask,
+    pub clear_pending_shader_task: bool,
+    pub finished_shader_fingerprint: Option<String>,
+    pub launch_after_compile: bool,
+    pub launch_ready: bool,
     pub progress: f32,
     pub status: String,
     pub logs: Vec<String>,
@@ -450,26 +465,29 @@ pub fn build_launch_env(
         _ => false,
     };
 
+    let dlss_mode_arg = if cfg.upscale_quality == UpscaleQuality::DlaaNative
+        && cfg.resolution != Resolution::R1440p
+    {
+        // Series S TileHeap overflows at 1.0x DLAA scale during Game Init; clamp safely to Quality.
+        "quality"
+    } else {
+        cfg.upscale_quality.dlss_arg()
+    };
+
     if use_dlss {
         env.insert(
             "VICTORY_STREAMLINE_DIR".into(),
             sl_dir.to_string_lossy().into_owned(),
         );
         env.insert("VICTORY_DLSS".into(), "1".into());
-        env.insert(
-            "VICTORY_DLSS_MODE".into(),
-            cfg.upscale_quality.dlss_arg().into(),
-        );
+        env.insert("VICTORY_DLSS_MODE".into(), dlss_mode_arg.into());
     } else if use_fsr {
         env.insert(
             "VICTORY_FIDELITYFX_DIR".into(),
             fx_dir.to_string_lossy().into_owned(),
         );
         env.insert("VICTORY_PC_FSR".into(), "1".into());
-        env.insert(
-            "VICTORY_DLSS_MODE".into(),
-            cfg.upscale_quality.dlss_arg().into(),
-        );
+        env.insert("VICTORY_DLSS_MODE".into(), dlss_mode_arg.into());
     }
 
     match cfg.frame_gen {
@@ -569,6 +587,8 @@ pub fn spawn_preload(
             return;
         }
         st.busy = true;
+        st.active_task = ActiveTask::CompilingShaders;
+        st.clear_pending_shader_task = false;
         st.progress = 0.04;
         st.status = format!("Scanning & translating {} shaders...", vendor.label());
         st.push_log(format!("=== Preloading {} cache ===", vendor.label()));
@@ -585,6 +605,7 @@ pub fn spawn_preload(
             st.push_log(msg.clone());
             st.status = msg;
             st.busy = false;
+            st.active_task = ActiveTask::Idle;
             st.progress = 0.0;
             return;
         }
@@ -615,7 +636,10 @@ pub fn spawn_preload(
             .stderr(Stdio::piped());
         hide_window(&mut cmd);
 
-        let has_warm = vendor == hw.vendor;
+        let known_pipelines = Path::new(&env.get("VICTORY_CACHE_DIR").map(String::as_str).unwrap_or(""))
+            .join("pipelines")
+            .join("known-pipelines.bin");
+        let has_warm = vendor == hw.vendor && known_pipelines.is_file();
         stream_command(cmd, &worker, "Shader translation", if has_warm { (0.05, 0.72) } else { (0.05, 0.98) }, None);
 
         if has_warm {
@@ -636,6 +660,11 @@ pub fn spawn_preload(
                 .stderr(Stdio::piped());
             hide_window(&mut warm);
             stream_command(warm, &worker, "Pipeline warm-up", (0.73, 0.99), None);
+        } else if vendor == hw.vendor {
+            let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
+            st.push_log(
+                "Note: All DXIL shaders compiled. Launch the game once to record known-pipelines.bin before warming PSOs.",
+            );
         } else {
             let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
             st.push_log(format!(
@@ -645,9 +674,22 @@ pub fn spawn_preload(
             ));
         }
 
+        let fp = cfg.shader_source_fingerprint(&hw);
+        let mut cleared = cfg.clone();
+        cleared.pending_shader_task.clear();
+        cleared.last_shader_fingerprint = fp.clone();
+        let _ = cleared.save_json_only();
+
         let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
         st.progress = 1.0;
         st.busy = false;
+        st.active_task = ActiveTask::Idle;
+        st.clear_pending_shader_task = true;
+        st.finished_shader_fingerprint = Some(fp);
+        if st.launch_after_compile {
+            st.launch_after_compile = false;
+            st.launch_ready = true;
+        }
         st.stats_dirty = true;
         st.status = format!("{} shader cache ready!", vendor.label());
     });
@@ -660,12 +702,34 @@ pub fn spawn_compile_shaders_only(
     vendor: GpuVendor,
     worker: Arc<Mutex<WorkerState>>,
 ) {
+    spawn_compile_shaders_inner(cfg, hw, vendor, worker, false);
+}
+
+/// Compiles missing/changed DXIL shaders and immediately launches the game once finished.
+pub fn spawn_compile_and_launch(
+    cfg: LauncherConfig,
+    hw: HardwareInfo,
+    vendor: GpuVendor,
+    worker: Arc<Mutex<WorkerState>>,
+) {
+    spawn_compile_shaders_inner(cfg, hw, vendor, worker, true);
+}
+
+fn spawn_compile_shaders_inner(
+    cfg: LauncherConfig,
+    hw: HardwareInfo,
+    vendor: GpuVendor,
+    worker: Arc<Mutex<WorkerState>>,
+    launch_after: bool,
+) {
     {
         let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
         if st.busy {
             return;
         }
         st.busy = true;
+        st.active_task = ActiveTask::CompilingShaders;
+        st.clear_pending_shader_task = false;
         st.progress = 0.04;
         st.status = format!("Compiling {} DXIL shaders...", vendor.label());
         st.push_log(format!("=== Compiling {} shaders (offline DXIL) ===", vendor.label()));
@@ -679,6 +743,7 @@ pub fn spawn_compile_shaders_only(
             st.push_log(msg.clone());
             st.status = msg;
             st.busy = false;
+            st.active_task = ActiveTask::Idle;
             st.progress = 0.0;
             return;
         }
@@ -709,12 +774,30 @@ pub fn spawn_compile_shaders_only(
 
         stream_command(cmd, &worker, "Shader Compiler", (0.04, 0.99), None);
 
-        let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
-        st.progress = 1.0;
-        st.busy = false;
-        st.stats_dirty = true;
-        st.toast_pending = Some(format!("{} shader compilation finished!", vendor.label()));
-        st.status = format!("{} shaders compiled!", vendor.label());
+        let fp = cfg.shader_source_fingerprint(&hw);
+        let mut cleared = cfg.clone();
+        cleared.pending_shader_task.clear();
+        cleared.last_shader_fingerprint = fp.clone();
+        let _ = cleared.save_json_only();
+
+        {
+            let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
+            st.progress = 1.0;
+            st.busy = false;
+            st.active_task = ActiveTask::Idle;
+            st.clear_pending_shader_task = true;
+            st.finished_shader_fingerprint = Some(fp);
+            st.stats_dirty = true;
+            st.toast_pending = Some(if launch_after {
+                format!("{} shaders ready — launching game!", vendor.label())
+            } else {
+                format!("{} shader compilation finished!", vendor.label())
+            });
+            st.status = format!("{} shaders compiled!", vendor.label());
+        }
+        if launch_after {
+            spawn_game(cleared, hw, worker);
+        }
     });
 }
 
@@ -732,6 +815,8 @@ pub fn spawn_warm_psos_only(
             return;
         }
         st.busy = true;
+        st.active_task = ActiveTask::WarmingPsos;
+        st.clear_pending_shader_task = false;
         st.progress = 0.05;
         st.status = format!(
             "Warming {} {} PSO pipelines...",
@@ -753,6 +838,7 @@ pub fn spawn_warm_psos_only(
             st.push_log(msg.clone());
             st.status = msg;
             st.busy = false;
+            st.active_task = ActiveTask::Idle;
             st.progress = 0.0;
             return;
         }
@@ -784,9 +870,15 @@ pub fn spawn_warm_psos_only(
 
         stream_command(cmd, &worker, "PSO Warmup", (0.05, 0.99), None);
 
+        let mut cleared = cfg.clone();
+        cleared.pending_shader_task.clear();
+        let _ = cleared.save_json_only();
+
         let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
         st.progress = 1.0;
         st.busy = false;
+        st.active_task = ActiveTask::Idle;
+        st.clear_pending_shader_task = true;
         st.stats_dirty = true;
         st.toast_pending = Some(format!("{} PSO warm-up finished!", vendor.label()));
         st.status = format!("{} pipelines warmed!", vendor.label());
@@ -998,6 +1090,7 @@ pub fn spawn_game(cfg: LauncherConfig, hw: HardwareInfo, worker: Arc<Mutex<Worke
             return;
         }
         st.busy = true;
+        st.active_task = ActiveTask::GameRunning;
         st.progress = 0.25;
         st.status = "Starting MiamiVice runtime...".into();
         st.push_log("=== Launching game ===");
@@ -1011,6 +1104,7 @@ pub fn spawn_game(cfg: LauncherConfig, hw: HardwareInfo, worker: Arc<Mutex<Worke
             st.push_log(msg.clone());
             st.status = msg;
             st.busy = false;
+            st.active_task = ActiveTask::Idle;
             return;
         }
         let env = build_launch_env(&cfg, &hw, None);
@@ -1076,6 +1170,7 @@ pub fn spawn_game(cfg: LauncherConfig, hw: HardwareInfo, worker: Arc<Mutex<Worke
 
         let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
         st.busy = false;
+        st.active_task = ActiveTask::Idle;
         st.progress = 0.0;
         st.stats_dirty = true;
         st.status = "Game session ended.".into();
@@ -1089,6 +1184,7 @@ pub fn spawn_sdk_fetch(runtime_dir: String, is_nvidia: bool, worker: Arc<Mutex<W
             return;
         }
         st.busy = true;
+        st.active_task = ActiveTask::InstallingSdk;
         st.progress = 0.3;
         st.status = if is_nvidia {
             "Fetching NVIDIA Streamline DLSS SDK..."
@@ -1113,6 +1209,7 @@ pub fn spawn_sdk_fetch(runtime_dir: String, is_nvidia: bool, worker: Arc<Mutex<W
         stream_command(cmd, &worker, "SDK", (0.3, 0.98), None);
         let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
         st.busy = false;
+        st.active_task = ActiveTask::Idle;
         st.progress = 1.0;
         st.status = "SDK check finished.".into();
     });
@@ -1124,15 +1221,15 @@ fn parse_progress_fraction(line: &str) -> Option<(f32, String)> {
     if let Some((num_part, _)) = trimmed.split_once(" shaders in the cache")
         && let Ok(n) = num_part.trim().parse::<f32>()
     {
-        let frac = (n / 26_000.0).clamp(0.0, 1.0);
-        return Some((frac, format!("Compiling shaders: {} / ~26,000 cached", n as u32)));
+        let frac = (n / 25_765.0).clamp(0.0, 1.0);
+        return Some((frac, format!("Compiling shaders: {} / 25,765 cached", n as u32)));
     }
     // Pattern 1b: "warm-up      4000 shaders so far, 12 s"
     if let Some((_, rest)) = trimmed.split_once("warm-up")
         && let Some((num_part, _)) = rest.split_once(" shaders so far")
         && let Ok(n) = num_part.trim().parse::<f32>()
     {
-        let frac = (n / 26_000.0).clamp(0.0, 1.0);
+        let frac = (n / 25_765.0).clamp(0.0, 1.0);
         return Some((frac, format!("Compiling shaders: {} processed", n as u32)));
     }
     // Pattern 2: "3000 of 83564, 387 s"

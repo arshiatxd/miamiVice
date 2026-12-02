@@ -126,7 +126,15 @@ pub fn spawn_update_check(state: Arc<Mutex<UpdateState>>) {
             let best_asset = rel
                 .assets
                 .iter()
-                .find(|a| a.name.eq_ignore_ascii_case("MiamiVice.exe"))
+                .find(|a| {
+                    let n = a.name.to_ascii_lowercase();
+                    n.contains("setup") && n.ends_with(".exe")
+                })
+                .or_else(|| {
+                    rel.assets
+                        .iter()
+                        .find(|a| a.name.eq_ignore_ascii_case("MiamiVice.exe"))
+                })
                 .or_else(|| {
                     rel.assets
                         .iter()
@@ -179,10 +187,10 @@ pub fn spawn_update_download(
     }
 
     std::thread::spawn(move || {
-        let updates_dir = Path::new(&runtime_dir).join("updates");
-        let _ = std::fs::create_dir_all(&updates_dir);
-        let dest = updates_dir.join(&asset_name);
-        let _ = std::fs::remove_file(&dest);
+        let cache_dir = std::env::temp_dir().join("MiamiViceUpdate");
+        let _ = std::fs::remove_dir_all(&cache_dir);
+        let _ = std::fs::create_dir_all(&cache_dir);
+        let dest = cache_dir.join(&asset_name);
 
         let mut child = match Command::new("curl.exe")
             .args([
@@ -253,21 +261,47 @@ pub fn spawn_update_download(
         }
 
         let lower = asset_name.to_ascii_lowercase();
+        let current_exe = std::env::current_exe().unwrap_or_else(|_| {
+            Path::new(&runtime_dir).join("MiamiVice.exe")
+        });
+        let install_dir = current_exe
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from(&runtime_dir));
+
         if lower.ends_with(".exe") {
-            let current_exe = std::env::current_exe().unwrap_or_else(|_| {
-                Path::new(&runtime_dir).join("MiamiVice.exe")
-            });
             let script = std::env::temp_dir().join("miamivice_apply_update.cmd");
-            let cmd_body = format!(
-                "@echo off\r\n\
-                 ping 127.0.0.1 -n 2 >nul\r\n\
-                 copy /Y \"{}\" \"{}\" >nul\r\n\
-                 start \"\" \"{}\"\r\n\
-                 del \"%~f0\" >nul 2>&1\r\n",
-                dest.display(),
-                current_exe.display(),
-                current_exe.display(),
-            );
+            let cmd_body = if lower.contains("setup") {
+                format!(
+                    "@echo off\r\n\
+                     ping 127.0.0.1 -n 2 >nul\r\n\
+                     \"{}\" --silent --dir \"{}\"\r\n\
+                     del /F /Q \"{}\" >nul 2>&1\r\n\
+                     rmdir /S /Q \"{}\" >nul 2>&1\r\n\
+                     start \"\" \"{}\"\r\n\
+                     del \"%~f0\" >nul 2>&1\r\n",
+                    dest.display(),
+                    install_dir.display(),
+                    dest.display(),
+                    cache_dir.display(),
+                    install_dir.join("MiamiVice.exe").display(),
+                )
+            } else {
+                format!(
+                    "@echo off\r\n\
+                     ping 127.0.0.1 -n 2 >nul\r\n\
+                     copy /Y \"{}\" \"{}\" >nul\r\n\
+                     del /F /Q \"{}\" >nul 2>&1\r\n\
+                     rmdir /S /Q \"{}\" >nul 2>&1\r\n\
+                     start \"\" \"{}\"\r\n\
+                     del \"%~f0\" >nul 2>&1\r\n",
+                    dest.display(),
+                    current_exe.display(),
+                    dest.display(),
+                    cache_dir.display(),
+                    current_exe.display(),
+                )
+            };
             if std::fs::write(&script, cmd_body).is_ok() {
                 let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
                 st.status = UpdateStatus::ReadyToApply {
@@ -278,7 +312,7 @@ pub fn spawn_update_download(
                 return;
             }
         } else if lower.ends_with(".zip") {
-            let extract_dir = updates_dir.join(format!("v{}", release.version));
+            let extract_dir = cache_dir.join("extracted");
             let _ = std::fs::create_dir_all(&extract_dir);
             let ps = format!(
                 "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
@@ -289,13 +323,28 @@ pub fn spawn_update_download(
                 .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
                 .creation_flags(CREATE_NO_WINDOW)
                 .status();
-            let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-            st.status = UpdateStatus::ReadyToApply {
-                version: release.version,
-                apply_target: extract_dir,
-                is_exe_script: false,
-            };
-            return;
+            let script = std::env::temp_dir().join("miamivice_apply_update.cmd");
+            let cmd_body = format!(
+                "@echo off\r\n\
+                 ping 127.0.0.1 -n 2 >nul\r\n\
+                 xcopy /E /Y /I /Q \"{}\\*\" \"{}\" >nul\r\n\
+                 rmdir /S /Q \"{}\" >nul 2>&1\r\n\
+                 start \"\" \"{}\"\r\n\
+                 del \"%~f0\" >nul 2>&1\r\n",
+                extract_dir.display(),
+                install_dir.display(),
+                cache_dir.display(),
+                install_dir.join("MiamiVice.exe").display(),
+            );
+            if std::fs::write(&script, cmd_body).is_ok() {
+                let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+                st.status = UpdateStatus::ReadyToApply {
+                    version: release.version,
+                    apply_target: script,
+                    is_exe_script: true,
+                };
+                return;
+            }
         }
 
         let mut st = state.lock().unwrap_or_else(|e| e.into_inner());

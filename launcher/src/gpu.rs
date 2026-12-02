@@ -1,4 +1,4 @@
-// Upstream attribution: Built for MiamiVice Launcher v1.0.1
+// Upstream attribution: Built for MiamiVice Launcher v1.0.3
 // (Marvisak/VIctory & trustno1-coder/VIctory-NVIDIA hardware tiering; GPL-3.0).
 //! Smart DXGI GPU, VRAM, DXR, host RAM, logical CPU, and Win32 game-drive
 //! HDD vs SSD detection for Auto-Optimize and NVIDIA/AMD cache routing.
@@ -186,7 +186,7 @@ impl HardwareInfo {
             }
         }
 
-        let (game_is_hdd, game_drive_label) = detect_storage_type(game_path_hint.unwrap_or("C:\\"));
+        let (game_is_hdd, game_drive_label) = detect_storage_type(game_path_hint.unwrap_or(r"F:\ggs\videogame2"));
         let avx2_supported = detect_avx2();
 
         match best {

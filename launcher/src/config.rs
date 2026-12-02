@@ -1,4 +1,4 @@
-// Upstream attribution: Built for MiamiVice Launcher v1.0.1
+// Upstream attribution: Built for MiamiVice Launcher v1.0.3
 // (Marvisak/VIctory, trustno1-coder/VIctory-NVIDIA, fxceless/victory-fork,
 // edsuuu/VI-BR-PORT, TaynanGT/Vice-Tay, vitutu1/victory-perf; GPL-3.0).
 //! Persistent launcher settings, concise Xbox Series X/S hardware presets,
@@ -306,6 +306,8 @@ pub struct LauncherConfig {
     pub dred: bool,
     pub gpu_timing: bool,
     pub timer_log: bool,
+    pub pending_shader_task: String,
+    pub last_shader_fingerprint: String,
 }
 
 pub fn is_valid_runtime_dir(p: &Path) -> bool {
@@ -328,12 +330,14 @@ pub fn detect_runtime_dir() -> String {
             candidates.push(parent.join("MiamiVice"));
         }
     }
+    candidates.push(PathBuf::from(r"F:\ggs\MiamiVice"));
+
     for c in candidates {
         if is_valid_runtime_dir(&c) {
             return c.to_string_lossy().into_owned();
         }
     }
-    ".".into()
+    r"F:\ggs\MiamiVice".into()
 }
 
 impl Default for LauncherConfig {
@@ -379,7 +383,7 @@ impl Default for LauncherConfig {
             invert_y: false,
             gamepad_vibration: true,
             gamepad_deadzone: 0.08,
-            game_exe: String::new(),
+            game_exe: r"F:\ggs\videogame2\game_scarlett_master.exe".into(),
             runtime_dir: detect_runtime_dir(),
             compiler_target_dir: String::new(),
             compiler_exe_override: String::new(),
@@ -390,6 +394,8 @@ impl Default for LauncherConfig {
             dred: false,
             gpu_timing: false,
             timer_log: false,
+            pending_shader_task: String::new(),
+            last_shader_fingerprint: String::new(),
         };
         cfg.apply_preset(HardwarePreset::XboxSeriesX, &HardwareInfo::default());
         cfg
@@ -545,6 +551,50 @@ impl LauncherConfig {
         Path::new(&self.cache_root).join(self.effective_vendor(hw).cache_subdir())
     }
 
+    /// Fast (<5ms) fingerprint of the game's executable & top-level archives to detect shader/title changes.
+    pub fn shader_source_fingerprint(&self, hw: &HardwareInfo) -> String {
+        use std::time::UNIX_EPOCH;
+        let exe_path = Path::new(&self.game_exe);
+        let (exe_len, exe_mtime) = std::fs::metadata(exe_path)
+            .map(|m| {
+                let ts = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_secs());
+                (m.len(), ts)
+            })
+            .unwrap_or((0, 0));
+        let mut rpf_count = 0u64;
+        let mut rpf_bytes = 0u64;
+        let mut rpf_max_mtime = 0u64;
+        if let Some(game_dir) = exe_path.parent()
+            && let Ok(rd) = std::fs::read_dir(game_dir)
+        {
+            for e in rd.flatten() {
+                if let Ok(meta) = e.metadata()
+                    && meta.is_file()
+                {
+                    let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+                    if name.ends_with(".rpf") || name.contains("shader") {
+                        rpf_count += 1;
+                        rpf_bytes = rpf_bytes.saturating_add(meta.len());
+                        let ts = meta
+                            .modified()
+                            .ok()
+                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                            .map_or(0, |d| d.as_secs());
+                        rpf_max_mtime = rpf_max_mtime.max(ts);
+                    }
+                }
+            }
+        }
+        format!(
+            "{}:{exe_len}:{exe_mtime}:{rpf_count}:{rpf_bytes}:{rpf_max_mtime}",
+            self.effective_vendor(hw).cache_subdir()
+        )
+    }
+
     pub fn config_file_path(&self) -> PathBuf {
         Path::new(&self.runtime_dir).join("miamivice_launcher.json")
     }
@@ -643,6 +693,11 @@ impl LauncherConfig {
         }
     }
 
+    pub fn save_json_only(&self) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        std::fs::write(self.config_file_path(), &json).map_err(|e| e.to_string())
+    }
+
     pub fn save_all(&self, hw: &HardwareInfo) -> Result<(), String> {
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         std::fs::write(self.config_file_path(), &json).map_err(|e| e.to_string())?;
@@ -697,7 +752,7 @@ impl LauncherConfig {
             self.upscale_quality.dlss_arg()
         };
         let seed = format!(
-            "# Synced between MiamiVice v1.0.1 Launcher and the in-game F1 menu.\r\n\
+            "# Synced between MiamiVice v1.0.3 Launcher and the in-game F1 menu.\r\n\
              VICTORY_MENU_DLSS={dlss_val}\r\n\
              VICTORY_MENU_FRAMEGEN={fg_val}\r\n\
              VICTORY_MENU_FG_TYPE={fg_type}\r\n\
@@ -717,7 +772,7 @@ impl LauncherConfig {
         }
         let kb = &self.keybinds;
         let body = format!(
-            "# MiamiVice GTA V / IV Keyboard & Mouse Keybinds\r\n\
+            "# MiamiVice Keyboard & Mouse Keybinds\r\n\
              mouse=1\r\n\
              sensitivity={:.3}\r\n\
              invert_y={}\r\n\

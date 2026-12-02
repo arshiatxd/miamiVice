@@ -1,6 +1,6 @@
 [package]
 name = "miamivice-launcher"
-version = "1.0.1"
+version = "1.0.3"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Unified embedded MiamiVice launcher with animated Vice City UI, Series X/S & Auto-Optimize tuning, and separate NVIDIA/AMD shader & texture cache management."
@@ -8,6 +8,10 @@ description = "Unified embedded MiamiVice launcher with animated Vice City UI, S
 [[bin]]
 name = "MiamiVice"
 path = "src/main.rs"
+
+[[bin]]
+name = "MiamiViceSetup"
+path = "src/installer_main.rs"
 
 [dependencies]
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
