@@ -123,6 +123,8 @@ Measured in-game at **1280x720 (DLSS Performance, Frame Generation OFF, raw FPS)
 Even on an RTX 3080, GPU wait time sits near `0 ms` (`~88%` busy) -- confirming that raw performance on older 6-core CPUs is strictly CPU-bound. Faster single-thread CPUs and NVMe storage scale directly from these reductions.
 
 Similar results during 1080p DLSS Quality (Xbos Series X) Preset.
+
+
 ---
 
 ## What's Changed
