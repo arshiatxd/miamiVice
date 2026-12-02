@@ -1,0 +1,8 @@
+[alias]
+xtask = "run --quiet --package xtask --"
+
+# Target x86-64-v3 (AVX2, BMI1/2, FMA, POPCNT, LZCNT) on Windows: matches
+# our 720p30 minimum CPU tier (i5-9400 / Ryzen 3 3100+) and unlocks SIMD
+# vectorization in hashing, descriptor scanning, memory compares, and detiling.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-cpu=x86-64-v3"]
