@@ -99,7 +99,7 @@ These requirements reflect **real measured behavior** rather than idealized targ
 ### Recommended (20 - 30+ Raw FPS / Smooth Streaming)
 - **OS:** Windows 10 / 11 (64-bit)
 - **CPU:** High-IPC AVX2 CPU (AMD Ryzen 5 5600X / Ryzen 7 7800X3D or Intel Core i5-12600K / Core i7-12700KF+)
-- **RAM:** 32 GB
+- **RAM:** Preferably 32 GB
 - **GPU:** 10 - 16 GB VRAM DirectX 12 GPU (NVIDIA RTX 3080 / RTX 4070 / AMD RX 6800 XT / RX 9070 XT)
 - **Storage:** NVMe SSD (PCIe 3.0 / 4.0)
 
@@ -109,7 +109,7 @@ These requirements reflect **real measured behavior** rather than idealized targ
 
 ## Benchmarks
 
-Measured in-game at **1280x720 (DLSS Performance, Frame Generation OFF, raw FPS)** on a mid-range 6C/12T test system (**Ryzen 5 3600X, 16 GB RAM, RTX 3080 10 GB**):
+Measured in-game at **1280x720 (DLSS Performance, Frame Generation OFF, raw FPS)** on a mid-range 6C/12T test system (**Ryzen 5 3600X, 16 GB RAM, RTX 3080 10 GB, HDD**):
 
 | Metric | Before Optimization | After Optimization | Improvement |
 | :--- | :--- | :--- | :--- |
@@ -121,7 +121,7 @@ Measured in-game at **1280x720 (DLSS Performance, Frame Generation OFF, raw FPS)
 | **Command-List Translation (`thin`)** | 385.5 ms (all threads) | **240.5 - 258.0 ms** | **-38%** |
 
 Even on an RTX 3080, GPU wait time sits near `0 ms` (`~88%` busy) -- confirming that raw performance on older 6-core CPUs is strictly CPU-bound. Faster single-thread CPUs and NVMe storage scale directly from these reductions.
-
+Similar results during 1080p DLSS Quality (Xbos Series X) Preset.
 ---
 
 ## What's Changed
