@@ -1,0 +1,605 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+
+use eframe::egui::{
+    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin,
+    ProgressBar, RichText, Stroke, Vec2,
+};
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[cfg(has_embedded_bundle)]
+const EMBEDDED_BUNDLE_ZIP: &[u8] = include_bytes!("../bundle/MiamiVice-win64.zip");
+
+#[cfg(has_embedded_icon)]
+const ICON_ICO: &[u8] = include_bytes!("../assets/miamivice.ico");
+
+#[cfg(has_embedded_logo)]
+const LOGO_PNG: &[u8] = include_bytes!("../assets/logo.png");
+
+#[cfg(has_embedded_fonts)]
+const UI_REGULAR_TTF: &[u8] = include_bytes!("../assets/ui_regular.ttf");
+#[cfg(has_embedded_fonts)]
+const UI_BOLD_TTF: &[u8] = include_bytes!("../assets/ui_bold.ttf");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Welcome,
+    Options,
+    Installing,
+    Done,
+}
+
+#[derive(Default)]
+struct InstallState {
+    progress: f32,
+    status: String,
+    logs: Vec<String>,
+    finished: bool,
+    error: Option<String>,
+}
+
+struct InstallerApp {
+    step: Step,
+    install_dir: String,
+    desktop_shortcut: bool,
+    start_menu_shortcut: bool,
+    register_uninstall: bool,
+    launch_after: bool,
+    logo_tex: Option<egui::TextureHandle>,
+    state: Arc<Mutex<InstallState>>,
+}
+
+fn default_install_dir() -> String {
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        PathBuf::from(local)
+            .join("MiamiVice")
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        r"C:\MiamiVice".to_string()
+    }
+}
+
+fn hide_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(has_embedded_bundle))]
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    if !src.is_dir() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dst).map_err(|e| e.to_string())?;
+    for entry in std::fs::read_dir(src).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let ty = entry.file_type().map_err(|e| e.to_string())?;
+        let target = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_recursive(&entry.path(), &target)?;
+        } else if ty.is_file() {
+            std::fs::copy(entry.path(), target).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+fn run_install(
+    install_dir: PathBuf,
+    desktop_shortcut: bool,
+    start_menu_shortcut: bool,
+    register_uninstall: bool,
+    state: Option<Arc<Mutex<InstallState>>>,
+) -> Result<(), String> {
+    let push = |prog: f32, msg: &str| {
+        if let Some(st_arc) = &state
+            && let Ok(mut st) = st_arc.lock()
+        {
+            st.progress = prog;
+            st.status = msg.to_string();
+            st.logs.push(msg.to_string());
+        }
+    };
+
+    push(0.10, &format!("Creating install folder: {}", install_dir.display()));
+    std::fs::create_dir_all(&install_dir).map_err(|e| format!("Cannot create folder: {e}"))?;
+
+    #[cfg(has_embedded_bundle)]
+    {
+        push(0.28, "Extracting MiamiVice runtime and launcher files...");
+        let temp_zip = std::env::temp_dir().join("miamivice_setup_payload.zip");
+        std::fs::write(&temp_zip, EMBEDDED_BUNDLE_ZIP)
+            .map_err(|e| format!("Failed writing temp payload: {e}"))?;
+        let ps_cmd = format!(
+            "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+            temp_zip.display().to_string().replace('\'', "''"),
+            install_dir.display().to_string().replace('\'', "''"),
+        );
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_cmd]);
+        hide_window(&mut cmd);
+        let out = cmd.output().map_err(|e| format!("Expand-Archive failed: {e}"))?;
+        let _ = std::fs::remove_file(&temp_zip);
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(format!("Extraction failed: {err}"));
+        }
+    }
+
+    #[cfg(not(has_embedded_bundle))]
+    {
+        push(0.28, "Copying MiamiVice files from package directory...");
+        let src_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| PathBuf::from("."));
+        for rel in [
+            "MiamiVice.exe",
+            "miamivice.ico",
+            "Get-NVIDIA-DLSS.cmd",
+            "Get-AMD-FSR.cmd",
+            r"target\release\victory.exe",
+        ] {
+            let s = src_dir.join(rel);
+            if s.is_file() {
+                let d = install_dir.join(rel);
+                if let Some(p) = d.parent() {
+                    let _ = std::fs::create_dir_all(p);
+                }
+                std::fs::copy(&s, &d).map_err(|e| format!("Copy {rel}: {e}"))?;
+            }
+        }
+        let scripts_src = src_dir.join("scripts");
+        if scripts_src.is_dir() {
+            copy_dir_recursive(&scripts_src, &install_dir.join("scripts"))?;
+        }
+    }
+
+    let exe_path = install_dir.join("MiamiVice.exe");
+    let ico_path = install_dir.join("miamivice.ico");
+    let ico_arg = if ico_path.is_file() {
+        ico_path.to_string_lossy().into_owned()
+    } else {
+        exe_path.to_string_lossy().into_owned()
+    };
+
+    if desktop_shortcut {
+        push(0.65, "Creating Desktop shortcut...");
+        let ps = format!(
+            "$ws=New-Object -ComObject WScript.Shell; \
+             $lnk=$ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\\MiamiVice.lnk'); \
+             $lnk.TargetPath='{}'; $lnk.WorkingDirectory='{}'; $lnk.IconLocation='{},0'; $lnk.Save()",
+            exe_path.display().to_string().replace('\'', "''"),
+            install_dir.display().to_string().replace('\'', "''"),
+            ico_arg.replace('\'', "''"),
+        );
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps]);
+        hide_window(&mut cmd);
+        let _ = cmd.output();
+    }
+
+    if start_menu_shortcut {
+        push(0.78, "Creating Start Menu shortcut...");
+        let ps = format!(
+            "$sm=[Environment]::GetFolderPath('Programs') + '\\MiamiVice'; \
+             New-Item -ItemType Directory -Force -Path $sm | Out-Null; \
+             $ws=New-Object -ComObject WScript.Shell; \
+             $lnk=$ws.CreateShortcut($sm + '\\MiamiVice.lnk'); \
+             $lnk.TargetPath='{}'; $lnk.WorkingDirectory='{}'; $lnk.IconLocation='{},0'; $lnk.Save()",
+            exe_path.display().to_string().replace('\'', "''"),
+            install_dir.display().to_string().replace('\'', "''"),
+            ico_arg.replace('\'', "''"),
+        );
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps]);
+        hide_window(&mut cmd);
+        let _ = cmd.output();
+    }
+
+    if register_uninstall {
+        push(0.90, "Registering uninstaller & Windows Installed Apps entry...");
+        let uninstall_cmd = install_dir.join("uninstall.cmd");
+        let uninstall_body = format!(
+            "@echo off\r\n\
+             taskkill /F /IM MiamiVice.exe >nul 2>&1\r\n\
+             del /F /Q \"%USERPROFILE%\\Desktop\\MiamiVice.lnk\" >nul 2>&1\r\n\
+             rmdir /S /Q \"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\MiamiVice\" >nul 2>&1\r\n\
+             reg delete \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MiamiVice\" /f >nul 2>&1\r\n\
+             start \"\" /b cmd /c \"timeout /t 1 >nul & rmdir /S /Q \\\"{}\\\"\"\r\n",
+            install_dir.display()
+        );
+        let _ = std::fs::write(&uninstall_cmd, uninstall_body);
+
+        let ps_reg = format!(
+            "$k='HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MiamiVice'; \
+             New-Item -Path $k -Force | Out-Null; \
+             Set-ItemProperty -Path $k -Name 'DisplayName' -Value 'MiamiVice'; \
+             Set-ItemProperty -Path $k -Name 'DisplayVersion' -Value '{}'; \
+             Set-ItemProperty -Path $k -Name 'Publisher' -Value 'MiamiVice'; \
+             Set-ItemProperty -Path $k -Name 'InstallLocation' -Value '{}'; \
+             Set-ItemProperty -Path $k -Name 'DisplayIcon' -Value '{}'; \
+             Set-ItemProperty -Path $k -Name 'UninstallString' -Value 'cmd.exe /c \"{}\"'; \
+             Set-ItemProperty -Path $k -Name 'NoModify' -Type DWord -Value 1; \
+             Set-ItemProperty -Path $k -Name 'NoRepair' -Type DWord -Value 1",
+            APP_VERSION,
+            install_dir.display().to_string().replace('\'', "''"),
+            ico_arg.replace('\'', "''"),
+            uninstall_cmd.display().to_string().replace('\'', "''"),
+        );
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_reg]);
+        hide_window(&mut cmd);
+        let _ = cmd.output();
+    }
+
+    push(1.0, &format!("MiamiVice v{APP_VERSION} installed successfully!"));
+    Ok(())
+}
+
+impl InstallerApp {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let mut fonts = FontDefinitions::default();
+        #[cfg(has_embedded_fonts)]
+        {
+            fonts.font_data.insert(
+                "ui_reg".into(),
+                FontData::from_static(UI_REGULAR_TTF).into(),
+            );
+            fonts.font_data.insert(
+                "ui_bold".into(),
+                FontData::from_static(UI_BOLD_TTF).into(),
+            );
+            fonts
+                .families
+                .entry(FontFamily::Proportional)
+                .or_default()
+                .insert(0, "ui_reg".into());
+        }
+        cc.egui_ctx.set_fonts(fonts);
+
+        let mut visuals = egui::Visuals::dark();
+        visuals.panel_fill = Color32::from_rgb(18, 9, 30);
+        visuals.window_fill = Color32::from_rgb(24, 12, 38);
+        visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(31, 16, 48);
+        visuals.widgets.inactive.bg_fill = Color32::from_rgb(46, 22, 68);
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(64, 28, 92);
+        visuals.widgets.active.bg_fill = Color32::from_rgb(255, 51, 102);
+        cc.egui_ctx.set_visuals(visuals);
+
+        let logo_tex = {
+            #[cfg(has_embedded_logo)]
+            {
+                image::load_from_memory(LOGO_PNG).ok().map(|im| {
+                    let rgba = im.to_rgba8();
+                    let sz = [rgba.width() as usize, rgba.height() as usize];
+                    let ci = egui::ColorImage::from_rgba_unmultiplied(sz, rgba.as_raw());
+                    cc.egui_ctx
+                        .load_texture("setup_logo", ci, egui::TextureOptions::LINEAR)
+                })
+            }
+            #[cfg(not(has_embedded_logo))]
+            {
+                None
+            }
+        };
+
+        Self {
+            step: Step::Welcome,
+            install_dir: default_install_dir(),
+            desktop_shortcut: true,
+            start_menu_shortcut: true,
+            register_uninstall: true,
+            launch_after: true,
+            logo_tex,
+            state: Arc::new(Mutex::new(InstallState::default())),
+        }
+    }
+
+    fn start_install(&mut self) {
+        self.step = Step::Installing;
+        let dir = PathBuf::from(self.install_dir.trim());
+        let dsk = self.desktop_shortcut;
+        let sm = self.start_menu_shortcut;
+        let reg = self.register_uninstall;
+        let st = Arc::clone(&self.state);
+        std::thread::spawn(move || {
+            let res = run_install(dir, dsk, sm, reg, Some(Arc::clone(&st)));
+            if let Ok(mut guard) = st.lock() {
+                guard.finished = true;
+                if let Err(e) = res {
+                    guard.error = Some(e.clone());
+                    guard.status = format!("Error: {e}");
+                    guard.logs.push(format!("ERROR: {e}"));
+                }
+            }
+        });
+    }
+}
+
+impl eframe::App for InstallerApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let accent = Color32::from_rgb(255, 72, 130);
+        let cyan = Color32::from_rgb(71, 212, 255);
+        let muted = Color32::from_rgb(178, 164, 200);
+
+        if self.step == Step::Installing {
+            let finished_ok = {
+                let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.finished && guard.error.is_none()
+            };
+            if finished_ok {
+                self.step = Step::Done;
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(60));
+            }
+        }
+
+        egui::TopBottomPanel::bottom("setup_footer")
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(18, 9, 30))
+                    .inner_margin(Margin::symmetric(22, 14)),
+            )
+            .show_separator_line(false)
+            .show(ctx, |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let primary = |label: &str| {
+                        egui::Button::new(RichText::new(label).strong().color(Color32::WHITE))
+                            .fill(accent)
+                            .min_size(Vec2::new(108.0, 34.0))
+                            .corner_radius(CornerRadius::same(6))
+                    };
+                    let secondary = |label: &str| {
+                        egui::Button::new(RichText::new(label).color(Color32::WHITE))
+                            .min_size(Vec2::new(92.0, 34.0))
+                            .corner_radius(CornerRadius::same(6))
+                    };
+                    match self.step {
+                        Step::Welcome => {
+                            if ui.add(primary("Next >")).clicked() {
+                                self.step = Step::Options;
+                            }
+                            ui.add_space(6.0);
+                            if ui.add(secondary("Cancel")).clicked() {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                        }
+                        Step::Options => {
+                            if ui.add(primary("Install")).clicked() {
+                                self.start_install();
+                            }
+                            ui.add_space(6.0);
+                            if ui.add(secondary("< Back")).clicked() {
+                                self.step = Step::Welcome;
+                            }
+                        }
+                        Step::Installing => {
+                            let has_err = self
+                                .state
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .error
+                                .is_some();
+                            if has_err && ui.add(secondary("Close")).clicked() {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                        }
+                        Step::Done => {
+                            if ui.add(primary("Finish")).clicked() {
+                                if self.launch_after {
+                                    let exe = PathBuf::from(self.install_dir.trim())
+                                        .join("MiamiVice.exe");
+                                    if exe.is_file() {
+                                        let _ = Command::new(&exe)
+                                            .current_dir(self.install_dir.trim())
+                                            .spawn();
+                                    }
+                                }
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                        }
+                    }
+                });
+            });
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(18, 9, 30))
+                    .inner_margin(Margin {
+                        left: 22,
+                        right: 22,
+                        top: 18,
+                        bottom: 4,
+                    }),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if let Some(tex) = &self.logo_tex {
+                        let aspect = tex.aspect_ratio();
+                        let h = 42.0;
+                        ui.add(egui::Image::new((tex.id(), Vec2::new(h * aspect, h))));
+                        ui.add_space(12.0);
+                    }
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(format!("MiamiVice Setup Wizard  v{APP_VERSION}"))
+                                .size(19.0)
+                                .strong()
+                                .color(Color32::WHITE),
+                        );
+                        ui.label(
+                            RichText::new("Optimized PC Runtime, Shader Compiler & Launcher")
+                                .size(12.0)
+                                .color(muted),
+                        );
+                    });
+                });
+
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(10.0);
+
+                let card = egui::Frame::new()
+                    .fill(Color32::from_rgb(28, 14, 44))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(78, 36, 110)))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::same(16));
+
+                card.show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.set_min_height((ui.available_height() - 4.0).max(170.0));
+                    match self.step {
+                        Step::Welcome => {
+                            ui.label(
+                                RichText::new("Welcome to MiamiVice Setup")
+                                    .size(16.0)
+                                    .strong()
+                                    .color(cyan),
+                            );
+                            ui.add_space(8.0);
+                            ui.label(
+                                "This wizard installs the MiamiVice desktop launcher, the AVX2-optimized \
+                                 victory.exe runtime, and helper scripts for optional NVIDIA DLSS / AMD FSR \
+                                 SDK downloads.",
+                            );
+                            ui.add_space(10.0);
+                            ui.label(
+                                RichText::new(
+                                    "Note: No game files or keys are included. After setup completes, point \
+                                     the launcher to your local copy in Game & Paths.",
+                                )
+                                .size(12.0)
+                                .color(muted),
+                            );
+                        }
+                        Step::Options => {
+                            ui.label(
+                                RichText::new("Destination & Shortcuts")
+                                    .size(16.0)
+                                    .strong()
+                                    .color(cyan),
+                            );
+                            ui.add_space(8.0);
+                            ui.label("Install folder:");
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.install_dir)
+                                        .desired_width(355.0),
+                                );
+                                if ui.button("Browse...").clicked()
+                                    && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                                {
+                                    self.install_dir = folder.join("MiamiVice").to_string_lossy().into_owned();
+                                }
+                            });
+                            ui.add_space(10.0);
+                            ui.checkbox(&mut self.desktop_shortcut, "Create Desktop shortcut");
+                            ui.checkbox(&mut self.start_menu_shortcut, "Create Start Menu shortcut");
+                            ui.checkbox(
+                                &mut self.register_uninstall,
+                                "Register in Windows Installed Apps (Add/Remove Programs)",
+                            );
+                        }
+                        Step::Installing => {
+                            let (prog, status, logs, err) = {
+                                let g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                                (g.progress, g.status.clone(), g.logs.clone(), g.error.clone())
+                            };
+                            ui.label(
+                                RichText::new(if err.is_some() {
+                                    "Installation Failed"
+                                } else {
+                                    "Installing MiamiVice..."
+                                })
+                                .size(16.0)
+                                .strong()
+                                .color(if err.is_some() { accent } else { cyan }),
+                            );
+                            ui.add_space(8.0);
+                            ui.add(ProgressBar::new(prog).animate(err.is_none()).show_percentage());
+                            ui.add_space(6.0);
+                            ui.label(RichText::new(status).color(muted));
+                            ui.add_space(8.0);
+                            egui::ScrollArea::vertical()
+                                .max_height(105.0)
+                                .show(ui, |ui| {
+                                    for line in logs {
+                                        ui.label(
+                                            RichText::new(line)
+                                                .font(FontId::monospace(11.0))
+                                                .color(muted),
+                                        );
+                                    }
+                                });
+                        }
+                        Step::Done => {
+                            ui.label(
+                                RichText::new("Installation Complete")
+                                    .size(16.0)
+                                    .strong()
+                                    .color(cyan),
+                            );
+                            ui.add_space(8.0);
+                            ui.label(format!(
+                                "MiamiVice v{APP_VERSION} has been installed to:\n{}",
+                                self.install_dir
+                            ));
+                            ui.add_space(12.0);
+                            ui.checkbox(&mut self.launch_after, "Launch MiamiVice now");
+                        }
+                    }
+                });
+            });
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--silent" || a == "/S") {
+        let dir = args
+            .windows(2)
+            .find(|w| w[0] == "--dir")
+            .map(|w| PathBuf::from(&w[1]))
+            .unwrap_or_else(|| PathBuf::from(default_install_dir()));
+        let _ = run_install(dir, false, false, false, None);
+        return Ok(());
+    }
+
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([560.0, 420.0])
+        .with_resizable(false)
+        .with_title(format!("MiamiVice Setup v{APP_VERSION}"));
+
+    #[cfg(has_embedded_icon)]
+    if let Ok(im) = image::load_from_memory(ICON_ICO) {
+        let rgba = im.to_rgba8();
+        let (w, h) = rgba.dimensions();
+        viewport = viewport.with_icon(egui::IconData {
+            rgba: rgba.into_raw(),
+            width: w,
+            height: h,
+        });
+    }
+
+    let options = eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "MiamiVice Setup",
+        options,
+        Box::new(|cc| Ok(Box::new(InstallerApp::new(cc)))),
+    )
+}

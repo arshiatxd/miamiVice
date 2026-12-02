@@ -1,4 +1,4 @@
-// Upstream attribution: Built for MiamiVice Launcher v1.0.1
+// Upstream attribution: Built for MiamiVice Launcher v1.0.4
 // (Marvisak/VIctory, trustno1-coder/VIctory-NVIDIA play-nvidia.ps1 tuning,
 // readmet3xt-lab/foxhound DXGI tearing, fxceless/victory-fork; GPL-3.0).
 //! Embedded profile runner, vendor-split NVIDIA/AMD shader & texture cache
@@ -23,7 +23,7 @@ fn hide_window(cmd: &mut Command) {
 
 use crate::config::{
     ControlsMode, DisplayMode, FRAME_LOCK_MAX_CAP, FRAME_LOCK_VSYNC, FrameGenChoice,
-    HardwarePreset, LauncherConfig, Resolution, UpscalerChoice,
+    HardwarePreset, LauncherConfig, Resolution, UpscaleQuality, UpscalerChoice,
 };
 use crate::gpu::{GpuVendor, HardwareInfo};
 
@@ -45,9 +45,34 @@ pub struct CacheStats {
     pub dstorage_toc_mb: f64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ActiveTask {
+    #[default]
+    Idle,
+    GameRunning,
+    CompilingShaders,
+    WarmingPsos,
+    InstallingSdk,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StopMode {
+    #[default]
+    None,
+    Pause,
+    Cancel,
+}
+
 #[derive(Debug, Default)]
 pub struct WorkerState {
     pub busy: bool,
+    pub active_task: ActiveTask,
+    pub active_pid: Option<u32>,
+    pub stop_mode: StopMode,
+    pub clear_pending_shader_task: bool,
+    pub finished_shader_fingerprint: Option<String>,
+    pub launch_after_compile: bool,
+    pub launch_ready: bool,
     pub progress: f32,
     pub status: String,
     pub logs: Vec<String>,
@@ -239,25 +264,31 @@ pub fn build_launch_env(
         }
         .into(),
     );
+    // The title's simulation, loading screens, fades and audio are all timed per presented
+    // frame and its own frame-rate setting is patched to match `VICTORY_FRAME_INTERVAL_MS`.
+    // An interval of 0 ("no wait") therefore runs the title hundreds of frames per second:
+    // loading screens skip, fades black out and audio desyncs. Never hand the title an
+    // interval faster than 60 Hz, whatever the launcher's frame lock says.
+    const TITLE_MAX_FPS: u32 = 60;
+    let title_ms = |fps: u32| format!("{:.3}", 1000.0 / (fps.clamp(1, TITLE_MAX_FPS) as f64));
     if cfg.frame_lock == FRAME_LOCK_VSYNC {
         env.insert("VICTORY_VSYNC".into(), "1".into());
         env.insert("VICTORY_TEARING".into(), "0".into());
-        env.insert("VICTORY_FRAME_INTERVAL_MS".into(), "0".into());
+        env.insert("VICTORY_FRAME_INTERVAL_MS".into(), title_ms(TITLE_MAX_FPS));
     } else if cfg.frame_lock > FRAME_LOCK_MAX_CAP {
         env.insert("VICTORY_VSYNC".into(), "0".into());
         env.insert(
             "VICTORY_TEARING".into(),
             if cfg.allow_tearing { "1" } else { "0" }.into(),
         );
-        env.insert("VICTORY_FRAME_INTERVAL_MS".into(), "0".into());
+        env.insert("VICTORY_FRAME_INTERVAL_MS".into(), title_ms(TITLE_MAX_FPS));
     } else {
         env.insert("VICTORY_VSYNC".into(), "0".into());
         env.insert(
             "VICTORY_TEARING".into(),
             if cfg.allow_tearing { "1" } else { "0" }.into(),
         );
-        let ms = 1000.0 / (cfg.frame_lock.max(1) as f64);
-        env.insert("VICTORY_FRAME_INTERVAL_MS".into(), format!("{ms:.3}"));
+        env.insert("VICTORY_FRAME_INTERVAL_MS".into(), title_ms(cfg.frame_lock));
     }
 
     let (w, h) = cfg.resolution.dims();
@@ -450,26 +481,29 @@ pub fn build_launch_env(
         _ => false,
     };
 
+    let dlss_mode_arg = if cfg.upscale_quality == UpscaleQuality::DlaaNative
+        && cfg.resolution != Resolution::R1440p
+    {
+        // Series S TileHeap overflows at 1.0x DLAA scale during Game Init; clamp safely to Quality.
+        "quality"
+    } else {
+        cfg.upscale_quality.dlss_arg()
+    };
+
     if use_dlss {
         env.insert(
             "VICTORY_STREAMLINE_DIR".into(),
             sl_dir.to_string_lossy().into_owned(),
         );
         env.insert("VICTORY_DLSS".into(), "1".into());
-        env.insert(
-            "VICTORY_DLSS_MODE".into(),
-            cfg.upscale_quality.dlss_arg().into(),
-        );
+        env.insert("VICTORY_DLSS_MODE".into(), dlss_mode_arg.into());
     } else if use_fsr {
         env.insert(
             "VICTORY_FIDELITYFX_DIR".into(),
             fx_dir.to_string_lossy().into_owned(),
         );
         env.insert("VICTORY_PC_FSR".into(), "1".into());
-        env.insert(
-            "VICTORY_DLSS_MODE".into(),
-            cfg.upscale_quality.dlss_arg().into(),
-        );
+        env.insert("VICTORY_DLSS_MODE".into(), dlss_mode_arg.into());
     }
 
     match cfg.frame_gen {
@@ -569,6 +603,9 @@ pub fn spawn_preload(
             return;
         }
         st.busy = true;
+        st.active_task = ActiveTask::CompilingShaders;
+        st.stop_mode = StopMode::None;
+        st.clear_pending_shader_task = false;
         st.progress = 0.04;
         st.status = format!("Scanning & translating {} shaders...", vendor.label());
         st.push_log(format!("=== Preloading {} cache ===", vendor.label()));
@@ -585,6 +622,7 @@ pub fn spawn_preload(
             st.push_log(msg.clone());
             st.status = msg;
             st.busy = false;
+            st.active_task = ActiveTask::Idle;
             st.progress = 0.0;
             return;
         }
@@ -615,8 +653,36 @@ pub fn spawn_preload(
             .stderr(Stdio::piped());
         hide_window(&mut cmd);
 
-        let has_warm = vendor == hw.vendor;
+        let known_pipelines = Path::new(&env.get("VICTORY_CACHE_DIR").map(String::as_str).unwrap_or(""))
+            .join("pipelines")
+            .join("known-pipelines.bin");
+        let has_warm = vendor == hw.vendor && known_pipelines.is_file();
         stream_command(cmd, &worker, "Shader translation", if has_warm { (0.05, 0.72) } else { (0.05, 0.98) }, None);
+
+        let stop = worker.lock().unwrap_or_else(|e| e.into_inner()).stop_mode;
+        if stop != StopMode::None {
+            if stop == StopMode::Cancel {
+                let mut cleared = cfg.clone();
+                cleared.pending_shader_task.clear();
+                let _ = cleared.save_json_only();
+            }
+            let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
+            st.busy = false;
+            st.active_task = ActiveTask::Idle;
+            st.launch_after_compile = false;
+            st.stats_dirty = true;
+            if stop == StopMode::Pause {
+                st.status = "Paused — progress saved (click Resume to continue).".into();
+                st.toast_pending = Some("Paused — progress saved.".into());
+            } else {
+                st.clear_pending_shader_task = true;
+                st.progress = 0.0;
+                st.status = "Cancelled.".into();
+                st.toast_pending = Some("Task cancelled.".into());
+            }
+            st.stop_mode = StopMode::None;
+            return;
+        }
 
         if has_warm {
             {
@@ -636,6 +702,36 @@ pub fn spawn_preload(
                 .stderr(Stdio::piped());
             hide_window(&mut warm);
             stream_command(warm, &worker, "Pipeline warm-up", (0.73, 0.99), None);
+
+            let stop = worker.lock().unwrap_or_else(|e| e.into_inner()).stop_mode;
+            if stop != StopMode::None {
+                if stop == StopMode::Cancel {
+                    let mut cleared = cfg.clone();
+                    cleared.pending_shader_task.clear();
+                    let _ = cleared.save_json_only();
+                }
+                let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
+                st.busy = false;
+                st.active_task = ActiveTask::Idle;
+                st.launch_after_compile = false;
+                st.stats_dirty = true;
+                if stop == StopMode::Pause {
+                    st.status = "Paused — progress saved (click Resume to continue).".into();
+                    st.toast_pending = Some("Paused — progress saved.".into());
+                } else {
+                    st.clear_pending_shader_task = true;
+                    st.progress = 0.0;
+                    st.status = "Cancelled.".into();
+                    st.toast_pending = Some("Task cancelled.".into());
+                }
+                st.stop_mode = StopMode::None;
+                return;
+            }
+        } else if vendor == hw.vendor {
+            let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
+            st.push_log(
+                "Note: All DXIL shaders compiled. Launch the game once to record known-pipelines.bin before warming PSOs.",
+            );
         } else {
             let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
             st.push_log(format!(
@@ -645,9 +741,22 @@ pub fn spawn_preload(
             ));
         }
 
+        let fp = cfg.shader_source_fingerprint(&hw);
+        let mut cleared = cfg.clone();
+        cleared.pending_shader_task.clear();
+        cleared.last_shader_fingerprint = fp.clone();
+        let _ = cleared.save_json_only();
+
         let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
         st.progress = 1.0;
         st.busy = false;
+        st.active_task = ActiveTask::Idle;
+        st.clear_pending_shader_task = true;
+        st.finished_shader_fingerprint = Some(fp);
+        if st.launch_after_compile {
+            st.launch_after_compile = false;
+            st.launch_ready = true;
+        }
         st.stats_dirty = true;
         st.status = format!("{} shader cache ready!", vendor.label());
     });
@@ -660,12 +769,35 @@ pub fn spawn_compile_shaders_only(
     vendor: GpuVendor,
     worker: Arc<Mutex<WorkerState>>,
 ) {
+    spawn_compile_shaders_inner(cfg, hw, vendor, worker, false);
+}
+
+/// Compiles missing/changed DXIL shaders and immediately launches the game once finished.
+pub fn spawn_compile_and_launch(
+    cfg: LauncherConfig,
+    hw: HardwareInfo,
+    vendor: GpuVendor,
+    worker: Arc<Mutex<WorkerState>>,
+) {
+    spawn_compile_shaders_inner(cfg, hw, vendor, worker, true);
+}
+
+fn spawn_compile_shaders_inner(
+    cfg: LauncherConfig,
+    hw: HardwareInfo,
+    vendor: GpuVendor,
+    worker: Arc<Mutex<WorkerState>>,
+    launch_after: bool,
+) {
     {
         let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
         if st.busy {
             return;
         }
         st.busy = true;
+        st.active_task = ActiveTask::CompilingShaders;
+        st.stop_mode = StopMode::None;
+        st.clear_pending_shader_task = false;
         st.progress = 0.04;
         st.status = format!("Compiling {} DXIL shaders...", vendor.label());
         st.push_log(format!("=== Compiling {} shaders (offline DXIL) ===", vendor.label()));
@@ -679,6 +811,7 @@ pub fn spawn_compile_shaders_only(
             st.push_log(msg.clone());
             st.status = msg;
             st.busy = false;
+            st.active_task = ActiveTask::Idle;
             st.progress = 0.0;
             return;
         }
@@ -709,12 +842,54 @@ pub fn spawn_compile_shaders_only(
 
         stream_command(cmd, &worker, "Shader Compiler", (0.04, 0.99), None);
 
-        let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
-        st.progress = 1.0;
-        st.busy = false;
-        st.stats_dirty = true;
-        st.toast_pending = Some(format!("{} shader compilation finished!", vendor.label()));
-        st.status = format!("{} shaders compiled!", vendor.label());
+        let stop = worker.lock().unwrap_or_else(|e| e.into_inner()).stop_mode;
+        if stop != StopMode::None {
+            if stop == StopMode::Cancel {
+                let mut cleared = cfg.clone();
+                cleared.pending_shader_task.clear();
+                let _ = cleared.save_json_only();
+            }
+            let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
+            st.busy = false;
+            st.active_task = ActiveTask::Idle;
+            st.stats_dirty = true;
+            if stop == StopMode::Pause {
+                st.status = "Paused — progress saved (click Resume to continue).".into();
+                st.toast_pending = Some("Paused — progress saved.".into());
+            } else {
+                st.clear_pending_shader_task = true;
+                st.progress = 0.0;
+                st.status = "Cancelled.".into();
+                st.toast_pending = Some("Task cancelled.".into());
+            }
+            st.stop_mode = StopMode::None;
+            return;
+        }
+
+        let fp = cfg.shader_source_fingerprint(&hw);
+        let mut cleared = cfg.clone();
+        cleared.pending_shader_task.clear();
+        cleared.last_shader_fingerprint = fp.clone();
+        let _ = cleared.save_json_only();
+
+        {
+            let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
+            st.progress = 1.0;
+            st.busy = false;
+            st.active_task = ActiveTask::Idle;
+            st.clear_pending_shader_task = true;
+            st.finished_shader_fingerprint = Some(fp);
+            st.stats_dirty = true;
+            st.toast_pending = Some(if launch_after {
+                format!("{} shaders ready — launching game!", vendor.label())
+            } else {
+                format!("{} shader compilation finished!", vendor.label())
+            });
+            st.status = format!("{} shaders compiled!", vendor.label());
+        }
+        if launch_after {
+            spawn_game(cleared, hw, worker);
+        }
     });
 }
 
@@ -732,6 +907,9 @@ pub fn spawn_warm_psos_only(
             return;
         }
         st.busy = true;
+        st.active_task = ActiveTask::WarmingPsos;
+        st.stop_mode = StopMode::None;
+        st.clear_pending_shader_task = false;
         st.progress = 0.05;
         st.status = format!(
             "Warming {} {} PSO pipelines...",
@@ -753,6 +931,7 @@ pub fn spawn_warm_psos_only(
             st.push_log(msg.clone());
             st.status = msg;
             st.busy = false;
+            st.active_task = ActiveTask::Idle;
             st.progress = 0.0;
             return;
         }
@@ -784,9 +963,39 @@ pub fn spawn_warm_psos_only(
 
         stream_command(cmd, &worker, "PSO Warmup", (0.05, 0.99), None);
 
+        let stop = worker.lock().unwrap_or_else(|e| e.into_inner()).stop_mode;
+        if stop != StopMode::None {
+            if stop == StopMode::Cancel {
+                let mut cleared = cfg.clone();
+                cleared.pending_shader_task.clear();
+                let _ = cleared.save_json_only();
+            }
+            let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
+            st.busy = false;
+            st.active_task = ActiveTask::Idle;
+            st.stats_dirty = true;
+            if stop == StopMode::Pause {
+                st.status = "Paused — progress saved (click Resume to continue).".into();
+                st.toast_pending = Some("Paused — progress saved.".into());
+            } else {
+                st.clear_pending_shader_task = true;
+                st.progress = 0.0;
+                st.status = "Cancelled.".into();
+                st.toast_pending = Some("Task cancelled.".into());
+            }
+            st.stop_mode = StopMode::None;
+            return;
+        }
+
+        let mut cleared = cfg.clone();
+        cleared.pending_shader_task.clear();
+        let _ = cleared.save_json_only();
+
         let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
         st.progress = 1.0;
         st.busy = false;
+        st.active_task = ActiveTask::Idle;
+        st.clear_pending_shader_task = true;
         st.stats_dirty = true;
         st.toast_pending = Some(format!("{} PSO warm-up finished!", vendor.label()));
         st.status = format!("{} pipelines warmed!", vendor.label());
@@ -998,6 +1207,7 @@ pub fn spawn_game(cfg: LauncherConfig, hw: HardwareInfo, worker: Arc<Mutex<Worke
             return;
         }
         st.busy = true;
+        st.active_task = ActiveTask::GameRunning;
         st.progress = 0.25;
         st.status = "Starting MiamiVice runtime...".into();
         st.push_log("=== Launching game ===");
@@ -1011,6 +1221,7 @@ pub fn spawn_game(cfg: LauncherConfig, hw: HardwareInfo, worker: Arc<Mutex<Worke
             st.push_log(msg.clone());
             st.status = msg;
             st.busy = false;
+            st.active_task = ActiveTask::Idle;
             return;
         }
         let env = build_launch_env(&cfg, &hw, None);
@@ -1076,6 +1287,7 @@ pub fn spawn_game(cfg: LauncherConfig, hw: HardwareInfo, worker: Arc<Mutex<Worke
 
         let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
         st.busy = false;
+        st.active_task = ActiveTask::Idle;
         st.progress = 0.0;
         st.stats_dirty = true;
         st.status = "Game session ended.".into();
@@ -1089,6 +1301,7 @@ pub fn spawn_sdk_fetch(runtime_dir: String, is_nvidia: bool, worker: Arc<Mutex<W
             return;
         }
         st.busy = true;
+        st.active_task = ActiveTask::InstallingSdk;
         st.progress = 0.3;
         st.status = if is_nvidia {
             "Fetching NVIDIA Streamline DLSS SDK..."
@@ -1113,39 +1326,90 @@ pub fn spawn_sdk_fetch(runtime_dir: String, is_nvidia: bool, worker: Arc<Mutex<W
         stream_command(cmd, &worker, "SDK", (0.3, 0.98), None);
         let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
         st.busy = false;
+        st.active_task = ActiveTask::Idle;
         st.progress = 1.0;
         st.status = "SDK check finished.".into();
     });
 }
 
+fn format_eta(cur: f32, total: f32, tail: &str) -> String {
+    let secs = tail
+        .trim()
+        .strip_suffix('s')
+        .unwrap_or(tail.trim())
+        .trim()
+        .parse::<f32>()
+        .ok();
+    let Some(elapsed) = secs else {
+        return String::new();
+    };
+    if cur <= 0.0 || elapsed <= 0.0 || cur >= total {
+        return String::new();
+    }
+    let rem = (((total - cur) / (cur / elapsed)).round().max(0.0)) as u64;
+    if rem >= 3600 {
+        format!(" (ETA ~{}h {}m)", rem / 3600, (rem % 3600) / 60)
+    } else if rem >= 60 {
+        format!(" (ETA ~{}m {}s)", rem / 60, rem % 60)
+    } else {
+        format!(" (ETA ~{rem}s)")
+    }
+}
+
 fn parse_progress_fraction(line: &str) -> Option<(f32, String)> {
     let trimmed = line.trim();
     // Pattern 1: "14000 shaders in the cache, 406 s"
-    if let Some((num_part, _)) = trimmed.split_once(" shaders in the cache")
+    if let Some((num_part, rest)) = trimmed.split_once(" shaders in the cache")
         && let Ok(n) = num_part.trim().parse::<f32>()
     {
-        let frac = (n / 26_000.0).clamp(0.0, 1.0);
-        return Some((frac, format!("Compiling shaders: {} / ~26,000 cached", n as u32)));
+        let frac = (n / 25_765.0).clamp(0.0, 1.0);
+        let eta = rest.split_once(',').map(|(_, t)| format_eta(n, 25_765.0, t)).unwrap_or_default();
+        return Some((frac, format!("Compiling shaders: {} / 25,765{eta}", n as u32)));
     }
     // Pattern 1b: "warm-up      4000 shaders so far, 12 s"
     if let Some((_, rest)) = trimmed.split_once("warm-up")
-        && let Some((num_part, _)) = rest.split_once(" shaders so far")
+        && let Some((num_part, tail)) = rest.split_once(" shaders so far")
         && let Ok(n) = num_part.trim().parse::<f32>()
     {
-        let frac = (n / 26_000.0).clamp(0.0, 1.0);
-        return Some((frac, format!("Compiling shaders: {} processed", n as u32)));
+        let frac = (n / 25_765.0).clamp(0.0, 1.0);
+        let eta = tail.split_once(',').map(|(_, t)| format_eta(n, 25_765.0, t)).unwrap_or_default();
+        return Some((frac, format!("Compiling shaders: {} / 25,765{eta}", n as u32)));
     }
     // Pattern 2: "3000 of 83564, 387 s"
     if let Some((lhs, rhs_all)) = trimmed.split_once(" of ")
         && let Ok(cur) = lhs.trim().parse::<f32>()
-        && let Some((total_str, _)) = rhs_all.split_once(',')
+        && let Some((total_str, tail)) = rhs_all.split_once(',')
         && let Ok(total) = total_str.trim().parse::<f32>()
         && total > 0.0
     {
         let frac = (cur / total).clamp(0.0, 1.0);
-        return Some((frac, format!("Warming PSOs: {} / {}", cur as u32, total as u32)));
+        let eta = format_eta(cur, total, tail);
+        return Some((frac, format!("Warming PSOs: {} / {}{eta}", cur as u32, total as u32)));
     }
     None
+}
+
+pub fn stop_worker_process(worker: &Arc<Mutex<WorkerState>>, pause: bool) {
+    let pid = {
+        let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
+        if !st.busy {
+            return;
+        }
+        st.stop_mode = if pause {
+            StopMode::Pause
+        } else {
+            st.launch_after_compile = false;
+            st.launch_ready = false;
+            StopMode::Cancel
+        };
+        st.active_pid
+    };
+    if let Some(pid) = pid {
+        let mut kill = Command::new("taskkill");
+        kill.args(["/F", "/T", "/PID", &pid.to_string()]);
+        hide_window(&mut kill);
+        let _ = kill.spawn();
+    }
 }
 
 fn stream_command(
@@ -1157,6 +1421,9 @@ fn stream_command(
 ) {
     match cmd.spawn() {
         Ok(mut child) => {
+            if let Ok(mut st) = worker.lock() {
+                st.active_pid = Some(child.id());
+            }
             if let Some(stdout) = child.stdout.take() {
                 let w = Arc::clone(worker);
                 let t = tag.to_string();
@@ -1196,16 +1463,14 @@ fn stream_command(
             }
             match child.wait() {
                 Ok(status) => {
-                    worker
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push_log(format!("[{tag}] exited with {status}"));
+                    let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
+                    st.active_pid = None;
+                    st.push_log(format!("[{tag}] exited with {status}"));
                 }
                 Err(err) => {
-                    worker
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push_log(format!("[{tag}] wait error: {err}"));
+                    let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
+                    st.active_pid = None;
+                    st.push_log(format!("[{tag}] wait error: {err}"));
                 }
             }
         }

@@ -1,4 +1,4 @@
-// Upstream attribution: Built originally for MiamiVice Launcher v1.0.1
+// Upstream attribution: Built originally for MiamiVice Launcher v1.0.4
 // (forked ecosystem around Marvisak/VIctory, trustno1-coder/VIctory-NVIDIA,
 // readmet3xt-lab/foxhound, fxceless/victory-fork, edsuuu/VI-BR-PORT,
 // stellarr-studio/kelvaroq, TaynanGT/Vice-Tay, vitutu1/victory-perf; GPL-3.0).
@@ -29,10 +29,9 @@ use crate::gpu::{
     validate_game_path,
 };
 use crate::runner::{
-    CacheStats, WorkerState, effective_compiler_exe, effective_compiler_target, open_folder,
-    scan_cache_stats, spawn_compile_shaders_only, spawn_desktop_shortcut,
-    spawn_export_diagnostics, spawn_game, spawn_preload, spawn_sdk_fetch, spawn_warm_psos_only,
-    victory_exe_path,
+    ActiveTask, CacheStats, WorkerState, effective_compiler_exe, effective_compiler_target,
+    open_folder, scan_cache_stats, spawn_compile_shaders_only, spawn_desktop_shortcut, spawn_export_diagnostics, spawn_game, spawn_preload, spawn_sdk_fetch,
+    spawn_warm_psos_only, stop_worker_process, victory_exe_path,
 };
 use crate::saves::{
     CriminalPreset, RelationshipPreset, SaveEditorDraft, SaveInventory, apply_save_stats,
@@ -484,9 +483,62 @@ impl MiamiViceApp {
             return;
         }
         if self.tab == Tab::Home {
-            // Smooth 15 FPS single-texture CPU blend refresh (low idle overhead)
-            ctx.request_repaint_after(Duration::from_millis(66));
+            // Smooth 60 FPS single-texture CPU blend refresh
+            ctx.request_repaint_after(Duration::from_millis(16));
         }
+    }
+
+    fn start_shader_task(&mut self, task_id: &str, vendor: GpuVendor) {
+        self.cfg.pending_shader_task = task_id.to_string();
+        let _ = self.cfg.save_json_only();
+        match task_id {
+            "compile_only" => spawn_compile_shaders_only(
+                self.cfg.clone(),
+                self.hw.clone(),
+                vendor,
+                Arc::clone(&self.worker),
+            ),
+            "warm_active" => spawn_warm_psos_only(
+                self.cfg.clone(),
+                self.hw.clone(),
+                vendor,
+                true,
+                Arc::clone(&self.worker),
+            ),
+            "warm_all" => spawn_warm_psos_only(
+                self.cfg.clone(),
+                self.hw.clone(),
+                vendor,
+                false,
+                Arc::clone(&self.worker),
+            ),
+            _ => spawn_preload(
+                self.cfg.clone(),
+                self.hw.clone(),
+                vendor,
+                Arc::clone(&self.worker),
+            ),
+        }
+    }
+
+    fn resume_pending_shader_task(&mut self) {
+        let task = self.cfg.pending_shader_task.clone();
+        if task.is_empty() {
+            return;
+        }
+        let vendor = if self.hw.vendor == GpuVendor::Amd {
+            GpuVendor::Amd
+        } else {
+            GpuVendor::Nvidia
+        };
+        let (task_id, v) = if let Some(rest) = task.strip_prefix("amd:") {
+            (rest, GpuVendor::Amd)
+        } else if let Some(rest) = task.strip_prefix("nvidia:") {
+            (rest, GpuVendor::Nvidia)
+        } else {
+            (task.as_str(), vendor)
+        };
+        self.start_shader_task(task_id, v);
     }
 
     fn current_bg_tex(&mut self) -> Option<&TextureHandle> {
@@ -1017,6 +1069,11 @@ impl MiamiViceApp {
         }
 
         // Bottom-right ONLY: Minimalistic frosted Gear button + Vice City Play button
+        let (busy, active_task) = {
+            let st = self.worker.lock().unwrap_or_else(|e| e.into_inner());
+            (st.busy, st.active_task)
+        };
+        let resume_pending = !busy && !self.cfg.pending_shader_task.is_empty();
         let play_size = Vec2::new(164.0, 48.0);
         let gear_size = Vec2::new(46.0, 48.0);
         let margin_r = 26.0;
@@ -1029,6 +1086,35 @@ impl MiamiViceApp {
             Pos2::new(play_rect.left() - 10.0 - gear_size.x, play_rect.top()),
             gear_size,
         );
+        if busy && active_task != ActiveTask::GameRunning {
+            let icon_sz = Vec2::new(36.0, 48.0);
+            let cancel_rect = Rect::from_min_size(
+                Pos2::new(gear_rect.left() - 8.0 - icon_sz.x, play_rect.top()),
+                icon_sz,
+            );
+            let pause_rect = Rect::from_min_size(
+                Pos2::new(cancel_rect.left() - 6.0 - icon_sz.x, play_rect.top()),
+                icon_sz,
+            );
+            let bg = if pal.dark {
+                Color32::from_rgba_unmultiplied(20, 12, 34, 110)
+            } else {
+                Color32::from_rgba_unmultiplied(255, 252, 250, 145)
+            };
+            let stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 50));
+            let p_resp = ui.allocate_rect(pause_rect, Sense::click());
+            ui.painter().rect(pause_rect, CornerRadius::same(8), bg, stroke, egui::StrokeKind::Inside);
+            paint_pause_icon(ui.painter(), pause_rect.center(), 6.5, pal.cyan);
+            if p_resp.on_hover_text("Pause (progress saved — resume anytime)").clicked() {
+                stop_worker_process(&self.worker, true);
+            }
+            let c_resp = ui.allocate_rect(cancel_rect, Sense::click());
+            ui.painter().rect(cancel_rect, CornerRadius::same(8), bg, stroke, egui::StrokeKind::Inside);
+            paint_cancel_icon(ui.painter(), cancel_rect.center(), 5.5, pal.coral);
+            if c_resp.on_hover_text("Cancel current process").clicked() {
+                stop_worker_process(&self.worker, false);
+            }
+        }
 
         let gear_resp = ui.allocate_rect(gear_rect, Sense::click());
         let gear_active = self.quick_popup_open || gear_resp.hovered();
@@ -1107,8 +1193,20 @@ impl MiamiViceApp {
             7.2,
             Color32::WHITE,
         );
-        let play_label = if busy { "Running" } else { "Play" };
-        let play_font = FontId::new(26.0, FontFamily::Name("play_vice".into()));
+        let play_label = if busy {
+            match active_task {
+                ActiveTask::CompilingShaders => "Compiling...",
+                ActiveTask::WarmingPsos => "Warming...",
+                ActiveTask::InstallingSdk => "Installing SDK...",
+                ActiveTask::GameRunning | ActiveTask::Idle => "Running...",
+            }
+        } else if resume_pending {
+            "Resume"
+        } else {
+            "Play"
+        };
+        let font_sz = if play_label.len() > 11 { 18.5 } else { 26.0 };
+        let play_font = FontId::new(font_sz, FontFamily::Name("play_vice".into()));
         let label_pos = Pos2::new(play_rect.center().x + 12.0, play_rect.center().y - 1.0);
         // Subtle crisp GTA shadow behind Pricedown text
         ui.painter().text(
@@ -1126,10 +1224,58 @@ impl MiamiViceApp {
             Color32::WHITE,
         );
         if !busy && play_resp.clicked() {
-            self.save_with_feedback();
-            spawn_game(self.cfg.clone(), self.hw.clone(), Arc::clone(&self.worker));
-            if self.cfg.close_on_launch {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            if resume_pending {
+                self.set_toast("Resuming shader caching...");
+                self.resume_pending_shader_task();
+            } else {
+                let active_vendor = if self.hw.vendor == GpuVendor::Amd {
+                    GpuVendor::Amd
+                } else {
+                    GpuVendor::Nvidia
+                };
+                if self.cfg.cache_root.trim().is_empty() {
+                    if let Some(folder) = rfd::FileDialog::new()
+                        .set_title("Select Shader Cache Folder")
+                        .pick_folder()
+                    {
+                        self.cfg.cache_root = folder.to_string_lossy().into_owned();
+                        self.save_with_feedback();
+                        if let Ok(mut st) = self.worker.lock() {
+                            st.launch_after_compile = true;
+                        }
+                        self.set_toast("Cache folder selected — compiling shaders before launch...");
+                        self.start_shader_task("preload", active_vendor);
+                    } else {
+                        self.set_toast("Select a shader cache folder to compile shaders before playing.");
+                    }
+                } else {
+                    let cache_dir = self.cfg.effective_cache_dir(&self.hw);
+                    let stats = scan_cache_stats(&cache_dir);
+                    let cur_fp = self.cfg.shader_source_fingerprint(&self.hw);
+                    let shaders_missing = stats.shader_files < 25_000;
+                    let shaders_changed = !self.cfg.last_shader_fingerprint.is_empty()
+                        && self.cfg.last_shader_fingerprint != cur_fp;
+                    if shaders_missing || shaders_changed {
+                        if let Ok(mut st) = self.worker.lock() {
+                            st.launch_after_compile = true;
+                        }
+                        self.set_toast(if shaders_missing {
+                            "Shader cache empty/incomplete — compiling before launch..."
+                        } else {
+                            "Shader changes detected — recompiling before launch..."
+                        });
+                        self.start_shader_task("preload", active_vendor);
+                    } else {
+                        if self.cfg.last_shader_fingerprint.is_empty() {
+                            self.cfg.last_shader_fingerprint = cur_fp;
+                        }
+                        self.save_with_feedback();
+                        spawn_game(self.cfg.clone(), self.hw.clone(), Arc::clone(&self.worker));
+                        if self.cfg.close_on_launch {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    }
+                }
             }
         }
 
@@ -1872,54 +2018,32 @@ impl MiamiViceApp {
                 .min_size(Vec2::new(190.0, 30.0))
                 .corner_radius(CornerRadius::same(6));
                 if ui.add_enabled(!busy, full_btn).clicked() {
-                    spawn_preload(
-                        self.cfg.clone(),
-                        self.hw.clone(),
-                        active_vendor,
-                        Arc::clone(&self.worker),
-                    );
+                    self.start_shader_task("preload", active_vendor);
                 }
                 if ui
                     .add_enabled(!busy, soft_btn("Compile Shaders Only", pal))
                     .on_hover_text("Translates game shaders into DXIL files without running GPU PSO warmup")
                     .clicked()
                 {
-                    spawn_compile_shaders_only(
-                        self.cfg.clone(),
-                        self.hw.clone(),
-                        active_vendor,
-                        Arc::clone(&self.worker),
-                    );
+                    self.start_shader_task("compile_only", active_vendor);
                 }
                 if ui
                     .add_enabled(!busy, soft_btn("Warm Active PSOs", pal))
                     .on_hover_text("Warms D3D12 pipelines used during gameplay via victory.exe")
                     .clicked()
                 {
-                    spawn_warm_psos_only(
-                        self.cfg.clone(),
-                        self.hw.clone(),
-                        active_vendor,
-                        true,
-                        Arc::clone(&self.worker),
-                    );
+                    self.start_shader_task("warm_active", active_vendor);
                 }
                 if ui
                     .add_enabled(!busy, soft_btn("Warm All PSOs", pal))
                     .on_hover_text("Warms every recorded pipeline in known-pipelines.bin (slower, maximum coverage)")
                     .clicked()
                 {
-                    spawn_warm_psos_only(
-                        self.cfg.clone(),
-                        self.hw.clone(),
-                        active_vendor,
-                        false,
-                        Arc::clone(&self.worker),
-                    );
+                    self.start_shader_task("warm_all", active_vendor);
                 }
             });
 
-            ui.add_space(10.0);
+            ui.add_space(6.0);
             let (st_busy, st_prog, st_status) = {
                 let st = self.worker.lock().unwrap_or_else(|e| e.into_inner());
                 (st.busy, st.progress, st.status.clone())
@@ -1937,8 +2061,47 @@ impl MiamiViceApp {
                 "Shader compiler idle · cache ready"
             };
             let (bar_rect, _) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 84.0), Sense::hover());
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 72.0), Sense::hover());
             self.draw_tommy_progress(ui, pal, bar_rect, show_pct, show_msg);
+            if st_busy {
+                let btn_sz = Vec2::new(26.0, 22.0);
+                let cancel_r = Rect::from_min_size(
+                    Pos2::new(bar_rect.right() - btn_sz.x, bar_rect.top()),
+                    btn_sz,
+                );
+                let pause_r = Rect::from_min_size(
+                    Pos2::new(cancel_r.left() - 6.0 - btn_sz.x, bar_rect.top()),
+                    btn_sz,
+                );
+                let p_resp = ui.allocate_rect(pause_r, Sense::click());
+                ui.painter().rect(
+                    pause_r,
+                    CornerRadius::same(5),
+                    if p_resp.hovered() { pal.purple } else { pal.card_alt },
+                    Stroke::new(1.0_f32, pal.border),
+                    egui::StrokeKind::Inside,
+                );
+                paint_pause_icon(ui.painter(), pause_r.center(), 5.0, pal.cyan);
+                if p_resp
+                    .on_hover_text("Pause (progress saved — click Resume on Home to continue)")
+                    .clicked()
+                {
+                    stop_worker_process(&self.worker, true);
+                }
+
+                let c_resp = ui.allocate_rect(cancel_r, Sense::click());
+                ui.painter().rect(
+                    cancel_r,
+                    CornerRadius::same(5),
+                    if c_resp.hovered() { pal.purple } else { pal.card_alt },
+                    Stroke::new(1.0_f32, pal.border),
+                    egui::StrokeKind::Inside,
+                );
+                paint_cancel_icon(ui.painter(), cancel_r.center(), 4.5, pal.coral);
+                if c_resp.on_hover_text("Cancel process").clicked() {
+                    stop_worker_process(&self.worker, false);
+                }
+            }
         });
 
         ui.add_space(12.0);
@@ -2358,7 +2521,11 @@ impl MiamiViceApp {
                     .color(if sl_ok { pal.cyan } else { pal.peach }),
                 );
                 ui.add_space(14.0);
-                if ui.add_enabled(!busy, soft_btn("Fetch NVIDIA DLSS SDK", pal)).clicked() {
+                if ui
+                    .add_enabled(!busy, soft_btn("Fetch NVIDIA DLSS SDK", pal))
+                    .on_disabled_hover_text("Disabled while the game or a background task is running.")
+                    .clicked()
+                {
                     spawn_sdk_fetch(self.cfg.runtime_dir.clone(), true, Arc::clone(&self.worker));
                 }
             });
@@ -2373,10 +2540,22 @@ impl MiamiViceApp {
                     .color(if fsr_ok { pal.cyan } else { pal.text_muted }),
                 );
                 ui.add_space(14.0);
-                if ui.add_enabled(!busy, soft_btn("Fetch AMD FSR 3 SDK", pal)).clicked() {
+                if ui
+                    .add_enabled(!busy, soft_btn("Fetch AMD FSR 3 SDK", pal))
+                    .on_disabled_hover_text("Disabled while the game or a background task is running.")
+                    .clicked()
+                {
                     spawn_sdk_fetch(self.cfg.runtime_dir.clone(), false, Arc::clone(&self.worker));
                 }
             });
+            if busy {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("SDK downloads are disabled while the game or a background task is running.")
+                        .size(11.0)
+                        .color(pal.peach),
+                );
+            }
             ui.add_space(8.0);
             let shortcut_res = self
                 .worker
@@ -2475,16 +2654,16 @@ impl MiamiViceApp {
             rounded_card(ui, pal, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Keyboard & Mouse Keybinds (GTA V / IV Layout)")
+                        RichText::new("Keyboard & Mouse Keybinds")
                             .size(14.5)
                             .strong()
                             .color(pal.pink),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(soft_btn("Reset GTA V Defaults", pal)).clicked() {
+                        if ui.add(soft_btn("Reset to Default", pal)).clicked() {
                             self.cfg.keybinds = KeybindConfig::gta_v_defaults();
                             self.cfg.write_keybinds_file();
-                            self.set_toast("Reset keybinds to GTA V / IV defaults.");
+                            self.set_toast("Reset keybinds to default.");
                         }
                     });
                 });
@@ -3181,12 +3360,77 @@ impl MiamiViceApp {
                         ui.ctx().clone(),
                     );
                 }
+                if ui.add(soft_btn("Check for Updates", pal)).clicked() {
+                    if let Ok(mut st) = self.updater.lock() {
+                        st.dismissed = false;
+                        st.status = UpdateStatus::Idle;
+                    }
+                    self.set_toast("Checking GitHub for updates...");
+                    spawn_update_check(Arc::clone(&self.updater));
+                }
                 if let Some(Ok(_)) = &shortcut_res {
                     ui.label(RichText::new("Shortcut saved on Desktop").size(12.0).color(pal.cyan));
                 } else if let Some(Err(err)) = &shortcut_res {
                     ui.label(RichText::new(format!("Shortcut error: {err}")).size(11.5).color(pal.coral));
                 }
             });
+            let upd_status = self
+                .updater
+                .lock()
+                .map(|g| g.status.clone())
+                .unwrap_or(UpdateStatus::Idle);
+            match upd_status {
+                UpdateStatus::UpToDate => {
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!("You are on the latest version (v{}).", env!("CARGO_PKG_VERSION")))
+                            .size(12.0)
+                            .color(pal.cyan),
+                    );
+                }
+                UpdateStatus::Available(release) => {
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!("Update v{} available!", release.version))
+                                .size(12.0)
+                                .color(pal.peach),
+                        );
+                        if ui.add(soft_btn("Download Now", pal)).clicked() {
+                            spawn_update_download(
+                                Arc::clone(&self.updater),
+                                release,
+                                self.cfg.runtime_dir.clone(),
+                            );
+                        }
+                    });
+                }
+                UpdateStatus::Downloading { progress, status, .. } => {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(status).size(12.0).color(pal.text_muted));
+                    ui.add(egui::ProgressBar::new(progress).show_percentage());
+                }
+                UpdateStatus::ReadyToApply { version, apply_target, is_exe_script } => {
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!("Update v{version} ready to install."))
+                                .size(12.0)
+                                .color(pal.cyan),
+                        );
+                        if ui.add(soft_btn("Apply & Restart", pal)).clicked() {
+                            if launch_apply_target(&apply_target, is_exe_script) {
+                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                        }
+                    });
+                }
+                UpdateStatus::Failed(err) => {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(err).size(11.5).color(pal.coral));
+                }
+                UpdateStatus::Idle => {}
+            }
         });
 
         ui.add_space(12.0);
@@ -3260,16 +3504,34 @@ impl eframe::App for MiamiViceApp {
             self.toast_until = None;
         }
 
-        let (dirty, pending_toast) = {
+        let (dirty, pending_toast, clear_pending, finished_fp, launch_ready) = {
             let mut st = self.worker.lock().unwrap_or_else(|e| e.into_inner());
             let d = st.stats_dirty;
             st.stats_dirty = false;
             let tp = st.toast_pending.take();
+            let cp = st.clear_pending_shader_task;
+            st.clear_pending_shader_task = false;
+            let fp = st.finished_shader_fingerprint.take();
+            let lr = st.launch_ready;
+            st.launch_ready = false;
             if st.busy {
                 ctx.request_repaint_after(Duration::from_millis(80));
             }
-            (d, tp)
+            (d, tp, cp, fp, lr)
         };
+        if clear_pending {
+            self.cfg.pending_shader_task.clear();
+        }
+        if let Some(fp) = finished_fp {
+            self.cfg.last_shader_fingerprint = fp;
+        }
+        if launch_ready {
+            self.save_with_feedback();
+            spawn_game(self.cfg.clone(), self.hw.clone(), Arc::clone(&self.worker));
+            if self.cfg.close_on_launch {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
         if let Some(msg) = pending_toast {
             self.set_toast(msg);
         }
@@ -3772,6 +4034,22 @@ fn paint_alert_icon(painter: &egui::Painter, c: Pos2, r: f32, col: Color32) {
         Stroke::new(1.4_f32, col),
     );
     painter.circle_filled(Pos2::new(c.x, c.y + r * 0.44), 0.9, col);
+}
+
+fn paint_pause_icon(painter: &egui::Painter, c: Pos2, r: f32, col: Color32) {
+    let bar_w = (r * 0.42).max(2.0);
+    let bar_h = r * 2.0;
+    let gap = (r * 0.48).max(2.2);
+    let left = Rect::from_center_size(Pos2::new(c.x - gap * 0.5 - bar_w * 0.5, c.y), Vec2::new(bar_w, bar_h));
+    let right = Rect::from_center_size(Pos2::new(c.x + gap * 0.5 + bar_w * 0.5, c.y), Vec2::new(bar_w, bar_h));
+    painter.rect_filled(left, CornerRadius::same(1), col);
+    painter.rect_filled(right, CornerRadius::same(1), col);
+}
+
+fn paint_cancel_icon(painter: &egui::Painter, c: Pos2, r: f32, col: Color32) {
+    let st = Stroke::new(1.8_f32, col);
+    painter.line_segment([Pos2::new(c.x - r, c.y - r), Pos2::new(c.x + r, c.y + r)], st);
+    painter.line_segment([Pos2::new(c.x + r, c.y - r), Pos2::new(c.x - r, c.y + r)], st);
 }
 
 fn paint_gear_icon(painter: &egui::Painter, c: Pos2, r: f32, col: Color32) {
