@@ -83,7 +83,6 @@ pub fn draw_tommy_progress(
         mesh.add_triangle(0, 2, 3);
         clip.add(egui::Shape::mesh(mesh));
 
-        // Render moving white sheen ONLY while an operation is actively progressing.
         if active && clamped > 0.001 && clamped < 0.999 {
             let pulse_x = ((frame_tick % 120) as f32 / 120.0) * fill_rect.width();
             let sheen = Rect::from_center_size(

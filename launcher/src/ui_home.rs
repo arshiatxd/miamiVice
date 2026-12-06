@@ -70,7 +70,6 @@ pub fn draw_home_panel(
     };
     ui.painter().rect_filled(full, 0.0, veil);
 
-    // Bottom edge contrast scrim.
     let scrim_top = full.bottom() - 104.0;
     let bot_col = if pal.dark {
         Color32::from_rgba_unmultiplied(18, 7, 34, 130)
@@ -86,7 +85,6 @@ pub fn draw_home_panel(
     mesh.add_triangle(0, 2, 3);
     ui.painter().add(egui::Shape::mesh(mesh));
 
-    // Top-left GitHub update strip.
     let (upd_status, upd_dismissed) = {
         let st = updater.lock().unwrap_or_else(|e| e.into_inner());
         (st.status.clone(), st.dismissed)
@@ -252,7 +250,6 @@ pub fn draw_home_panel(
         *quick_popup_open = !*quick_popup_open;
     }
 
-    // Play CTA button.
     let play_resp = ui.allocate_rect(play_rect, if busy { Sense::hover() } else { Sense::click() });
     if !busy && play_resp.hovered() {
         ui.painter().rect_filled(play_rect.expand(3.0), CornerRadius::same(10), pal.pink.gamma_multiply(0.28));
@@ -331,7 +328,6 @@ pub fn draw_home_panel(
         }
     }
 
-    // Animated Quick Settings overlay popup.
     let popup_anim = ctx.animate_bool_with_time(egui::Id::new("quick_popup_fade"), *quick_popup_open, 0.15);
     if popup_anim > 0.01 {
         let ease = 1.0 - (1.0 - popup_anim).powi(3);

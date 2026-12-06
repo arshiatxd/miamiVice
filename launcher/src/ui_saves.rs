@@ -52,7 +52,6 @@ pub fn draw_saves_panel(
         *req_inspect = true;
     }
 
-    // Detected saves list card.
     rounded_card(ui, pal, |ui| {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Detected Save Files").size(14.5).strong().color(pal.pink));
@@ -144,7 +143,6 @@ pub fn draw_saves_panel(
         }
     });
 
-    // Save Editor card with transparent custom glowing Criminal & Love icon lists.
     if let Some(sel_idx) = *selected_save_idx
         && let Some(slot) = save_inv.slots.get(sel_idx).cloned()
     {

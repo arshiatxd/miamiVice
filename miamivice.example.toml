@@ -1,9 +1,0 @@
-# Copy this file to `miamivice.toml` (gitignored) and point the paths to your
-# local directories. Separate vendor caches (`nvidia` Wave32 / `amd` Wave64)
-# keep shader hashes and PSOs isolated between NVIDIA and AMD GPUs.
-
-[paths]
-game_dir = 'D:\Games\YourTitleFolder'
-cache_dir = 'C:\miamivice-cache\nvidia'
-data_dir = 'C:\miamivice-data'
-test_titles = []

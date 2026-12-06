@@ -14,6 +14,7 @@ pub const GITHUB_RELEASES_API: &str =
     "https://api.github.com/repos/arshiatxd/miamiVice/releases/latest";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Metadata for the latest published GitHub release asset.
 #[derive(Debug, Clone)]
 pub struct UpdateRelease {
     pub version: String,
@@ -23,6 +24,7 @@ pub struct UpdateRelease {
     pub asset_size: u64,
 }
 
+/// Lifecycle states for background release checks, downloads, and staging.
 #[derive(Debug, Clone, Default)]
 pub enum UpdateStatus {
     #[default]
@@ -42,12 +44,14 @@ pub enum UpdateStatus {
     Failed(String),
 }
 
+/// Shared updater state guarded across background and UI threads.
 #[derive(Debug, Default)]
 pub struct UpdateState {
     pub status: UpdateStatus,
     pub dismissed: bool,
 }
 
+/// Deserialized GitHub latest release API payload.
 #[derive(Deserialize)]
 struct GhRelease {
     tag_name: String,
@@ -57,6 +61,7 @@ struct GhRelease {
     assets: Vec<GhAsset>,
 }
 
+/// Deserialized GitHub release downloadable asset entry.
 #[derive(Deserialize)]
 struct GhAsset {
     name: String,
@@ -65,6 +70,8 @@ struct GhAsset {
     size: u64,
 }
 
+// --- Version & Browser Helpers ---
+/// Parses a semantic version tag into `(major, minor, patch)`.
 pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
     let trimmed = raw.trim().trim_start_matches(['v', 'V']);
     let core = trimmed.split(['-', '+']).next().unwrap_or(trimmed);
@@ -75,6 +82,7 @@ pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
     Some((major, minor, patch))
 }
 
+/// Returns true when the remote tag is strictly newer than the running version.
 pub fn is_newer_version(remote: &str, current: &str) -> bool {
     match (parse_semver(remote), parse_semver(current)) {
         (Some(r), Some(c)) => r > c,
@@ -82,6 +90,7 @@ pub fn is_newer_version(remote: &str, current: &str) -> bool {
     }
 }
 
+/// Opens a release URL in the system default web browser.
 pub fn open_url(url: &str) {
     let _ = Command::new("cmd")
         .args(["/C", "start", "", url])
@@ -92,6 +101,8 @@ pub fn open_url(url: &str) {
         .spawn();
 }
 
+// --- Background Release Fetch & Apply ---
+/// Queries the GitHub Releases API asynchronously for newer MiamiVice builds.
 pub fn spawn_update_check(state: Arc<Mutex<UpdateState>>) {
     std::thread::spawn(move || {
         let output = Command::new("curl.exe")
@@ -161,6 +172,7 @@ pub fn spawn_update_check(state: Arc<Mutex<UpdateState>>) {
     });
 }
 
+/// Downloads the release asset in the background and prepares the self-update script.
 pub fn spawn_update_download(
     state: Arc<Mutex<UpdateState>>,
     release: UpdateRelease,
@@ -354,6 +366,7 @@ pub fn spawn_update_download(
     });
 }
 
+/// Executes the prepared update script or opens the downloaded package folder.
 pub fn launch_apply_target(target: &Path, is_exe_script: bool) -> bool {
     if is_exe_script {
         Command::new("cmd")

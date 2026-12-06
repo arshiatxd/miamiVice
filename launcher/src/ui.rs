@@ -661,7 +661,6 @@ impl MiamiViceApp {
                 let cy = row.center().y;
                 let mut left_x = row.left();
 
-                // Left-aligned header logo centered cleanly on `cy`.
                 if let Some(tex) = &self.logo_tex {
                     let sz = tex.size_vec2();
                     let logo_h = 36.0;
@@ -676,7 +675,6 @@ impl MiamiViceApp {
                     left_x = logo_r.right() + 14.0;
                 }
 
-                // Fading collapsed tab icons centered identically on `cy`.
                 let width_t = ctx.animate_bool_with_time(egui::Id::new("sidebar_slide_anim"), self.cfg.sidebar_open, 0.22);
                 let header_alpha = (1.0 - width_t).clamp(0.0, 1.0);
                 if header_alpha > 0.02 {
@@ -734,13 +732,11 @@ impl MiamiViceApp {
                     }
                 }
 
-                // Right-aligned window chrome + theme switch strictly on exact same `cy`.
                 let close_r = Rect::from_center_size(Pos2::new(row.right() - 15.0, cy), Vec2::splat(28.0));
                 let max_r = Rect::from_center_size(Pos2::new(close_r.left() - 18.0, cy), Vec2::splat(28.0));
                 let min_r = Rect::from_center_size(Pos2::new(max_r.left() - 18.0, cy), Vec2::splat(28.0));
                 let theme_r = Rect::from_center_size(Pos2::new(min_r.left() - 24.0, cy), Vec2::splat(28.0));
 
-                // Drag handle region across remaining empty space.
                 if theme_r.left() - left_x > 20.0 {
                     let drag_r = Rect::from_min_max(Pos2::new(left_x + 4.0, row.top() + 4.0), Pos2::new(theme_r.left() - 6.0, row.bottom() - 4.0));
                     let drag_resp = ui.interact(drag_r, ui.id().with("hdr_drag"), Sense::click_and_drag());
@@ -753,7 +749,6 @@ impl MiamiViceApp {
                     }
                 }
 
-                // Theme icon centered on `cy`.
                 let t_resp = ui.interact(theme_r, ui.id().with("hdr_theme"), Sense::click());
                 if t_resp.hovered() {
                     ui.painter().rect_filled(theme_r, CornerRadius::same(6), pal.card_alt.gamma_multiply(0.75));
@@ -768,7 +763,6 @@ impl MiamiViceApp {
                     self.cfg.dark_mode = !self.cfg.dark_mode;
                 }
 
-                // Window buttons centered strictly on `cy` (no offset!).
                 if center_win_btn(ui, pal, min_r, "win_min", WinBtnKind::Minimize, "Minimize") {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                 }

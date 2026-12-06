@@ -48,6 +48,7 @@ impl ControllerLayout {
     }
 }
 
+/// RawInput device handle descriptor returned by Win32 device enumeration.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct RawInputDeviceList {
@@ -55,6 +56,7 @@ struct RawInputDeviceList {
     dw_type: u32,
 }
 
+/// HID vendor, product, and usage fields queried from RawInput.
 #[repr(C)]
 struct RidDeviceInfoHid {
     dw_vendor_id: u32,
@@ -64,6 +66,7 @@ struct RidDeviceInfoHid {
     us_usage: u16,
 }
 
+/// Wrapper matching Win32 RID_DEVICE_INFO for HID gamepads.
 #[repr(C)]
 struct RidDeviceInfo {
     cb_size: u32,
@@ -165,132 +168,277 @@ pub fn detect_connected_controller() -> ControllerLayout {
 }
 
 // --- Controller Button Metadata ---
+/// Static button slot entry shown on the left or right callout rail.
 struct CalloutEntry {
     btn_id: &'static str,
-    default_action: &'static str,
 }
 
-const LEFT_CALLOUTS_ON_FOOT: [CalloutEntry; 9] = [
-    CalloutEntry { btn_id: "VIEW", default_action: "MAP" },
-    CalloutEntry { btn_id: "LB", default_action: "HOLSTER" },
-    CalloutEntry { btn_id: "LT", default_action: "AIM / INTERACT" },
-    CalloutEntry { btn_id: "DP_UP", default_action: "WAINK APP" },
-    CalloutEntry { btn_id: "DP_L", default_action: "RADIO MENU" },
-    CalloutEntry { btn_id: "DP_R", default_action: "QUICK NAVIGATION" },
-    CalloutEntry { btn_id: "DP_D", default_action: "PARTNER MENU" },
-    CalloutEntry { btn_id: "L3", default_action: "RUN" },
-    CalloutEntry { btn_id: "LS", default_action: "MOVE" },
+const SCHEME_NAMES: [&str; 5] = [
+    "Standard",
+    "Standard FPS",
+    "Alternate",
+    "Southpaw",
+    "Custom",
 ];
 
-const RIGHT_CALLOUTS_ON_FOOT: [CalloutEntry; 9] = [
-    CalloutEntry { btn_id: "MENU", default_action: "PAUSE" },
-    CalloutEntry { btn_id: "RB", default_action: "COVER" },
-    CalloutEntry { btn_id: "RT", default_action: "SHOOT" },
-    CalloutEntry { btn_id: "Y", default_action: "INTERACT" },
-    CalloutEntry { btn_id: "X", default_action: "MELEE" },
-    CalloutEntry { btn_id: "B", default_action: "REST / CROUCH" },
-    CalloutEntry { btn_id: "A", default_action: "JUMP / CLIMB" },
-    CalloutEntry { btn_id: "R3", default_action: "LOOK BEHIND" },
-    CalloutEntry { btn_id: "RS", default_action: "LOOK" },
+const CUSTOM_SCHEME_IDX: u8 = 4;
+
+const LEFT_CALLOUTS: [CalloutEntry; 9] = [
+    CalloutEntry { btn_id: "VIEW" },
+    CalloutEntry { btn_id: "LB" },
+    CalloutEntry { btn_id: "LT" },
+    CalloutEntry { btn_id: "DP_UP" },
+    CalloutEntry { btn_id: "DP_L" },
+    CalloutEntry { btn_id: "DP_R" },
+    CalloutEntry { btn_id: "DP_D" },
+    CalloutEntry { btn_id: "L3" },
+    CalloutEntry { btn_id: "LS" },
+];
+
+const RIGHT_CALLOUTS: [CalloutEntry; 9] = [
+    CalloutEntry { btn_id: "MENU" },
+    CalloutEntry { btn_id: "RB" },
+    CalloutEntry { btn_id: "RT" },
+    CalloutEntry { btn_id: "Y" },
+    CalloutEntry { btn_id: "X" },
+    CalloutEntry { btn_id: "B" },
+    CalloutEntry { btn_id: "A" },
+    CalloutEntry { btn_id: "R3" },
+    CalloutEntry { btn_id: "RS" },
 ];
 
 const AVAILABLE_ACTIONS: &[&str] = &[
-    "MAP",
-    "LOADOUT / HOLSTER",
+    "CAMERA VIEW",
+    "WEAPON WHEEL",
     "AIM / INTERACT",
-    "WAINK APP",
-    "CELLPHONE",
-    "RADIO MENU",
-    "QUICK NAVIGATION",
-    "PARTNER MENU",
-    "DETONATE EXPLOSIVES",
-    "RUN",
+    "PHONE / WAINK",
+    "RADIO / CONTEXT",
+    "INTERACT",
+    "CHARACTER SWITCH",
+    "CROUCH / STEALTH",
     "MOVE",
-    "PAUSE",
+    "PAUSE MENU",
     "COVER",
-    "SHOOT / DRIVE-BY",
-    "INTERACT / NPC CHAT",
-    "MELEE",
-    "REST / CROUCH",
+    "SHOOT",
+    "ENTER VEHICLE",
+    "EXIT VEHICLE",
     "JUMP / CLIMB",
+    "RELOAD / MELEE",
+    "SPRINT",
     "LOOK BEHIND",
     "LOOK",
+    "ZOOM / FOCUS",
     "ACCELERATE",
     "BRAKE / REVERSE",
     "HANDBRAKE",
+    "FIRE DRIVE-BY",
+    "AIM / INTERACT NPC",
+    "CYCLE WEAPON",
+    "CINEMATIC CAM",
     "HORN / SIREN",
     "DUCK IN CAR",
+    "HEADLIGHTS",
     "(UNBOUND)",
 ];
 
-/// Resolves effective controller action string for a given context and button ID.
-fn resolve_action(
+/// Returns the authentic game default action label for a context and button.
+fn standard_action(ctx: BindContext, btn_id: &str) -> &'static str {
+    match ctx {
+        BindContext::OnFoot => match btn_id {
+            "VIEW" => "CAMERA VIEW",
+            "MENU" => "PAUSE MENU",
+            "LB" => "WEAPON WHEEL",
+            "RB" => "COVER",
+            "LT" => "AIM / INTERACT",
+            "RT" => "SHOOT",
+            "DP_UP" => "PHONE / WAINK",
+            "DP_L" => "RADIO / CONTEXT",
+            "DP_R" => "INTERACT",
+            "DP_D" => "CHARACTER SWITCH",
+            "L3" => "CROUCH / STEALTH",
+            "LS" => "MOVE",
+            "Y" => "ENTER VEHICLE",
+            "X" => "JUMP / CLIMB",
+            "B" => "RELOAD / MELEE",
+            "A" => "SPRINT",
+            "R3" => "LOOK BEHIND",
+            "RS" => "LOOK",
+            _ => "(UNBOUND)",
+        },
+        BindContext::Aiming => match btn_id {
+            "VIEW" => "CAMERA VIEW",
+            "MENU" => "PAUSE MENU",
+            "LB" => "WEAPON WHEEL",
+            "RB" => "COVER",
+            "LT" => "LOCK-ON / AIM",
+            "RT" => "FIRE WEAPON",
+            "DP_UP" => "PHONE / WAINK",
+            "DP_L" => "RADIO / CONTEXT",
+            "DP_R" => "INTERACT",
+            "DP_D" => "CHARACTER SWITCH",
+            "L3" => "CROUCH / STEALTH",
+            "LS" => "MOVE",
+            "Y" => "ENTER VEHICLE",
+            "X" => "COMBAT ROLL",
+            "B" => "RELOAD",
+            "A" => "SPRINT",
+            "R3" => "ZOOM / FOCUS",
+            "RS" => "LOOK",
+            _ => "(UNBOUND)",
+        },
+        BindContext::Melee => match btn_id {
+            "VIEW" => "CAMERA VIEW",
+            "MENU" => "PAUSE MENU",
+            "LB" => "WEAPON WHEEL",
+            "RB" => "LOCK TARGET",
+            "LT" => "LOCK-ON / BLOCK",
+            "RT" => "HEAVY STRIKE",
+            "DP_UP" => "PHONE / WAINK",
+            "DP_L" => "RADIO / CONTEXT",
+            "DP_R" => "INTERACT",
+            "DP_D" => "CHARACTER SWITCH",
+            "L3" => "CROUCH / STEALTH",
+            "LS" => "MOVE",
+            "Y" => "GRAPPLE / COUNTER",
+            "X" => "DODGE / PARRY",
+            "B" => "HEAVY STRIKE",
+            "A" => "LIGHT STRIKE",
+            "R3" => "LOOK BEHIND",
+            "RS" => "LOOK",
+            _ => "(UNBOUND)",
+        },
+        BindContext::LandWaterVehicles => match btn_id {
+            "VIEW" => "CAMERA VIEW",
+            "MENU" => "PAUSE MENU",
+            "LB" => "AIM / INTERACT NPC",
+            "RB" => "FIRE DRIVE-BY",
+            "LT" => "BRAKE / REVERSE",
+            "RT" => "ACCELERATE",
+            "DP_UP" => "PHONE / WAINK",
+            "DP_L" => "RADIO WHEEL",
+            "DP_R" => "HEADLIGHTS",
+            "DP_D" => "CHARACTER SWITCH",
+            "L3" => "HORN / SIREN",
+            "LS" => "STEER",
+            "Y" => "EXIT VEHICLE",
+            "X" => "CYCLE WEAPON",
+            "B" => "CINEMATIC CAM",
+            "A" => "HANDBRAKE",
+            "R3" => "LOOK BEHIND",
+            "RS" => "LOOK",
+            _ => "(UNBOUND)",
+        },
+        BindContext::Aircraft => match btn_id {
+            "VIEW" => "CAMERA VIEW",
+            "MENU" => "PAUSE MENU",
+            "LB" => "RUDDER LEFT",
+            "RB" => "RUDDER RIGHT",
+            "LT" => "THROTTLE DOWN",
+            "RT" => "THROTTLE UP",
+            "DP_UP" => "PHONE / WAINK",
+            "DP_L" => "RADIO WHEEL",
+            "DP_R" => "FLARES / LIGHTS",
+            "DP_D" => "CHARACTER SWITCH",
+            "L3" => "LANDING GEAR",
+            "LS" => "PITCH / ROLL",
+            "Y" => "BAIL OUT",
+            "X" => "CYCLE WEAPON",
+            "B" => "CINEMATIC CAM",
+            "A" => "COUNTERMEASURES",
+            "R3" => "LOOK BEHIND",
+            "RS" => "CAMERA",
+            _ => "(UNBOUND)",
+        },
+        BindContext::CameraMenu => match btn_id {
+            "VIEW" => "CYCLE CAMERA",
+            "MENU" => "PAUSE MENU",
+            "LB" => "PREV TAB",
+            "RB" => "NEXT TAB",
+            "LT" => "ZOOM OUT",
+            "RT" => "ZOOM IN",
+            "DP_UP" => "MENU UP",
+            "DP_L" => "MENU LEFT",
+            "DP_R" => "MENU RIGHT",
+            "DP_D" => "MENU DOWN",
+            "L3" => "RESET VIEW",
+            "LS" => "NAVIGATE",
+            "Y" => "MAP / LEGEND",
+            "X" => "SUB-ACTION",
+            "B" => "BACK / CANCEL",
+            "A" => "CONFIRM",
+            "R3" => "LOOK BEHIND",
+            "RS" => "PAN CAMERA",
+            _ => "(UNBOUND)",
+        },
+    }
+}
+
+/// Maps a physical button under a built-in scheme before looking up standard actions.
+fn scheme_action(ctx: BindContext, btn_id: &str, scheme: u8) -> &'static str {
+    match scheme {
+        1 => match (ctx, btn_id) {
+            (BindContext::OnFoot | BindContext::Aiming, "L3") => "SPRINT",
+            (BindContext::OnFoot | BindContext::Aiming, "A") => "CROUCH / STEALTH",
+            (BindContext::Melee, "L3") => "DODGE / PARRY",
+            (BindContext::Melee, "X") => "CROUCH / STEALTH",
+            (BindContext::LandWaterVehicles, "RB") => "HANDBRAKE",
+            (BindContext::LandWaterVehicles, "A") => "DUCK IN CAR",
+            (BindContext::LandWaterVehicles, "LB") => "AIM / FIRE DRIVE-BY",
+            (BindContext::Aircraft, "A") => "LANDING GEAR",
+            (BindContext::Aircraft, "L3") => "COUNTERMEASURES",
+            _ => standard_action(ctx, btn_id),
+        },
+        2 => match (ctx, btn_id) {
+            (BindContext::OnFoot | BindContext::Aiming | BindContext::Melee, "LB") => standard_action(ctx, "LT"),
+            (BindContext::OnFoot | BindContext::Aiming | BindContext::Melee, "RB") => standard_action(ctx, "RT"),
+            (BindContext::OnFoot | BindContext::Aiming | BindContext::Melee, "LT") => standard_action(ctx, "LB"),
+            (BindContext::OnFoot | BindContext::Aiming | BindContext::Melee, "RT") => standard_action(ctx, "RB"),
+            (BindContext::LandWaterVehicles, "RB") => "ACCELERATE",
+            (BindContext::LandWaterVehicles, "LB") => "BRAKE / REVERSE",
+            (BindContext::LandWaterVehicles, "RT") => "FIRE DRIVE-BY",
+            (BindContext::LandWaterVehicles, "LT") => "AIM / INTERACT NPC",
+            (BindContext::Aircraft, "RB") => "THROTTLE UP",
+            (BindContext::Aircraft, "LB") => "THROTTLE DOWN",
+            (BindContext::Aircraft, "LT") => "RUDDER LEFT",
+            (BindContext::Aircraft, "RT") => "RUDDER RIGHT",
+            (BindContext::CameraMenu, "LB") => "ZOOM OUT",
+            (BindContext::CameraMenu, "RB") => "ZOOM IN",
+            (BindContext::CameraMenu, "LT") => "PREV TAB",
+            (BindContext::CameraMenu, "RT") => "NEXT TAB",
+            _ => standard_action(ctx, btn_id),
+        },
+        3 => {
+            let swapped = match btn_id {
+                "LS" => "RS",
+                "RS" => "LS",
+                "L3" => "R3",
+                "R3" => "L3",
+                other => other,
+            };
+            standard_action(ctx, swapped)
+        }
+        _ => standard_action(ctx, btn_id),
+    }
+}
+
+/// Resolves effective controller action string for a given context, scheme, and button ID.
+pub fn resolve_action(
     ctx: BindContext,
     btn_id: &str,
-    default_on_foot: &str,
     scheme: u8,
     overrides: &BTreeMap<String, String>,
 ) -> String {
-    let ctx_key = format!("{}:{btn_id}", ctx.label());
-    if let Some(custom) = overrides.get(&ctx_key) {
-        return if custom.is_empty() {
-            "(UNBOUND)".into()
-        } else {
-            custom.clone()
-        };
-    }
-    match ctx {
-        BindContext::LandWaterVehicles => match btn_id {
-            "RT" => "ACCELERATE".into(),
-            "LT" => "BRAKE / REVERSE".into(),
-            "LB" => "AIM / INTERACT NPC".into(),
-            "RB" => "FIRE DRIVE-BY".into(),
-            "A" => "HANDBRAKE".into(),
-            "X" => "DUCK / RADIO".into(),
-            "Y" => "EXIT VEHICLE".into(),
-            "L3" => "HORN / SIREN".into(),
-            _ => default_on_foot.into(),
-        },
-        BindContext::Aiming => match btn_id {
-            "LT" => "LOCK-ON / AIM".into(),
-            "RT" => "FIRE WEAPON".into(),
-            "LB" => "WEAPON WHEEL".into(),
-            "B" => "RELOAD".into(),
-            "DP_UP" => "WAINK APP".into(),
-            _ => default_on_foot.into(),
-        },
-        BindContext::Melee => match btn_id {
-            "B" => "HEAVY STRIKE".into(),
-            "X" => "LIGHT COMBO".into(),
-            "A" => "DODGE / PARRY".into(),
-            "Y" => "GRAPPLE".into(),
-            _ => default_on_foot.into(),
-        },
-        BindContext::Aircraft => match btn_id {
-            "RT" => "THROTTLE UP".into(),
-            "LT" => "THROTTLE DOWN".into(),
-            "LB" => "RUDDER LEFT".into(),
-            "RB" => "RUDDER RIGHT".into(),
-            "L3" => "LANDING GEAR".into(),
-            _ => default_on_foot.into(),
-        },
-        BindContext::CameraMenu => match btn_id {
-            "VIEW" => "CYCLE CAMERA".into(),
-            "MENU" => "PAUSE MENU".into(),
-            "A" => "CONFIRM".into(),
-            "B" => "BACK / CANCEL".into(),
-            _ => default_on_foot.into(),
-        },
-        BindContext::OnFoot => {
-            if scheme == 1 && btn_id == "X" {
-                "JUMP / CLIMB".into()
-            } else if scheme == 1 && btn_id == "A" {
-                "SPRINT".into()
+    if scheme == CUSTOM_SCHEME_IDX {
+        let ctx_key = format!("{}:{btn_id}", ctx.label());
+        if let Some(custom) = overrides.get(&ctx_key) {
+            return if custom.is_empty() {
+                "(UNBOUND)".into()
             } else {
-                default_on_foot.into()
-            }
+                custom.clone()
+            };
         }
     }
+    scheme_action(ctx, btn_id, scheme).into()
 }
 
 // --- Interactive Diagram Stage ---
@@ -307,8 +455,7 @@ pub fn draw_controller_stage(
     selected_btn: &mut Option<String>,
     toast_out: &mut Option<String>,
 ) {
-    let scheme_names = ["Default", "Alternate FPS", "Custom"];
-    let cur_scheme = (cfg.keybinds.control_scheme as usize).min(2);
+    let cur_scheme = (cfg.keybinds.control_scheme as usize).min(SCHEME_NAMES.len() - 1);
 
     ui.horizontal_top(|ui| {
         let total_w = ui.available_width();
@@ -328,12 +475,12 @@ pub fn draw_controller_stage(
                 true,
                 false,
                 "",
-                scheme_names[cur_scheme],
+                SCHEME_NAMES[cur_scheme],
                 cur_scheme,
-                scheme_names.len(),
+                SCHEME_NAMES.len(),
             );
             if d_scheme != 0 {
-                let next = (cur_scheme as i32 + d_scheme).rem_euclid(3) as u8;
+                let next = (cur_scheme as i32 + d_scheme).rem_euclid(SCHEME_NAMES.len() as i32) as u8;
                 cfg.keybinds.control_scheme = next;
             }
 
@@ -479,12 +626,11 @@ pub fn draw_controller_stage(
             let row_step = 28.0;
             let is_xbox = !layout.is_playstation();
             let left_text_x = (pad_rect.left() - 22.0).max(stage_r.left() + 114.0);
-            for (i, entry) in LEFT_CALLOUTS_ON_FOOT.iter().enumerate() {
+            for (i, entry) in LEFT_CALLOUTS.iter().enumerate() {
                 let y = col_y0 + (i as f32) * row_step;
                 let action_lbl = resolve_action(
                     *ctx_tab,
                     entry.btn_id,
-                    entry.default_action,
                     cfg.keybinds.control_scheme,
                     &cfg.keybinds.controller_binds,
                 );
@@ -508,12 +654,11 @@ pub fn draw_controller_stage(
             }
 
             let right_text_x = (pad_rect.right() + 22.0).min(stage_r.right() - 122.0);
-            for (i, entry) in RIGHT_CALLOUTS_ON_FOOT.iter().enumerate() {
+            for (i, entry) in RIGHT_CALLOUTS.iter().enumerate() {
                 let y = col_y0 + (i as f32) * row_step;
                 let action_lbl = resolve_action(
                     *ctx_tab,
                     entry.btn_id,
-                    entry.default_action,
                     cfg.keybinds.control_scheme,
                     &cfg.keybinds.controller_binds,
                 );
@@ -547,12 +692,12 @@ pub fn draw_controller_stage(
                     ui.horizontal_wrapped(|ui| {
                         if let Some(btn_id) = selected_btn.clone() {
                             let map_key = format!("{}:{btn_id}", ctx_tab.label());
-                            let cur_val = cfg
-                                .keybinds
-                                .controller_binds
-                                .get(&map_key)
-                                .cloned()
-                                .unwrap_or_else(|| "Default".into());
+                            let cur_val = resolve_action(
+                                *ctx_tab,
+                                &btn_id,
+                                cfg.keybinds.control_scheme,
+                                &cfg.keybinds.controller_binds,
+                            );
                             ui.label(
                                 RichText::new(format!("Selected Button [{btn_id}]"))
                                     .size(12.5)
@@ -561,20 +706,20 @@ pub fn draw_controller_stage(
                             );
                             egui::ComboBox::from_id_salt("ctrl_btn_remap")
                                 .width(175.0)
-                                .selected_text(if cur_val.is_empty() { "(UNBOUND)" } else { cur_val.as_str() })
+                                .selected_text(cur_val.as_str())
                                 .show_ui(ui, |ui| {
                                     for &act in AVAILABLE_ACTIONS {
                                         let store = if act == "(UNBOUND)" { "" } else { act };
                                         if ui.selectable_label(cur_val == act, act).clicked() {
                                             cfg.keybinds.controller_binds.insert(map_key.clone(), store.to_owned());
-                                            cfg.keybinds.control_scheme = 2;
+                                            cfg.keybinds.control_scheme = CUSTOM_SCHEME_IDX;
                                             *toast_out = Some(format!("Mapped [{btn_id}] -> {act} cleanly."));
                                         }
                                     }
                                 });
                             if ui.add(soft_btn("Unbind", pal)).clicked() {
                                 cfg.keybinds.controller_binds.insert(map_key, String::new());
-                                cfg.keybinds.control_scheme = 2;
+                                cfg.keybinds.control_scheme = CUSTOM_SCHEME_IDX;
                                 *toast_out = Some(format!("Unbound [{btn_id}]."));
                             }
                         } else {
@@ -838,4 +983,39 @@ fn paint_controller_image(
         }
     }
     hit
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Verifies Standard preset matches authentic game bindings and presets differ cleanly.
+    #[test]
+    fn controller_presets_are_accurate_and_distinct() {
+        let empty = BTreeMap::new();
+        assert_eq!(resolve_action(BindContext::OnFoot, "A", 0, &empty), "SPRINT");
+        assert_eq!(resolve_action(BindContext::OnFoot, "X", 0, &empty), "JUMP / CLIMB");
+        assert_eq!(resolve_action(BindContext::OnFoot, "B", 0, &empty), "RELOAD / MELEE");
+        assert_eq!(resolve_action(BindContext::OnFoot, "Y", 0, &empty), "ENTER VEHICLE");
+        assert_eq!(resolve_action(BindContext::OnFoot, "L3", 0, &empty), "CROUCH / STEALTH");
+        assert_eq!(resolve_action(BindContext::OnFoot, "LB", 0, &empty), "WEAPON WHEEL");
+        assert_eq!(resolve_action(BindContext::OnFoot, "RB", 0, &empty), "COVER");
+
+        assert_eq!(resolve_action(BindContext::OnFoot, "L3", 1, &empty), "SPRINT");
+        assert_eq!(resolve_action(BindContext::OnFoot, "A", 1, &empty), "CROUCH / STEALTH");
+        assert_eq!(resolve_action(BindContext::LandWaterVehicles, "RB", 1, &empty), "HANDBRAKE");
+
+        assert_eq!(resolve_action(BindContext::OnFoot, "LB", 2, &empty), "AIM / INTERACT");
+        assert_eq!(resolve_action(BindContext::OnFoot, "RB", 2, &empty), "SHOOT");
+        assert_eq!(resolve_action(BindContext::LandWaterVehicles, "RB", 2, &empty), "ACCELERATE");
+
+        assert_eq!(resolve_action(BindContext::OnFoot, "RS", 3, &empty), "MOVE");
+        assert_eq!(resolve_action(BindContext::OnFoot, "LS", 3, &empty), "LOOK");
+        assert_eq!(resolve_action(BindContext::OnFoot, "R3", 3, &empty), "CROUCH / STEALTH");
+
+        let mut custom = BTreeMap::new();
+        custom.insert("On Foot:A".to_owned(), "JUMP / CLIMB".to_owned());
+        assert_eq!(resolve_action(BindContext::OnFoot, "A", 0, &custom), "SPRINT");
+        assert_eq!(resolve_action(BindContext::OnFoot, "A", CUSTOM_SCHEME_IDX, &custom), "JUMP / CLIMB");
+    }
 }

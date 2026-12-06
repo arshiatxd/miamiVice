@@ -1,6 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::path::{Path, PathBuf};
+// --- Setup Wizard State & Extraction ---
+
+#[cfg(not(has_embedded_bundle))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
@@ -31,6 +35,7 @@ const UI_REGULAR_TTF: &[u8] = include_bytes!("../assets/ui_regular.ttf");
 #[cfg(has_embedded_fonts)]
 const UI_BOLD_TTF: &[u8] = include_bytes!("../assets/ui_bold.ttf");
 
+/// Current page in the MiamiVice setup wizard flow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
     Welcome,
@@ -39,6 +44,7 @@ enum Step {
     Done,
 }
 
+/// Shared progress, status text, and logs updated by the installer thread.
 #[derive(Default)]
 struct InstallState {
     progress: f32,
@@ -48,6 +54,7 @@ struct InstallState {
     error: Option<String>,
 }
 
+/// Root eframe application state for the standalone installer wizard.
 struct InstallerApp {
     step: Step,
     install_dir: String,
@@ -59,6 +66,7 @@ struct InstallerApp {
     state: Arc<Mutex<InstallState>>,
 }
 
+/// Returns the default per-user installation directory under LOCALAPPDATA.
 fn default_install_dir() -> String {
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
         PathBuf::from(local)
@@ -70,11 +78,13 @@ fn default_install_dir() -> String {
     }
 }
 
+/// Hides console windows for spawned helper commands on Windows.
 fn hide_window(cmd: &mut Command) {
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
 }
 
+/// Recursively copies loose distribution files when no bundle archive is embedded.
 #[cfg(not(has_embedded_bundle))]
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     if !src.is_dir() {
@@ -94,6 +104,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Extracts the embedded bundle, creates optional shortcuts, and registers uninstall metadata.
 fn run_install(
     install_dir: PathBuf,
     desktop_shortcut: bool,
@@ -247,7 +258,9 @@ fn run_install(
     Ok(())
 }
 
+// --- Wizard UI & Entry Point ---
 impl InstallerApp {
+    /// Initializes installer fonts, theme visuals, logo texture, and default options.
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut fonts = FontDefinitions::default();
         #[cfg(has_embedded_fonts)]
@@ -306,6 +319,7 @@ impl InstallerApp {
         }
     }
 
+    /// Spawns background installation worker thread and transitions to progress step.
     fn start_install(&mut self) {
         self.step = Step::Installing;
         let dir = PathBuf::from(self.install_dir.trim());
@@ -565,6 +579,7 @@ impl eframe::App for InstallerApp {
     }
 }
 
+/// Launches silent CLI installation or the interactive setup wizard window.
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--silent" || a == "/S") {

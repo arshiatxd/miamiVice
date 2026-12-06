@@ -22,7 +22,9 @@ use crate::config::{
     HardwarePreset, LauncherConfig, UpscalerChoice,
 };
 use crate::gpu::{GpuVendor, HardwareInfo};
+use crate::win_proc;
 
+/// Summarized shader, PSO, and texture cache file counts and sizes.
 #[derive(Debug, Clone, Default)]
 pub struct CacheStats {
     pub shader_files: usize,
@@ -41,6 +43,7 @@ pub struct CacheStats {
     pub dstorage_toc_mb: f64,
 }
 
+/// Identifies the currently executing background launcher worker operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ActiveTask {
     #[default]
@@ -51,6 +54,7 @@ pub enum ActiveTask {
     InstallingSdk,
 }
 
+/// Indicates whether a stop request pauses or cancels the active worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StopMode {
     #[default]
@@ -59,136 +63,7 @@ pub enum StopMode {
     Cancel,
 }
 
-// --- Process Suspend / Resume Helpers ---
-#[cfg(windows)]
-mod win_proc {
-    use std::collections::HashSet;
-    use std::ffi::c_void;
-
-    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
-    const PROCESS_TERMINATE: u32 = 0x0001;
-    const PROCESS_SUSPEND_RESUME: u32 = 0x0800;
-
-    #[repr(C)]
-    #[allow(non_snake_case)]
-    struct PROCESSENTRY32W {
-        dwSize: u32,
-        cntUsage: u32,
-        th32ProcessID: u32,
-        th32DefaultHeapID: usize,
-        th32ModuleID: u32,
-        cntThreads: u32,
-        th32ParentProcessID: u32,
-        pcPriClassBase: i32,
-        dwFlags: u32,
-        szExeFile: [u16; 260],
-    }
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn CreateToolhelp32Snapshot(dwFlags: u32, th32ProcessID: u32) -> *mut c_void;
-        fn Process32FirstW(hSnapshot: *mut c_void, lppe: *mut PROCESSENTRY32W) -> i32;
-        fn Process32NextW(hSnapshot: *mut c_void, lppe: *mut PROCESSENTRY32W) -> i32;
-        fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) -> *mut c_void;
-        fn CloseHandle(hObject: *mut c_void) -> i32;
-    }
-
-    #[link(name = "ntdll")]
-    unsafe extern "system" {
-        fn NtSuspendProcess(process_handle: *mut c_void) -> i32;
-        fn NtResumeProcess(process_handle: *mut c_void) -> i32;
-    }
-
-    /// Collects `root_pid` and all descendant PIDs in topological parent-first order.
-    fn collect_tree_pids(root_pid: u32) -> Vec<u32> {
-        let mut pairs = Vec::new();
-        // SAFETY: Win32 toolhelp snapshot API with properly initialized PROCESSENTRY32W.
-        unsafe {
-            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-            if !snap.is_null() && snap as isize != -1 {
-                let mut pe: PROCESSENTRY32W = std::mem::zeroed();
-                pe.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-                if Process32FirstW(snap, &mut pe) != 0 {
-                    loop {
-                        pairs.push((pe.th32ProcessID, pe.th32ParentProcessID));
-                        if Process32NextW(snap, &mut pe) == 0 {
-                            break;
-                        }
-                    }
-                }
-                CloseHandle(snap);
-            }
-        }
-        let mut tree = vec![root_pid];
-        let mut seen = HashSet::from([root_pid]);
-        let mut idx = 0;
-        while idx < tree.len() {
-            let cur = tree[idx];
-            idx += 1;
-            for &(pid, ppid) in &pairs {
-                if ppid == cur && seen.insert(pid) {
-                    tree.push(pid);
-                }
-            }
-        }
-        tree
-    }
-
-    /// Suspends `root_pid` and any child processes using `NtSuspendProcess`.
-    pub fn suspend_tree(root_pid: u32) -> bool {
-        let mut ok = false;
-        let mut suspended = HashSet::new();
-        for _ in 0..2 {
-            for pid in collect_tree_pids(root_pid) {
-                if !suspended.insert(pid) {
-                    continue;
-                }
-                // SAFETY: OpenProcess / NtSuspendProcess on live PIDs with handle closed immediately.
-                unsafe {
-                    let h = OpenProcess(PROCESS_SUSPEND_RESUME | PROCESS_TERMINATE, 0, pid);
-                    if !h.is_null() {
-                        let st = NtSuspendProcess(h);
-                        CloseHandle(h);
-                        if pid == root_pid && st >= 0 {
-                            ok = true;
-                        }
-                    }
-                }
-            }
-        }
-        ok
-    }
-
-    /// Resumes `root_pid` and all descendant processes using `NtResumeProcess`.
-    pub fn resume_tree(root_pid: u32) -> bool {
-        let mut ok = false;
-        for pid in collect_tree_pids(root_pid).into_iter().rev() {
-            // SAFETY: OpenProcess / NtResumeProcess on live PIDs with handle closed immediately.
-            unsafe {
-                let h = OpenProcess(PROCESS_SUSPEND_RESUME | PROCESS_TERMINATE, 0, pid);
-                if !h.is_null() {
-                    let st = NtResumeProcess(h);
-                    CloseHandle(h);
-                    if pid == root_pid && st >= 0 {
-                        ok = true;
-                    }
-                }
-            }
-        }
-        ok
-    }
-}
-
-#[cfg(not(windows))]
-mod win_proc {
-    pub fn suspend_tree(_root_pid: u32) -> bool {
-        false
-    }
-    pub fn resume_tree(_root_pid: u32) -> bool {
-        false
-    }
-}
-
+/// Shared worker progress, pause status, logs, and completion signals.
 #[derive(Debug, Default)]
 pub struct WorkerState {
     pub busy: bool,
@@ -1475,7 +1350,6 @@ pub fn spawn_export_diagnostics(
         let res: Result<PathBuf, String> = (|| {
             std::fs::create_dir_all(&stage_dir).map_err(|e| e.to_string())?;
 
-            // 1. Hardware & cache summary
             let sys_txt = format!(
                 "MiamiVice Launcher Diagnostics\n\
                  Version: {}\n\
@@ -1524,7 +1398,6 @@ pub fn spawn_export_diagnostics(
             );
             let _ = std::fs::write(stage_dir.join("system_info.txt"), sys_txt);
 
-            // 2. Launcher JSON config & in-game menu config
             let cfg_json = cfg.config_file_path();
             if cfg_json.is_file() {
                 let _ = std::fs::copy(&cfg_json, stage_dir.join("miamivice_launcher.json"));
@@ -1534,7 +1407,6 @@ pub fn spawn_export_diagnostics(
                 let _ = std::fs::copy(&menu_cfg, stage_dir.join("victory-settings.txt"));
             }
 
-            // 3. settings.xml and crashes.log from save data root
             let settings_xml = Path::new(&cfg.data_root)
                 .join("7952987A")
                 .join("storage")
@@ -1549,7 +1421,6 @@ pub fn spawn_export_diagnostics(
                 let _ = std::fs::copy(&crashes_log, stage_dir.join("crashes.log"));
             }
 
-            // 4. Latest 2 runtime session logs from %LOCALAPPDATA%\victory\logs
             if let Some(local) = std::env::var_os("LOCALAPPDATA") {
                 let logs_dir = PathBuf::from(local).join("victory").join("logs");
                 if let Ok(entries) = std::fs::read_dir(&logs_dir) {
@@ -1574,7 +1445,6 @@ pub fn spawn_export_diagnostics(
                 }
             }
 
-            // 5. Current in-launcher runtime log
             let ui_logs = worker
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1582,7 +1452,6 @@ pub fn spawn_export_diagnostics(
                 .join("\n");
             let _ = std::fs::write(stage_dir.join("launcher_console.log"), ui_logs);
 
-            // 6. Compress into .zip via PowerShell Compress-Archive
             let ps = format!(
                 "$ErrorActionPreference = 'Stop'\n\
                  Compress-Archive -Path '{}' -DestinationPath '{}' -Force",
@@ -1800,9 +1669,9 @@ fn format_eta(cur: f32, total: f32, tail: &str) -> String {
     }
 }
 
+/// Parses shader translation, PSO warming, and preload milestones into progress fraction and status.
 fn parse_progress_fraction(line: &str) -> Option<(f32, String)> {
     let trimmed = line.trim();
-    // Pattern 1: "14000 shaders in the cache, 406 s"
     if let Some((num_part, rest)) = trimmed.split_once(" shaders in the cache")
         && let Ok(n) = num_part.trim().parse::<f32>()
     {
@@ -1810,7 +1679,6 @@ fn parse_progress_fraction(line: &str) -> Option<(f32, String)> {
         let eta = rest.split_once(',').map(|(_, t)| format_eta(n, 25_765.0, t)).unwrap_or_default();
         return Some((frac, format!("Compiling shaders: {} / 25,765{eta}", n as u32)));
     }
-    // Pattern 1b: "warm-up      4000 shaders so far, 12 s"
     if let Some((_, rest)) = trimmed.split_once("warm-up")
         && let Some((num_part, tail)) = rest.split_once(" shaders so far")
         && let Ok(n) = num_part.trim().parse::<f32>()
@@ -1819,7 +1687,6 @@ fn parse_progress_fraction(line: &str) -> Option<(f32, String)> {
         let eta = tail.split_once(',').map(|(_, t)| format_eta(n, 25_765.0, t)).unwrap_or_default();
         return Some((frac, format!("Compiling shaders: {} / 25,765{eta}", n as u32)));
     }
-    // Pattern 2: "3000 of 83564, 387 s"
     if let Some((lhs, rhs_all)) = trimmed.split_once(" of ")
         && let Ok(cur) = lhs.trim().parse::<f32>()
         && let Some((total_str, tail)) = rhs_all.split_once(',')
@@ -1830,7 +1697,6 @@ fn parse_progress_fraction(line: &str) -> Option<(f32, String)> {
         let eta = format_eta(cur, total, tail);
         return Some((frac, format!("Warming PSOs: {} / {}{eta}", cur as u32, total as u32)));
     }
-    // Pattern 3: preload/warm tracing milestones from victory.exe stderr.
     if trimmed.contains("preload done") {
         return Some((1.0, "Preload complete — saving PSO cache...".into()));
     }

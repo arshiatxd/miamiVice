@@ -20,6 +20,7 @@ mod ui_others;
 mod ui_perf;
 mod ui_saves;
 mod updater;
+mod win_proc;
 
 use std::path::Path;
 use std::process::Command;
