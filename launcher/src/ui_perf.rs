@@ -280,21 +280,41 @@ fn draw_compiler_subtab(
     ui.horizontal_wrapped(|ui| {
         let full_lbl = format!("Compile All + Warm ({})", active_vendor.label());
         let full_btn = primary_btn(&full_lbl, pal).min_size(Vec2::new(190.0, 30.0));
-        let full_resp = ui.add_enabled(!busy, full_btn);
+        let full_resp = ui
+            .add_enabled(!busy, full_btn)
+            .on_hover_text("Translates all shaders, then briefly opens the game in preload mode to load/warm GPU PSOs (auto-closes when done).");
         anchors.perf_compile_btn = Some(full_resp.rect);
         if full_resp.clicked() {
             *on_start_task = Some(("preload", active_vendor));
         }
-        if ui.add_enabled(!busy, soft_btn("Compile Shaders Only", pal)).clicked() {
+        if ui
+            .add_enabled(!busy, soft_btn("Compile Shaders Only", pal))
+            .on_hover_text("Offline-only DXIL shader translation (never opens the game).")
+            .clicked()
+        {
             *on_start_task = Some(("compile_only", active_vendor));
         }
-        if ui.add_enabled(!busy, soft_btn("Warm Active PSOs", pal)).clicked() {
+        if ui
+            .add_enabled(!busy, soft_btn("Warm Active PSOs", pal))
+            .on_hover_text("Briefly opens the game in preload mode to warm active D3D12 PSO pipelines (auto-closes when done).")
+            .clicked()
+        {
             *on_start_task = Some(("warm_active", active_vendor));
         }
-        if ui.add_enabled(!busy, soft_btn("Warm All PSOs", pal)).clicked() {
+        if ui
+            .add_enabled(!busy, soft_btn("Warm All PSOs", pal))
+            .on_hover_text("Briefly opens the game in preload mode to warm all recorded D3D12 PSO pipelines (auto-closes when done).")
+            .clicked()
+        {
             *on_start_task = Some(("warm_all", active_vendor));
         }
     });
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new("Note: PSO preloading/warming opens the game briefly to compile pipelines, then closes automatically.")
+            .size(11.0)
+            .color(pal.peach),
+    );
 
     ui.add_space(6.0);
     let (st_busy, st_paused, st_prog, st_status) = {
@@ -629,7 +649,11 @@ fn vendor_box(
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let pre = primary_btn("Preload Cache", pal).stroke(Stroke::new(1.0_f32, accent));
-                if ui.add_enabled(!busy, pre).clicked() {
+                if ui
+                    .add_enabled(!busy, pre)
+                    .on_hover_text("Translates shaders and preloads D3D12 PSOs (on host GPU, briefly opens the game and auto-closes).")
+                    .clicked()
+                {
                     on_preload();
                 }
                 if ui.add_enabled(!busy, soft_btn("Clear", pal)).clicked() {

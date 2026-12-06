@@ -947,7 +947,8 @@ pub fn spawn_preload(
             .stderr(Stdio::piped());
         hide_window(&mut cmd);
 
-        let auto_preload = vendor == hw.vendor;
+        let launch_after_this = worker.lock().unwrap_or_else(|e| e.into_inner()).launch_after_compile;
+        let auto_preload = vendor == hw.vendor && !launch_after_this;
         stream_command(
             cmd,
             &worker,
@@ -988,7 +989,7 @@ pub fn spawn_preload(
                 let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
                 st.active_task = ActiveTask::WarmingPsos;
                 st.progress = 0.60;
-                st.status = format!("Auto-preloading & warming {} PSO cache...", vendor.label());
+                st.status = format!("Auto-preloading {} PSOs (opens game briefly, auto-closes)...", vendor.label());
                 st.push_log(format!("=== Auto-preloading & warming {} PSO pipelines ===", vendor.label()));
             }
             let mut warm_env = env.clone();
@@ -1217,7 +1218,7 @@ pub fn spawn_warm_psos_only(
         st.clear_pending_shader_task = false;
         st.progress = 0.05;
         st.status = format!(
-            "Warming {} {} PSO pipelines...",
+            "Warming {} {} PSOs (opens game briefly, auto-closes)...",
             if used_only { "active" } else { "all" },
             vendor.label()
         );
