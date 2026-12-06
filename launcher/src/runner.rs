@@ -414,6 +414,54 @@ pub fn effective_compiler_target(cfg: &LauncherConfig) -> PathBuf {
         .to_path_buf()
 }
 
+/// Selects direct shader container files (`shaders.rpf`, game exe, top-level DLLs) to avoid scanning 40+ GB of `.ttpf` packs on HDD.
+fn shader_scan_targets(game_dir: &Path) -> Vec<PathBuf> {
+    if !game_dir.is_dir() {
+        return vec![game_dir.to_path_buf()];
+    }
+    let shaders_rpf = game_dir.join("shaders.rpf");
+    let game_exe = game_dir.join("game_scarlett_master.exe");
+    if !shaders_rpf.is_file() && !game_exe.is_file() {
+        return vec![game_dir.to_path_buf()];
+    }
+    let mut targets = Vec::new();
+    if shaders_rpf.is_file() {
+        targets.push(shaders_rpf);
+    }
+    if game_exe.is_file() {
+        targets.push(game_exe);
+    }
+    if let Ok(rd) = std::fs::read_dir(game_dir) {
+        let mut extras: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.extension()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("dll"))
+            })
+            .collect();
+        extras.sort();
+        targets.extend(extras);
+    }
+    targets
+}
+
+/// Records an unexpected worker process failure and clears busy worker state.
+fn mark_worker_failed(worker: &Arc<Mutex<WorkerState>>, status: &str, toast: &str) {
+    let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
+    st.busy = false;
+    st.paused = false;
+    st.pre_pause_status.clear();
+    st.active_task = ActiveTask::Idle;
+    st.launch_after_compile = false;
+    st.stats_dirty = true;
+    st.progress = 0.0;
+    st.status = status.to_owned();
+    st.toast_pending = Some(toast.to_owned());
+}
+
 pub fn build_launch_env(
     cfg: &LauncherConfig,
     hw: &HardwareInfo,
@@ -939,7 +987,7 @@ pub fn spawn_preload(
         let mut cmd = Command::new(&exe);
         cmd.current_dir(&work_dir)
             .arg("shaders")
-            .arg(&game_dir)
+            .args(shader_scan_targets(&game_dir))
             .arg("--jobs")
             .arg(&shader_jobs)
             .envs(&env)
@@ -949,7 +997,7 @@ pub fn spawn_preload(
 
         let launch_after_this = worker.lock().unwrap_or_else(|e| e.into_inner()).launch_after_compile;
         let auto_preload = vendor == hw.vendor && !launch_after_this;
-        stream_command(
+        let shader_status = stream_command(
             cmd,
             &worker,
             "Shader translation",
@@ -983,6 +1031,14 @@ pub fn spawn_preload(
             st.stop_mode = StopMode::None;
             return;
         }
+        if !shader_status.is_some_and(|s| s.success()) {
+            mark_worker_failed(
+                &worker,
+                "Shader compilation failed — check Logs in Others tab.",
+                "Shader compilation failed.",
+            );
+            return;
+        }
 
         if auto_preload {
             {
@@ -1013,7 +1069,7 @@ pub fn spawn_preload(
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
             hide_window(&mut warm);
-            stream_command(warm, &worker, "Auto-Preload PSOs", (0.60, 0.99), None);
+            let warm_status = stream_command(warm, &worker, "Auto-Preload PSOs", (0.60, 0.99), None);
 
             let stop = worker.lock().unwrap_or_else(|e| e.into_inner()).stop_mode;
             if stop != StopMode::None {
@@ -1039,6 +1095,14 @@ pub fn spawn_preload(
                     st.toast_pending = Some("Task cancelled.".into());
                 }
                 st.stop_mode = StopMode::None;
+                return;
+            }
+            if !warm_status.is_some_and(|s| s.success()) {
+                mark_worker_failed(
+                    &worker,
+                    "PSO preload failed — check Logs in Others tab.",
+                    "PSO preload failed.",
+                );
                 return;
             }
         } else {
@@ -1138,7 +1202,7 @@ fn spawn_compile_shaders_inner(
         let mut cmd = Command::new(&exe);
         cmd.current_dir(&work_dir)
             .arg("shaders")
-            .arg(&game_dir)
+            .args(shader_scan_targets(&game_dir))
             .arg("--jobs")
             .arg(&jobs)
             .envs(&env)
@@ -1146,7 +1210,7 @@ fn spawn_compile_shaders_inner(
             .stderr(Stdio::piped());
         hide_window(&mut cmd);
 
-        stream_command(cmd, &worker, "Shader Compiler", (0.04, 0.99), None);
+        let compile_status = stream_command(cmd, &worker, "Shader Compiler", (0.04, 0.99), None);
 
         let stop = worker.lock().unwrap_or_else(|e| e.into_inner()).stop_mode;
         if stop != StopMode::None {
@@ -1169,6 +1233,14 @@ fn spawn_compile_shaders_inner(
                 st.toast_pending = Some("Task cancelled.".into());
             }
             st.stop_mode = StopMode::None;
+            return;
+        }
+        if !compile_status.is_some_and(|s| s.success()) {
+            mark_worker_failed(
+                &worker,
+                "Shader compilation failed — check Logs in Others tab.",
+                "Shader compilation failed.",
+            );
             return;
         }
 
@@ -1280,7 +1352,7 @@ pub fn spawn_warm_psos_only(
             .stderr(Stdio::piped());
         hide_window(&mut cmd);
 
-        stream_command(cmd, &worker, "PSO Warmup", (0.05, 0.99), None);
+        let warm_status = stream_command(cmd, &worker, "PSO Warmup", (0.05, 0.99), None);
 
         let stop = worker.lock().unwrap_or_else(|e| e.into_inner()).stop_mode;
         if stop != StopMode::None {
@@ -1303,6 +1375,14 @@ pub fn spawn_warm_psos_only(
                 st.toast_pending = Some("Task cancelled.".into());
             }
             st.stop_mode = StopMode::None;
+            return;
+        }
+        if !warm_status.is_some_and(|s| s.success()) {
+            mark_worker_failed(
+                &worker,
+                "PSO warm-up failed — check Logs in Others tab.",
+                "PSO warm-up failed.",
+            );
             return;
         }
 
@@ -1562,7 +1642,7 @@ pub fn spawn_game(cfg: LauncherConfig, hw: HardwareInfo, worker: Arc<Mutex<Worke
             let mut pre = Command::new(&exe);
             pre.current_dir(&cfg.runtime_dir)
                 .arg("shaders")
-                .arg(game_dir)
+                .args(shader_scan_targets(game_dir))
                 .envs(&env)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
@@ -1805,19 +1885,20 @@ pub fn terminate_worker_on_exit(worker: &Arc<Mutex<WorkerState>>) {
     }
 }
 
+/// Spawns `cmd`, streams stdout/stderr logs and progress, joins reader threads, and returns exit status.
 fn stream_command(
     mut cmd: Command,
     worker: &Arc<Mutex<WorkerState>>,
     tag: &str,
     range: (f32, f32),
     file_sink: Option<Arc<Mutex<std::fs::File>>>,
-) {
+) -> Option<std::process::ExitStatus> {
     match cmd.spawn() {
         Ok(mut child) => {
             if let Ok(mut st) = worker.lock() {
                 st.active_pid = Some(child.id());
             }
-            if let Some(stdout) = child.stdout.take() {
+            let out_handle = child.stdout.take().map(|stdout| {
                 let w = Arc::clone(worker);
                 let t = tag.to_string();
                 let sink = file_sink.clone();
@@ -1837,9 +1918,9 @@ fn stream_command(
                         }
                         st.push_log(format!("[{t}] {line}"));
                     }
-                });
-            }
-            if let Some(stderr) = child.stderr.take() {
+                })
+            });
+            let err_handle = child.stderr.take().map(|stderr| {
                 let w = Arc::clone(worker);
                 let t = tag.to_string();
                 let sink = file_sink.clone();
@@ -1859,18 +1940,27 @@ fn stream_command(
                         }
                         st.push_log(format!("[{t}!] {line}"));
                     }
-                });
+                })
+            });
+            let wait_res = child.wait();
+            if let Some(h) = out_handle {
+                let _ = h.join();
             }
-            match child.wait() {
+            if let Some(h) = err_handle {
+                let _ = h.join();
+            }
+            match wait_res {
                 Ok(status) => {
                     let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
                     st.active_pid = None;
                     st.push_log(format!("[{tag}] exited with {status}"));
+                    Some(status)
                 }
                 Err(err) => {
                     let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
                     st.active_pid = None;
                     st.push_log(format!("[{tag}] wait error: {err}"));
+                    None
                 }
             }
         }
@@ -1879,6 +1969,7 @@ fn stream_command(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push_log(format!("[{tag}] failed to spawn: {err}"));
+            None
         }
     }
 }
@@ -2033,5 +2124,28 @@ mod tests {
 
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    #[test]
+    fn shader_scan_targets_skips_bulk_ttpf_packs() {
+        let dir = std::env::temp_dir().join(format!("mivc_scan_test_{}", std::process::id()));
+        let ttdb = dir.join("data").join("ttdb");
+        let _ = std::fs::create_dir_all(&ttdb);
+        let shaders = dir.join("shaders.rpf");
+        let exe = dir.join("game_scarlett_master.exe");
+        let dll = dir.join("XboxBvhBuilder.dll");
+        let ttpf = ttdb.join("ttdb_terrain_0_7.ttpf");
+        std::fs::write(&shaders, b"x").unwrap();
+        std::fs::write(&exe, b"x").unwrap();
+        std::fs::write(&dll, b"x").unwrap();
+        std::fs::write(&ttpf, b"x").unwrap();
+
+        let targets = shader_scan_targets(&dir);
+        assert_eq!(targets[0], shaders);
+        assert_eq!(targets[1], exe);
+        assert!(targets.contains(&dll));
+        assert!(!targets.contains(&ttpf));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -837,6 +837,19 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
             {
                 continue;
             }
+            if entry
+                .path()
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|ext| {
+                    matches!(
+                        ext.to_ascii_lowercase().as_str(),
+                        "ttpf" | "xvd" | "png" | "jpg" | "bik" | "bnk" | "awc" | "xml" | "pri"
+                    )
+                })
+            {
+                continue;
+            }
             let Ok(data) = std::fs::read(entry.path()) else {
                 continue;
             };
@@ -854,11 +867,12 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
                             match mivc_hle::modules::d3d12x::precompile(&bytes) {
                                 Ok(_) => {
                                     let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-                                    if n.is_multiple_of(1000) {
+                                    if n == 250 || n.is_multiple_of(500) {
                                         println!(
                                             "{n} shaders in the cache, {:.0} s",
                                             started.elapsed().as_secs_f64()
                                         );
+                                        let _ = std::io::Write::flush(&mut std::io::stdout());
                                     }
                                 }
                                 Err(why) => {
