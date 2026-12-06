@@ -44,9 +44,9 @@ Playable in the open world on Windows 10/11 (64-bit) with DirectX 12. Performanc
 2. **Launch `MiamiVice.exe`**: On first launch, an interactive product tour highlights where every essential setting lives.
 3. **Select your game folder**: Open **Game & Paths** -> **Auto-Detect** (or **Browse**) and pick your local `game_scarlett_master.exe` folder. Cache and Save folders automatically route to your fastest SSD unless customized.
 4. *(Optional)* **Install Upscaler SDKs**: In **Performance** -> **Upscaler SDKs**, click **NVIDIA DLSS** or **AMD FSR** to download official binaries locally (`Get-NVIDIA-DLSS.cmd` / `Get-AMD-FSR.cmd`).
-5. **Compile Shaders**: In **Performance**, run **Compile Shaders Only** (recommended before first launch; you can Pause/Resume or Cancel anytime) and optionally warm PSOs or launch straight in.
-6. **Optimize Graphics & Display**: Open **Graphics & Display** and click **Auto-Optimize** — MiamiVice inspects your GPU tier, VRAM, CPU thread count/AVX2 support, display modes, and drive type to tune resolution, upscaler, Frame Gen, shadows, population density, CPU draw-call boost, and DirectStorage I/O.
-7. **Play & In-Game Overlays**: Click **Play** (or **Save & Apply** / sidebar floppy-disc **Save All** first). In-game hotkeys: `F1` Settings menu, `F2` Mod Menu (toggle in **Others**), `F3` Performance HUD, `F7` First-Person camera.
+5. **Compile & Preload Shaders/PSOs**: In **Performance**, run **Compile Shaders Only** (offline DXIL translation only) or **Compile All + Warm** (translates shaders and auto-preloads D3D12 PSOs by briefly opening and auto-closing the game window). Active tasks support true process **Pause / Play Resume / Cancel** at any point.
+6. **Optimize Graphics & Display**: Open **Graphics & Display** and click **Auto-Optimize** -- MiamiVice inspects your GPU tier, VRAM, CPU thread count/AVX2 support, display modes, and drive type to tune resolution, upscaler, Frame Gen, shadows, population density, CPU draw-call boost, and DirectStorage I/O while updating live **Video Memory**, **CPU Load**, and **GPU Load** meters.
+7. **Play & In-Game Overlays**: Click **Play** (or **Save & Apply** / sidebar floppy-disc **Save All** first). In-game hotkeys: `F1` Settings menu, `F2` Mod Menu (toggle in **Others**), `F3` Performance HUD, `F7` First-Person camera. The game window displays `Americas | MiamiVice` with live FPS and frame time telemetry.
 
 <details>
 <summary>Building from source (Rust / MSVC)</summary>
@@ -69,9 +69,9 @@ copy launcher\target\release\MiamiVice.exe .\MiamiVice.exe
 
 ## The Launcher
 
-- **Graphics & Display:** Console-inspired UI with live value-specific descriptions, monitor-supported resolutions (480p through 4K), Title Native lockouts, Frame Gen compatibility notices (`2x`–`8x`), and CPU-bound world density controls.
-- **Performance:** Unified Shader & PSO Compiler dashboard with live progress, theme-matched Pause/Cancel buttons, NVIDIA/AMD cache routing, **Skip Startup Pipeline Hold** toggle (`MIVC_HOLD_PIPELINES=0`), and Upscaler SDK installers.
-- **Controls & Keybinds:** Automatically detects connected PlayStation (`PS5 DualSense`, `PS4 DualShock 4`), `Xbox Series / One`, `Xbox 360`, or `Keyboard & Mouse` input, renders interactive click-to-map controller layouts, and supports Primary + Secondary inputs with independent `Press` / `Tap` / `Hold` triggers across 6 gameplay contexts.
+- **Graphics & Display:** Console-inspired UI with live value-specific descriptions, monitor-supported resolutions (480p through 4K), Title Native lockouts, Frame Gen compatibility notices (`2x`–`8x`), CPU-bound world density controls, and live RDR2/GTA V-style **Video Memory** (`<75%` Blue / `75-80%` Yellow / `>80%` Red), **CPU Load**, and **GPU Load** meters.
+- **Performance:** Unified Shader & PSO Compiler dashboard with `Compile All + Warm` auto-preload (notes when opening the game briefly to build PSOs), true process-tree **Pause / Play Resume / Cancel**, NVIDIA/AMD cache routing, **Skip Startup Pipeline Hold** toggle (`MIVC_HOLD_PIPELINES=0`), and Upscaler SDK installers.
+- **Controls & Keybinds:** Auto-detects connected PlayStation (`PS5 DualSense`, `PS4 DualShock 4`), `Xbox Series / One`, `Xbox 360`, or `Keyboard & Mouse` input, renders interactive click-to-map controller diagrams with centered analog thumbsticks and hardware icon glyphs, and supports Primary + Secondary inputs with `Press` / `Tap` / `Hold` triggers across 6 gameplay contexts.
 - **Save Manager, Mods & Utilities:** Automatic `.bak` backups, glowing Criminal Status (`Professional` .. `Irredeemable`) & Love Meter (`Running on Empty` .. `Hot Together`) editors, `F2` Mod Menu toggle, collapsible header tab bar, floppy-disc Save All button, and resizable runtime logs.
 
 ---
@@ -133,8 +133,8 @@ All runtime variables accept `MIVC_*` (primary), `MIAMIVICE_*`, `LARP_*`, and `V
 
 ## What's Changed (v1.0.5)
 
-- **Rebased Core Runtime & `mivc-*` Workspace:** Integrated upstream compatibility updates, unified all 10 runtime crates and apps under `crates/mivc-*` and `apps/mivc` with `.mivc-root` marker and `MIVC_*`/`LARP_*`/`VICTORY_*` env fallbacks, Agility SDK `1.620.2.0`, `MIVC_HOLD_PIPELINES=0`, and improved DirectStorage HDD I/O.
-- **Overhauled `MiamiVice.exe` Launcher:** Auto-detects PS5/PS4/Xbox/Xbox 360/KB&M inputs with real Drift-Lift controller click-to-map diagrams, independent Primary & Secondary `Press`/`Tap`/`Hold` keybinds, hardware-aware Auto-Optimize, clean Console-style Graphics/Performance/Mods panels, and Criminal Status + Love Meter Save Editor.
+- **Rebased Core Runtime & `mivc-*` Workspace:** Integrated upstream compatibility updates, unified all 10 runtime crates and apps under `crates/mivc-*` and `apps/mivc` with `.mivc-root` marker and `MIVC_*`/`LARP_*`/`VICTORY_*` env fallbacks, Agility SDK `1.620.2.0`, `MIVC_HOLD_PIPELINES=0`, `Americas | MiamiVice` window branding, and improved DirectStorage HDD I/O.
+- **Overhauled `MiamiVice.exe` Launcher:** Interactive product tour, auto-detected Drift-Lift PS5/PS4/Xbox/360/KB&M mapper with analog thumbsticks & hardware icons, Primary/Secondary `Press`/`Tap`/`Hold` keybinds, reactive VRAM/CPU/GPU budget meters, true process Pause/Play Resume, auto-preload in `Compile All + Warm`, hardware-aware Auto-Optimize, and Save Editor icons.
 
 ---
 
