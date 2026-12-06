@@ -17,7 +17,7 @@ pub fn check() {
     let own = std::env::current_exe()
         .ok()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-        .unwrap_or_else(|| "larp.exe".to_owned());
+        .unwrap_or_else(|| "victory.exe".to_owned());
     if let Some(heap_mb) = crate::nvprofile::query_heap_mb(&own) {
         if heap_mb.is_none_or(|mb| mb < 1024) {
             eprintln!("{}", mivc_core::i18n::text("advisor.nv_heap_warn"));
@@ -85,7 +85,7 @@ fn parse_smbios_ram_below_rated(data: &[u8]) -> Option<(u16, u16)> {
                 && mem_size != 0xFFFF
                 && (2400..20000).contains(&rated)
                 && configured >= 1600
-                && configured + 200 < rated
+                && configured.saturating_add(200) < rated
             {
                 worst = Some(match worst {
                     Some((c, r)) if c <= configured => (c, r),
@@ -154,6 +154,14 @@ mod tests {
         table.extend_from_slice(&type17(0, 3200, 2133, &[]));
         table.extend_from_slice(&type17(0xFFFF, 3200, 2133, &[]));
         assert_eq!(parse_smbios_ram_below_rated(&table), None);
+    }
+
+    #[test]
+    fn ignores_out_of_range_configured_speeds_without_overflowing() {
+        for configured in [u16::MAX - 100, u16::MAX] {
+            let table = type17(16384, 3200, configured, &[]);
+            assert_eq!(parse_smbios_ram_below_rated(&table), None);
+        }
     }
 
     #[test]

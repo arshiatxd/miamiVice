@@ -46,6 +46,7 @@ pub use mivc_gpu::cardmem;
 pub use mivc_gpu::cardzones;
 pub use mivc_gpu::dlss;
 pub use mivc_gpu::dlssfg;
+pub use mivc_gpu::mfg;
 pub use mivc_gpu::ffx;
 pub use mivc_gpu::fsr;
 pub use mivc_gpu::sharpen;

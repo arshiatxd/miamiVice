@@ -441,6 +441,26 @@ pub fn resolve_action(
     scheme_action(ctx, btn_id, scheme).into()
 }
 
+/// Maps an internal button identifier to the active PlayStation or Xbox display label.
+fn layout_btn_label(layout: ControllerLayout, btn_id: &str) -> &str {
+    if !layout.is_playstation() {
+        return btn_id;
+    }
+    match btn_id {
+        "LB" => "L1",
+        "RB" => "R1",
+        "LT" => "L2",
+        "RT" => "R2",
+        "A" => "Cross",
+        "B" => "Circle",
+        "X" => "Square",
+        "Y" => "Triangle",
+        "Back" => if matches!(layout, ControllerLayout::DualSense) { "Touchpad" } else { "Share" },
+        "Start" => "Options",
+        _ => btn_id,
+    }
+}
+
 // --- Interactive Diagram Stage ---
 /// Renders the control-scheme selector, live device detector, and real controller diagram.
 pub fn draw_controller_stage(
@@ -698,8 +718,9 @@ pub fn draw_controller_stage(
                                 cfg.keybinds.control_scheme,
                                 &cfg.keybinds.controller_binds,
                             );
+                            let btn_lbl = layout_btn_label(*layout, &btn_id);
                             ui.label(
-                                RichText::new(format!("Selected Button [{btn_id}]"))
+                                RichText::new(format!("Selected Button [{btn_lbl}]"))
                                     .size(12.5)
                                     .strong()
                                     .color(pal.cyan),
@@ -713,14 +734,14 @@ pub fn draw_controller_stage(
                                         if ui.selectable_label(cur_val == act, act).clicked() {
                                             cfg.keybinds.controller_binds.insert(map_key.clone(), store.to_owned());
                                             cfg.keybinds.control_scheme = CUSTOM_SCHEME_IDX;
-                                            *toast_out = Some(format!("Mapped [{btn_id}] -> {act} cleanly."));
+                                            *toast_out = Some(format!("Mapped [{btn_lbl}] -> {act} cleanly."));
                                         }
                                     }
                                 });
                             if ui.add(soft_btn("Unbind", pal)).clicked() {
                                 cfg.keybinds.controller_binds.insert(map_key, String::new());
                                 cfg.keybinds.control_scheme = CUSTOM_SCHEME_IDX;
-                                *toast_out = Some(format!("Unbound [{btn_id}]."));
+                                *toast_out = Some(format!("Unbound [{btn_lbl}]."));
                             }
                         } else {
                             ui.label(

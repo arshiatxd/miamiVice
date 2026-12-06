@@ -962,7 +962,7 @@ impl LauncherConfig {
                 self.lod_scale = 1.0;
                 self.grass_lod = 0.85;
                 self.small_cull_threshold = 1.0;
-                self.texture_max_dim = if constrained { 2048 } else { 0 };
+                self.texture_max_dim = if hw.vram_mb >= 10_000 { 0 } else if constrained { 2048 } else { 0 };
                 self.mip_lod_bias = 0.0;
                 self.anisotropic = 16;
                 self.levels_on_demand = "0".into();
@@ -1160,7 +1160,7 @@ impl LauncherConfig {
             self.lod_scale = 0.95;
             self.grass_lod = 0.75;
             self.small_cull_threshold = 1.15;
-            self.pipeline_workers = 6;
+            self.pipeline_workers = if hw.is_16gb_or_less() { 4 } else { 6 };
             "High CPU"
         } else {
             self.cpu_draw_boost = false;
@@ -1169,17 +1169,17 @@ impl LauncherConfig {
             self.lod_scale = 1.0;
             self.grass_lod = 0.90;
             self.small_cull_threshold = 1.0;
-            self.pipeline_workers = 8;
+            self.pipeline_workers = if hw.is_16gb_or_less() { 4 } else { 8 };
             "Ultra CPU"
         };
         self.thin_threads = 0;
 
         self.texture_max_dim = if hw.vram_mb <= 7500 || hw.is_8gb_tier() {
             1024
-        } else if hw.vram_mb <= 11_000 || hw.is_16gb_or_less() {
+        } else if hw.vram_mb < 10_000 {
             2048
-        } else if hw.vram_mb <= 15_000 {
-            4096
+        } else if hw.vram_mb <= 15_000 && hw.is_16gb_or_less() {
+            2048
         } else {
             0
         };
@@ -1464,8 +1464,9 @@ impl LauncherConfig {
         } else {
             self.upscale_quality.dlss_arg()
         };
+        let pkg_ver = env!("CARGO_PKG_VERSION");
         let seed = format!(
-            "# Synced between MiamiVice v1.0.5 Launcher and the in-game F1/F2 menu.\r\n\
+            "# Synced between MiamiVice v{pkg_ver} Launcher and the in-game F1/F2 menu.\r\n\
              VICTORY_MENU_DLSS={dlss_val}\r\n\
              VICTORY_MENU_FRAMEGEN={fg_val}\r\n\
              VICTORY_MENU_FG_TYPE={fg_type}\r\n\

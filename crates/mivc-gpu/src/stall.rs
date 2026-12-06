@@ -241,7 +241,26 @@ pub(crate) fn took(which: usize) {
 /// (`LARP_STALL_S`, 20 by default; 0: never).
 fn after_s() -> u64 {
     static S: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *S.get_or_init(|| mivc_core::env("MIVC_STALL_S").ok().and_then(|v| v.parse().ok()).unwrap_or(20))
+    *S.get_or_init(|| parse_stall_s(mivc_core::env("MIVC_STALL_S").ok().as_deref()))
+}
+
+fn parse_stall_s(value: Option<&str>) -> u64 {
+    value.and_then(|v| v.trim().parse().ok()).unwrap_or(20)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_stall_s;
+
+    #[test]
+    fn parse_stall_s_reads_a_padded_number_and_defaults_to_20() {
+        assert_eq!(parse_stall_s(None), 20);
+        assert_eq!(parse_stall_s(Some("30")), 30);
+        assert_eq!(parse_stall_s(Some(" 30 ")), 30);
+        assert_eq!(parse_stall_s(Some("0 ")), 0);
+        assert_eq!(parse_stall_s(Some("soon")), 20);
+        assert_eq!(parse_stall_s(Some("-1")), 20);
+    }
 }
 
 /// Starts the thread that watches for stalls, once.

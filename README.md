@@ -40,13 +40,13 @@ Playable in the open world on Windows 10/11 (64-bit) with DirectX 12. Performanc
 
 ## Quick Start
 
-1. **Install or extract MiamiVice** from the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (`MiamiVice-Setup-v1.0.5.exe` or `MiamiVice-v1.0.5-win64.zip`) into a local folder, preferably on an SSD.
+1. **Install or extract MiamiVice** from the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (`MiamiVice-Setup-v1.0.51.exe` or `MiamiVice-v1.0.51-win64.zip`) into a local folder, preferably on an SSD.
 2. **Launch `MiamiVice.exe`**: On first launch, an interactive product tour highlights where every essential setting lives.
 3. **Select your game folder**: Open **Game & Paths** -> **Auto-Detect** (or **Browse**) and pick your local `game_scarlett_master.exe` folder. Cache and Save folders automatically route to your fastest SSD unless customized.
 4. *(Optional)* **Install Upscaler SDKs**: In **Performance** -> **Upscaler SDKs**, click **NVIDIA DLSS** or **AMD FSR** to download official binaries locally (`Get-NVIDIA-DLSS.cmd` / `Get-AMD-FSR.cmd`).
 5. **Compile & Preload Shaders/PSOs**: In **Performance**, run **Compile Shaders Only** (offline DXIL translation only) or **Compile All + Warm** (translates shaders and auto-preloads D3D12 PSOs by briefly opening and auto-closing the game window). Active tasks support true process **Pause / Play Resume / Cancel** at any point.
 6. **Optimize Graphics & Display**: Open **Graphics & Display** and click **Auto-Optimize** -- MiamiVice inspects your GPU tier, VRAM, CPU thread count/AVX2 support, display modes, and drive type to tune resolution, upscaler, Frame Gen, shadows, population density, CPU draw-call boost, and DirectStorage I/O while updating live **Video Memory**, **CPU Load**, and **GPU Load** meters.
-7. **Play & In-Game Overlays**: Click **Play** (or **Save & Apply** / sidebar floppy-disc **Save All** first). In-game hotkeys: `F1` Settings menu, `F2` Mod Menu (toggle in **Others**), `F3` Performance HUD, `F7` First-Person camera. The game window displays `Americas | MiamiVice` with live FPS and frame time telemetry.
+7. **Play & In-Game Overlays**: Click **Play** (or **Save & Apply** / sidebar floppy-disc **Save All** first). In-game hotkeys: `F1` Settings menu, `F2` Mod Menu (toggle in **Others**), `F3` Performance HUD, `F7` First-Person camera, `F8` Vehicle Camera Auto-Center. The game window displays `Americas | MiamiVice` with live FPS and frame time telemetry.
 
 <details>
 <summary>Building from source (Rust / MSVC)</summary>
@@ -105,12 +105,12 @@ All runtime variables accept `MIVC_*` (primary), `MIAMIVICE_*`, `LARP_*`, and `V
 ### Frame Rate Benchmarks
 
 <details open>
-<summary><strong>v1.0.5 Benchmarks (Rebased Runtime + Agility SDK 1.620.2.0 + mivc-*)</strong></summary>
+<summary><strong>v1.0.51 Verification & Compatibility Baseline</strong></summary>
 
-| System Specs (CPU · GPU · RAM · Storage) | Preset | Resolution & Upscaler | Frame Gen | Measured FPS | Notes |
+| System Specs (CPU · GPU · RAM · Storage) | Preset | Resolution & Upscaler | Frame Gen | Measured Result | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Ryzen 5 3600X · RTX 3080 10 GB · 16 GB · HDD** | Xbox Series X | 1080p · DLSS Quality | **2x DLSS FG** | **28 - 30+ fps** | Sustained playable open-world framerate; warm boot ~64s; HDD story load >5 min unless using SSD + warmed PSOs |
-| **Core i5-11400F · RTX 3060 12 GB · 16 GB · HDD** | Standard | 720p / 1080p · Upscaled | **OFF** | **~30 fps (cap)** | Higher single-thread IPC hits near 30 fps frame cap; remaining periodic hitches stem from mechanical HDD reads |
+| **Ryzen 5 3600X · RTX 3080 10 GB · 16 GB · HDD** | Xbox Series X | 1080p · DLSS Quality (1280x720 -> 1920x1080) | **Auto (FSR 3 FG 2x) + Reflex** | **54.1s menu boot · 60.0 fps menu/load** | Zero setting warnings (`LARP_FRAME_RATE=1000`, `LARP_TEXTURE_DETAIL=full`); `70,997` warmed PSO blobs & `51,508` shaders synced; streamed heap auto-tuned to `3,094 MB` (`256 MB` kept mips) |
+| **Core i5-11400F · RTX 3060 12 GB · 16 GB · HDD** | Standard | 720p / 1080p · Upscaled | **OFF** | **~30 fps (cap)** | Enters free roam reliably; `v1.0.51` syncs `#939` placed-view SRV/UAV rebuild to resolve missing NPC faces/textures |
 
 </details>
 
@@ -134,10 +134,11 @@ All runtime variables accept `MIVC_*` (primary), `MIAMIVICE_*`, `LARP_*`, and `V
 
 ---
 
-## What's Changed (v1.0.5)
+## What's Changed (v1.0.51)
 
-- **Rebased Core Runtime & `mivc-*` Workspace:** Integrated upstream compatibility updates (decoupled XMA audio decoding + `MIVC_AUDIO_LOCK` anti-crackle heap lock, targeted RT UAV barriers & async 5s sweep hitch fix, placed-view & orphan memory leak fixes, RX 9070 XT low-4 GiB startup cushion, hybrid-GPU laptop adapter selection, DLSS FG GPU-bound pacer fixes, 240Hz DSC borderless / `5120x1440` display fixes, DualSense trigger release, and RAM-scaled pipeline workers), unified under `crates/mivc-*` and `apps/mivc` with `.mivc-root`, `MIVC_*`/`LARP_*`/`VICTORY_*` env fallbacks, Agility SDK `1.620.2.0`, `MIVC_HOLD_PIPELINES=0`, `Americas | MiamiVice` window branding, and fast direct-archive shader scanning.
-- **Overhauled `MiamiVice.exe` Launcher:** Interactive product tour, auto-detected Drift-Lift PS5/PS4/Xbox/360/KB&M mapper with analog thumbsticks & hardware icons, Primary/Secondary `Press`/`Tap`/`Hold` keybinds, reactive VRAM/CPU/GPU budget meters, true process Pause/Play Resume, auto-preload in `Compile All + Warm`, hardware-aware Auto-Optimize, and Save Editor icons.
+- **Upstream `gamingwithhomie/larp` Sync (85 Commits) & Missing NPC Face Fix:** Rebuilt placed-view SRV/UAV slots (`#939`) so streaming character face and skin textures bind consistently instead of showing missing NPC faces; added mip/upload memory reaping (`#1256`, `#889`), `MIVC_HOST_RAM_FLOOR_MB=768` (`#1162`), `<10 GiB` VRAM/RAM stream-budget auto-capping (`#1122`), built-in Ada/Blackwell MFG unlocker, null UAV float-channel fix, lock-free `RangeSet`, AVX2 shadow diffing, one-recipe-at-a-time pipeline catalog, Streamline search-path fix, cursor center-locking, and `F8` vehicle camera auto-center toggle.
+- **Startup Pipeline Hold & Setting Parser Fixes:** Updated `created()`, `listed()`, and `wait_until_all_made()` (`frame_render_phases_create`) to honor `MIVC_HOLD_PIPELINES=0` (`MIVC_SKIP_HOLD=1`) so menu entry never stalls waiting on background pipelines; added `"unlimited"` / `"uncapped"` and `"high"` / `"medium"` / `"low"` env aliases; updated `nvprofile.rs`, `run.rs`, `advisor.rs`, and `locales/*.json` to target `victory.exe`.
+- **`MiamiVice.exe` Launcher (`v1.0.51`) Fixes:** Fixed invalid `LARP_FRAME_RATE="unlimited"` -> `1000` and `LARP_TEXTURE_DETAIL="high"` -> `"full"` / `"1 level down"` / `"2 levels down"`; removed dead/stale `VICTORY_*` overrides; wired `MIVC_NO_TEARING`, `MIVC_SUBRENDER_WORKERS`, `MIVC_DSTORAGE_WORKERS`, `MIVC_HOST_RAM_FLOOR_MB=768`, `MIVC_KEPT_MIPS_MB=256`, and `MIVC_VEHICLE_AUTO_CENTER` / `MIVC_KEYBOARD_DRIVING` / `MIVC_WHEEL_SCROLL_INVERT`; fixed **Performance** hashed `blobs*` scanning so `Warmed PSOs` & `Driver Cache` show synced PSO counts instead of `0`; mapped PlayStation (`L1`/`Cross`/etc.) labels in the **Controls** selected-button bar; documented `F8` in hotkeys.
 
 ---
 

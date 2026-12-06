@@ -19,7 +19,7 @@ fn hide_window(cmd: &mut Command) {
 
 use crate::config::{
     ControlsMode, DisplayMode, FRAME_LOCK_MAX_CAP, FRAME_LOCK_VSYNC,
-    HardwarePreset, LauncherConfig, UpscalerChoice,
+    LauncherConfig, UpscalerChoice,
 };
 use crate::gpu::{GpuVendor, HardwareInfo};
 use crate::win_proc;
@@ -143,7 +143,7 @@ pub fn scan_cache_stats(cache_dir: &Path) -> CacheStats {
     let mut warmed_psos = std::fs::read_to_string(pipe_dir.join("warm-done.txt"))
         .map(|s| s.lines().filter(|l| !l.trim().is_empty()).count())
         .unwrap_or(0);
-    let driver_hashes = std::fs::read_to_string(pipe_dir.join("warm-done.txt"))
+    let mut driver_hashes = std::fs::read_to_string(pipe_dir.join("warm-done.txt"))
         .map(|s| {
             let mut drivers = std::collections::HashSet::new();
             for line in s.lines() {
@@ -154,12 +154,42 @@ pub fn scan_cache_stats(cache_dir: &Path) -> CacheStats {
             drivers.len()
         })
         .unwrap_or(0);
-    if warmed_psos == 0 {
-        let blobs_dir = pipe_dir.join("blobs");
-        if blobs_dir.is_dir()
-            && let Ok(rd) = std::fs::read_dir(&blobs_dir)
-        {
-            warmed_psos = rd.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file())).count();
+    if warmed_psos == 0
+        && let Ok(top) = std::fs::read_dir(&pipe_dir)
+    {
+        let mut blob_dir_revs = 0usize;
+        for entry in top.flatten() {
+            let path = entry.path();
+            let is_blob_dir = path.is_dir()
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with("blobs"));
+            if !is_blob_dir {
+                continue;
+            }
+            let mut count = 0usize;
+            let mut stack = vec![path];
+            while let Some(dir) = stack.pop() {
+                if let Ok(rd) = std::fs::read_dir(&dir) {
+                    for sub in rd.flatten() {
+                        if let Ok(ft) = sub.file_type() {
+                            if ft.is_file() {
+                                count += 1;
+                            } else if ft.is_dir() {
+                                stack.push(sub.path());
+                            }
+                        }
+                    }
+                }
+            }
+            if count > 0 {
+                warmed_psos += count;
+                blob_dir_revs += 1;
+            }
+        }
+        if driver_hashes == 0 && blob_dir_revs > 0 {
+            driver_hashes = blob_dir_revs;
         }
     }
 
@@ -462,138 +492,46 @@ pub fn build_launch_env(
     }
 
     let is_borderless = cfg.display_mode == DisplayMode::Borderless;
-    env.insert("VICTORY_FULLSCREEN".into(), if is_borderless { "1" } else { "0" }.into());
+    env.insert("MIVC_DISPLAY_MODE".into(), if is_borderless { "borderless" } else { "windowed" }.into());
     env.insert("LARP_DISPLAY_MODE".into(), if is_borderless { "borderless" } else { "windowed" }.into());
 
     let res_str = cfg.resolution.env_str();
     env.insert("LARP_RESOLUTION".into(), res_str.clone());
     env.insert("VICTORY_DISPLAY_MODE".into(), res_str);
-    if cfg.resolution.width >= 2560 {
-        env.insert("VICTORY_NATIVE_1440P".into(), "1".into());
-    }
 
     let fps_env = if cfg.frame_lock > FRAME_LOCK_MAX_CAP {
-        "unlimited".to_owned()
+        "1000".to_owned()
     } else if cfg.frame_lock == FRAME_LOCK_VSYNC {
         "60".to_owned()
     } else {
-        cfg.frame_lock.to_string()
+        cfg.frame_lock.clamp(1, 1000).to_string()
     };
     env.insert("LARP_FRAME_RATE".into(), fps_env);
 
-    const TITLE_MAX_FPS: u32 = 60;
-    let title_ms = |fps: u32| format!("{:.3}", 1000.0 / (fps.clamp(1, TITLE_MAX_FPS) as f64));
-    if cfg.frame_lock == FRAME_LOCK_VSYNC {
-        env.insert("VICTORY_VSYNC".into(), "1".into());
-        env.insert("VICTORY_TEARING".into(), "0".into());
-        env.insert("VICTORY_FRAME_INTERVAL_MS".into(), title_ms(TITLE_MAX_FPS));
-    } else if cfg.frame_lock > FRAME_LOCK_MAX_CAP {
-        env.insert("VICTORY_VSYNC".into(), "0".into());
-        env.insert(
-            "VICTORY_TEARING".into(),
-            if cfg.allow_tearing { "1" } else { "0" }.into(),
-        );
-        env.insert("VICTORY_FRAME_INTERVAL_MS".into(), title_ms(TITLE_MAX_FPS));
-    } else {
-        env.insert("VICTORY_VSYNC".into(), "0".into());
-        env.insert(
-            "VICTORY_TEARING".into(),
-            if cfg.allow_tearing { "1" } else { "0" }.into(),
-        );
-        env.insert("VICTORY_FRAME_INTERVAL_MS".into(), title_ms(cfg.frame_lock));
+    let no_tearing = !cfg.allow_tearing || cfg.frame_lock == FRAME_LOCK_VSYNC;
+    env.insert("MIVC_NO_TEARING".into(), if no_tearing { "1" } else { "0" }.into());
+
+    if cfg.thin_threads > 0 {
+        env.insert("MIVC_SUBRENDER_WORKERS".into(), cfg.thin_threads.to_string());
     }
 
-    env.insert("VICTORY_THIN".into(), "1".into());
-    env.insert(
-        "VICTORY_THIN_THREADS".into(),
-        if cfg.thin_threads > 0 {
-            cfg.thin_threads.to_string()
-        } else if hw.logical_cpus >= 16 {
-            "6".into()
-        } else if hw.logical_cpus >= 12 {
-            "4".into()
-        } else {
-            "3".into()
-        },
-    );
-    env.insert(
-        "VICTORY_LAND_THREADS".into(),
-        if hw.logical_cpus >= 16 { "3".into() } else { "2".into() },
-    );
-    env.insert(
-        "VICTORY_UNDER_THREADS".into(),
-        if hw.logical_cpus >= 16 { "4".into() } else { "2".into() },
-    );
-    env.insert(
-        "VICTORY_VIEW_THREADS".into(),
-        if hw.logical_cpus >= 16 { "3".into() } else { "2".into() },
-    );
-    env.insert(
-        "VICTORY_WIDE_THREADS".into(),
-        if hw.logical_cpus >= 16 {
-            "4".into()
-        } else if hw.logical_cpus >= 12 {
-            "3".into()
-        } else {
-            "2".into()
-        },
-    );
-    env.insert(
-        "VICTORY_DSTORAGE_WORKERS".into(),
-        if hw.logical_cpus >= 16 { "4".into() } else { "2".into() },
-    );
-    env.insert("VICTORY_PLACED_ORDER".into(), "1".into());
-    env.insert("VICTORY_JOIN_PARTS".into(), "24".into());
-    env.insert("VICTORY_JOIN_LISTS".into(), "128".into());
-    env.insert("VICTORY_JOIN_ONE_EXEC".into(), "1".into());
-    env.insert("VICTORY_LAND_SKIP".into(), "1".into());
-    env.insert("VICTORY_RELAY".into(), "2".into());
-    env.insert("VICTORY_RELAY_COPY".into(), "1".into());
-    env.insert("VICTORY_DYNAMIC_WAIT".into(), "1".into());
-    env.insert("VICTORY_WIDE_BACK".into(), "1".into());
-    env.insert("VICTORY_CARD_REHASH_RUNS".into(), "1".into());
-    env.insert("VICTORY_CARD_BATCH".into(), "1".into());
-    env.insert("VICTORY_SUBMIT_SPLIT".into(), "1".into());
-    env.insert("VICTORY_ASK_FIRST".into(), "1".into());
-    env.insert("VICTORY_OFF_LINE".into(), "1".into());
-    env.insert("VICTORY_HOST_FLOAT".into(), "1".into());
-    env.insert("VICTORY_JOIN_COPIES".into(), "1".into());
-    env.insert("VICTORY_CARD_STEPS".into(), "2".into());
-    env.insert("VICTORY_CARD_AWAKE".into(), "1".into());
-    env.insert("VICTORY_CARD_BUFFERS_MIN_KB".into(), "64".into());
-    env.insert(
-        "VICTORY_CARD_BUFFERS_MB".into(),
-        if hw.is_8gb_tier() {
-            "1024"
-        } else if hw.vram_mb <= 13_000 || hw.is_16gb_or_less() {
-            "1536"
-        } else {
-            "2048"
-        }
-        .into(),
-    );
-    env.insert("VICTORY_PORT_CONSTANTS".into(), "1".into());
-    env.insert("VICTORY_INDIRECT_WINDOW".into(), "1".into());
-    env.insert("VICTORY_INDIRECT_BATCH".into(), "2".into());
-    env.insert("VICTORY_UPLOAD_AHEAD".into(), "1".into());
-    env.insert("VICTORY_SHOW_AFTER".into(), "1".into());
-    env.insert("VICTORY_MAP_THREADS".into(), "1".into());
-    env.insert("VICTORY_WC_NO_BACK".into(), "1".into());
-    env.insert("VICTORY_WC_NO_BACK_MIN_KB".into(), "1024".into());
-    env.insert("VICTORY_SOFT_VIEWS".into(), "copies".into());
-
     let hdd_flag = if cfg.dstorage_hdd_io { "1" } else { "0" };
+    env.insert("MIVC_DSTORAGE_WORKERS".into(), if cfg.dstorage_hdd_io { "1" } else { "2" }.into());
     env.insert("LARP_DSTORAGE_HDD_MODE".into(), hdd_flag.into());
     env.insert("MIAMIVICE_DSTORAGE_HDD_MODE".into(), hdd_flag.into());
     env.insert("LARP_DSTORAGE_HDD_ELEVATOR".into(), hdd_flag.into());
-    env.insert("VICTORY_DSTORAGE_IO".into(), "handles".into());
-    env.insert("VICTORY_DSTORAGE_PRIORITY".into(), "high".into());
     env.insert("VICTORY_DSTORAGE_HDD_ELEVATOR".into(), hdd_flag.into());
     env.insert("LARP_DSTORAGE_STAGING_MB".into(), cfg.dstorage_staging_mb.to_string());
     env.insert(
         "VICTORY_DSTORAGE_STAGING_MB".into(),
         cfg.dstorage_staging_mb.to_string(),
     );
+    if hw.is_16gb_or_less() {
+        env.insert("MIVC_HOST_RAM_FLOOR_MB".into(), "768".into());
+    }
+    if hw.vram_mb <= 10_500 {
+        env.insert("MIVC_KEPT_MIPS_MB".into(), "256".into());
+    }
     if cfg.shader_replace_enabled {
         let sr_dir = Path::new(&cfg.runtime_dir).join("shader-replace");
         if sr_dir.is_dir() {
@@ -605,69 +543,14 @@ pub fn build_launch_env(
         env.insert("LARP_SHADER_REPLACE".into(), "0".into());
         env.insert("MIAMIVICE_SHADER_REPLACE".into(), "0".into());
     }
-    env.insert("VICTORY_TEXTURE_POOL".into(), "1".into());
-    env.insert("VICTORY_POOL_SMALL".into(), "0".into());
-    env.insert("VICTORY_RIPE_BLOCKS".into(), "0".into());
-    env.insert("VICTORY_TEXTURE_NO_WAIT".into(), "1".into());
-    env.insert(
-        "VICTORY_TEXTURE_CATCHUP".into(),
-        if cfg.texture_catchup { "1" } else { "0" }.into(),
-    );
-    env.insert(
-        "VICTORY_TEXTURE_STAGE_MS".into(),
-        cfg.texture_stage_ms.to_string(),
-    );
-    env.insert("VICTORY_LEVELS_ON_DEMAND".into(), "0".into());
-    if cfg.texture_max_dim > 0 {
-        env.insert("VICTORY_TEXTURE_MAX_DIM".into(), cfg.texture_max_dim.to_string());
-    }
-    if cfg.mip_lod_bias > 0.01 {
-        env.insert("VICTORY_MIP_LOD_BIAS".into(), format!("{:.2}", cfg.mip_lod_bias));
-    }
-    env.insert("VICTORY_PRELUDE_UPLOADS".into(), "1".into());
-    env.insert("VICTORY_SHOW_NEW_LATER".into(), "1".into());
-    env.insert("VICTORY_TABLED_REREAD".into(), "1".into());
-    env.insert("VICTORY_QUEUE_HOST_TEXTURES".into(), "0".into());
-    env.insert("VICTORY_HEAP_SYNC_FIRST".into(), "1".into());
-    env.insert("VICTORY_SYNC_IN_PLACE".into(), "1".into());
-    env.insert("VICTORY_SPANS_QUICK".into(), "1".into());
-    env.insert("VICTORY_SYNC_FINE".into(), "1".into());
-    env.insert("VICTORY_HEAP_SYNC_AT_SUBMIT".into(), "1".into());
 
-    if cfg.ambient_light {
-        env.insert("VICTORY_AMBIENT".into(), "0.8".into());
-        env.insert("VICTORY_AMBIENT_AIR".into(), "1.5".into());
-        env.insert("VICTORY_AMBIENT_ONCE".into(), "1".into());
-    }
-    env.insert(
-        "VICTORY_AMBIENT_SPECULAR".into(),
-        if cfg.ambient_specular { "1" } else { "0" }.into(),
-    );
-    env.insert(
-        "VICTORY_EARLY_DEPTH".into(),
-        if cfg.early_depth { "1" } else { "0" }.into(),
-    );
-    env.insert(
-        "VICTORY_LEAVE_OUT".into(),
-        "02384a60fda6f2d0,731a39171b568298".into(),
-    );
     let blobs_flag = if cfg.pipeline_binary_cache { "1" } else { "0" };
-    env.insert("VICTORY_PIPELINE_BOOK".into(), blobs_flag.into());
     env.insert("MIVC_PIPELINE_BLOBS".into(), blobs_flag.into());
     env.insert("LARP_PIPELINE_BLOBS".into(), blobs_flag.into());
     let workers_str = cfg.pipeline_workers.max(1).to_string();
     env.insert("VICTORY_PIPELINE_WORKERS".into(), workers_str.clone());
     env.insert("MIVC_PRELOAD_THREADS".into(), workers_str.clone());
     env.insert("LARP_PRELOAD_THREADS".into(), workers_str);
-    env.insert("VICTORY_PIPELINE_LOWEST".into(), "0".into());
-    env.insert("VICTORY_PIPELINE_SLOW".into(), "0".into());
-
-    env.insert(
-        "VICTORY_HOST_WAVE".into(),
-        if vendor == GpuVendor::Amd { "64" } else { "32" }.into(),
-    );
-    env.insert("VICTORY_SHADER_OPT".into(), "191".into());
-    env.insert("VICTORY_PORT_CBV".into(), "0".into());
 
     // --- Upscalers & Frame Gen ---
     let rt_path = Path::new(&cfg.runtime_dir);
@@ -700,8 +583,7 @@ pub fn build_launch_env(
     }
     if fsr_up_ok || fsr_fg_ok {
         let fx_str = fx_dir.to_string_lossy().into_owned();
-        env.insert("LARP_FSR_PATH".into(), fx_str.clone());
-        env.insert("VICTORY_FIDELITYFX_DIR".into(), fx_str);
+        env.insert("LARP_FSR_PATH".into(), fx_str);
     }
 
     let up_arg = match cfg.upscaler {
@@ -735,19 +617,12 @@ pub fn build_launch_env(
         "LARP_TEXTURE_DETAIL".into(),
         match cfg.texture_max_dim {
             0 => "full",
-            1024 => "medium",
-            _ => "high",
+            1024 => "2 levels down",
+            _ if hw.vram_mb <= 10_000 => "1 level down",
+            _ => "full",
         }
         .into(),
     );
-
-    if up_arg == "dlss" {
-        env.insert("VICTORY_DLSS".into(), "1".into());
-        env.insert("VICTORY_DLSS_MODE".into(), cfg.upscale_quality.dlss_arg().into());
-    } else if up_arg == "fsr" {
-        env.insert("VICTORY_PC_FSR".into(), "1".into());
-        env.insert("VICTORY_DLSS_MODE".into(), cfg.upscale_quality.dlss_arg().into());
-    }
 
     let resolved_fg = cfg.resolve_frame_gen(hw, sl_ok, fsr_fg_ok || fsr_up_ok);
     if resolved_fg.active {
@@ -759,56 +634,36 @@ pub fn build_launch_env(
             "LARP_FG_HUDLESS".into(),
             if cfg.hudless_fg { "1" } else { "0" }.into(),
         );
-        if resolved_fg.engine_arg == "dlss" {
-            env.insert("VICTORY_FRAMEGEN".into(), "1".into());
-        } else if resolved_fg.engine_arg == "fsr" {
-            env.insert("VICTORY_FSR_FRAMEGEN".into(), "1".into());
-        }
-        env.insert("VICTORY_FRAMEGEN_X".into(), resolved_fg.effective_mult.to_string());
     } else {
         env.insert("LARP_FRAME_GENERATION".into(), "off".into());
     }
 
-    let fg_active = resolved_fg.active;
-    let room_pct = if cfg.preset == HardwarePreset::XboxSeriesS || hw.is_8gb_tier() {
-        82
-    } else if fg_active && hw.vram_mb <= 11_000 {
-        70
-    } else if fg_active {
-        80
-    } else {
-        88
-    };
-    env.insert("VICTORY_TEXTURE_ROOM_PERCENT".into(), room_pct.to_string());
-
     let controls_ini = cfg.write_controls_ini();
     let controls_str = controls_ini.to_string_lossy().into_owned();
-    env.insert("LARP_CONTROLS_INI".into(), controls_str.clone());
-    env.insert("VICTORY_KEYBINDS_FILE".into(), controls_str);
-    let (larp_ctrl, legacy_mode) = match cfg.controls_mode {
-        ControlsMode::GamepadOnly => ("pad", "gamepad"),
+    env.insert("LARP_CONTROLS_INI".into(), controls_str);
+    let larp_ctrl = match cfg.controls_mode {
+        ControlsMode::GamepadOnly => "pad",
         ControlsMode::KeyboardMouse => {
-            if cfg.use_both_inputs { ("auto", "both") } else { ("mnk", "kbm") }
+            if cfg.use_both_inputs { "auto" } else { "mnk" }
         }
-        ControlsMode::Auto => ("auto", "both"),
+        ControlsMode::Auto => "auto",
     };
     env.insert("LARP_CONTROLS".into(), larp_ctrl.into());
-    env.insert("VICTORY_INPUT_MODE".into(), legacy_mode.into());
+    env.insert("MIVC_MOUSE_SENS".into(), format!("{:.3}", cfg.mouse_sensitivity));
+    env.insert("LARP_MOUSE_CAMERA_SENS".into(), format!("{:.3}", cfg.mouse_sensitivity));
+    env.insert("MIVC_MOUSE_INVERT_Y".into(), if cfg.invert_y { "1" } else { "0" }.into());
     env.insert(
-        "VICTORY_MOUSE_SENS".into(),
-        format!("{:.3}", cfg.mouse_sensitivity),
+        "MIVC_VEHICLE_AUTO_CENTER".into(),
+        if cfg.keybinds.vehicle_auto_center { "1" } else { "0" }.into(),
     );
     env.insert(
-        "LARP_MOUSE_CAMERA_SENS".into(),
-        format!("{:.3}", cfg.mouse_sensitivity),
+        "MIVC_KEYBOARD_DRIVING".into(),
+        if cfg.keybinds.drive_ws_triggers { "1" } else { "0" }.into(),
     );
     env.insert(
-        "VICTORY_MOUSE_INVERT_Y".into(),
-        if cfg.invert_y { "1" } else { "0" }.into(),
+        "MIVC_WHEEL_SCROLL_INVERT".into(),
+        if cfg.keybinds.wheel_invert { "1" } else { "0" }.into(),
     );
-    if cfg.controls_mode == ControlsMode::KeyboardMouse && !cfg.use_both_inputs {
-        env.insert("VICTORY_ONE_PAD".into(), "0".into());
-    }
 
     env.insert(
         "LARP_FIRST_PERSON".into(),
@@ -838,15 +693,10 @@ pub fn build_launch_env(
     env.insert("LARP_AUDIO_LOCK".into(), "1".into());
 
     if cfg.dred {
-        env.insert("VICTORY_D3D12_DRED".into(), "1".into());
         env.insert("LARP_D3D12_DRED".into(), "1".into());
     }
     if cfg.gpu_timing {
-        env.insert("VICTORY_GPU_TIMING".into(), "1".into());
         env.insert("LARP_GPU_TIMING".into(), "1".into());
-    }
-    if cfg.timer_log {
-        env.insert("VICTORY_TIMER_LOG".into(), "1".into());
     }
 
     let mivc_mirror: Vec<(String, String)> = env

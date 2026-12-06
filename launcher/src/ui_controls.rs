@@ -244,6 +244,7 @@ fn draw_sensitivity_and_hotkeys(ui: &mut Ui, pal: &Palette, cfg: &mut LauncherCo
         ("F2", "Toggle In-Game Mod Menu Overlay (enable in Others tab)"),
         ("F3", "Toggle Performance & Frame Generation HUD"),
         ("F7", "Toggle First-Person Camera Mode"),
+        ("F8", "Cycle Vehicle Camera Auto-Center (Off / Auto / On)"),
         ("Alt + Enter", "Safe Borderless Fullscreen Toggle"),
     ] {
         ui.horizontal(|ui| {
