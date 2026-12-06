@@ -190,6 +190,7 @@ impl MiamiViceApp {
         let preview_mode = std::env::var("MIAMIVICE_PREVIEW_STATE").ok();
         let mut tab = Tab::Home;
         let mut gfx_subtab = 0usize;
+        let mut gfx_focus_key = String::from("preset");
         let mut perf_subtab = 0usize;
         let mut ctrl_subtab = if detected_controller == ControllerLayout::KeyboardMouse { 1 } else { 0 };
         let mut selected_pad_btn = None;
@@ -229,6 +230,18 @@ impl MiamiViceApp {
                     cfg.dark_mode = true;
                     tab = Tab::Graphics;
                     gfx_subtab = 1;
+                }
+                "graphics_world" => {
+                    cfg.dark_mode = true;
+                    tab = Tab::Graphics;
+                    gfx_subtab = 2;
+                    gfx_focus_key = "ambient_light".into();
+                }
+                "graphics_cpu" => {
+                    cfg.dark_mode = true;
+                    tab = Tab::Graphics;
+                    gfx_subtab = 3;
+                    gfx_focus_key = "small_cull".into();
                 }
                 "performance_idle" => {
                     cfg.dark_mode = true;
@@ -366,7 +379,7 @@ impl MiamiViceApp {
             hw,
             tab,
             gfx_subtab,
-            gfx_focus_key: "preset".into(),
+            gfx_focus_key,
             perf_subtab,
             perf_focus_key: "dstorage_hdd".into(),
             mods_focus_key: "mod_menu".into(),

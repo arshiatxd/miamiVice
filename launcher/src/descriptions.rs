@@ -206,7 +206,7 @@ pub fn describe_setting(
                     _ => "Full cascade resolution plus particle and high-detail decoration shadows.".into(),
                 },
                 warning: None,
-                preview_kind: "lighting",
+                preview_kind: "none",
             }
         }
         "reflection_quality" => {
@@ -223,7 +223,7 @@ pub fn describe_setting(
                     _ => "4x SSRO sample count for clean car body, window, and wet surface reflections.".into(),
                 },
                 warning: None,
-                preview_kind: "lighting",
+                preview_kind: "none",
             }
         }
         "water_quality" => SettingDoc {
@@ -236,7 +236,7 @@ pub fn describe_setting(
                 "Uses lightweight low-res environment reflections on water surfaces.".into()
             },
             warning: None,
-            preview_kind: "lighting",
+            preview_kind: "none",
         },
         "ray_tracing" => SettingDoc {
             title: "Ray-Traced Lighting & Shadows".into(),
@@ -250,7 +250,7 @@ pub fn describe_setting(
                 "Uses fast rasterized lighting and shadow maps for higher raw frame rate.".into()
             },
             warning: None,
-            preview_kind: "lighting",
+            preview_kind: "none",
         },
         "shader_replace" => SettingDoc {
             title: "Enhanced Surface & Reflection Shaders".into(),
@@ -262,7 +262,7 @@ pub fn describe_setting(
                 "Runs unmodified original console shaders without wet-surface or contrast tuning.".into()
             },
             warning: None,
-            preview_kind: "lighting",
+            preview_kind: "none",
         },
         "ambient_light" => SettingDoc {
             title: "Soft Ambient Indirect Lighting".into(),
@@ -274,7 +274,7 @@ pub fn describe_setting(
                 "Uses raw base lighting values with darker unlit shadow areas.".into()
             },
             warning: None,
-            preview_kind: "lighting",
+            preview_kind: "none",
         },
         "ambient_specular" => SettingDoc {
             title: "Surface Reflection Specular Polish".into(),
@@ -286,7 +286,7 @@ pub fn describe_setting(
                 "Disables ambient specular lift for a flatter matte look.".into()
             },
             warning: None,
-            preview_kind: "lighting",
+            preview_kind: "none",
         },
         "motion_blur" => SettingDoc {
             title: "Motion Blur".into(),
@@ -298,7 +298,7 @@ pub fn describe_setting(
                 "Keeps all motion frames razor sharp — preferred when using Frame Generation.".into()
             },
             warning: None,
-            preview_kind: "display",
+            preview_kind: "none",
         },
         "population_density" => SettingDoc {
             title: "Population Density (CPU-Bound)".into(),
@@ -312,7 +312,7 @@ pub fn describe_setting(
                 "Full console-density crowds; demands strong single-thread CPU performance.".into()
             },
             warning: None,
-            preview_kind: "workload",
+            preview_kind: "none",
         },
         "vehicle_density" => SettingDoc {
             title: "Vehicle Traffic Density (CPU-Bound)".into(),
@@ -326,7 +326,7 @@ pub fn describe_setting(
                 "Peak console traffic density across highways and downtown intersections.".into()
             },
             warning: None,
-            preview_kind: "workload",
+            preview_kind: "none",
         },
         "lod_scale" => SettingDoc {
             title: "World LOD Scale".into(),
@@ -338,7 +338,7 @@ pub fn describe_setting(
                 "Maintains detailed far-horizon skyline meshes and road props.".into()
             },
             warning: None,
-            preview_kind: "workload",
+            preview_kind: "none",
         },
         "grass_lod" => SettingDoc {
             title: "Grass & Foliage Density".into(),
@@ -350,7 +350,7 @@ pub fn describe_setting(
                 "Lush coastal vegetation with heavier geometry fill rate cost.".into()
             },
             warning: None,
-            preview_kind: "workload",
+            preview_kind: "none",
         },
         "small_cull" => SettingDoc {
             title: "Small Object Culling".into(),
@@ -362,7 +362,7 @@ pub fn describe_setting(
                 "Preserves small roadside debris, signs, and fixtures at longer distances.".into()
             },
             warning: None,
-            preview_kind: "workload",
+            preview_kind: "none",
         },
         "cpu_draw_boost" => SettingDoc {
             title: "CPU Draw-Call Reduction".into(),
@@ -374,7 +374,7 @@ pub fn describe_setting(
                 "Keeps full async compute and maximum vehicle mesh fidelity.".into()
             },
             warning: None,
-            preview_kind: "workload",
+            preview_kind: "none",
         },
         "texture_max_dim" => SettingDoc {
             title: "Texture Detail Cap".into(),
@@ -392,7 +392,7 @@ pub fn describe_setting(
                 _ => "1K cap eliminating VRAM thrashing on entry GPUs or 8 GB configurations.".into(),
             },
             warning: None,
-            preview_kind: "workload",
+            preview_kind: "none",
         },
         "anisotropic" => SettingDoc {
             title: "Anisotropic Filtering".into(),
@@ -403,7 +403,7 @@ pub fn describe_setting(
                 if cfg.anisotropic >= 16 { "Maximum 16x" } else { "Balanced" }
             ),
             warning: None,
-            preview_kind: "display",
+            preview_kind: "none",
         },
         "mip_lod_bias" => SettingDoc {
             title: "Far Mip LOD Bias".into(),
@@ -415,7 +415,7 @@ pub fn describe_setting(
                 format!("+{:.2} bias trims distant texture memory bandwidth cleanly.", cfg.mip_lod_bias)
             },
             warning: None,
-            preview_kind: "workload",
+            preview_kind: "none",
         },
         "reflex" => SettingDoc {
             title: "NVIDIA Reflex Low Latency".into(),

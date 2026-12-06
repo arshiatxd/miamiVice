@@ -8,8 +8,9 @@ use crate::config::{
 use crate::descriptions::describe_setting;
 use crate::gpu::HardwareInfo;
 use crate::theme::{
-    Palette, console_detail_pane, console_section_label, console_slider_row, console_stepper_row,
-    console_subtabs, console_toggle_row, primary_btn, rounded_card, save_apply_btn,
+    Palette, console_budget_pane, console_detail_pane, console_section_label, console_slider_row,
+    console_stepper_row, console_subtabs, console_toggle_row, primary_btn, rounded_card,
+    save_apply_btn,
 };
 use crate::tour::TourAnchors;
 
@@ -80,6 +81,8 @@ pub fn draw_graphics_panel(
                     ui.set_max_width(right_w);
                     let doc = describe_setting(focus_key, cfg, hw, sl_ok, fsr_ok);
                     console_detail_pane(ui, pal, &doc, cfg, hw);
+                    ui.add_space(6.0);
+                    console_budget_pane(ui, pal, cfg, hw);
                 },
             );
         });

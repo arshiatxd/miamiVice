@@ -5,9 +5,11 @@ use egui::{
     Vec2,
 };
 
-use crate::config::{HardwarePreset, LauncherConfig};
+use crate::config::{
+    FrameGenChoice, HardwarePreset, LauncherConfig, UpscaleQuality, UpscalerChoice,
+};
 use crate::descriptions::SettingDoc;
-use crate::gpu::HardwareInfo;
+use crate::gpu::{GpuTier, HardwareInfo};
 use crate::icons::{paint_cancel_circle_icon, paint_pause_circle_icon};
 
 // --- Color Palette ---
@@ -604,7 +606,7 @@ pub fn console_detail_pane(
     pal: &Palette,
     doc: &SettingDoc,
     cfg: &LauncherConfig,
-    _hw: &HardwareInfo,
+    hw: &HardwareInfo,
 ) {
     let pane_w = ui.available_width().max(180.0);
     Frame::new()
@@ -642,7 +644,7 @@ pub fn console_detail_pane(
                     Stroke::new(1.0_f32, pal.border.gamma_multiply(0.45)),
                     egui::StrokeKind::Inside,
                 );
-                paint_setting_preview(ui.painter(), pal, prev_r, doc, cfg);
+                paint_setting_preview(ui.painter(), pal, prev_r, doc, cfg, hw);
                 ui.add_space(10.0);
             }
             ui.add(egui::Label::new(RichText::new(&doc.summary).size(12.0).color(pal.text_muted)).wrap());
@@ -675,12 +677,175 @@ pub fn console_detail_pane(
 }
 
 /// Paints a minimal schematic illustration inside the right contextual preview card.
+/// Estimates live VRAM (MB), CPU load fraction, GPU load fraction, and VRAM status color from settings + hardware.
+pub fn estimate_system_budgets(cfg: &LauncherConfig, hw: &HardwareInfo) -> (u64, u64, f32, f32, Color32) {
+    let total_vram = hw.vram_mb.max(2048);
+    let scale = match cfg.upscaler {
+        UpscalerChoice::Native => 1.0_f32,
+        _ => match cfg.upscale_quality {
+            UpscaleQuality::Quality => 0.67,
+            UpscaleQuality::Balanced => 0.58,
+            UpscaleQuality::Performance => 0.50,
+            UpscaleQuality::DlaaNative => 1.0,
+        },
+    };
+    let px_ratio = ((cfg.resolution.width as f32 * cfg.resolution.height as f32) / (1920.0 * 1080.0)).clamp(0.25, 4.2);
+    let base_mb = if cfg.effective_console_series_x() { 2450.0 } else { 1950.0 };
+    let rt_targets = px_ratio * (720.0 * scale + 310.0);
+    let fg_mb = if cfg.frame_gen == FrameGenChoice::Off {
+        0.0
+    } else if cfg.frame_gen_multiplier >= 4 {
+        620.0
+    } else {
+        410.0
+    };
+    let tex_mb = match cfg.texture_max_dim {
+        0 => 3050.0,
+        4096 => 2250.0,
+        2048 => 1320.0,
+        _ => 720.0,
+    } - (cfg.mip_lod_bias * 220.0);
+    let shadow_mb = match cfg.shadow_quality.min(3) {
+        0 => 180.0,
+        1 => 350.0,
+        2 => 610.0,
+        _ => 940.0,
+    };
+    let refl_mb = match cfg.reflection_quality.min(3) {
+        0 => 90.0,
+        1 => 210.0,
+        2 => 400.0,
+        _ => 670.0,
+    };
+    let water_mb = if cfg.water_quality > 0 { 185.0 } else { 40.0 };
+    let dxr_mb = if cfg.ray_tracing { 1120.0 } else { 0.0 };
+    let world_mb = cfg.lod_scale * 380.0
+        + cfg.population_density * 220.0
+        + cfg.vehicle_density * 240.0
+        + cfg.grass_lod * 160.0;
+
+    let used_mb = (base_mb + rt_targets + fg_mb + tex_mb + shadow_mb + refl_mb + water_mb + dxr_mb + world_mb)
+        .max(1024.0)
+        .round() as u64;
+    let vram_ratio = used_mb as f32 / total_vram as f32;
+    let vram_col = if vram_ratio < 0.75 {
+        Color32::from_rgb(56, 178, 255)
+    } else if vram_ratio <= 0.80 {
+        Color32::from_rgb(245, 202, 56)
+    } else {
+        Color32::from_rgb(245, 72, 82)
+    };
+
+    let cpu_threads = (hw.logical_cpus as f32).clamp(4.0, 24.0);
+    let cpu_headroom = (12.0 / cpu_threads).clamp(0.55, 1.35);
+    let cull_relief = ((cfg.small_cull_threshold - 1.0) * 0.055).clamp(-0.04, 0.14);
+    let raw_cpu = (0.20
+        + cfg.population_density * 0.22
+        + cfg.vehicle_density * 0.22
+        + cfg.lod_scale * 0.14
+        + cfg.grass_lod * 0.08
+        + (cfg.shadow_quality as f32) * 0.03
+        + if cfg.ray_tracing { 0.12 } else { 0.0 }
+        - cull_relief)
+        * if cfg.cpu_draw_boost { 0.78 } else { 1.0 }
+        * cpu_headroom
+        + if vram_ratio > 0.80 { (vram_ratio - 0.80) * 0.35 } else { 0.0 };
+
+    let gpu_power = match hw.gpu_tier {
+        GpuTier::Entry => 1.32,
+        GpuTier::Mid => 1.0,
+        GpuTier::High => 0.72,
+    };
+    let internal_px = (px_ratio * scale * scale).clamp(0.18, 3.6);
+    let raw_gpu = (0.16
+        + internal_px * 0.26
+        + (cfg.shadow_quality as f32) * 0.055
+        + (cfg.reflection_quality as f32) * 0.06
+        + if cfg.water_quality > 0 { 0.05 } else { 0.0 }
+        + if cfg.ray_tracing { 0.24 } else { 0.0 }
+        + if cfg.ambient_specular { 0.03 } else { 0.0 }
+        + if cfg.anisotropic >= 8 { 0.02 } else { 0.0 })
+        * gpu_power
+        + if vram_ratio > 0.75 { (vram_ratio - 0.75) * 0.75 } else { 0.0 };
+
+    (used_mb, total_vram, raw_cpu.clamp(0.08, 1.0), raw_gpu.clamp(0.08, 1.0), vram_col)
+}
+
+/// Renders the RDR2/GTA V style Video Memory, CPU Load, and GPU Load budget meter card.
+pub fn console_budget_pane(ui: &mut Ui, pal: &Palette, cfg: &LauncherConfig, hw: &HardwareInfo) {
+    let (vram_used, vram_total, cpu_load, gpu_load, vram_col) = estimate_system_budgets(cfg, hw);
+    let vram_frac = (vram_used as f32 / vram_total.max(1) as f32).clamp(0.02, 1.0);
+    let pane_w = ui.available_width().max(180.0);
+
+    Frame::new()
+        .fill(pal.card.gamma_multiply(if pal.dark { 0.72 } else { 0.92 }))
+        .stroke(Stroke::new(1.0_f32, pal.border.gamma_multiply(0.45)))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(12, 9))
+        .show(ui, |ui| {
+            let inner_w = (pane_w - 24.0).max(140.0);
+            ui.set_min_width(inner_w);
+            ui.set_max_width(inner_w);
+
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("VIDEO MEMORY")
+                        .size(10.5)
+                        .strong()
+                        .color(pal.text_muted),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("{vram_used} / {vram_total} MB ({:.0}%)", vram_frac * 100.0))
+                            .size(10.5)
+                            .strong()
+                            .color(vram_col),
+                    );
+                });
+            });
+            ui.add_space(4.0);
+            let (vr, _) = ui.allocate_exact_size(Vec2::new(inner_w, 9.0), Sense::hover());
+            let track_bg = if pal.dark {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 24)
+            } else {
+                Color32::from_rgba_unmultiplied(40, 20, 60, 32)
+            };
+            ui.painter().rect_filled(vr, CornerRadius::same(3), track_bg);
+            let vf = Rect::from_min_max(vr.min, Pos2::new(vr.left() + vr.width() * vram_frac, vr.bottom()));
+            ui.painter().rect_filled(vf, CornerRadius::same(3), vram_col);
+            let warn_x = vr.left() + vr.width() * 0.75;
+            let crit_x = vr.left() + vr.width() * 0.80;
+            ui.painter().line_segment([Pos2::new(warn_x, vr.top()), Pos2::new(warn_x, vr.bottom())], Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 110)));
+            ui.painter().line_segment([Pos2::new(crit_x, vr.top()), Pos2::new(crit_x, vr.bottom())], Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 110)));
+
+            ui.add_space(8.0);
+            for (lbl, pct, col) in [
+                ("CPU LOAD", cpu_load, pal.pink),
+                ("GPU LOAD", gpu_load, pal.cyan),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.add_sized([74.0, 16.0], egui::Label::new(RichText::new(lbl).size(10.5).strong().color(pal.text_muted)));
+                    let bar_w = (inner_w - 118.0).max(60.0);
+                    let (br, _) = ui.allocate_exact_size(Vec2::new(bar_w, 7.0), Sense::hover());
+                    ui.painter().rect_filled(br, CornerRadius::same(3), track_bg);
+                    let bf = Rect::from_min_max(br.min, Pos2::new(br.left() + br.width() * pct, br.bottom()));
+                    ui.painter().rect_filled(bf, CornerRadius::same(3), col);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(format!("{:.0}%", pct * 100.0)).size(10.5).strong().color(pal.text));
+                    });
+                });
+                ui.add_space(2.0);
+            }
+        });
+}
+
 fn paint_setting_preview(
     painter: &egui::Painter,
     pal: &Palette,
     r: Rect,
     doc: &SettingDoc,
     cfg: &LauncherConfig,
+    hw: &HardwareInfo,
 ) {
     let accent = pal.pink;
     let line_c = pal.text_muted.gamma_multiply(0.55);
@@ -724,14 +889,6 @@ fn paint_setting_preview(
                 );
             }
         }
-        "lighting" => {
-            let sun = Pos2::new(inner.left() + 34.0, inner.top() + 26.0);
-            painter.circle_filled(sun, 11.0, pal.peach);
-            let blk = Rect::from_center_size(Pos2::new(inner.center().x, inner.center().y + 12.0), Vec2::new(40.0, 44.0));
-            painter.rect_filled(blk, CornerRadius::same(3), accent.gamma_multiply(0.45));
-            let shadow = Rect::from_min_size(Pos2::new(blk.right(), blk.bottom() - 10.0), Vec2::new(56.0, 10.0));
-            painter.rect_filled(shadow, CornerRadius::same(2), Color32::from_rgba_unmultiplied(10, 4, 22, 160));
-        }
         "preset" => {
             let (sku, scale_frac, rt_txt) = match cfg.preset {
                 HardwarePreset::XboxSeriesX => ("XSX PROFILE", 1.0_f32, if cfg.ray_tracing { "RT ON" } else { "HIGH" }),
@@ -763,29 +920,23 @@ fn paint_setting_preview(
             );
         }
         _ => {
-            let cpu_load = ((cfg.population_density + cfg.vehicle_density) * 0.5)
-                * if cfg.cpu_draw_boost { 0.72 } else { 1.0 };
-            let gpu_load = match cfg.texture_max_dim {
-                0 => 0.92,
-                4096 => 0.78,
-                2048 => 0.58,
-                _ => 0.36,
-            };
-            let io_load = if cfg.dstorage_hdd_io { 0.48 } else { 0.85 };
-            for (idx, (lbl, val, col)) in [
-                ("CPU LOAD", cpu_load.clamp(0.15, 1.0), pal.pink),
-                ("GPU / VRAM", gpu_load, pal.cyan),
-                ("I/O STREAM", io_load, pal.peach),
+            let (vram_used, vram_total, cpu_load, gpu_load, vram_col) = estimate_system_budgets(cfg, hw);
+            let vram_frac = (vram_used as f32 / vram_total.max(1) as f32).clamp(0.04, 1.0);
+            for (idx, (lbl, val, col, tag)) in [
+                ("CPU LOAD", cpu_load, pal.pink, format!("{:.0}%", cpu_load * 100.0)),
+                ("GPU LOAD", gpu_load, pal.cyan, format!("{:.0}%", gpu_load * 100.0)),
+                ("VRAM", vram_frac, vram_col, format!("{:.1}G/{:.0}G", vram_used as f32 / 1024.0, vram_total as f32 / 1024.0)),
             ]
             .iter()
             .enumerate()
             {
                 let y = inner.top() + 14.0 + idx as f32 * 26.0;
-                painter.text(Pos2::new(inner.left() + 6.0, y), egui::Align2::LEFT_CENTER, lbl, FontId::proportional(9.5), pal.text_muted);
-                let tr = Rect::from_min_max(Pos2::new(inner.left() + 84.0, y - 4.0), Pos2::new(inner.right() - 8.0, y + 4.0));
+                painter.text(Pos2::new(inner.left() + 4.0, y), egui::Align2::LEFT_CENTER, lbl, FontId::proportional(9.5), pal.text_muted);
+                let tr = Rect::from_min_max(Pos2::new(inner.left() + 72.0, y - 4.0), Pos2::new(inner.right() - 62.0, y + 4.0));
                 painter.rect_filled(tr, CornerRadius::same(3), Color32::from_rgba_unmultiplied(255, 255, 255, 20));
                 let fr = Rect::from_min_max(tr.min, Pos2::new(tr.left() + tr.width() * *val, tr.bottom()));
                 painter.rect_filled(fr, CornerRadius::same(3), *col);
+                painter.text(Pos2::new(inner.right() - 4.0, y), egui::Align2::RIGHT_CENTER, tag, FontId::proportional(9.5), *col);
             }
         }
     }
