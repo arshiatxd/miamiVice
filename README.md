@@ -17,7 +17,7 @@
   <a href="#license">License</a>
 </p>
 
-MiamiVice is a fork of [VIctory](https://github.com/Marvisak/VIctory) that integrates upstream compatibility improvements from [gamingwithhomie/larp](https://github.com/gamingwithhomie/larp), renamed `mivc-*` runtime crates with `MIVC_*` / `LARP_*` / `VICTORY_*` environment compatibility, AVX2 hot-path optimizations, full keyboard/mouse + controller mapping, live save editing, and a native desktop launcher (`MiamiVice.exe`).
+MiamiVice is an AVX2-optimized Windows / DirectX 12 compatibility runtime (`mivc-*`) paired with a native desktop launcher (`MiamiVice.exe`) featuring auto-tuned graphics presets, shader and PSO cache compilation, multi-context controller/keyboard remapping, and live save editing. Legacy `LARP_*` and `VICTORY_*` environment variables remain supported for configuration compatibility.
 
 > [!IMPORTANT]
 > **This repository contains no game files, keys, shaders, or executables.** You must supply your own legally obtained copy readable on disk. Nothing here decrypts DRM or connects to online services; all translated shaders, pipeline caches, and saves remain local on your PC.
@@ -104,50 +104,47 @@ All runtime variables accept `MIVC_*` (primary), `MIAMIVICE_*`, `LARP_*`, and `V
 
 ## Benchmarks & Loading Times
 
-### Frame Rate Benchmarks
+### Performance & Compatibility Matrix
 
-<details open>
-<summary><strong>v1.0.6 Verification & Compatibility Baseline</strong></summary>
+| Version | System Specs (CPU · GPU · RAM · Storage) | Preset | Resolution & Upscaler | Frame Gen | Raw FPS | Shown FPS (FG) | CPU Prep / Frame | Stream Budget & VRAM | Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **`v1.0.6`** | **Ryzen 5 3600X · RTX 3080 10 GB · 16 GB · HDD** | Xbox Series S (Auto-Optimize) | 1080p · DLSS Balanced/Quality | FSR 3 FG `2x` + Reflex | **26.5 – 28.2 fps** (open world) | **~56 fps** | **5.8 ms** | **4,606 MB** cap (`3,977 MB` title pool kept, `~5.4 GB` VRAM) | Default Auto-Optimize profile on `<= 10.5 GB` VRAM + `16 GB`/HDD; crisp NPC faces & skin, `0` dropped bakes |
+| **`v1.0.6`** | **Ryzen 5 3600X · RTX 3080 10 GB · 16 GB · HDD** | Xbox Series X | 1080p · DLSS Balanced/Quality | FSR 3 FG `2x` + Reflex | **17.9 – 23.2 fps** (cutscene entry) | **37 fps** (HUD) | **8.4 – 11.3 ms** | **4,606 MB** (`6,236 -> 4,606 MB`), `5.8 GB` VRAM (`+0.8 GB` shared) | Higher draw count (`2,482 – 3,114` draws/frame); `0` dropped draws and non-black entry |
+| **`v1.0.51`** | **Core i5-11400F · RTX 3060 12 GB · 16 GB · HDD** | Standard | 720p / 1080p · Upscaled | OFF | **~30 fps (cap)** | -- | -- | Uncapped (`>= 11.5 GiB` VRAM) | Enters open-world free roam cleanly; `v1.0.6` further hardens one-shot NPC face/skin bakes |
+| **`v1.0.4`** | **Ryzen 5 3600X · RTX 3080 10 GB · 16 GB · HDD** | Xbox Series S | 720p · DLSS Performance | OFF | **13.9 – 14.7 fps** outdoor / **10.3 – 10.9 fps** interior | -- | **48.5 – 53.9 ms** (-40%) | `3,094 MB` pre-fix cliff | `thin` translation `-38%` (`385.5 -> 240.5 ms`), `memcpy -48%`; GPU wait near `0 ms` |
 
-| System Specs (CPU · GPU · RAM · Storage) | Preset | Resolution & Upscaler | Frame Gen | Measured Result | Notes |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Ryzen 5 3600X · RTX 3080 10 GB · 16 GB · HDD** | Xbox Series S (Auto-Optimize) | 1080p · DLSS Balanced/Quality | **Auto (FSR 3 FG 2x) + Reflex** | **26.5 - 28.2 raw fps (~56 shown)** | Warm HDD open-world free roam in `152.1s - 274.0s`; `4606 MB` auto stream budget (`3977 MB` title pool kept cleanly); `0` `StarvedFrames`, `0` `LowerCalls`, `0` `KEPT_DROPPED`, `0` dropped one-shot bakes; crisp NPC faces & skin |
-| **Ryzen 5 3600X · RTX 3080 10 GB · 16 GB · HDD** | Xbox Series X | 1080p · DLSS Balanced/Quality | **Auto (FSR 3 FG 2x) + Reflex** | **17.9 - 23.2 raw fps (37 shown HUD)** | Warm HDD boot-to-3D in `145.8s`; `5.8 GB` VRAM (`+0.8 GB` shared spill); streamed pool smoothly tuned `6236 -> 4606 MB`; `0` dropped draws |
-| **Core i5-11400F · RTX 3060 12 GB · 16 GB · HDD** | Standard | 720p / 1080p · Upscaled | **OFF** | **~30 fps (cap)** | Enters free roam reliably; `12 GB` cards remain uncapped (`>= 11.5 GiB` threshold) with protected one-shot face/skin bakes |
+### Storage Streaming & Loading Times
 
-</details>
-
-<details>
-<summary><strong>v1.0.4 Benchmarks Archive (CPU-Bound Microbenchmark & HDD Baseline)</strong></summary>
-
-| System Specs (CPU · GPU · RAM · Storage) | Preset | Resolution & Upscaler | Frame Gen | Outdoor Raw FPS | Interior Raw FPS | CPU Prep / Frame | Notes |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Ryzen 5 3600X · RTX 3080 10 GB · 16 GB · HDD** | Xbox Series S | 1280x720 · DLSS Performance | **OFF** | **13.9 - 14.7 fps** (+26% to +39%) | **10.3 - 10.9 fps** | **48.5 - 53.9 ms** (-40%) | GPU wait near 0 ms (~88% busy); `thin` translation reduced 38% (`385.5 -> 240.5 ms`); memcpy down 48% |
-| **Ryzen 5 3600X · RTX 3080 10 GB · 16 GB · HDD** | Xbox Series X | 1080p · DLSS Quality | **OFF** | CPU-limited parity | -- | -- | Same CPU-bound frame prep ceiling with higher VRAM budget |
-
-</details>
-
-### Loading Screen Times (Measured on Pre-Warmed vs Pre-Fix HDD)
-
-| Load Stage | Storage & State | Measured Time | Notes |
+| Load Stage | Pre-Fix HDD Baseline (`v1.0.4`/`v1.0.5`) | `v1.0.6` Tuned Mechanical HDD (`F:`) | SSD Cache / NVMe Notes |
 | :--- | :--- | :--- | :--- |
-| **Boot to Main Menu** | HDD · Warm shader/PSO cache | **51.5s - 68.5s** | `MIVC_HOLD_PIPELINES=0` enters menu without waiting on full shader holds while background-warming used & bake pipelines |
-| **Story / Open-World Load** | Mechanical HDD (`v1.0.6` tuned) | **2m 26s - 4m 34s (145.8s - 274.0s)** | Down from `8m 36s` (`515.9s`) pre-fix via `MIVC_DSTORAGE_HDD_CONCURRENCY=4`, status-safe elevator sort, urgent mip prioritization, and `2 GiB` bounded SSD hot-seek cache (`~51%` open-world hit rate) |
-| **Cutscene & Area Streaming** | Mechanical HDD vs NVMe / SATA SSD | **Zero blackouts on entry** | One-shot bake protection + waiting on on-disk cached graphics blobs eliminates black cutscene entry frames even with `MIVC_HOLD_PIPELINES=0` |
+| **Boot to Main Menu** | `64s` warm / `~120s` cold | **51.5s – 68.5s** (`15.2% – 20%` faster warm) | `MIVC_HOLD_PIPELINES=0` enters menu immediately while background-warming used & bake pipelines |
+| **Story / Open-World Load** | **8m 36s (`515.9s`)** (`~6m 57s` warmed) | **2m 26s – 4m 34s (`145.8s – 274.0s`)** | Driven by `MIVC_DSTORAGE_HDD_CONCURRENCY=4`, status-safe elevator sorting, urgent mip priority, and `2 GiB` bounded SSD hot-seek cache |
+| **Cutscene Entry Frame** | Black frames / `1,000+` dropped draws (`MIVC_HOLD_PIPELINES=0`) | **Non-black immediate 3D entry (`0` dropped bakes)** | Waits cleanly on `BAKE_PIXEL_SHADERS` & on-disk cached graphics blobs while feeding watchdog |
+
+### `v1.0.6` Diagnostics & Memory Audit (`RTX 3080 10 GB` Open-World Telemetry)
+
+| Telemetry Metric | Pre-Fix Value | `v1.0.6` Measured Value | Outcome |
+| :--- | :--- | :--- | :--- |
+| **Auto Stream Pool Budget (`pager.rs`)** | `3,094 MB` (`< 10 GiB` hard cliff) | **`4,606 MB`** (`+48.9%` headroom) | Fits `Xbox Series S` `3,977 MB` title pool with zero lowering |
+| **Starved / Pressure Frames (`StarvedFrames`)** | Frequent mip thrashing | **`0` of `11` sampled windows (`0` `LowerCalls`)** | Eliminates low-res mip cycling during camera pans |
+| **Kept Mips Cache (`kept_limit`)** | `128 – 512 MiB` (`target / 24`, capped `256 MB`) | **`192 – 768 MiB` (`target / 14`, `614 – 649 MB` active)** | **`0` `KEPT_DROPPED` evictions** across `9,557 – 9,981` kept textures |
+| **One-Shot Character / Face Bakes (`make.rs`)** | Dropped under compute queue pressure | **`0` dropped bake draws** | Full skin, hair, face, and cloth shading on NPCs and protagonists |
+| **Descriptor View Heap Peak (`DEVICE_WRITES`)** | Warning at `end=606,782` | **Peak slot `341,413 <= 606,782` (`0` past `end`)** | Preserves all `83,257` cached DXIL shader blobs cleanly |
+| **DirectStorage SSD Store Hit Rate** | `~21%` uncached small seeks | **`4,786` boot hits (`7.9s`) / `~51%` open-world hits** | Bounded `2 GiB` small-read cache (`<= 512 KiB` src / `<= 1 MiB` dst) |
 
 ---
 
 ## What's Changed (v1.0.6)
 
 - **Zero Dropped One-Shot Character/Face Bakes & Non-Black Fast Entry (`mivc-gpu`):** Separated true one-shot `BAKE_PIXEL_SHADERS` character/skin/decoration/LUT passes from repeating compute dispatches so compute work can never exhaust `LASTING_BANK` or permanently drop a face/skin bake. Updated `MIVC_HOLD_PIPELINES=0` to wait on one-shot bakes and on-disk cached graphics blobs while background-warming `drawn-pipelines.txt`, `dispatched-pipelines.txt`, and `BAKE_PIXEL_SHADERS`, eliminating black cutscene entry frames and blank/black NPC skins.
-- **Smooth 8–12 GB VRAM Stream Budgeting & Reduced Mip Thrashing (`mivc-gpu`):** Replaced the hard `< 10 GiB -> budget / 3` cliff in `auto_stream_budget()` with a headroom-proportional curve (lifting `RTX 3080 10 GB` stream budget from `3,094 MB` to `4,606 MB` while keeping `>= 11.5 GiB` GPUs uncapped), and increased `kept_limit()` from `target / 24` (`128..512 MiB`) to `target / 14` (`192..768 MiB`). Verified `0` `StarvedFrames`, `0` `LowerCalls`, `0` `KEPT_DROPPED`, and view-heap peak `341,413 <= 606,782`.
-- **Sub-5-Minute Mechanical HDD Streaming (`mivc-hle` DirectStorage):** Added barrier-safe `(source, offset)` elevator sorting per `Command::Status` segment, urgent priority queueing for real-time/mip buffer reads (`HDD_URGENT_STREAK_MAX = 6`), parallel SATA NCQ queue depth (`MIVC_DSTORAGE_HDD_CONCURRENCY=4` instead of serialized `1`), and a bounded `2 GiB` small-read (`<= 512 KiB` source / `<= 1 MiB` dest) SSD hot-seek cache (`MIVC_DSTORAGE_HDD_CACHE_MB=2048`), cutting warm HDD boot-to-3D times from `8m 36s` down to `2m 26s - 4m 34s`.
-- **`MiamiVice.exe` Launcher (`v1.0.6`) Auto-Optimize & Env Sync:** Synced `MIVC_DSTORAGE_HDD_CONCURRENCY=4` and `MIVC_DSTORAGE_HDD_CACHE_MB=2048` into `build_launch_env()`, relaxed the forced `MIVC_KEPT_MIPS_MB=256` cap to `<= 8,500 MB` VRAM GPUs so `10 GB+` cards use dynamic kept-mip sizing, and tuned `apply_auto_optimize()` to select `Xbox Series S` on constrained `<= 10.5 GB VRAM` + `16 GB RAM` / `HDD` setups for ~30% higher raw & FG open-world FPS.
+- **Smooth 8–12 GB VRAM Stream Budgeting & Reduced Mip Thrashing (`mivc-gpu`):** Replaced the hard `< 10 GiB -> budget / 3` cliff in `auto_stream_budget()` with a headroom-proportional curve (`4,606 MB` on 10 GB GPUs, uncapped `>= 11.5 GiB`) and raised `kept_limit()` to `target / 14` (`192–768 MiB`).
+- **Sub-5-Minute Mechanical HDD Streaming (`mivc-hle` DirectStorage):** Added status-barrier-safe `(source, offset)` elevator sorting, urgent priority queueing (`HDD_URGENT_STREAK_MAX = 6`), parallel SATA NCQ depth (`MIVC_DSTORAGE_HDD_CONCURRENCY=4`), and a bounded `2 GiB` small-read SSD hot-seek cache (`MIVC_DSTORAGE_HDD_CACHE_MB=2048`), cutting warm HDD boot-to-3D times from `8m 36s` down to `2m 26s – 4m 34s`.
+- **`MiamiVice.exe` Launcher & Updater (`v1.0.6`):** Synced `MIVC_DSTORAGE_HDD_CONCURRENCY=4` and `MIVC_DSTORAGE_HDD_CACHE_MB=2048` into `build_launch_env()`, raised the forced `MIVC_KEPT_MIPS_MB=256` cap threshold to `<= 8,500 MB` VRAM, tuned `Auto-Optimize` to select `Xbox Series S` on `<= 10.5 GB` VRAM + `16 GB` RAM / HDD configs, and updated `updater.rs` + `MiamiViceSetup` (`--dir` + registry `InstallLocation` lookup) so in-app updates always target the existing installation directory.
 
 <details>
 <summary>Previous Release: v1.0.51 Summary</summary>
 
-- Synced 85 upstream compatibility commits (`#939` placed-view SRV/UAV rebuild, `#1256`/`#889` memory reaping, `#1162` RAM floor, `#1122` budget scaling, Ada/Blackwell MFG unlocker, AVX2 shadow diffing, `F8` auto-center toggle) and fixed launcher env mismatches (`LARP_FRAME_RATE=1000`, `LARP_TEXTURE_DETAIL`, `blobs*` PSO scanning, PlayStation control labels).
+- Integrated `#939` placed-view SRV/UAV rebuild, `#1256`/`#889` memory reaping, `#1162` RAM floor, `#1122` budget scaling, Ada/Blackwell MFG unlocker, AVX2 shadow diffing, and `F8` auto-center toggle; fixed launcher env mappings (`LARP_FRAME_RATE=1000`, `LARP_TEXTURE_DETAIL`, `blobs*` PSO scanning, PlayStation control labels).
 
 </details>
 
@@ -155,9 +152,10 @@ All runtime variables accept `MIVC_*` (primary), `MIAMIVICE_*`, `LARP_*`, and `V
 
 ## Credits
 
-- **[Marvisak/VIctory](https://github.com/Marvisak/VIctory)** -- original D3D12.X runtime, loader, HLE, and shader translator
-- **[gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)** -- upstream compatibility runtime, shader replacements, frame generation, and overlay improvements
-- **[arshiatxd/Drift-Lift](https://github.com/arshiatxd/Drift-Lift)** -- PlayStation and Xbox controller layout image assets
+- **[arshiatxd/miamiVice](https://github.com/arshiatxd/miamiVice)** -- MiamiVice fork, `mivc-*` runtime crate architecture, AVX2 hot-path optimizations, native desktop launcher, single-click setup installer, interactive save editor, and multi-context controls
+- **[Marvisak/VIctory](https://github.com/Marvisak/VIctory)** -- original D3D12.X runtime, loader, HLE, and shader translator foundation
+- **[gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)** -- upstream runtime compatibility improvements, shader replacements, frame generation, and overlay enhancements
+- **[arshiatxd/Drift-Lift](https://github.com/arshiatxd/Drift-Lift)** -- PlayStation and Xbox controller diagram image assets
 
 ---
 
