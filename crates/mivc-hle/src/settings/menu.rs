@@ -477,7 +477,7 @@ fn act_on(s: &mut State, act: u32) {
     } else if act & CONFIRM != 0 && o != STYLE_ROW {
         match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
             Some(var) => {
-                s.menu.note = Some(larp_core::i18n::format("menu.note.fixed_by_env", &[&var]));
+                s.menu.note = Some(mivc_core::i18n::format("menu.note.fixed_by_env", &[&var]));
             }
             None => s.menu.edit = Some(index(s.opts[o].wanted)),
         }
@@ -732,7 +732,7 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut col = 0usize;
     let mut is_first_word = true;
     for word in text.split_whitespace() {
-        let word_w = larp_core::i18n::display_width(word);
+        let word_w = mivc_core::i18n::display_width(word);
         let need_space = usize::from(!is_first_word && col > 0);
         if col > 0 && col + need_space + word_w <= width {
             let line = lines.last_mut().expect("one line at least");
@@ -752,7 +752,7 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
         } else {
             // Long CJK run or unspaced token: break on char boundaries by display width.
             if col > 0 && need_space > 0 {
-                let first_cw = word.chars().next().map_or(1, larp_core::i18n::char_width);
+                let first_cw = word.chars().next().map_or(1, mivc_core::i18n::char_width);
                 if col + 1 + first_cw <= width {
                     lines.last_mut().expect("one line at least").push(' ');
                     col += 1;
@@ -762,7 +762,7 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
                 }
             }
             for ch in word.chars() {
-                let cw = larp_core::i18n::char_width(ch);
+                let cw = mivc_core::i18n::char_width(ch);
                 if col > 0 && col + cw > width {
                     lines.push(String::new());
                     col = 0;
@@ -794,32 +794,32 @@ fn rule() -> Row {
 
 fn when_text(when: When) -> (&'static str, Tone) {
     match when {
-        When::Now => (larp_core::i18n::text("menu.when.now"), Tone::Now),
-        When::Reset => (larp_core::i18n::text("menu.when.reset"), Tone::Now),
-        When::Start(_) => (larp_core::i18n::text("menu.when.start"), Tone::Later),
+        When::Now => (mivc_core::i18n::text("menu.when.now"), Tone::Now),
+        When::Reset => (mivc_core::i18n::text("menu.when.reset"), Tone::Now),
+        When::Start(_) => (mivc_core::i18n::text("menu.when.start"), Tone::Later),
     }
 }
 
 pub(super) fn setting_label(def: &mivc_game::settings::Setting) -> &str {
     let key = format!("setting.{}.label", def.key);
-    larp_core::i18n::lookup(&key).unwrap_or(def.label)
+    mivc_core::i18n::lookup(&key).unwrap_or(def.label)
 }
 
 pub(super) fn setting_about(def: &mivc_game::settings::Setting) -> &str {
     let key = format!("setting.{}.about", def.key);
-    larp_core::i18n::lookup(&key).unwrap_or(def.about)
+    mivc_core::i18n::lookup(&key).unwrap_or(def.about)
 }
 
 fn title_row(page: usize) -> Row {
-    let mut title = vec![span(1, larp_core::i18n::text("menu.title"), Tone::Heading)];
+    let mut title = vec![span(1, mivc_core::i18n::text("menu.title"), Tone::Heading)];
     let page_names = [
-        larp_core::i18n::text("menu.page.picture"),
-        larp_core::i18n::lookup("menu.page.controls").unwrap_or("Controls"),
-        larp_core::i18n::text("menu.page.untested"),
+        mivc_core::i18n::text("menu.page.picture"),
+        mivc_core::i18n::lookup("menu.page.controls").unwrap_or("Controls"),
+        mivc_core::i18n::text("menu.page.untested"),
     ];
     let tabs_width: u16 = page_names
         .iter()
-        .map(|name| larp_core::i18n::display_width(name) as u16 + 4)
+        .map(|name| mivc_core::i18n::display_width(name) as u16 + 4)
         .sum();
     let mut column = (COLUMNS - 2).saturating_sub(tabs_width);
     for (i, name) in page_names.iter().enumerate() {
@@ -829,7 +829,7 @@ fn title_row(page: usize) -> Row {
         } else {
             format!(" {name} ")
         };
-        let width = larp_core::i18n::display_width(&text) as u16 + 2;
+        let width = mivc_core::i18n::display_width(&text) as u16 + 2;
         title.push(span(column, text, tone));
         column += width;
     }
@@ -1045,8 +1045,8 @@ fn show_classic(s: &State) {
     let mut rows = Vec::new();
     rows.push(title_row(page));
     let about_page = match page {
-        TAB_PICTURE => larp_core::i18n::text("menu.page_about.picture"),
-        _ => larp_core::i18n::text("menu.page_about.untested"),
+        TAB_PICTURE => mivc_core::i18n::text("menu.page_about.picture"),
+        _ => mivc_core::i18n::text("menu.page_about.untested"),
     };
     rows.push(row(
         Band::Plain,
@@ -1067,9 +1067,9 @@ fn show_classic(s: &State) {
             rows.push(row(
                 if selected { Band::Selected } else { Band::Plain },
                 vec![
-                    span(LABEL_AT, larp_core::i18n::text("look.menu_style.label"), tone),
-                    span(VALUE_AT, larp_core::i18n::text("look.menu_style.classic"), Tone::Value),
-                    span(WHEN_AT, larp_core::i18n::text("menu.when.now"), Tone::Now),
+                    span(LABEL_AT, mivc_core::i18n::text("look.menu_style.label"), tone),
+                    span(VALUE_AT, mivc_core::i18n::text("look.menu_style.classic"), Tone::Value),
+                    span(WHEN_AT, mivc_core::i18n::text("menu.when.now"), Tone::Now),
                 ],
             ));
             continue;
@@ -1082,7 +1082,7 @@ fn show_classic(s: &State) {
                 spans.push(span(VALUE_AT, text.clone(), Tone::Fixed));
                 spans.push(span(
                     WHEN_AT,
-                    larp_core::i18n::text("menu.when.env"),
+                    mivc_core::i18n::text("menu.when.env"),
                     Tone::Fixed,
                 ));
             }
@@ -1102,7 +1102,7 @@ fn show_classic(s: &State) {
             }
         }
         // A value longer than its column: the when-column gives way to it.
-        if spans.iter().any(|sp| sp.column == VALUE_AT && larp_core::i18n::display_width(&sp.text) as u16 >= WHEN_AT - VALUE_AT) {
+        if spans.iter().any(|sp| sp.column == VALUE_AT && mivc_core::i18n::display_width(&sp.text) as u16 >= WHEN_AT - VALUE_AT) {
             spans.retain(|sp| sp.column != WHEN_AT);
         }
         rows.push(row(
@@ -1119,7 +1119,7 @@ fn show_classic(s: &State) {
     let selected = list.get(at).filter(|&&o| o != STYLE_ROW).map(|&o| &s.opts[o]);
     let mut about = match selected {
         Some(o) => wrap(setting_about(o.def), (COLUMNS - 2) as usize),
-        None if style_row => wrap(larp_core::i18n::text("look.menu_style.about"), (COLUMNS - 2) as usize),
+        None if style_row => wrap(mivc_core::i18n::text("look.menu_style.about"), (COLUMNS - 2) as usize),
         None => Vec::new(),
     };
     about.resize(ABOUT_ROWS, String::new());
@@ -1129,7 +1129,7 @@ fn show_classic(s: &State) {
     let (effect, effect_tone, state_line) = match selected {
         Some(o) => match (&o.env, o.def.env) {
             (Some((text, _)), Some(var)) => (
-                larp_core::i18n::format("menu.effect.env", &[&var, text]),
+                mivc_core::i18n::format("menu.effect.env", &[&var, text]),
                 Tone::Fixed,
                 String::new(),
             ),
@@ -1141,7 +1141,7 @@ fn show_classic(s: &State) {
                     Tone::Later
                 };
                 let running = if o.wanted != o.running && !matches!(when, When::Now | When::Reset) {
-                    larp_core::i18n::format("menu.status.this_run", &[&o.display_text(o.running)])
+                    mivc_core::i18n::format("menu.status.this_run", &[&o.display_text(o.running)])
                 } else {
                     super::ours_status(o.def.target)
                 };
@@ -1163,16 +1163,16 @@ fn show_classic(s: &State) {
             Band::Plain,
             vec![span(
                 1,
-                larp_core::i18n::text("menu.status.no_hooks"),
+                mivc_core::i18n::text("menu.status.no_hooks"),
                 Tone::Fixed,
             )],
         );
     }
     rows.push(rule());
     let hints = if s.menu.edit.is_some() {
-        larp_core::i18n::text("menu.hints.edit")
+        mivc_core::i18n::text("menu.hints.edit")
     } else {
-        larp_core::i18n::text("menu.hints.browse")
+        mivc_core::i18n::text("menu.hints.browse")
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
     overlay::show(Panel {

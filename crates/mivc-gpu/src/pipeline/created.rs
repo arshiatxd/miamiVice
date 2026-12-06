@@ -646,7 +646,7 @@ mod tests {
     #[ignore = "offline timing: LARP_LIST_BENCH_DIR is a private, populated pipeline cache"]
     fn compare_listed_shader_resolution() {
         use std::time::Instant;
-        let Some(dir) = larp_core::env_os("MIVC_LIST_BENCH_DIR").map(std::path::PathBuf::from) else { return };
+        let Some(dir) = mivc_core::env_os("MIVC_LIST_BENCH_DIR").map(std::path::PathBuf::from) else { return };
         let recipes = parse(&std::fs::read(dir.join(FILE)).unwrap()).0;
         let bytes = std::fs::read(dir.join(SHADERS_FILE)).unwrap();
         let mut expected = None;

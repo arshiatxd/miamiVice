@@ -708,7 +708,7 @@ impl Hub {
         mivc_gpu::queue::on_present(stats::presented);
         hub.poll();
         std::thread::spawn(move || {
-            larp_tracy::thread_name("gameinput: poll");
+            mivc_tracy::thread_name("gameinput: poll");
             super::placement::title_thread();
             loop {
                 std::thread::sleep(POLL);
@@ -716,7 +716,7 @@ impl Hub {
             }
         });
         std::thread::spawn(move || {
-            larp_tracy::thread_name("gameinput: rumble");
+            mivc_tracy::thread_name("gameinput: rumble");
             loop {
                 std::thread::sleep(POLL);
                 hub.rumble();
@@ -1609,7 +1609,7 @@ mod host {
             EMPTY.call_once(|| {
                 empty_slots();
                 std::thread::spawn(|| {
-                    larp_tracy::thread_name("gameinput: empty slots");
+                    mivc_tracy::thread_name("gameinput: empty slots");
                     loop {
                         std::thread::sleep(EMPTY_SLOT_RECHECK);
                         empty_slots();

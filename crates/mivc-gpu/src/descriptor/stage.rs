@@ -1179,7 +1179,7 @@ fn bytes_words(r: &Record, at: u64, len: u32) -> [u32; 5] {
 
 /// The bytes of the fed heap record `r` carries, their address and length,
 /// if it carries any: a list names them by their place in the heap view
-/// (`crate::draw`, `larp_shader::emit::BYTES_IN_HEAP`).
+/// (`crate::draw`, `mivc_shader::emit::BYTES_IN_HEAP`).
 pub(crate) fn carried_bytes(r: &Record) -> Option<(u64, u32)> {
     let [len, lo, hi, position, check] = r.carried;
     if check == 0 || position != BYTES {

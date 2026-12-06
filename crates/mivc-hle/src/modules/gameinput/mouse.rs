@@ -31,7 +31,7 @@ pub enum ControlsMode {
 pub fn controls_mode() -> ControlsMode {
     static MODE: OnceLock<ControlsMode> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let v = larp_core::env("MIVC_CONTROLS")
+        let v = mivc_core::env("MIVC_CONTROLS")
             .or_else(|_| std::env::var("DARNER_CONTROLS"))
             .unwrap_or_default()
             .trim()
@@ -535,7 +535,7 @@ struct LiveStore {
 }
 
 fn default_controls_save_path() -> PathBuf {
-    if let Ok(explicit) = larp_core::env("MIVC_CONTROLS_INI") {
+    if let Ok(explicit) = mivc_core::env("MIVC_CONTROLS_INI") {
         let trimmed = explicit.trim();
         if !trimmed.is_empty() {
             return PathBuf::from(trimmed);
@@ -705,32 +705,32 @@ fn sync_atomics(s: &LiveStore) {
 fn store() -> &'static Mutex<LiveStore> {
     static STORE: OnceLock<Mutex<LiveStore>> = OnceLock::new();
     STORE.get_or_init(|| {
-        let mut sens = larp_core::env("MIVC_MOUSE_SENS")
+        let mut sens = mivc_core::env("MIVC_MOUSE_SENS")
             .or_else(|_| std::env::var("DARNER_MOUSE_SENS"))
             .ok()
             .and_then(|s| s.trim().parse::<f32>().ok())
             .filter(|v| v.is_finite() && *v > 0.05)
             .unwrap_or(1.0);
-        let mut invert_y = larp_core::env("MIVC_MOUSE_INVERT_Y")
+        let mut invert_y = mivc_core::env("MIVC_MOUSE_INVERT_Y")
             .or_else(|_| std::env::var("DARNER_MOUSE_INVERT_Y"))
             .is_ok_and(|v| v.trim() == "1");
-        let mut wheel_inv = larp_core::env("MIVC_WHEEL_SCROLL_INVERT")
+        let mut wheel_inv = mivc_core::env("MIVC_WHEEL_SCROLL_INVERT")
             .or_else(|_| std::env::var("DARNER_WHEEL_SCROLL_INVERT"))
             .is_ok_and(|v| v.trim() == "1");
-        let mut auto_center = larp_core::env("MIVC_VEHICLE_AUTO_CENTER")
+        let mut auto_center = mivc_core::env("MIVC_VEHICLE_AUTO_CENTER")
             .or_else(|_| std::env::var("DARNER_VEHICLE_AUTO_CENTER"))
             .ok()
             .and_then(|v| AutoCenterMode::parse(&v))
             .unwrap_or(AutoCenterMode::On);
         let mut keyboard_driving =
-            larp_core::env("MIVC_KEYBOARD_DRIVING").is_ok_and(|v| v.trim() == "1");
+            mivc_core::env("MIVC_KEYBOARD_DRIVING").is_ok_and(|v| v.trim() == "1");
         let mut enabled = controls_mode() != ControlsMode::Pad;
 
         let mut custom: HashMap<String, String> = HashMap::new();
         let mut raw_text = String::new();
         let mut loaded_path: Option<PathBuf> = None;
         let mut candidates: Vec<PathBuf> = Vec::new();
-        if let Ok(explicit) = larp_core::env("MIVC_CONTROLS_INI") {
+        if let Ok(explicit) = mivc_core::env("MIVC_CONTROLS_INI") {
             let trimmed = explicit.trim();
             if !trimmed.is_empty() {
                 candidates.push(PathBuf::from(trimmed));
@@ -1061,13 +1061,13 @@ pub(crate) fn reset_standard_fps() -> Result<PathBuf, String> {
 /// or the defaults), first choice first: what the key-cap prompts show
 /// (`mivc_game::prompts::use_bound_keys`). The right stick's directions are
 /// the mouse and are left out, so their prompts keep the stick's picture.
-pub fn bound_keys() -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
+pub fn bound_keys() -> Vec<(mivc_core::pad::PadControl, Vec<u8>)> {
     let cfg = load_config();
     bound_keys_of(&cfg)
 }
 
-fn bound_keys_of(cfg: &Bindings) -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
-    use larp_core::pad::PadControl as C;
+fn bound_keys_of(cfg: &Bindings) -> Vec<(mivc_core::pad::PadControl, Vec<u8>)> {
+    use mivc_core::pad::PadControl as C;
     // Virtual keys of the mouse buttons, as `prompts::key_label` names them.
     const VK_LBUTTON: u8 = 0x01;
     const VK_RBUTTON: u8 = 0x02;
@@ -1830,8 +1830,8 @@ mod tests {
     }
 
     fn keys_of(
-        bound: &[(larp_core::pad::PadControl, Vec<u8>)],
-        control: larp_core::pad::PadControl,
+        bound: &[(mivc_core::pad::PadControl, Vec<u8>)],
+        control: mivc_core::pad::PadControl,
     ) -> Vec<u8> {
         bound
             .iter()
@@ -1842,7 +1842,7 @@ mod tests {
 
     #[test]
     fn prompts_get_the_keys_that_drive_each_control() {
-        use larp_core::pad::PadControl as C;
+        use mivc_core::pad::PadControl as C;
         let bound = bound_keys_of(&default_bindings());
         // Issue #62: the prompts named the stand-in pad's keys (Y, X, C, F, ...)
         // while mouse & keyboard reads these.
@@ -1862,7 +1862,7 @@ mod tests {
 
     #[test]
     fn a_key_bound_twice_to_one_control_is_listed_once() {
-        use larp_core::pad::PadControl as C;
+        use mivc_core::pad::PadControl as C;
         let mut cfg = default_bindings();
         cfg.buttons.push((b'F', Y));
         cfg.right_trigger_vk = 0x01;

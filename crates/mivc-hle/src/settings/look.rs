@@ -203,7 +203,7 @@ fn rows(tab: &Tab) -> Vec<Item> {
 }
 
 fn t(key: &str) -> &str {
-    larp_core::i18n::text(key)
+    mivc_core::i18n::text(key)
 }
 
 /// The new look's share of a press: `act`, the actions pressed or repeating.
@@ -386,7 +386,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 }
             }
             Some(&Item::Opt(o)) => match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
-                Some(var) => s.menu.note = Some(larp_core::i18n::format("menu.note.fixed_by_env", &[&var])),
+                Some(var) => s.menu.note = Some(mivc_core::i18n::format("menu.note.fixed_by_env", &[&var])),
                 None if act & RESET != 0 => menu::change(s, o, None),
                 None => {
                     let count = s.opts[o].def.choices.len() + 1;
@@ -479,7 +479,7 @@ fn console_name(series_s: bool) -> &'static str {
 }
 
 fn view(s: &State) -> View {
-    let chinese = larp_core::i18n::language().starts_with("zh");
+    let chinese = mivc_core::i18n::language().starts_with("zh");
     let tabs = tabs(s);
     let tab = s.menu.look.tab.min(tabs.len() - 1);
     let list = rows(&tabs[tab]);
@@ -631,7 +631,7 @@ fn view(s: &State) -> View {
                 notes.push(t("look.heap.unknown").to_owned());
             }
             if let Some(a) = super::extra::asked() {
-                notes.push(format!("\t{}", larp_core::i18n::format("look.heap.asked", &[&heap_name(Some(a))])));
+                notes.push(format!("\t{}", mivc_core::i18n::format("look.heap.asked", &[&heap_name(Some(a))])));
             }
             (
                 t("look.heap.label").to_owned(),
@@ -645,7 +645,7 @@ fn view(s: &State) -> View {
             let at = super::extra::current(s, i);
             let mut notes = if o.key == "display_mode" { Vec::new() } else { vec![t("look.console.next").to_owned()] };
             if super::extra::fixed(i) {
-                notes.push(larp_core::i18n::format("look.start.fixed_by", &[&o.first.unwrap_or("")]));
+                notes.push(mivc_core::i18n::format("look.start.fixed_by", &[&o.first.unwrap_or("")]));
             }
             (
                 t(&format!("look.start.{}.label", o.key)).to_owned(),
@@ -667,7 +667,7 @@ fn view(s: &State) -> View {
             if menu::console_fixed() {
                 notes.push(t("look.console.cli").to_owned());
             }
-            notes.push(format!("\t{}", larp_core::i18n::format("menu.status.this_run", &[&console_name(running)])));
+            notes.push(format!("\t{}", mivc_core::i18n::format("menu.status.this_run", &[&console_name(running)])));
             (
                 t("look.console.label").to_owned(),
                 t("look.console.about").to_owned(),
@@ -679,7 +679,7 @@ fn view(s: &State) -> View {
             let opt = &s.opts[o];
             // The default named for whose it is: the game's or the layer's.
             let layer = opt.def.target.layer_default().is_some();
-            let short = larp_core::i18n::text(if layer { "menu.value.default" } else { "menu.value.title" });
+            let short = mivc_core::i18n::text(if layer { "menu.value.default" } else { "menu.value.title" });
             let shown = opt.display_text(None);
             let whose = t(if layer { "look.default.layer_name" } else { "look.default.title_name" });
             // "Default (Larp): DLSS ...", the value known after a colon.
@@ -693,18 +693,18 @@ fn view(s: &State) -> View {
             let mut notes = Vec::new();
             if matches!(opt.def.key, "scaling_mode" | "upscaler_mode") {
                 let (w, h) = output_size(s);
-                notes.push(larp_core::i18n::format("look.res.output", &[&format!("{w} × {h}")]));
+                notes.push(mivc_core::i18n::format("look.res.output", &[&format!("{w} × {h}")]));
                 if unused(s, opt) {
                     notes.push(t(if opt.def.key == "scaling_mode" { "look.res.unused_upscaler" } else { "look.res.needs_upscaler" }).to_owned());
                 }
             }
             match (&opt.env, opt.def.env) {
-                (Some((text, _)), Some(var)) => notes.push(larp_core::i18n::format("menu.effect.env", &[&var, text])),
+                (Some((text, _)), Some(var)) => notes.push(mivc_core::i18n::format("menu.effect.env", &[&var, text])),
                 _ => {
                     let when = opt.when(s.live);
                     let soon = matches!(when, When::Now | When::Reset);
                     let running = if opt.wanted != opt.running && !soon {
-                        larp_core::i18n::format("menu.status.this_run", &[&opt.display_text(opt.running)])
+                        mivc_core::i18n::format("menu.status.this_run", &[&opt.display_text(opt.running)])
                     } else {
                         super::ours_status(opt.def.target)
                     };
@@ -1056,7 +1056,7 @@ impl Canvas {
     fn wrap(&mut self, text: &str, font: Font, room: f32) -> Vec<String> {
         let mut lines = Vec::new();
         let mut line = String::new();
-        let cjk = text.chars().any(|c| larp_core::i18n::char_width(c) > 1);
+        let cjk = text.chars().any(|c| mivc_core::i18n::char_width(c) > 1);
         let pieces: Vec<String> =
             if cjk { text.chars().map(String::from).collect() } else { text.split_whitespace().map(|w| format!("{w} ")).collect() };
         for p in pieces {
@@ -1675,7 +1675,7 @@ mod tests {
     #[test]
     #[ignore = "writes a picture; run with LARP_MENU_SHOT"]
     fn look_picture() {
-        let Some(path) = larp_core::env_os("MIVC_MENU_SHOT") else { return };
+        let Some(path) = mivc_core::env_os("MIVC_MENU_SHOT") else { return };
         let (w, h, px) = paint(&sample(false), 1920, 1080).unwrap();
         let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
         for p in px {

@@ -59,7 +59,7 @@ use crate::object::This;
 /// `LARP_UPSCALER=off` leaves the title's own, unhooked.
 pub fn wanted() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| larp_core::env("MIVC_UPSCALER").map_or(true, |v| !v.trim().eq_ignore_ascii_case("off")))
+    *ON.get_or_init(|| mivc_core::env("MIVC_UPSCALER").map_or(true, |v| !v.trim().eq_ignore_ascii_case("off")))
 }
 
 /// The upscalers: the title's own (TAA2), DLSS, FSR.
@@ -190,7 +190,7 @@ pub fn live() -> bool {
 /// when what is asked is taken; empty with nothing to say.
 pub fn status() -> String {
     if let Some(why) = NOT_USED.get() {
-        return larp_core::i18n::format("status.not_there", &[why]);
+        return mivc_core::i18n::format("status.not_there", &[why]);
     }
     let mut said = Vec::new();
     let asked = ASKED_UPSCALER.load(Relaxed);
@@ -198,23 +198,23 @@ pub fn status() -> String {
         let why = MISSING[asked as usize - 1]
             .get()
             .map(String::as_str)
-            .unwrap_or_else(|| larp_core::i18n::text("status.not_readied"));
-        said.push(larp_core::i18n::format("status.upscaler_missing", &[&name(asked), &why]));
+            .unwrap_or_else(|| mivc_core::i18n::text("status.not_readied"));
+        said.push(mivc_core::i18n::format("status.upscaler_missing", &[&name(asked), &why]));
     }
     match TAKEN.load(Relaxed) {
         taken if taken != NOT_TAKEN && taken != asked_for() => {
             let key = if live() { "status.waits_frame_reset" } else { "status.taken_next_start" };
-            said.push(larp_core::i18n::text(key).to_owned());
+            said.push(mivc_core::i18n::text(key).to_owned());
         }
         taken => match upscaler_of(if taken == NOT_TAKEN { asked_for() } else { taken }) {
-            DLSS => said.push(larp_core::i18n::text("status.dlss_answers").to_owned()),
+            DLSS => said.push(mivc_core::i18n::text("status.dlss_answers").to_owned()),
             DITTO => said.push(match crate::fsr::version(crate::ffx::Library::Ditto) {
-                Some(v) => larp_core::i18n::format("status.ditto_version_answers", &[&v]),
-                None => larp_core::i18n::text("status.ditto_answers").to_owned(),
+                Some(v) => mivc_core::i18n::format("status.ditto_version_answers", &[&v]),
+                None => mivc_core::i18n::text("status.ditto_answers").to_owned(),
             }),
             FSR => said.push(match crate::fsr::version(crate::ffx::Library::Amd) {
-                Some(v) => larp_core::i18n::format("status.fsr_version_answers", &[&v]),
-                None => larp_core::i18n::text("status.fsr_answers").to_owned(),
+                Some(v) => mivc_core::i18n::format("status.fsr_version_answers", &[&v]),
+                None => mivc_core::i18n::text("status.fsr_answers").to_owned(),
             }),
             _ => {}
         },
@@ -628,7 +628,7 @@ fn probe(allocate: GetParams, destroy: DestroyParams) -> Option<Layout> {
 
 /// The preset asked (`LARP_DLSS_PRESET`: a letter or the number), else M.
 fn preset() -> u32 {
-    match larp_core::env("MIVC_DLSS_PRESET") {
+    match mivc_core::env("MIVC_DLSS_PRESET") {
         Ok(v) => {
             let v = v.trim();
             match v.parse::<u32>() {
@@ -655,7 +655,7 @@ fn preset_name(preset: u32) -> String {
 /// there and checks the parameter maps' layout. Ok: the line to print;
 /// Err: why DLSS is not used.
 pub fn prepare() -> Result<String, String> {
-    let _zone = larp_tracy::zone!("upscaler: prepare");
+    let _zone = mivc_tracy::zone!("upscaler: prepare");
     let host = crate::host::host().ok_or("no host D3D12 device")?;
     let (module, core) = load_core()?;
     let init = export(module, c"NVSDK_NGX_D3D12_Init_ProjectID")?;
@@ -686,12 +686,12 @@ pub fn prepare() -> Result<String, String> {
         )
     };
     // The model's folder, searched after the program's own.
-    let model = larp_core::env("MIVC_DLSS_PATH").ok().filter(|p| !p.trim().is_empty());
+    let model = mivc_core::env("MIVC_DLSS_PATH").ok().filter(|p| !p.trim().is_empty());
     // Kept for the run: NGX may look in the folder after init returns.
     let paths: &'static [*const u16] = Box::leak(
         model.as_deref().map(|p| Box::leak(wide(p).into_boxed_slice()).as_ptr()).into_iter().collect(),
     );
-    let log = larp_core::env_os("MIVC_DLSS_LOG").is_some_and(|v| v == "1");
+    let log = mivc_core::env_os("MIVC_DLSS_LOG").is_some_and(|v| v == "1");
     let info: &'static CommonInfo = Box::leak(Box::new(CommonInfo {
         paths: if paths.is_empty() { std::ptr::null() } else { paths.as_ptr() },
         path_count: paths.len() as u32,
@@ -744,7 +744,7 @@ pub fn prepare() -> Result<String, String> {
         ));
     }
     let preset = preset();
-    let negate_jitter = larp_core::env("MIVC_DLSS_JITTER").as_deref() == Ok("negate");
+    let negate_jitter = mivc_core::env("MIVC_DLSS_JITTER").as_deref() == Ok("negate");
     let _ = NGX.set(Ngx {
         capability: get_capability,
         allocate,
@@ -919,7 +919,7 @@ fn read<T: Copy>(desc: *const u8, offset: usize) -> T {
 /// A context is written whatever the runtime answered: the title does not
 /// test the result (`gctx_ffx_fsr_create_context_q`).
 pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8, _alloc: *const c_void) -> u32 {
-    let _zone = larp_tracy::zone!("upscaler: create context");
+    let _zone = mivc_tracy::zone!("upscaler: create context");
     if context.is_null() || desc.is_null() {
         return FFX_PARAMETER;
     }
@@ -1111,7 +1111,7 @@ fn make_feature(
     output: [u32; 2],
     auto_exposure: bool,
 ) -> Option<Feature> {
-    let _zone = larp_tracy::zone!("upscaler: make the feature");
+    let _zone = mivc_tracy::zone!("upscaler: make the feature");
     let mut params = std::ptr::null_mut();
     // SAFETY: the export; it writes the map's pointer.
     let result = unsafe { (ngx.allocate)(&mut params) };
@@ -1234,7 +1234,7 @@ pub(crate) fn output_resource<'a>(list: &crate::host::HostList, resource: This) 
 /// dispatch ([`crate::fsr::dispatch`]), else DLSS evaluated where the
 /// title's list stands.
 pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u32 {
-    let _zone = larp_tracy::zone!("upscaler: evaluate");
+    let _zone = mivc_tracy::zone!("upscaler: evaluate");
     if context.is_null() || desc.is_null() {
         return FFX_PARAMETER;
     }

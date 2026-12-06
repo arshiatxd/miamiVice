@@ -59,7 +59,7 @@
 //! list is reset) holds it. A top level holds the buffers its bottom levels lie in ([`Holds`]):
 //! the arena's block and the slabs.
 //!
-//! Translated programs that query a structure view (`larp_shader::emit::sites`) are bound
+//! Translated programs that query a structure view (`mivc_shader::emit::sites`) are bound
 //! the host top level of the view's address ([`structure`]), or an empty top level of ours
 //! when none was built there.
 //!
@@ -113,7 +113,7 @@ use crate::sparse::{Class, Span, Sparse};
 /// default [`POOL_MB`]. The triangles alive are not known before a run counts them; the report
 /// says the pool's most used.
 fn pool_bytes() -> u64 {
-    let mb = larp_core::env("MIVC_RT_POSITIONS_MB")
+    let mb = mivc_core::env("MIVC_RT_POSITIONS_MB")
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .filter(|&mb| (1..4096).contains(&mb))
@@ -138,12 +138,12 @@ const BLOCK_CHUNK: u64 = 64 << 10;
 pub(crate) const SLOT_POOL: u8 = 254;
 /// The root UAV `u<SLOT_INSTANCES + k> space1`: the instance array of the top level bound at
 /// `t<SLOT_RTAS + k>` (in the pool, read only), beside the structure view `k`.
-pub(crate) const SLOT_INSTANCES: u8 = larp_shader::emit::sites::SLOT_RTAS;
+pub(crate) const SLOT_INSTANCES: u8 = mivc_shader::emit::sites::SLOT_RTAS;
 
 /// The structure view whose instance array root UAV `slot` is.
 pub(crate) fn instances_view(slot: u8) -> Option<usize> {
     let k = slot.checked_sub(SLOT_INSTANCES)?;
-    (k < larp_shader::emit::sites::RTAS_VIEWS).then_some(usize::from(k))
+    (k < mivc_shader::emit::sites::RTAS_VIEWS).then_some(usize::from(k))
 }
 
 /// Whether root UAV `slot` is one of the positions' ([`SLOT_POOL`], [`SLOT_INSTANCES`]).
@@ -162,7 +162,7 @@ struct Ready {
     positions: Pass,
     /// The empty top level (built and run before anything could bind it).
     empty: ID3D12Resource,
-    /// The sites' counters (`larp_shader::emit::sites::RT_COUNTS` dwords), then the
+    /// The sites' counters (`mivc_shader::emit::sites::RT_COUNTS` dwords), then the
     /// instance misses: written by shaders, read here.
     counts: ID3D12Resource,
     #[cfg(feature = "diagnostics")]
@@ -218,7 +218,7 @@ fn made() -> Option<&'static Ready> {
 }
 
 fn make_ready() -> Option<Ready> {
-    let _zone = larp_tracy::zone!("ray tracing: set-up");
+    let _zone = mivc_tracy::zone!("ray tracing: set-up");
     let host = host()?;
     let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
     // SAFETY: a plain query into a struct of its size.
@@ -296,8 +296,8 @@ fn make_copies(device: &ID3D12Device, size: u64) -> Option<Copies> {
 }
 
 /// The first dwords of the counts buffer: the sites' counters, the instance misses, then the
-/// samples of the committed hits (`larp_shader::emit::sites::SAMPLES_AT`).
-const COUNT_DWORDS: u32 = larp_shader::emit::sites::SAMPLES_AT + larp_shader::emit::sites::SAMPLES;
+/// samples of the committed hits (`mivc_shader::emit::sites::SAMPLES_AT`).
+const COUNT_DWORDS: u32 = mivc_shader::emit::sites::SAMPLES_AT + mivc_shader::emit::sites::SAMPLES;
 
 /// The counts buffer has [`POSITION_COUNTS`] dwords from here: what a
 /// replacement that reads positions counts (`shaders/replace/README.md`, "Ray tracing"): per
@@ -702,15 +702,15 @@ static MET_AT_OPEN: AtomicU64 = AtomicU64::new(0);
 const C_PREBUILD_ZERO: usize = C_REFUSED + Refusal::ALL.len();
 static C: [AtomicU64; C_PREBUILD_ZERO + Refusal::ALL.len()] = [const { AtomicU64::new(0) }; C_PREBUILD_ZERO + Refusal::ALL.len()];
 
-/// Per program of the site table (`larp_shader::emit::sites::program`): its structure
+/// Per program of the site table (`mivc_shader::emit::sites::program`): its structure
 /// views bound to a host top level, to the empty one, its dispatches dropped before the host
 /// side was ready, and its dispatches bound with its walks.
 const P_BOUND_HOST: usize = 0;
 const P_BOUND_EMPTY: usize = 1;
 const P_DROPPED: usize = 2;
 const P_WALKS_BOUND: usize = 3;
-static P: [[AtomicU64; 4]; larp_shader::emit::sites::PROGRAMS] =
-    [const { [const { AtomicU64::new(0) }; 4] }; larp_shader::emit::sites::PROGRAMS];
+static P: [[AtomicU64; 4]; mivc_shader::emit::sites::PROGRAMS] =
+    [const { [const { AtomicU64::new(0) }; 4] }; mivc_shader::emit::sites::PROGRAMS];
 
 /// The same counts (the first three) for each program outside the table whose structure
 /// views its replacement declares (`shader_replace`, `<hash>.<stage>.views`), by hash, since
@@ -722,7 +722,7 @@ static DECLARED: Mutex<Vec<(String, [u64; 3])>> = Mutex::new(Vec::new());
 /// table, else (diagnostics builds) in [`DECLARED`]: a structure slot outside the table is
 /// one a replacement declares.
 fn count(hash: &str, what: usize) {
-    if let Some(k) = u64::from_str_radix(hash, 16).ok().and_then(larp_shader::emit::sites::program) {
+    if let Some(k) = u64::from_str_radix(hash, 16).ok().and_then(mivc_shader::emit::sites::program) {
         P[k][what].fetch_add(1, Ordering::Relaxed);
         return;
     }
@@ -1143,7 +1143,7 @@ pub(crate) fn released(at: usize, len: usize) {
 /// (a top level with no instances has no hit, so it is not read).
 pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u32) -> Option<(u64, u64)> {
     #[cfg(feature = "diagnostics")]
-    if let (Some(t), Some(k)) = (title, u64::from_str_radix(hash, 16).ok().and_then(larp_shader::emit::sites::program)) {
+    if let (Some(t), Some(k)) = (title, u64::from_str_radix(hash, 16).ok().and_then(mivc_shader::emit::sites::program)) {
         with(&BOUND_TOPS, |m| m.insert((k, view), t));
     }
     #[cfg(not(feature = "diagnostics"))]
@@ -1889,7 +1889,7 @@ pub(crate) fn pool() -> Option<u64> {
     Some(made()?.copies.gpu)
 }
 
-/// The host address of the sites' counters (`larp_shader::emit::sites::SLOT_RT_COUNTS`).
+/// The host address of the sites' counters (`mivc_shader::emit::sites::SLOT_RT_COUNTS`).
 pub(crate) fn counters() -> Option<u64> {
     // SAFETY: a live buffer.
     made().map(|r| unsafe { r.counts.GetGPUVirtualAddress() })
@@ -2878,7 +2878,7 @@ fn record(list: usize, jobs: Vec<Job>, rehydrate: bool) {
 
 /// [`record`] on the host list `l`; whether a pass of ours ran.
 fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool) -> bool {
-    let _zone = larp_tracy::zone!("ray tracing: host structure builds recorded");
+    let _zone = mivc_tracy::zone!("ray tracing: host structure builds recorded");
     let Ok(l4) = l.list.cast::<ID3D12GraphicsCommandList4>() else { return false };
     place_transforms(l, &mut jobs);
     if jobs.is_empty() {
@@ -2994,7 +2994,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             l.list.SetComputeRootUnorderedAccessView(4, out.GetGPUVirtualAddress());
             l.list.SetComputeRootUnorderedAccessView(
                 5,
-                ready.counts.GetGPUVirtualAddress() + u64::from(larp_shader::emit::sites::RT_COUNTS) * 4,
+                ready.counts.GetGPUVirtualAddress() + u64::from(mivc_shader::emit::sites::RT_COUNTS) * 4,
             );
             l.list.SetComputeRootUnorderedAccessView(6, array_gpu);
             // The array may be written again in place: after any dispatch on this list that
@@ -4129,7 +4129,7 @@ fn with<K, V, R>(m: &Mutex<Option<HashMap<K, V>>>, f: impl FnOnce(&mut HashMap<K
 /// instance found.
 #[cfg(feature = "diagnostics")]
 fn samples(counts: *mut u32, program: usize, hash: u64, n: usize, k: usize, label: &str) -> Vec<String> {
-    use larp_shader::emit::sites::{SAMPLE_DWORDS, SAMPLE_SITES, SAMPLES_AT, SAMPLES_KEPT, SITE_SAMPLES};
+    use mivc_shader::emit::sites::{SAMPLE_DWORDS, SAMPLE_SITES, SAMPLES_AT, SAMPLES_KEPT, SITE_SAMPLES};
     if n as u32 >= SAMPLE_SITES {
         return Vec::new();
     }
@@ -4656,7 +4656,7 @@ pub(crate) fn report(frames: f64) {
     }
     let delta: Vec<u32> = now.iter().zip(last.iter()).map(|(n, l)| n.wrapping_sub(*l)).collect();
     *last = now;
-    let misses = delta[larp_shader::emit::sites::RT_COUNTS as usize];
+    let misses = delta[mivc_shader::emit::sites::RT_COUNTS as usize];
     let leaves: Vec<u64> = LEAVES[0].iter().map(|v| v.swap(0, Ordering::Relaxed)).collect();
     let all: Vec<u64> = LEAVES[1].iter().map(|v| v.load(Ordering::Relaxed)).collect();
     let lp = |k: usize| format!("{:.1} ({})", leaves[k] as f64 / frames, all[k]);
@@ -4878,10 +4878,10 @@ pub(crate) fn report(frames: f64) {
     let mut programs = Vec::new();
     let mut examples: Vec<String> = Vec::new();
     for (k, n) in pc.iter().enumerate() {
-        let Some(hash) = larp_shader::emit::sites::program_hash(k) else { break };
+        let Some(hash) = mivc_shader::emit::sites::program_hash(k) else { break };
         let mut sites = Vec::new();
-        for s in 0..larp_shader::emit::sites::sites_listed() {
-            let Some((h, site, of, entry)) = larp_shader::emit::sites::counter_site(s) else { break };
+        for s in 0..mivc_shader::emit::sites::sites_listed() {
+            let Some((h, site, of, entry)) = mivc_shader::emit::sites::counter_site(s) else { break };
             if h != hash {
                 continue;
             }
@@ -4889,11 +4889,11 @@ pub(crate) fn report(frames: f64) {
             let label = format!("site {} of {of} (E {entry:#x})", site + 1);
             let cell = |i: usize| delta.get(4 * s + i).copied().unwrap_or(0);
             // (a site without a candidate body counts nothing)
-            if !larp_shader::emit::sites::has_body(s) {
+            if !mivc_shader::emit::sites::has_body(s) {
                 continue;
             }
             // The structure slot the site's view is bound at (`structure` keys by it).
-            let view = larp_shader::emit::sites::view_slot(s as u32).unwrap_or(0) as usize;
+            let view = mivc_shader::emit::sites::view_slot(s as u32).unwrap_or(0) as usize;
             // (lanes traced, candidates, commits, committed hits)
             let lanes = cell(0);
             if lanes == 0 {

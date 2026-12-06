@@ -23,7 +23,7 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
-use larp_loader::callhook::{self, Regs};
+use mivc_loader::callhook::{self, Regs};
 
 use crate::modules::gameinput::mouse::{self, AutoCenterMode};
 

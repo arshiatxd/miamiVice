@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use mivc_hle::{HleResolver, HostPolicy};
-use larp_loader::Provenance;
-use larp_pe::{ImageInfo, ImportSymbol};
+use mivc_loader::Provenance;
+use mivc_pe::{ImageInfo, ImportSymbol};
 
 #[derive(Default)]
 struct DllStats {

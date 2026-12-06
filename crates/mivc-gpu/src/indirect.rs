@@ -408,7 +408,7 @@ pub(crate) const PART_BYTES: u64 = 12;
 
 /// Records, in `list`, the non-destructive clamp of the record at `src` of
 /// one dispatch that a program with a group base runs
-/// (`larp_shader::emit::USER_GROUP_BASE`), one of [`OVER`], into a
+/// (`mivc_shader::emit::USER_GROUP_BASE`), one of [`OVER`], into a
 /// device-local scratch buffer ([`record_clamp_at`]): [`SPLIT`]
 /// records follow each
 /// other in the scratch buffer, of which the first has the first [`PART`]

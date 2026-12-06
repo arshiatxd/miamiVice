@@ -10,7 +10,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use larp_shader::{ResourceType, RootType, UsedResource};
+use mivc_shader::{ResourceType, RootType, UsedResource};
 
 use crate::askwhy::{Ask, Who};
 use crate::descriptor::View;
@@ -396,7 +396,7 @@ pub(crate) struct State {
     /// ([`State::quad_class`]), until the title sets a mask or a pipeline.
     quad_classed: Option<(usize, Quad)>,
     /// The pixels of the quad the draw being bound enables, for its pixel
-    /// stage's dword (`larp_shader::emit::USER_QUAD_MASK`).
+    /// stage's dword (`mivc_shader::emit::USER_QUAD_MASK`).
     quad_bits: u32,
     /// Diagnostics: a quad sample mask not all enabled was set and no draw has
     /// used it yet.
@@ -2635,7 +2635,7 @@ impl State {
     }
 
     /// A user-data dword the host computes for a translated shader
-    /// (`larp_shader::emit::USER_MEMORY_BASE`, `USER_VIEW_ADDRESS`).
+    /// (`mivc_shader::emit::USER_MEMORY_BASE`, `USER_VIEW_ADDRESS`).
     fn host_word(
         &self,
         compute: bool,
@@ -2644,7 +2644,7 @@ impl State {
         dword: u32,
         memory: Option<&crate::memory::Ready>,
     ) -> u32 {
-        use larp_shader::emit::{
+        use mivc_shader::emit::{
             USER_GROUP_BASE, USER_MEMORY_BASE, USER_QUAD_MASK, USER_VIEW_ADDRESS, USER_VIEW_BIAS,
         };
         // Set between the parts of a large dispatch (`group_base`).
@@ -2663,7 +2663,7 @@ impl State {
             // `State::bind`.)
             return view_bias(self.roots_ref(compute), &self.upload_blocks, slot, |a| crate::shadow::find(a, 1));
         }
-        if kind.wrapping_sub(larp_shader::emit::sites::USER_RTAS) < u32::from(larp_shader::emit::sites::RTAS_VIEWS) {
+        if kind.wrapping_sub(mivc_shader::emit::sites::USER_RTAS) < u32::from(mivc_shader::emit::sites::RTAS_VIEWS) {
             // The host structure view a ray query traces (`bind` binds it); the shader
             // does not read the dword.
             return 0;
@@ -2929,7 +2929,7 @@ impl State {
     /// False if the draw or dispatch must not run: a root SRV it reads
     /// could not be given a view.
     pub(crate) fn bind(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
-        let _zone = larp_tracy::zone_fine!("draw: bind (pipeline, roots, tables)");
+        let _zone = mivc_tracy::zone_fine!("draw: bind (pipeline, roots, tables)");
         // The pass that gave a depth plane what shaders wrote to its twin
         // (`HostList::twin_out`) left the list with state of its own.
         if list.pass_state_left() {
@@ -3064,7 +3064,7 @@ impl State {
                 values.clear();
                 values.resize(dwords as usize, 0);
                 for u in &t.host.user_data {
-                    if u.root == RootType::Other(larp_shader::emit::USER_VIEW_BIAS) {
+                    if u.root == RootType::Other(mivc_shader::emit::USER_VIEW_BIAS) {
                         let roots = if compute { &self.compute } else { &self.graphics };
                         values[u.index as usize] = view_bias(roots, &self.upload_blocks, u.slot, |a| {
                             self.memo.find(a, 1, Asker::ViewBias)
@@ -3090,10 +3090,10 @@ impl State {
             }
             self.scratch.made = made;
             // The instance arrays of the top levels bound to the structure views (`crate::rt`).
-            let mut arrays = [None; larp_shader::emit::sites::RTAS_VIEWS as usize];
+            let mut arrays = [None; mivc_shader::emit::sites::RTAS_VIEWS as usize];
             for (views, srv) in [(&stage.root_cbvs, false), (&stage.root_srvs, true)] {
                 for &(slot, param) in views {
-                    if srv && slot == larp_shader::emit::SLOT_MEMORY {
+                    if srv && slot == mivc_shader::emit::SLOT_MEMORY {
                         // Ours: the directory of title memory by address.
                         if let Some(m) = &memory {
                             // SAFETY: an open list; the directory lives as
@@ -3102,10 +3102,10 @@ impl State {
                         }
                         continue;
                     }
-                    if srv && larp_shader::emit::sites::is_rtas_slot(slot) {
+                    if srv && mivc_shader::emit::sites::is_rtas_slot(slot) {
                         // Ours: the host top level of the structure view the shader's
                         // query traces (`crate::rt`).
-                        let k = u32::from(slot - larp_shader::emit::sites::SLOT_RTAS);
+                        let k = u32::from(slot - mivc_shader::emit::sites::SLOT_RTAS);
                         let title = plan.structure_user[k as usize]
                             .and_then(|(slot, dword)| self.structure_view_address(compute, slot, dword));
                         let Some((gpu, array)) = crate::rt::structure(list, title, &stage.shader.hash, k) else {
@@ -3117,7 +3117,7 @@ impl State {
                         unsafe { self.sent.set(list, compute, param, Arg::Srv, gpu) };
                         continue;
                     }
-                    if srv && slot == larp_shader::emit::SLOT_TABLES {
+                    if srv && slot == mivc_shader::emit::SLOT_TABLES {
                         // Ours: the stage's table lists, a one-view table of
                         // the scratch chunk that holds them.
                         if let Some(handle) = list_view {
@@ -3127,7 +3127,7 @@ impl State {
                         }
                         continue;
                     }
-                    if srv && slot == larp_shader::emit::SLOT_STRIDES {
+                    if srv && slot == mivc_shader::emit::SLOT_STRIDES {
                         // Ours, not the title's: the shader picks buffers
                         // from the view heap by an index it computes.
                         match self.heap_buffers(list) {
@@ -3138,7 +3138,7 @@ impl State {
                         }
                         continue;
                     }
-                    if srv && slot == larp_shader::emit::SLOT_SHIFTS {
+                    if srv && slot == mivc_shader::emit::SLOT_SHIFTS {
                         // Ours, not the title's: the bytes each raw buffer
                         // view of the bound view heap begins before the
                         // title's view, which the shader adds to its offsets.
@@ -3200,14 +3200,14 @@ impl State {
                     unsafe { self.sent.set(list, compute, param, Arg::Uav, gpu) };
                     continue;
                 }
-                if slot == larp_shader::emit::sites::SLOT_RT_COUNTS {
+                if slot == mivc_shader::emit::sites::SLOT_RT_COUNTS {
                     // Ours: comparison mode's counters (`crate::rt`).
                     let Some(gpu) = crate::rt::counters() else { return false };
                     // SAFETY: an open list; the buffer lives as long as the process.
                     unsafe { self.sent.set(list, compute, param, Arg::Uav, gpu) };
                     continue;
                 }
-                if slot == larp_shader::emit::SLOT_FAULTS {
+                if slot == mivc_shader::emit::SLOT_FAULTS {
                     // Ours: where shaders note the pages they found empty.
                     if let Some(m) = &memory {
                         // SAFETY: an open list; the buffer lives as long as
@@ -3292,7 +3292,7 @@ impl State {
                     let offset = s.gpu(*a) - base;
                     // Raw views start on 16 bytes: from the 16 bytes
                     // below, and the shader adds the rest to its offsets
-                    // (`larp_shader::emit::USER_VIEW_BIAS`).
+                    // (`mivc_shader::emit::USER_VIEW_BIAS`).
                     let bias = offset & 15;
                     let len = s.left(*a);
                     host.raw_uav_at(index, &s.buffer, offset - bias, len + bias);
@@ -3326,7 +3326,7 @@ impl State {
     /// no copy of title memory, nothing to bring up to date), or in the
     /// title buffer's host copy, brought up to date and held by the list
     /// ([`refresh_root_srv`]); from the 16 bytes below for a shader that
-    /// adds the rest (`larp_shader::emit::USER_VIEW_BIAS`). None, for
+    /// adds the rest (`mivc_shader::emit::USER_VIEW_BIAS`). None, for
     /// zeros: a null address, no host copy, or an address not on 16 bytes
     /// of a shader that adds nothing (its every read would be shifted).
     ///
@@ -3390,7 +3390,7 @@ impl State {
 
     /// For a shader that reads buffers through descriptors from tables or
     /// the view heap: the GPU address of the bound view heap's table of raw
-    /// view shifts by host slot (`larp_shader::emit::SLOT_SHIFTS`), held
+    /// view shifts by host slot (`mivc_shader::emit::SLOT_SHIFTS`), held
     /// by `list`.
     fn view_shifts(&mut self, list: &HostList) -> Option<u64> {
         let id = list.id();
@@ -3435,7 +3435,7 @@ impl State {
     /// copy. A list refreshes them where it first runs such a shader;
     /// title writes recorded later in the same list are not seen.
     fn heap_buffers(&mut self, list: &HostList) -> Option<u64> {
-        let _zone = larp_tracy::zone_fine!("draw: heap buffer views pass");
+        let _zone = mivc_tracy::zone_fine!("draw: heap buffer views pass");
         let id = list.id();
         if Self::fast_heap_tables()
             && self.heap_tables[0].0 == id
@@ -3828,7 +3828,7 @@ impl State {
             let t = stage.translated();
             stores |= t.stores || t.stores_images;
             for &(slot, _) in &stage.root_uavs {
-                if slot >= larp_shader::emit::sites::SLOT_RTAS {
+                if slot >= mivc_shader::emit::sites::SLOT_RTAS {
                     continue;
                 }
                 if let Some(&Root::View(address, size)) = roots.get(usize::from(slot)) {
@@ -4076,10 +4076,10 @@ impl State {
         type Host = Result<(ID3D12Resource, u64, String, u64), String>;
         let t = stage.translated();
         let mut notes = Vec::new();
-        if t.host.root_srvs.contains(&larp_shader::emit::SLOT_MEMORY) {
+        if t.host.root_srvs.contains(&mivc_shader::emit::SLOT_MEMORY) {
             notes.push("reads title memory by address too: those reads are not listed".to_owned());
         }
-        if t.host.root_srvs.contains(&larp_shader::emit::SLOT_STRIDES) {
+        if t.host.root_srvs.contains(&mivc_shader::emit::SLOT_STRIDES) {
             notes.push("picks buffers from the view heap by index too: only those user data names are listed".to_owned());
         }
         // A host copy at a title address: its buffer and the address's
@@ -4104,7 +4104,7 @@ impl State {
         let mut base: Vec<(String, u64, Option<u64>, Host)> = Vec::new();
         for (views, what) in [(&stage.root_cbvs, "cbv"), (&stage.root_srvs, "srv"), (&stage.root_uavs, "uav")] {
             for &(slot, _) in views {
-                if slot >= larp_shader::emit::sites::SLOT_RTAS {
+                if slot >= mivc_shader::emit::sites::SLOT_RTAS {
                     continue;
                 }
                 let name = format!("root{slot} {what}");
@@ -4504,7 +4504,7 @@ impl State {
     }
 
     /// The heap of the element stride table of the bound view heap
-    /// ([`larp_shader::emit::SLOT_STRIDES`]; diagnostics).
+    /// ([`mivc_shader::emit::SLOT_STRIDES`]; diagnostics).
     #[cfg(feature = "diagnostics")]
     fn strides_heap(&self) -> Option<String> {
         let heap = self
@@ -4561,10 +4561,10 @@ impl State {
         for stage in &p.stages {
             let t = stage.translated();
             let _ = write!(text, " | {}: stores {} stores-by-address {}", stage.shader.hash, t.stores, t.stores_by_address);
-            if t.host.root_srvs.contains(&larp_shader::emit::SLOT_MEMORY) {
+            if t.host.root_srvs.contains(&mivc_shader::emit::SLOT_MEMORY) {
                 let _ = write!(text, "; reads title memory by address: {}", crate::memory::where_text());
             }
-            if t.host.root_srvs.contains(&larp_shader::emit::SLOT_STRIDES) {
+            if t.host.root_srvs.contains(&mivc_shader::emit::SLOT_STRIDES) {
                 let _ = write!(
                     text,
                     "; picks buffers from the view heap by index (any buffer view of the heap; not listed), stride table {}",
@@ -4573,7 +4573,7 @@ impl State {
             }
             for (views, what) in [(&stage.root_cbvs, "cbv"), (&stage.root_srvs, "srv"), (&stage.root_uavs, "uav (written)")] {
                 for &(slot, _) in views {
-                    if slot >= larp_shader::emit::sites::SLOT_RTAS {
+                    if slot >= mivc_shader::emit::sites::SLOT_RTAS {
                         continue;
                     }
                     match self.roots_ref(compute).get(usize::from(slot)) {
@@ -4666,17 +4666,17 @@ impl State {
             // Our own buffers of a program that reads title memory by
             // address or picks buffers from the heap by index.
             let host = &stage.translated().host;
-            if host.root_srvs.contains(&larp_shader::emit::SLOT_MEMORY) {
+            if host.root_srvs.contains(&mivc_shader::emit::SLOT_MEMORY) {
                 match crate::memory::directory_in_pc() {
                     Some(true) => add("dir-pc"),
                     Some(false) => add("dir-card"),
                     None => {}
                 }
             }
-            if host.root_uavs.contains(&larp_shader::emit::SLOT_FAULTS) {
+            if host.root_uavs.contains(&mivc_shader::emit::SLOT_FAULTS) {
                 add("faults-pc");
             }
-            if host.root_srvs.contains(&larp_shader::emit::SLOT_STRIDES)
+            if host.root_srvs.contains(&mivc_shader::emit::SLOT_STRIDES)
                 && self.strides_heap().is_some_and(|h| h.contains("PC memory"))
             {
                 add("strides-pc");
@@ -5090,7 +5090,7 @@ impl State {
                         Source::Table(at) => self.built_ref(compute, at).words.get(k).copied(),
                         Source::Own(start) => words[start..start + placed.len].get(k).copied(),
                     };
-                    if word.is_some_and(|w| w & larp_shader::emit::CONSTANTS_IN_HEAP != 0)
+                    if word.is_some_and(|w| w & mivc_shader::emit::CONSTANTS_IN_HEAP != 0)
                         && let Some(View::Constant(address, size)) = crate::descriptor::view(table + k as u64 * 32)
                     {
                         let place = (std::ptr::from_ref(t) as usize, slot, dword);
@@ -5282,7 +5282,7 @@ impl State {
                 // place, the place of constants the card reads in place.
                 let carries = |old: u32| match Own::of(old) {
                     Own::None => true,
-                    Own::Place => was_bytes || built.words[k as usize] & larp_shader::emit::CONSTANTS_IN_HEAP != 0,
+                    Own::Place => was_bytes || built.words[k as usize] & mivc_shader::emit::CONSTANTS_IN_HEAP != 0,
                     Own::View | Own::Refused => false,
                 };
                 let kept = match before {
@@ -5824,7 +5824,7 @@ impl State {
                 constants(index)
             }
             // A constant view: where its constants lie, for the shader's
-            // raw loads (`larp_shader::emit::SLOT_TABLES`).
+            // raw loads (`mivc_shader::emit::SLOT_TABLES`).
             Some(View::Constant(address, size)) => match table_constants(list, host, &mut self.memo, address, size) {
                 Some(Constants::InHeap(units)) => {
                     count(constant_kind);
@@ -5837,7 +5837,7 @@ impl State {
                         list.heap_constants(address, size, self.pipeline);
                         drawstat::add(drawstat::CONSTANTS_OTHER_KIND, u64::from(kind != ResourceType::Cbv));
                     }
-                    constants(larp_shader::emit::CONSTANTS_IN_HEAP | units)
+                    constants(mivc_shader::emit::CONSTANTS_IN_HEAP | units)
                 }
                 Some(Constants::At(buffer, offset)) => {
                     let index = self.single(heap_key, host)?;
@@ -6244,7 +6244,7 @@ impl State {
     }
 
     fn native_frontend_viewport(&self) -> Option<D3D12_VIEWPORT> {
-        let &(width, height) = larp_core::NATIVE_OUTPUT.get()?;
+        let &(width, height) = mivc_core::NATIVE_OUTPUT.get()?;
         if self.depth != 0 {
             return None;
         }
@@ -6750,12 +6750,12 @@ fn split_report(frames: f64) {
 }
 
 /// Where a compute pipeline's program takes the number of its first thread
-/// group (`larp_shader::emit::USER_GROUP_BASE`): the root parameter of
+/// group (`mivc_shader::emit::USER_GROUP_BASE`): the root parameter of
 /// its user data and the dword in it.
 fn group_base(p: &crate::pipeline::host::HostPipeline) -> Option<(u32, u32)> {
     let stage = p.stages.first().filter(|_| p.compute)?;
     let (param, _) = stage.user_data?;
-    let base = RootType::Other(larp_shader::emit::USER_GROUP_BASE);
+    let base = RootType::Other(mivc_shader::emit::USER_GROUP_BASE);
     let word = stage.translated().host.user_data.iter().find(|u| u.root == base)?;
     Some((param, word.index))
 }
@@ -6863,7 +6863,7 @@ fn entry_kind(entry: u32) -> ResourceType {
 
 /// The word of the table entry at `handle` if its record carries bytes of
 /// the fed heap (`crate::descriptor::stage::carried_bytes`): their place in
-/// the heap view (`larp_shader::emit::BYTES_IN_HEAP`), and the list's
+/// the heap view (`mivc_shader::emit::BYTES_IN_HEAP`), and the list's
 /// read of them noted, as for a table's constants ([`table_constants`]):
 /// they are complete before the list is closed, and its submission goes
 /// behind their copies. No view is made and nothing is held; the word
@@ -6876,7 +6876,7 @@ fn bytes_word(list: &HostList, host: &crate::descriptor::host::HostHeap, handle:
     let units = host.heap_view(at, len)?;
     let copy = crate::heapfeed::copy_holding(at, u64::from(len))?;
     copy.refresh(list, at, u64::from(len), Ask::sized(Who::TableSrv, u64::from(len)));
-    Some(larp_shader::emit::BYTES_IN_HEAP | units)
+    Some(mivc_shader::emit::BYTES_IN_HEAP | units)
 }
 
 /// A list's entry (its index and class) with what a walk found: what its

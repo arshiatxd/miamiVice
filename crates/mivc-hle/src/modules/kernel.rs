@@ -210,7 +210,7 @@ pub extern "system" fn FreeLibrary(module: *mut c_void) -> i32 {
 }
 
 /// Title images hear of thread starts and ends from us, not from the
-/// Windows loader (`larp_loader::disable_thread_calls`).
+/// Windows loader (`mivc_loader::disable_thread_calls`).
 pub extern "system" fn DisableThreadLibraryCalls(module: *mut c_void) -> i32 {
     host::disable_thread_library_calls(module)
 }
@@ -278,10 +278,10 @@ pub fn report_host_aborts() {
         };
         let stack: Vec<_> = frames[..usize::from(n)]
             .iter()
-            .map(|&f| larp_loader::locate(f as usize))
+            .map(|&f| mivc_loader::locate(f as usize))
             .collect();
         let thread = std::thread::current();
-        larp_loader::log_crash(&format!(
+        mivc_loader::log_crash(&format!(
             "host abort (the process exits with code 3) on thread {:?} ({}): {}",
             thread.id(),
             thread.name().unwrap_or("unnamed"),
@@ -567,7 +567,7 @@ mod host {
     }
 
     pub(super) fn disable_thread_library_calls(module: *mut c_void) -> i32 {
-        match larp_loader::disable_thread_calls(module as usize) {
+        match mivc_loader::disable_thread_calls(module as usize) {
             Some(done) => i32::from(done),
             // SAFETY: see above.
             None => unsafe { DisableThreadLibraryCalls(module) },
@@ -603,11 +603,11 @@ mod host {
 
     pub(super) fn report_unhandled(info: *const c_void) {
         // SAFETY: the system's exception pointers, passed to the filter.
-        unsafe { larp_loader::report_unhandled(info.cast()) };
+        unsafe { mivc_loader::report_unhandled(info.cast()) };
     }
 
     pub(super) fn note_title_output(line: &str) {
-        larp_loader::note_title_output(line);
+        mivc_loader::note_title_output(line);
     }
 
     /// Our caller's callers, as `module+rva`.
@@ -624,7 +624,7 @@ mod host {
         };
         let names: Vec<_> = frames[..usize::from(n)]
             .iter()
-            .map(|&f| larp_loader::locate(f as usize))
+            .map(|&f| mivc_loader::locate(f as usize))
             .collect();
         names.join(" < ")
     }

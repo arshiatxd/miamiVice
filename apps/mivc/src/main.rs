@@ -198,11 +198,11 @@ enum Console {
 }
 
 fn main() -> Result<()> {
-    larp_core::logging::init();
-    larp_tracy::thread_name("larp-main");
-    larp_tracy::wait_for_profiler();
+    mivc_core::logging::init();
+    mivc_tracy::thread_name("larp-main");
+    mivc_tracy::wait_for_profiler();
     let cli = Cli::parse();
-    larp_core::i18n::initialize(cli.lang.as_deref());
+    mivc_core::i18n::initialize(cli.lang.as_deref());
     match cli.command {
         Command::Inspect {
             file,
@@ -229,7 +229,7 @@ fn main() -> Result<()> {
         } => {
             // `LARP_VIEW_LIMIT=<null slot>`: translate as on a host whose view heap is capped
             // there, with the end of the title's slots that follows from it.
-            if let Some(n) = larp_core::env("MIVC_VIEW_LIMIT").ok().and_then(|v| v.parse().ok()) {
+            if let Some(n) = mivc_core::env("MIVC_VIEW_LIMIT").ok().and_then(|v| v.parse().ok()) {
                 mivc_hle::translate_as_host(n);
             }
             translate::run(paths, validate, pipelines, list, jobs)
@@ -242,7 +242,7 @@ fn main() -> Result<()> {
             again: _,
             used: _,
         } => {
-            let cfg = larp_core::Config::load()?;
+            let cfg = mivc_core::Config::load()?;
             let game = cfg
                 .game_dir
                 .context("GAME_DIR is not set for PSO warm-up")?;
@@ -314,20 +314,20 @@ fn main() -> Result<()> {
 }
 
 fn show_config() -> Result<()> {
-    let cfg = larp_core::Config::load()?;
+    let cfg = mivc_core::Config::load()?;
     let game = match &cfg.game_dir {
         Some(p) if p.exists() => format!("{}", p.display()),
         Some(p) => format!("{}  (does not exist)", p.display()),
         None => "(not set)".to_owned(),
     };
-    let tag = larp_core::i18n::language();
-    let lang_name = larp_core::i18n::language_name(tag).unwrap_or(tag);
+    let tag = mivc_core::i18n::language();
+    let lang_name = mivc_core::i18n::language_name(tag).unwrap_or(tag);
     println!("language    : {tag} ({lang_name})");
     println!("game_dir    : {game}");
     println!("cache_dir   : {}", cfg.cache_dir.display());
     println!("data_dir    : {}", cfg.data_dir.display());
     for p in cfg.game_dir.iter().chain([&cfg.cache_dir, &cfg.data_dir]) {
-        if let Err(e) = larp_core::ensure_outside_repo(p) {
+        if let Err(e) = mivc_core::ensure_outside_repo(p) {
             println!("POLICY VIOLATION: {e}");
         }
     }
@@ -339,7 +339,7 @@ pub(crate) fn default_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     if !paths.is_empty() {
         return Ok(paths);
     }
-    let game = larp_core::Config::load()?.game_dir;
+    let game = mivc_core::Config::load()?.game_dir;
     anyhow::ensure!(game.is_some(), "no paths given and LARP_GAME_DIR is not set");
     Ok(game.into_iter().collect())
 }

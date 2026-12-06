@@ -15,7 +15,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 pub(crate) fn folder() -> Option<&'static PathBuf> {
     static FOLDER: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     FOLDER
-        .get_or_init(|| larp_core::env_os("MIVC_CAPTURE").map(PathBuf::from))
+        .get_or_init(|| mivc_core::env_os("MIVC_CAPTURE").map(PathBuf::from))
         .as_ref()
 }
 
@@ -30,7 +30,7 @@ static NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64
 fn on_demand(frame: u64) -> bool {
     static FRAMES: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     let frames = *FRAMES.get_or_init(|| {
-        larp_core::env("MIVC_CAPTURE_FRAMES").ok().and_then(|n| n.parse().ok()).filter(|&n| n != 0).unwrap_or(1)
+        mivc_core::env("MIVC_CAPTURE_FRAMES").ok().and_then(|n| n.parse().ok()).filter(|&n| n != 0).unwrap_or(1)
     });
     let now = NOW.load(std::sync::atomic::Ordering::Relaxed);
     now != u64::MAX && frame >= now && frame - now < frames
@@ -76,7 +76,7 @@ pub(crate) fn listed(n: u64) -> bool {
     static LIST: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
     let named = LIST
         .get_or_init(|| {
-            let list = larp_core::env("MIVC_CAPTURE_FRAMES").unwrap_or_default();
+            let list = mivc_core::env("MIVC_CAPTURE_FRAMES").unwrap_or_default();
             list.split(',')
                 .filter_map(|f| f.trim().parse().ok())
                 .collect()
@@ -211,7 +211,7 @@ const RING_LINES: usize = 6000;
 /// Whether `LARP_CAPTURE_WORLD` is set.
 fn world_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| larp_core::env_os("MIVC_CAPTURE_WORLD").is_some())
+    *ON.get_or_init(|| mivc_core::env_os("MIVC_CAPTURE_WORLD").is_some())
 }
 
 /// The first frame that ran 500 draws or more (`LARP_CAPTURE_WORLD`).
@@ -248,7 +248,7 @@ pub(crate) fn wanted(n: u64) -> bool {
     // shows for a few frames).
     static EVERY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     let every = *EVERY.get_or_init(|| {
-        let n = larp_core::env("MIVC_CAPTURE_WORLD_EVERY").ok().and_then(|v| v.trim().parse().ok());
+        let n = mivc_core::env("MIVC_CAPTURE_WORLD_EVERY").ok().and_then(|v| v.trim().parse().ok());
         n.filter(|&n| n != 0).unwrap_or(8)
     });
     let first = WORLD.load(std::sync::atomic::Ordering::Relaxed);
@@ -461,7 +461,7 @@ fn dumped(window: u64) -> bool {
     recorded(window).is_some_and(|frame| {
         folder().is_some()
             && (on_demand(frame)
-                || *ALL.get_or_init(|| larp_core::env_os("MIVC_DUMP_TARGETS").is_some()))
+                || *ALL.get_or_init(|| mivc_core::env_os("MIVC_DUMP_TARGETS").is_some()))
     })
 }
 
@@ -565,7 +565,7 @@ pub(crate) const FOLLOW_MOST: u64 = 1 << 20;
 fn bytes_switch() -> &'static [BytesWanted] {
     static WANTED: std::sync::OnceLock<Vec<BytesWanted>> = std::sync::OnceLock::new();
     WANTED.get_or_init(|| {
-        let text = larp_core::env("MIVC_DUMP_DRAW_BYTES").unwrap_or_default();
+        let text = mivc_core::env("MIVC_DUMP_DRAW_BYTES").unwrap_or_default();
         let view = |v: &str| {
             let number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
             v.strip_prefix("root").is_some_and(number)

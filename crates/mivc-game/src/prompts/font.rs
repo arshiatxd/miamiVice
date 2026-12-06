@@ -268,7 +268,7 @@ fn contours(bytes: &[u8]) -> Option<Vec<Contour<EmPoint>>> {
 
 #[cfg(test)]
 mod tests {
-    use larp_core::pad::fallback_key;
+    use mivc_core::pad::fallback_key;
 
     use super::super::{ICONS, key_label};
     use mivc_formats::gfx::{Contour, Edge};

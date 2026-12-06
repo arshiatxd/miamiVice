@@ -88,14 +88,14 @@ pub(super) fn start(key: &str) -> Option<usize> {
 
 /// A value's name as shown.
 pub(super) fn name(text: &'static str) -> &'static str {
-    larp_core::i18n::lookup(text).unwrap_or(text)
+    mivc_core::i18n::lookup(text).unwrap_or(text)
 }
 
 /// The `controls.ini` the layer reads: the first of its places that is
 /// there (as `crate::modules::gameinput` looks), else one beside larp.exe.
 fn controls_path() -> PathBuf {
     let mut places = Vec::new();
-    if let Ok(p) = larp_core::env("MIVC_CONTROLS_INI")
+    if let Ok(p) = mivc_core::env("MIVC_CONTROLS_INI")
         && !p.trim().is_empty()
     {
         places.push(PathBuf::from(p.trim()));

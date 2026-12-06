@@ -128,7 +128,7 @@ static TOLD: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::Ato
 /// page holds no buffer's byte. A later hand-out of the range writes it as
 /// ever.
 pub fn placed(windows: Windows, chunks: &[(usize, usize)]) {
-    let _zone = larp_tracy::zone_fine!("streamed: chunks placed");
+    let _zone = mivc_tracy::zone_fine!("streamed: chunks placed");
     note_windows(windows);
     #[cfg(feature = "diagnostics")]
     TOLD[0].fetch_add(1, Relaxed);
@@ -156,7 +156,7 @@ fn give_up(pages: &[(usize, usize)]) {
     if pages.is_empty() {
         return;
     }
-    let _zone = larp_tracy::zone!("streamed: loaded textures' pages given up");
+    let _zone = mivc_tracy::zone!("streamed: loaded textures' pages given up");
     let (mut discarded, mut reset, mut refused) = (0u64, 0u64, 0u64);
     for &(a, b) in pages {
         let len = b - a;
@@ -185,7 +185,7 @@ fn give_up(pages: &[(usize, usize)]) {
 /// by the front end's detours of the three fill functions, after each
 /// returns.
 pub fn filled(windows: Windows, memory: usize, len: usize) {
-    let _zone = larp_tracy::zone_fine!("streamed: filled");
+    let _zone = mivc_tracy::zone_fine!("streamed: filled");
     if memory == 0 || len == 0 {
         return;
     }
@@ -207,7 +207,7 @@ pub enum Release {
 /// back to the pager: what is final there stops being so. Called before
 /// the title's function runs, so before the range can be handed out again.
 pub fn released(windows: Windows, title: usize, size: usize, how: Release) {
-    let _zone = larp_tracy::zone_fine!("streamed: released");
+    let _zone = mivc_tracy::zone_fine!("streamed: released");
     // Textures the title placed there leave `crate::texevents`.
     crate::texevents::released(windows.bound(title), size.max(1));
     note_windows(windows);

@@ -1,7 +1,7 @@
 //! Runtime-backed `ASAV` save decryptor / verifier / encryptor.
 //!
 //! Uses the user's own local `game_scarlett_master.exe` mapped through
-//! `larp-loader` so zero proprietary keys, tables, or binary secrets live in
+//! `mivc-loader` so zero proprietary keys, tables, or binary secrets live in
 //! this repository (`docs/asset-policy.md`).
 
 use std::collections::HashSet;
@@ -12,7 +12,7 @@ use std::sync::{Mutex, OnceLock};
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use mivc_hle::{HleResolver, HostPolicy};
-use larp_loader::UnimplementedPolicy;
+use mivc_loader::UnimplementedPolicy;
 use windows_sys::Win32::System::Memory::{GetProcessHeap, HEAP_ZERO_MEMORY, HeapAlloc, HeapFree};
 use windows_sys::Win32::System::Threading::{CRITICAL_SECTION, InitializeCriticalSection};
 
@@ -245,7 +245,7 @@ type FnSpanOp = unsafe extern "system" fn(*mut *const usize, *mut Span) -> u32;
 type FnMacSize = unsafe extern "system" fn(*mut *const usize) -> u32;
 
 struct AsavCipher {
-    _image: larp_loader::LoadedImage,
+    _image: mivc_loader::LoadedImage,
     mgr: *mut *const usize,
     mac_size: usize,
 }
@@ -582,11 +582,11 @@ unsafe fn init_static_key_map(base: usize, fn_va: usize) -> Result<()> {
 
 impl AsavCipher {
     fn load(exe: &Path) -> Result<Self> {
-        let cfg = larp_core::Config::load()?;
+        let cfg = mivc_core::Config::load()?;
         let images = cfg.cache_subdir("images")?;
         let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
-        let prepared = larp_loader::prepare(&original)?;
-        let image = larp_loader::load(&prepared, &images)?;
+        let prepared = mivc_loader::prepare(&original)?;
+        let image = mivc_loader::load(&prepared, &images)?;
         drop(prepared);
         drop(original);
 
@@ -595,7 +595,7 @@ impl AsavCipher {
         mivc_hle::runtime::set_main_image(base);
         mivc_hle::runtime::set_image_path(base, exe);
 
-        larp_loader::report_crashes();
+        mivc_loader::report_crashes();
     let resolver = HleResolver::new(HostPolicy::default());
         image.bind_imports(&resolver, UnimplementedPolicy::ReturnZero)?;
 

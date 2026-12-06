@@ -574,7 +574,7 @@ impl Hosted {
     pub(crate) fn texture(&self, by: Maker) -> Option<&ID3D12Resource> {
         self.made
             .get_or_init(|| {
-                let _zone = larp_tracy::zone!("texture events: a host texture for the placement");
+                let _zone = mivc_tracy::zone!("texture events: a host texture for the placement");
                 let host = crate::host::host()?;
                 let Some(texture) = crate::resource::placed_host_texture(&self.title) else {
                     NOT_MADE.fetch_add(1, Relaxed);
@@ -860,7 +860,7 @@ fn read_late(late: &Late, by_drain: bool) {
         }
         *state = Bytes::Reading;
     }
-    let _zone = larp_tracy::zone!("texture events: detile");
+    let _zone = mivc_tracy::zone!("texture events: detile");
     #[cfg(feature = "diagnostics")]
     let began = std::time::Instant::now();
     // No lock is held over the read: a release marks the upload and goes on.
@@ -1295,7 +1295,7 @@ pub(crate) fn placed(view: &View) {
     let View::Placed(false, resource, desc) = view else { return };
     // (Thousands a second while the title streams: the profile's long
     // frames are runs of these.)
-    let _zone = larp_tracy::zone!("texture events: a view placed");
+    let _zone = mivc_tracy::zone!("texture events: a view placed");
     let _one = EVENT.lock().unwrap_or_else(|e| e.into_inner());
     #[cfg(feature = "diagnostics")]
     let began = std::time::Instant::now();
@@ -1416,7 +1416,7 @@ pub(crate) fn placed(view: &View) {
         hosted.queued.fetch_add(1, Relaxed);
         let late = Late::new(hosted, shape, address);
         with_queue(|q| q.uploads.push(Pending { late: late.clone(), frame }));
-        let _zone = larp_tracy::zone!("texture events: the placement handed to the reader");
+        let _zone = mivc_tracy::zone!("texture events: the placement handed to the reader");
         send_late(&late);
     });
     #[cfg(not(feature = "diagnostics"))]
@@ -3414,7 +3414,7 @@ fn stated(address: u64, fill: Fill, from: u32) {
 /// views of its memory show); the copies go ahead of the next submission's
 /// lists ([`take_objects`]). No event is skipped as a repeat.
 pub fn video_written(windows: crate::streamed::Windows, player: usize, set: u32, planes: &[(u32, usize)]) {
-    let _zone = larp_tracy::zone!("texture events: video planes written back");
+    let _zone = mivc_tracy::zone!("texture events: video planes written back");
     #[cfg(feature = "diagnostics")]
     let began = std::time::Instant::now();
     add(VIDEO_WRITEBACKS, 1);
@@ -3617,7 +3617,7 @@ pub(crate) struct Drained {
 /// the uploads in event order, those that waited without bytes read and
 /// detiled now. None if nothing waits.
 pub(crate) fn take() -> Option<Drained> {
-    let _zone = larp_tracy::zone!("texture events: take for a submission");
+    let _zone = mivc_tracy::zone!("texture events: take for a submission");
     #[cfg(feature = "diagnostics")]
     {
         static FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
@@ -3699,7 +3699,7 @@ const fn check_on() -> bool {
 /// supersedes); one with none is a class with no event.
 #[cfg(feature = "diagnostics")]
 fn check(frame: u64) {
-    let _zone = larp_tracy::zone!("texture events: check");
+    let _zone = mivc_tracy::zone!("texture events: check");
     const CHECK_BYTES_A_FRAME: usize = 64 << 20;
     if !check_on() {
         return;
@@ -3864,7 +3864,7 @@ fn described(r: &Registry, address: u64, frame: u64) -> String {
 /// first that stood for [`WAIT`] frames.
 #[cfg(feature = "diagnostics")]
 fn settle(frame: u64) {
-    let _zone = larp_tracy::zone!("texture events: settle");
+    let _zone = mivc_tracy::zone!("texture events: settle");
     const SAID_BOUND: u64 = 32;
     static SAID: [AtomicU64; DOUBTS] = [const { AtomicU64::new(0) }; DOUBTS];
     let open = {

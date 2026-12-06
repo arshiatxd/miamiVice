@@ -209,7 +209,7 @@ enum Mode {
 fn mode() -> Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let mode = match larp_core::env("MIVC_CORES").as_deref().map(str::trim) {
+        let mode = match mivc_core::env("MIVC_CORES").as_deref().map(str::trim) {
             Ok("title") => Mode::Title,
             Ok("free") => Mode::Free,
             Ok("fast") | Err(_) => Mode::Fast,

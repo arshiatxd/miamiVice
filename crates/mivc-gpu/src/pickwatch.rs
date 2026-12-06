@@ -72,7 +72,7 @@ pub(crate) fn wanted() -> Option<&'static Watch> {
     static WANTED: OnceLock<Option<Watch>> = OnceLock::new();
     WANTED
         .get_or_init(|| {
-            let text = larp_core::env("MIVC_WATCH_PICKS").ok()?;
+            let text = mivc_core::env("MIVC_WATCH_PICKS").ok()?;
             let watch = parse(text.trim());
             match &watch {
                 Some(w) => tracing::debug!(

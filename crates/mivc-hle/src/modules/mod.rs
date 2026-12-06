@@ -68,7 +68,7 @@ pub(crate) fn all() -> Vec<HleModule> {
 pub(crate) fn trainer() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        larp_core::env_os("MIVC_TRAINER").is_some_and(|v| v == "1")
+        mivc_core::env_os("MIVC_TRAINER").is_some_and(|v| v == "1")
             || std::env::var_os("DARNER_TRAINER").is_some_and(|v| v == "1")
     })
 }

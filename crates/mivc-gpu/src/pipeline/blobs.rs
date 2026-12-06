@@ -286,14 +286,14 @@ fn label_now() -> String {
 }
 
 /// A creation of this thread, listed in [`CALLS`] until dropped.
-struct Call(u32, u64, #[allow(dead_code)] larp_tracy::Zone);
+struct Call(u32, u64, #[allow(dead_code)] mivc_tracy::Zone);
 
 fn call(what: &'static str, name: &str) -> Call {
     let (thread, since) = (crate::host::thread_id(), crate::host::now_us());
     let label = LABEL.with(|l| l.borrow().clone());
-    let zone = larp_tracy::Zone::at(match what {
-        "load" => larp_tracy::location!("pipeline: load"),
-        _ => larp_tracy::location!("pipeline: create"),
+    let zone = mivc_tracy::Zone::at(match what {
+        "load" => mivc_tracy::location!("pipeline: load"),
+        _ => mivc_tracy::location!("pipeline: create"),
     });
     zone.text(format_args!("{label}"));
     CALLS
@@ -406,7 +406,7 @@ fn read(store: &Store, name: &str) -> Found {
         return Found::Blob(blob.clone());
     }
     let Some(dir) = &store.entries else { return Found::Absent };
-    let _zone = larp_tracy::zone!("pipeline blob: read");
+    let _zone = mivc_tracy::zone!("pipeline blob: read");
     let began = Instant::now();
     let bytes = std::fs::read(path_of(dir, name));
     let found = match bytes {
@@ -592,7 +592,7 @@ fn pipeline_in<T>(
     });
     let Some(store) = store else { return Ok(pso) };
     let asked = Instant::now();
-    let getting = larp_tracy::zone!("pipeline blob: get from the host");
+    let getting = mivc_tracy::zone!("pipeline blob: get from the host");
     let blob = cached_blob(&pso);
     drop(getting);
     COUNTS.get_blob.add(asked.elapsed());
@@ -663,7 +663,7 @@ fn send(job: Job) -> bool {
     static WRITER: OnceLock<Option<Mutex<Sender<Job>>>> = OnceLock::new();
     let writer = WRITER.get_or_init(|| {
         let (sender, jobs) = channel::<Job>();
-        let spawned = std::thread::Builder::new().name("larp-pipeline-blobs".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("mivc-pipeline-blobs".into()).spawn(move || {
             // Below the title's threads and ours that it waits for.
             // SAFETY: a plain call on our own thread.
             unsafe {
@@ -699,7 +699,7 @@ fn send(job: Job) -> bool {
 /// Writes the entry named `name` (the writer's thread): to a temporary
 /// name beside it, renamed over it when whole.
 fn write(dir: &Path, name: &str, blob: &[u8], replace: bool) {
-    let _zone = larp_tracy::zone!("pipeline blob: write");
+    let _zone = mivc_tracy::zone!("pipeline blob: write");
     let path = path_of(dir, name);
     if !replace && path.is_file() {
         return;

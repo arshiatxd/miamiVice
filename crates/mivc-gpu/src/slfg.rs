@@ -69,7 +69,7 @@ macro_rules! once {
 pub fn backend_streamline() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = larp_core::env("MIVC_FG_BACKEND")
+        let on = mivc_core::env("MIVC_FG_BACKEND")
             .ok()
             .map(|v| v.trim().to_ascii_lowercase())
             .is_some_and(|v| v == "streamline" || v == "sl");
@@ -164,14 +164,14 @@ pub(crate) fn reflex_ready() -> bool {
 pub(crate) fn buffers() -> u32 {
     static N: OnceLock<u32> = OnceLock::new();
     *N.get_or_init(|| {
-        larp_core::env("MIVC_SL_BUFFERS").ok().and_then(|v| v.trim().parse::<u32>().ok()).filter(|n| (2..=8).contains(n)).unwrap_or(4)
+        mivc_core::env("MIVC_SL_BUFFERS").ok().and_then(|v| v.trim().parse::<u32>().ok()).filter(|n| (2..=8).contains(n)).unwrap_or(4)
     })
 }
 
 /// The folder Streamline is loaded from: `LARP_STREAMLINE_DIR`, else the
 /// first of the usual places that holds the interposer.
 pub fn dir() -> Option<PathBuf> {
-    if let Some(v) = larp_core::env_os("MIVC_STREAMLINE_DIR").filter(|v| !v.is_empty()) {
+    if let Some(v) = mivc_core::env_os("MIVC_STREAMLINE_DIR").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(v));
     }
     let mut candidates = Vec::new();
@@ -179,7 +179,7 @@ pub fn dir() -> Option<PathBuf> {
         candidates.push(exe_dir.join("streamline"));
         candidates.push(exe_dir.join("dlss"));
     }
-    if let Some(dlss) = larp_core::env_os("MIVC_DLSS_PATH").filter(|v| !v.is_empty()) {
+    if let Some(dlss) = mivc_core::env_os("MIVC_DLSS_PATH").filter(|v| !v.is_empty()) {
         candidates.push(PathBuf::from(dlss));
     }
     candidates.into_iter().find(|d| d.join(INTERPOSER).is_file())
@@ -213,7 +213,7 @@ fn load_and_init() -> Result<(), String> {
     if !path.is_file() {
         return Err(format!("no {INTERPOSER} in {}", dir.display()));
     }
-    if larp_core::env("MIVC_STREAMLINE_VERIFY").is_ok_and(|v| v.trim() == "0") {
+    if mivc_core::env("MIVC_STREAMLINE_VERIFY").is_ok_and(|v| v.trim() == "0") {
         tracing::warn!("Streamline: the interposer's signature is not checked (LARP_STREAMLINE_VERIFY=0)");
     } else {
         verify_signature(&path)?;
@@ -223,7 +223,7 @@ fn load_and_init() -> Result<(), String> {
     let sl = SL.get().ok_or("Streamline was loaded twice")?;
     let dir_wide = wide(&dir);
     let paths = [dir_wide.as_ptr()];
-    let log_dir = larp_core::env_os("MIVC_STREAMLINE_LOG").filter(|v| !v.is_empty() && v != "0").map(PathBuf::from);
+    let log_dir = mivc_core::env_os("MIVC_STREAMLINE_LOG").filter(|v| !v.is_empty() && v != "0").map(PathBuf::from);
     let log_wide = log_dir.as_deref().map(wide);
     let features = [abi::FEATURE_DLSS_G, abi::FEATURE_REFLEX, abi::FEATURE_PCL];
     let preferences = abi::Preferences {

@@ -3,7 +3,7 @@
 //! target allocation and pause-map behavior are being validated.
 use anyhow::{Context, Result, bail, ensure};
 use iced_x86::{Decoder, DecoderOptions};
-use larp_pe::ImageInfo;
+use mivc_pe::ImageInfo;
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 /// Shared pair read by the title's UI references and its settings copy.
@@ -132,7 +132,7 @@ struct Change {
 pub fn install(base: usize, hash: &str, original: &[u8], output: (u32, u32)) -> Result<()> {
     ensure!(hash == RETAIL, "virtual HUD supports the retail executable only");
     let info = ImageInfo::parse(original)?;
-    let memory = larp_loader::near_data(base, 16)?;
+    let memory = mivc_loader::near_data(base, 16)?;
     ensure!(memory % std::mem::align_of::<AtomicU64>() == 0, "unaligned HUD size storage");
     let (virtual_width, virtual_height) = mivc_hle::modules::d3d12x::selected_virtual_size(output)
         .context("HUD dimensions exceed supported texture limits")?;
@@ -184,10 +184,10 @@ pub fn install(base: usize, hash: &str, original: &[u8], output: (u32, u32)) -> 
     let mut applied = 0;
     for change in &changes {
         // SAFETY: all sites were validated before title threads start.
-        if let Err(error) = unsafe { larp_loader::patch(change.address, &change.before, &change.after) } {
+        if let Err(error) = unsafe { mivc_loader::patch(change.address, &change.before, &change.after) } {
             for previous in changes[..applied].iter().rev() {
                 // SAFETY: these exact bytes were installed by this function.
-                if unsafe { larp_loader::patch(previous.address, &previous.after, &previous.before) }.is_err() {
+                if unsafe { mivc_loader::patch(previous.address, &previous.after, &previous.before) }.is_err() {
                     bail!("could not roll back an incomplete HUD patch after {error}");
                 }
             }
@@ -202,7 +202,7 @@ pub fn install(base: usize, hash: &str, original: &[u8], output: (u32, u32)) -> 
     let expected = [0x38, 0x05, 0xc5, 0x60, 0x4b, 0x08];
     let stub = recreate_ui_compare_stub(&RECREATE_UI as *const AtomicU8 as usize, base + 0x0a94_38f4);
     // SAFETY: the title image is hash-verified and no title thread runs yet.
-    unsafe { larp_loader::call_stub(compare, &expected, &stub) }?;
+    unsafe { mivc_loader::call_stub(compare, &expected, &stub) }?;
     // SAFETY: memory remains allocated until process termination.
     let actual = unsafe { (*(memory as *const AtomicU64)).load(Ordering::Relaxed) };
     STAGE_ADDRESS.store(memory, Ordering::Release);

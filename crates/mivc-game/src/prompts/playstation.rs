@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
-use larp_core::pad::PadControl;
+use mivc_core::pad::PadControl;
 use mivc_formats::gfx::{self, Contour, Edge, Movie, Point, ShapeBody};
 
 use super::{CELL_TWIPS, EmPoint, Glyph, Icons, Refusal, controls, read_icons};
@@ -778,7 +778,7 @@ pub(crate) fn playstation(
 
 #[cfg(test)]
 mod tests {
-    use larp_core::pad::PadControl;
+    use mivc_core::pad::PadControl;
     use mivc_formats::gfx::{self, Contour, Edge, Movie, Point, ShapeLook};
 
     use super::super::fixtures::{icon_movie, known_icons};

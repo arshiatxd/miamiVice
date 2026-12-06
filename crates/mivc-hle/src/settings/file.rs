@@ -144,9 +144,9 @@ pub(super) fn when(when: When) -> String {
 /// Localised version of [`when`] for the F10 overlay menu.
 pub(super) fn when_localized(when: When) -> String {
     match when {
-        When::Now => larp_core::i18n::text("menu.effect.now").to_owned(),
-        When::Reset => larp_core::i18n::text("menu.effect.reset").to_owned(),
-        When::Start(why) => larp_core::i18n::format("menu.effect.start", &[&localize_start_reason(why)]),
+        When::Now => mivc_core::i18n::text("menu.effect.now").to_owned(),
+        When::Reset => mivc_core::i18n::text("menu.effect.reset").to_owned(),
+        When::Start(why) => mivc_core::i18n::format("menu.effect.start", &[&localize_start_reason(why)]),
     }
 }
 
@@ -157,7 +157,7 @@ fn localize_start_reason(why: &str) -> &str {
         "neither DLSS nor FSR is there, or no hook of the title's frame reset" => "setting.start_reason.no_upscaler_or_reset",
         _ => return why,
     };
-    larp_core::i18n::text(key)
+    mivc_core::i18n::text(key)
 }
 
 /// The file as it is written when there is none: every option at its

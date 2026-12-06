@@ -154,12 +154,12 @@ pub fn set(mode: Mode) {
 pub fn status() -> String {
     let wanted = wanted_now();
     if GIVEN.load(Relaxed) != wanted {
-        return larp_core::i18n::text("status.reflex_next_frame").to_owned();
+        return mivc_core::i18n::text("status.reflex_next_frame").to_owned();
     }
     match API.get() {
-        Some(Err(why)) if wanted != Mode::Off as u8 => larp_core::i18n::format("status.not_there", &[why]),
+        Some(Err(why)) if wanted != Mode::Off as u8 => mivc_core::i18n::format("status.not_there", &[why]),
         _ if wanted != Mode::Off as u8 && !ACTIVE.load(Relaxed) => {
-            larp_core::i18n::text("status.reflex_refused").to_owned()
+            mivc_core::i18n::text("status.reflex_refused").to_owned()
         }
         _ => String::new(),
     }
@@ -366,7 +366,7 @@ pub fn tick_begin() {
     let Some(api) = api() else { return };
     let frame = number();
     {
-        let _zone = larp_tracy::zone!("Reflex: the driver's sleep before the game tick");
+        let _zone = mivc_tracy::zone!("Reflex: the driver's sleep before the game tick");
         let before = Instant::now();
         let refused = if api.streamline {
             crate::slfg::reflex_sleep(frame) != 0

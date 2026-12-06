@@ -112,7 +112,7 @@ pub(super) mod title_presets {
 pub(super) fn enabled() -> bool {
     static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
         matches!(
-            larp_core::env("MIVC_DS_TRIGGERS").as_deref(),
+            mivc_core::env("MIVC_DS_TRIGGERS").as_deref(),
             Ok("1" | "2" | "3")
         )
     });
@@ -121,7 +121,7 @@ pub(super) fn enabled() -> bool {
 
 fn trigger_mode_override() -> Option<&'static str> {
     static MODE: std::sync::LazyLock<Option<&'static str>> = std::sync::LazyLock::new(|| {
-        match larp_core::env("MIVC_DS_TRIGGERS").as_deref() {
+        match mivc_core::env("MIVC_DS_TRIGGERS").as_deref() {
             Ok("2") => Some("2"),
             Ok("3") => Some("3"),
             _ => None,
@@ -134,7 +134,7 @@ fn trigger_mode_override() -> Option<&'static str> {
 /// (`#RRGGBB`, `RRGGBB`, `red`, `amber`, `magenta`, `white`).
 pub(super) fn configured_lightbar() -> Option<[u8; 3]> {
     static LIGHTBAR: std::sync::LazyLock<Option<[u8; 3]>> = std::sync::LazyLock::new(|| {
-        let raw = larp_core::env("MIVC_DS_LIGHTBAR").ok()?;
+        let raw = mivc_core::env("MIVC_DS_LIGHTBAR").ok()?;
         parse_lightbar_color(&raw)
     });
     *LIGHTBAR
@@ -804,7 +804,7 @@ pub(super) enum Mode {
 #[cfg(windows)]
 pub(super) fn mode() -> Mode {
     static MODE: std::sync::LazyLock<Mode> =
-        std::sync::LazyLock::new(|| match larp_core::env("MIVC_DUALSENSE").as_deref() {
+        std::sync::LazyLock::new(|| match mivc_core::env("MIVC_DUALSENSE").as_deref() {
             Ok("0") => Mode::Off,
             Ok("1") => Mode::Both,
             _ => Mode::Auto,

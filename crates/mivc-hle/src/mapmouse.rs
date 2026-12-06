@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::Instant;
 
-use larp_loader::callhook::{self, Regs};
+use mivc_loader::callhook::{self, Regs};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging as wm;
 
@@ -104,7 +104,7 @@ static ON: LazyLock<bool> =
 static WHEEL_INVERT: LazyLock<bool> = LazyLock::new(|| var_is("LARP_MAP_WHEEL_INVERT", "1"));
 static DRAG_INVERT: LazyLock<bool> = LazyLock::new(|| var_is("LARP_MAP_DRAG_INVERT", "1"));
 static DRAG_SENS: LazyLock<f32> = LazyLock::new(|| {
-    larp_core::env("MIVC_MAP_DRAG_SENS")
+    mivc_core::env("MIVC_MAP_DRAG_SENS")
         .ok()
         .and_then(|v| v.trim().parse::<f32>().ok())
         .filter(|v| v.is_finite())
@@ -168,7 +168,7 @@ unsafe extern "C" fn map_hover_coordinates(regs: *mut Regs) {
     // The title passes a temporary stack copy in r8, leaving the cursor's
     // stored coordinates and its drawing unchanged.
     let at = unsafe { (*regs).r8 };
-    let Some(&output) = larp_core::NATIVE_OUTPUT.get() else { return };
+    let Some(&output) = mivc_core::NATIVE_OUTPUT.get() else { return };
     let Some(stage) = mivc_gpu::hud_layout::active_virtual_size()
         .or_else(|| crate::modules::d3d12x::selected_virtual_size(output)) else { return };
     if !ptr_ok(at) { return; }
@@ -929,8 +929,8 @@ pub unsafe fn install(base: usize) {
         tracing::info!("mouse and keyboard: not build 1.0.2.1's map: no mouse on the map");
         return;
     }
-    if larp_core::env("MIVC_EXPERIMENTAL_VIRTUAL_HUD").as_deref() == Ok("1")
-        && larp_core::NATIVE_OUTPUT.get().is_some()
+    if mivc_core::env("MIVC_EXPERIMENTAL_VIRTUAL_HUD").as_deref() == Ok("1")
+        && mivc_core::NATIVE_OUTPUT.get().is_some()
     {
         // SAFETY: this is a checked call site in the mapped image, before title threads start.
         if let Err(e) = unsafe { callhook::redirect_call(base + 0x0232_3009, base + 0x0232_4d50, map_hover_coordinates) } {

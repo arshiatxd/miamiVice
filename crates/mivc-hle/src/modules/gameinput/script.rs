@@ -303,7 +303,7 @@ fn process_start() -> Instant {
 /// The host's input, with the script `LARP_INPUT_SCRIPT` names played on
 /// slot 0; the host's alone when it is unset, unreadable or has a bad line.
 pub(super) fn wrap(host: Box<dyn Source>) -> Box<dyn Source> {
-    let Some(path) = larp_core::env_os("MIVC_INPUT_SCRIPT").filter(|p| !p.is_empty()) else {
+    let Some(path) = mivc_core::env_os("MIVC_INPUT_SCRIPT").filter(|p| !p.is_empty()) else {
         return host;
     };
     let path = std::path::PathBuf::from(path);

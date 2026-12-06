@@ -220,7 +220,7 @@ pub fn texture_drop_status() -> String {
     if TEXTURE_DROP_PLACED.load(Relaxed) {
         String::new()
     } else {
-        larp_core::i18n::text("status.texture_drop_inactive").to_owned()
+        mivc_core::i18n::text("status.texture_drop_inactive").to_owned()
     }
 }
 
@@ -255,7 +255,7 @@ pub(crate) fn may_place(bytes: u64) -> bool {
 /// `LARP_ALIAS_SHARE=1` or `0` says it for the run, whatever the card.
 pub(crate) fn share_pool() -> bool {
     static ASKED: std::sync::LazyLock<Option<bool>> =
-        std::sync::LazyLock::new(|| match larp_core::env("MIVC_ALIAS_SHARE").as_deref() {
+        std::sync::LazyLock::new(|| match mivc_core::env("MIVC_ALIAS_SHARE").as_deref() {
             Ok("1") => Some(true),
             Ok("0") => Some(false),
             _ => None,

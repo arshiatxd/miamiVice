@@ -854,7 +854,7 @@ fn decode(context: Context, voice: &mut Voice) -> bool {
 #[cfg(feature = "diagnostics")]
 fn dump_input(index: u32, context: Context) {
     static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let Some(dir) = larp_core::env_os("MIVC_XMA_DUMP") else {
+    let Some(dir) = mivc_core::env_os("MIVC_XMA_DUMP") else {
         return;
     };
     let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -877,7 +877,7 @@ fn dump_input(index: u32, context: Context) {
 pub(crate) fn voice_log_ms() -> Option<u128> {
     static MS: OnceLock<Option<u128>> = OnceLock::new();
     *MS.get_or_init(|| {
-        larp_core::env("MIVC_VOICE_LOG")
+        mivc_core::env("MIVC_VOICE_LOG")
             .ok()
             .and_then(|v| v.parse().ok())
             .filter(|&ms| ms > 0)
@@ -955,7 +955,7 @@ fn wake_decoder() {
         .get_or_init(|| {
             let priority = std::env::var("MIVC_XMA_PRIORITY")
                 .or_else(|_| std::env::var("MIAMIVICE_XMA_PRIORITY"))
-                .or_else(|_| larp_core::env("MIVC_XMA_PRIORITY"))
+                .or_else(|_| mivc_core::env("MIVC_XMA_PRIORITY"))
                 .or_else(|_| std::env::var("VICTORY_XMA_PRIORITY"))
                 .ok()
                 .and_then(|v| v.trim().parse::<i32>().ok())

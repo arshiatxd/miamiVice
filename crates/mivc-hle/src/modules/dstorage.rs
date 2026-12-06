@@ -273,7 +273,7 @@ extern "system" fn create_queue(
 fn staging_override() -> Option<u64> {
     static BYTES: OnceLock<Option<u64>> = OnceLock::new();
     *BYTES.get_or_init(|| {
-        larp_core::env("MIVC_DSTORAGE_STAGING_MB")
+        mivc_core::env("MIVC_DSTORAGE_STAGING_MB")
             .or_else(|_| std::env::var("DARNER_DSTORAGE_STAGING_MB"))
             .ok()
             .and_then(|s| s.trim().parse::<u64>().ok())
@@ -487,7 +487,7 @@ fn scheduler() -> Option<&'static Scheduler> {
         .as_ref()?;
     STARTED.call_once(|| {
         let default_workers = std::thread::available_parallelism().map_or(4, |n| n.get());
-        let workers = larp_core::env("MIVC_DSTORAGE_WORKERS")
+        let workers = mivc_core::env("MIVC_DSTORAGE_WORKERS")
             .or_else(|_| std::env::var("DARNER_DSTORAGE_WORKERS"))
             .ok()
             .and_then(|s| s.trim().parse::<usize>().ok())
@@ -908,7 +908,7 @@ fn queue(this: QueueRef, command: Command) {
 }
 
 extern "system" fn submit(this: QueueRef) {
-    let _zone = larp_tracy::zone!("dstorage: the title submits");
+    let _zone = mivc_tracy::zone!("dstorage: the title submits");
     // SAFETY: as above.
     let id = unsafe { &*this }.state.id;
     let Some(scheduler) = scheduler() else {
@@ -948,7 +948,7 @@ fn fail(request: &Request, hr: HRESULT, why: &str) -> HRESULT {
 /// Reads, inflates and/or unpacks, and writes one request; how it was
 /// served.
 fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRESULT> {
-    let _zone = larp_tracy::zone!("dstorage: request", "{} B", request.destination_size);
+    let _zone = mivc_tracy::zone!("dstorage: request", "{} B", request.destination_size);
     let options = request.options;
     let fail = |hr: HRESULT, why: &str| fail(request, hr, why);
     if options & PAGE_DESTINATION != 0 {
@@ -1092,7 +1092,7 @@ fn unpack(request: &Request, bc: u8, tables: Option<&Tables>, source: &[u8], out
 /// that ends short of `out` passes: the title's chunks fill it exactly, and
 /// nothing says that is required.
 fn inflate(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
-    let _zone = larp_tracy::zone!("dstorage: inflate");
+    let _zone = mivc_tracy::zone!("dstorage: inflate");
     stats::timed(Phase::Inflate, || inflate_into(source, out))
 }
 
@@ -1166,7 +1166,7 @@ fn load_bcpack_tables() -> Result<Tables, String> {
 /// A compressed request's source: borrowed from memory, or read from the
 /// file.
 fn read_source(request: &Request) -> Result<Cow<'static, [u8]>, HRESULT> {
-    let _zone = larp_tracy::zone!("dstorage: read the source");
+    let _zone = mivc_tracy::zone!("dstorage: read the source");
     let size = request.source_size as usize;
     if request.options & MEMORY_SOURCE != 0 {
         // SAFETY: the title's source holds `size` bytes until completion.
@@ -1180,7 +1180,7 @@ fn read_source(request: &Request) -> Result<Cow<'static, [u8]>, HRESULT> {
 
 /// Fills `out` (the source size) from the request's file or memory.
 fn read_into(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
-    let _zone = larp_tracy::zone!("dstorage: read");
+    let _zone = mivc_tracy::zone!("dstorage: read");
     stats::timed(Phase::Read, || read_from(request, out))
 }
 
@@ -1222,7 +1222,7 @@ fn into_destination(
     len: usize,
     fill: impl FnOnce(&mut [u8]) -> Result<usize, HRESULT>,
 ) -> Result<(), HRESULT> {
-    let _zone = larp_tracy::zone!("dstorage: into the destination");
+    let _zone = mivc_tracy::zone!("dstorage: into the destination");
     match into {
         Some(Destination::Title) => {}
         Some(Destination::Buffer(_)) => {

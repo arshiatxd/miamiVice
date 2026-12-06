@@ -16,13 +16,13 @@ pub fn run(
 ) -> Result<()> {
     use std::sync::Arc;
     use mivc_hle::{HleResolver, HostPolicy};
-    use larp_loader::{BindReport, UnimplementedPolicy, WithTitleDlls};
+    use mivc_loader::{BindReport, UnimplementedPolicy, WithTitleDlls};
 
     // A title that relaunched itself: the old process must be gone first.
     mivc_hle::modules::lifecycle::wait_for_previous();
-    let cfg = larp_core::Config::load()?;
+    let cfg = mivc_core::Config::load()?;
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
-    let prepared = larp_loader::prepare(&original)?;
+    let prepared = mivc_loader::prepare(&original)?;
     let hash = prepared.original_hash.to_hex();
     let build = mivc_game::identify(&hash);
     match build {
@@ -36,10 +36,10 @@ pub fn run(
     mivc_hle::modules::d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
     // DirectStorage's decoded results, beside the translations.
     mivc_hle::modules::dstorage::use_cache(cfg.cache_subdir("dstorage")?);
-    let image = larp_loader::load(&prepared, &images)?;
+    let image = mivc_loader::load(&prepared, &images)?;
     // The title's watchdog is fed while a draw or dispatch waits for its
     // pipeline (`mivc_gpu::pipeline`, "wait for every pipeline").
-    if let Some(heartbeat) = larp_loader::watchdog_heartbeat(image.base(), &prepared.original_hash) {
+    if let Some(heartbeat) = mivc_loader::watchdog_heartbeat(image.base(), &prepared.original_hash) {
         mivc_hle::modules::d3d12x::feed_watchdog_at(heartbeat);
     }
     quiet_title_watchdog(image.base(), &prepared.original_hash);
@@ -90,7 +90,7 @@ pub fn run(
     });
     println!("console        {}", mivc_hle::console::current().name());
     mivc_hle::cardmem::ask(card_budget.map(|mb| mb << 20));
-    let dlls = larp_loader::load_title_dlls(image.info(), title_dir, &images, &wanted)?;
+    let dlls = mivc_loader::load_title_dlls(image.info(), title_dir, &images, &wanted)?;
     for (name, dll) in &dlls {
         println!("title dll      {name} at {:#x}", dll.base());
         mivc_hle::runtime::set_image_path(dll.base(), &title_dir.join(name));
@@ -139,7 +139,7 @@ pub fn run(
     //   LARP_PROMPTS=keys|keycaps|keyboard|kb: force PC keyboard key-cap prompts
     //   LARP_PROMPTS=xbox: keep stock Xbox prompts
     {
-        let prompts_env = larp_core::env("MIVC_PROMPTS").ok();
+        let prompts_env = mivc_core::env("MIVC_PROMPTS").ok();
         let env_lc = prompts_env.as_deref().map(|s| s.trim().to_ascii_lowercase());
         let style = match env_lc.as_deref() {
             Some("xbox") => None,
@@ -177,7 +177,7 @@ pub fn run(
     if let Some(res) = mivc_hle::settings::requested_resolution() {
         let series_s = matches!(console, Console::SeriesS);
         if res == (3440, 1440) {
-            let legacy = if larp_core::env("MIVC_EXPERIMENTAL_VIRTUAL_HUD").as_deref() == Ok("1") {
+            let legacy = if mivc_core::env("MIVC_EXPERIMENTAL_VIRTUAL_HUD").as_deref() == Ok("1") {
                 anyhow::ensure!(!series_s, "experimental virtual HUD requires Series X");
                 let size = mivc_hle::modules::d3d12x::selected_virtual_size(res)
                     .context("HUD dimensions exceed supported texture limits")?;
@@ -188,19 +188,19 @@ pub fn run(
             };
             // SAFETY: the mapped image is live and no title thread has started.
             unsafe { crate::hooks::ultrawide_output(&hash, image.base(), series_s, res, legacy)? };
-            let _ = larp_core::NATIVE_OUTPUT.set(res);
+            let _ = mivc_core::NATIVE_OUTPUT.set(res);
             println!("resolution     native SDR display mode {}x{}", res.0, res.1);
         } else {
             crate::hooks::ui_pool_for_resolution(&hash, image.base(), series_s, res);
         }
     }
     drop(original);
-    larp_loader::report_crashes();
-    larp_loader::log_crashes_to(temp.with_file_name("crashes.log"));
+    mivc_loader::report_crashes();
+    mivc_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     mivc_hle::modules::kernel::report_host_aborts();
     mivc_hle::runtime::use_console_timers();
     // Every thread's stack when the title stops for good (the stall observer).
-    mivc_hle::modules::d3d12x::stacks_at_stall(larp_loader::dump_stacks);
+    mivc_hle::modules::d3d12x::stacks_at_stall(mivc_loader::dump_stacks);
     #[cfg(feature = "diagnostics")]
     diagnostics();
     // Before any hook: it aims the title's instructions at moved arrays, and a detour's copy of some would not follow.
@@ -220,9 +220,9 @@ pub fn run(
     crate::hooks::descriptor_tables(&hash, image.base());
     crate::hooks::wcheap_final(&hash, image.base());
     dlss(&hash, &image)?;
-    if larp_core::env("MIVC_EXPERIMENTAL_VIRTUAL_HUD").as_deref() == Ok("1")
+    if mivc_core::env("MIVC_EXPERIMENTAL_VIRTUAL_HUD").as_deref() == Ok("1")
         && let Some(mode) = mivc_game::hooks::hooks(&hash).and_then(|hooks| hooks.upscaler_mode)
-        && let Some(&output) = larp_core::NATIVE_OUTPUT.get()
+        && let Some(&output) = mivc_core::NATIVE_OUTPUT.get()
         && crate::hooks::frame_reset_for_hud(image.base(), &mode)
     {
         crate::hud_virtual::configure_live(image.base(), image.base() + mode.reset_request, output);
@@ -275,7 +275,7 @@ pub fn run(
 /// layer's buffers (`crate::hooks::bvh_memory`). Only if all four imports are there and both
 /// memory functions are detoured; else no import is touched (a detour placed runs the function
 /// as it was), and nothing builds the title's structures.
-fn bvh_builder(image: &larp_loader::LoadedImage, hash: &str) -> Result<()> {
+fn bvh_builder(image: &mivc_loader::LoadedImage, hash: &str) -> Result<()> {
     use mivc_hle::bvh;
     const DLL: &str = "xboxbvhbuilder";
     const PREBUILD: &str = "?GetRaytracingAccelerationStructurePrebuildInfo@XboxBvhBuilder@@";
@@ -314,7 +314,7 @@ fn bvh_builder(image: &larp_loader::LoadedImage, hash: &str) -> Result<()> {
 /// detoured to the FidelityFX path. Everything is checked first (the build's
 /// hooks, the imports, NGX, AMD's runtime and DittoSR's on the host device);
 /// each one missing is said, and with none the title is left as it is.
-fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<()> {
+fn dlss(hash: &str, image: &mivc_loader::LoadedImage) -> Result<()> {
     use mivc_hle::dlss;
     if !dlss::wanted() {
         return Ok(());
@@ -383,7 +383,7 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<()> {
 /// The debugging aids (README): scheduled stack dumps.
 #[cfg(feature = "diagnostics")]
 fn diagnostics() {
-    larp_loader::dump_stacks_on_schedule();
+    mivc_loader::dump_stacks_on_schedule();
     mivc_hle::modules::audio::timing_probe();
 }
 
@@ -398,9 +398,9 @@ struct LateDlls {
     host: mivc_hle::HostPolicy,
     title_dir: std::path::PathBuf,
     cache_dir: std::path::PathBuf,
-    policy: larp_loader::UnimplementedPolicy,
+    policy: mivc_loader::UnimplementedPolicy,
     /// Every title DLL mapped so far, to bind new ones against.
-    mapped: std::sync::Mutex<Vec<(String, larp_loader::LoadedImage)>>,
+    mapped: std::sync::Mutex<Vec<(String, mivc_loader::LoadedImage)>>,
     lock: LoaderLock,
 }
 
@@ -412,7 +412,7 @@ impl LateDlls {
     fn load(
         &self,
         file: &str,
-        show: impl Fn(&str, larp_loader::BindReport),
+        show: impl Fn(&str, mivc_loader::BindReport),
     ) -> Result<Option<usize>> {
         use mivc_hle::runtime::{forget_image, image_named, set_image_path};
         // Waits while another thread initialises a DLL; a `DllMain` that
@@ -424,18 +424,18 @@ impl LateDlls {
             let new = {
                 let mut mapped = self.mapped.lock().unwrap_or_else(|e| e.into_inner());
                 let wanted = |dll: &str| title_dll(&self.host, dll) && image_named(dll).is_none();
-                let new = larp_loader::load_title_dll(
+                let new = mivc_loader::load_title_dll(
                     file,
                     &self.title_dir,
                     &self.cache_dir,
                     &wanted,
                 )?;
                 let hle = mivc_hle::HleResolver::new(self.host.clone());
-                let old = larp_loader::WithTitleDlls {
+                let old = mivc_loader::WithTitleDlls {
                     inner: &hle,
                     dlls: &mapped,
                 };
-                let resolver = larp_loader::WithTitleDlls {
+                let resolver = mivc_loader::WithTitleDlls {
                     inner: &old,
                     dlls: &new,
                 };
@@ -609,7 +609,7 @@ mod prompt_style_tests {
 pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Option<u64>, Option<u64>) {
     #[cfg(windows)]
     mivc_hle::settings::shader_heap_is(crate::nvprofile::query_heap_mb("larp.exe"));
-    let Ok(cfg) = larp_core::Config::load() else { return (stream, card) };
+    let Ok(cfg) = mivc_core::Config::load() else { return (stream, card) };
     let title_dir = exe.parent().unwrap_or(Path::new("."));
     let manifest = std::fs::read_to_string(title_dir.join("MicrosoftGame.config")).unwrap_or_default();
     let title = mivc_hle::runtime::Title::from_manifest(&manifest);
@@ -654,10 +654,10 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
 /// set again every half second, as the title may clear it while it starts.
 /// Off by default: with it a real hang stays a hang instead of ending.
 fn quiet_title_watchdog(base: usize, hash: &blake3::Hash) {
-    if !larp_core::env("MIVC_TITLE_WATCHDOG").is_ok_and(|v| v.trim() == "0") {
+    if !mivc_core::env("MIVC_TITLE_WATCHDOG").is_ok_and(|v| v.trim() == "0") {
         return;
     }
-    let Some(flag) = larp_loader::watchdog_quit_flag(base, hash) else {
+    let Some(flag) = mivc_loader::watchdog_quit_flag(base, hash) else {
         eprintln!("LARP_TITLE_WATCHDOG=0: the title's watchdog is not where it is in 1.0.2.1; left alone");
         return;
     };

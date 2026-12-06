@@ -13,16 +13,16 @@ publish = false
 
 [workspace.dependencies]
 # Internal crates
-larp-core = { path = "crates/larp-core" }
-larp-pe = { path = "crates/larp-pe" }
-larp-loader = { path = "crates/larp-loader" }
+mivc-core = { path = "crates/mivc-core" }
+mivc-pe = { path = "crates/mivc-pe" }
+mivc-loader = { path = "crates/mivc-loader" }
 mivc-hle = { path = "crates/mivc-hle" }
 mivc-gpu = { path = "crates/mivc-gpu" }
-larp-shader = { path = "crates/larp-shader" }
+mivc-shader = { path = "crates/mivc-shader" }
 mivc-formats = { path = "crates/mivc-formats" }
-larp-pipeline = { path = "crates/larp-pipeline" }
+mivc-pipeline = { path = "crates/mivc-pipeline" }
 mivc-game = { path = "crates/mivc-game" }
-larp-tracy = { path = "crates/larp-tracy" }
+mivc-tracy = { path = "crates/mivc-tracy" }
 
 # External crates
 anyhow = "1.0.104"

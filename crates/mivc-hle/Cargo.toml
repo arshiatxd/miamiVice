@@ -8,17 +8,17 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-larp-core.workspace = true
+mivc-core.workspace = true
 mivc-gpu.workspace = true
-larp-loader.workspace = true
-larp-pe.workspace = true
+mivc-loader.workspace = true
+mivc-pe.workspace = true
 mivc-formats.workspace = true
 mivc-game.workspace = true
 opus-pure.workspace = true
 zlib-rs.workspace = true
 blake3.workspace = true
 tracing.workspace = true
-larp-tracy.workspace = true
+mivc-tracy.workspace = true
 windows-sys = { workspace = true, features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_HumanInterfaceDevice",
@@ -46,7 +46,7 @@ windows-sys = { workspace = true, features = [
 
 [features]
 # Debugging switches (scripted keys and the like).
-diagnostics = ["mivc-gpu/diagnostics", "larp-loader/diagnostics"]
+diagnostics = ["mivc-gpu/diagnostics", "mivc-loader/diagnostics"]
 # NVIDIA's Aftermath (`mivc-gpu` `aftermath.rs`).
 aftermath = ["mivc-gpu/aftermath"]
 

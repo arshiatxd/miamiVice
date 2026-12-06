@@ -43,13 +43,13 @@ fn load_library(_path: &Path) -> Result<(), u32> {
 }
 
 fn find_mfg_dll() -> Option<PathBuf> {
-    if let Some(explicit) = larp_core::env_os("MIVC_MFG_UNLOCKER_DLL")
+    if let Some(explicit) = mivc_core::env_os("MIVC_MFG_UNLOCKER_DLL")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
     {
         return Some(explicit);
     }
-    let enabled = larp_core::env("MIVC_MFG_UNLOCKER").is_ok_and(|v| v.trim() == "1");
+    let enabled = mivc_core::env("MIVC_MFG_UNLOCKER").is_ok_and(|v| v.trim() == "1");
     if !enabled {
         return None;
     }
@@ -72,7 +72,7 @@ fn find_mfg_dll() -> Option<PathBuf> {
 /// Loads MFG Unlocker before D3D12 / Streamline initialization when requested.
 pub fn load_mfg() {
     let Some(dll) = find_mfg_dll() else {
-        if larp_core::env("MIVC_MFG_UNLOCKER").is_ok_and(|v| v.trim() == "1") {
+        if mivc_core::env("MIVC_MFG_UNLOCKER").is_ok_and(|v| v.trim() == "1") {
             tracing::warn!(
                 "LARP_MFG_UNLOCKER=1 set, but winmm.dll was not found in mfg\\, %LOCALAPPDATA%\\larp\\mfg\\, or %LOCALAPPDATA%\\darner\\mfg\\"
             );
@@ -94,7 +94,7 @@ pub fn load_mfg() {
 
 /// Loads `.dll` and `.asi` mods from `<larp-root>\mods`, `<exe-dir>\mods`, and `%LOCALAPPDATA%\larp\mods`.
 pub fn load_mods() {
-    if larp_core::env("MIVC_NO_MODS").is_ok_and(|v| v.trim() == "1") {
+    if mivc_core::env("MIVC_NO_MODS").is_ok_and(|v| v.trim() == "1") {
         return;
     }
     let mut dirs = Vec::new();

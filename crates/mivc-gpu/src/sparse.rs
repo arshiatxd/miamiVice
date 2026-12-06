@@ -219,7 +219,7 @@ fn tier(device: &ID3D12Device) -> i32 {
     // mapping node` and `gpu_vaspace.c:1846/4155` asserts: the GPU virtual address space
     // map/unmap paths that vkd3d's sparse binding (UpdateTileMappings -> vkQueueBindSparse)
     // drives at every chunk map/unmap. Whole buffers take no such path.
-    let no_sparse = match larp_core::env("MIVC_WINE_NO_SPARSE") {
+    let no_sparse = match mivc_core::env("MIVC_WINE_NO_SPARSE") {
         Ok(v) => v != "0",
         Err(_) => crate::host::on_wine(),
     };
@@ -233,7 +233,7 @@ fn tier(device: &ID3D12Device) -> i32 {
         TIER.store(tier, Ordering::Relaxed);
         return tier;
     }
-    if tier >= D3D12_TILED_RESOURCES_TIER_1.0 && larp_core::env_os("MIVC_RT_WHOLE").is_some() {
+    if tier >= D3D12_TILED_RESOURCES_TIER_1.0 && mivc_core::env_os("MIVC_RT_WHOLE").is_some() {
         tracing::info!(
             tier,
             "LARP_RT_WHOLE: ray tracing's structure memory and positions' pool are made whole although the host \

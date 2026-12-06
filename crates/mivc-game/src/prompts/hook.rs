@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use mivc_formats::gfx;
-use larp_loader::{LoadedImage, SlotError};
+use mivc_loader::{LoadedImage, SlotError};
 
 use super::{HookOffsets, Refusal, Style, font::Fonts};
 

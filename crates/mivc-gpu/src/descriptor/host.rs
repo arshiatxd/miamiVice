@@ -89,7 +89,7 @@ pub(crate) struct HostHeap {
     too_long: std::sync::atomic::AtomicU32,
     /// View heaps: the bytes per element of the buffer view at each title
     /// slot, for shaders that pick a buffer by an index they compute
-    /// (`larp_shader::emit::SLOT_STRIDES`): an upload buffer of
+    /// (`mivc_shader::emit::SLOT_STRIDES`): an upload buffer of
     /// `SLOT_STRIDES_COUNT` dwords, its GPU address and its mapping.
     strides: Option<(ID3D12Resource, u64, usize)>,
     /// Shadow copy of `strides` in normal RAM so no-op writes skip touching
@@ -97,7 +97,7 @@ pub(crate) struct HostHeap {
     strides_held: Box<[std::sync::atomic::AtomicU32]>,
     /// View heaps: the bytes (0, 4, 8 or 12) by which the raw buffer view
     /// at each host slot begins before the console's view it was made from
-    /// (`larp_shader::emit::SLOT_SHIFTS`; 0 for any other view), written
+    /// (`mivc_shader::emit::SLOT_SHIFTS`; 0 for any other view), written
     /// with the slot's descriptor ([`HostHeap::set_shift`]): as the
     /// stride table, `SLOT_STRIDES_COUNT` dwords, its GPU address and its
     /// mapping ([`Shifts`]). Every slot of the heap lies below that count.
@@ -189,11 +189,11 @@ fn view_stride(view: &View) -> Option<u32> {
 }
 
 /// What else the table of strides says of a typed buffer view of an integer
-/// format (`larp_shader::emit::VIEW_INTEGER`, `VIEW_SIGNED`), OR'ed into
+/// format (`mivc_shader::emit::VIEW_INTEGER`, `VIEW_SIGNED`), OR'ed into
 /// the stride; 0 for any other view. (VIctory 4243a96a, by cool_fox
 /// 9a6c829d6.)
 fn view_kind(view: &View) -> u32 {
-    use larp_shader::emit::{VIEW_INTEGER, VIEW_SIGNED};
+    use mivc_shader::emit::{VIEW_INTEGER, VIEW_SIGNED};
     match view_elements(view) {
         // R32G32B32A32, R32G32B32, R16G16B16A16, R32G32, R10G10B10A2,
         // R8G8B8A8, R16G16, R32, R8G8, R16, R8: UINT, then SINT.
@@ -305,14 +305,14 @@ pub(crate) fn probe_view_limit() {
             "host view heaps: hold {views} views, view indices are clamped to the null slot at the end from the first \
              shader on"
         );
-        larp_shader::emit::set_view_heap_limit(views - 1);
+        mivc_shader::emit::set_view_heap_limit(views - 1);
         let end = title_end(views);
         tracing::debug!(
             title_slots = end,
             "descriptor tables as lists of view slots: the title's slots end at {end}, a null slot; {SINGLES} single \
              slots and {STAGED} staged views follow"
         );
-        larp_shader::emit::set_view_title_limit(end);
+        mivc_shader::emit::set_view_title_limit(end);
     });
 }
 
@@ -330,7 +330,7 @@ const STAGED: u32 = 1 << 18;
 /// Where the title's slots end in a host view heap of
 /// `size` slots whose last one is null. The slot there is null too, what
 /// an index a shader computes into the heap past the title's reads
-/// (`larp_shader::emit::set_view_title_limit`); the single slots and
+/// (`mivc_shader::emit::set_view_title_limit`); the single slots and
 /// the staged views follow it.
 pub(super) fn title_end(size: u32) -> u32 {
     size.saturating_sub(2 + SINGLES + STAGED)
@@ -387,12 +387,12 @@ impl HostHeap {
         let null = if sampler {
             0
         } else {
-            larp_shader::emit::view_heap_limit()
+            mivc_shader::emit::view_heap_limit()
         };
         let (heap, count, size) = if sampler {
             // A sampler heap of the most a host takes, whatever the title's
             // count: shaders that pick a sampler by an index they compute
-            // clamp it to 2,047 (`larp_shader::emit::Shader::heap_handle`),
+            // clamp it to 2,047 (`mivc_shader::emit::Shader::heap_handle`),
             // and an index past a smaller heap read what the host had after
             // it. Under vkd3d-proton that stopped the card (an MMU fault in
             // the draw of PS_DecorationBlend, whose title heap has 128
@@ -471,7 +471,7 @@ impl HostHeap {
         let table = |what: &'static str| {
             (!sampler)
                 .then(|| {
-                    let bytes = u64::from(larp_shader::emit::SLOT_STRIDES_COUNT) * 4;
+                    let bytes = u64::from(mivc_shader::emit::SLOT_STRIDES_COUNT) * 4;
                     // Read by shaders, only written by the CPU: in the card's
                     // memory, as the lists' scratch memory.
                     let made = host.card_mapped_buffer(crate::hostmem::Pool::Bind, bytes);
@@ -502,7 +502,7 @@ impl HostHeap {
         };
         let slots_end = if sampler { count } else { dynamic_base + SINGLES + STAGED };
         // The dynamic slots that are never handed out.
-        let fixed = if cfg!(feature = "diagnostics") && larp_shader::emit::loop_report() { 2 } else { 1 };
+        let fixed = if cfg!(feature = "diagnostics") && mivc_shader::emit::loop_report() { 2 } else { 1 };
         let h = HostHeap {
             heap,
             cpu,
@@ -528,7 +528,7 @@ impl HostHeap {
             free: std::sync::atomic::AtomicU32::new(dynamic.saturating_sub(fixed)),
             too_long: std::sync::atomic::AtomicU32::new(u32::MAX),
             strides_held: if strides.is_some() && crate::perf_flags::opt_view_mirror() {
-                let len = (count as usize).min(larp_shader::emit::SLOT_STRIDES_COUNT as usize);
+                let len = (count as usize).min(mivc_shader::emit::SLOT_STRIDES_COUNT as usize);
                 (0..len).map(|_| std::sync::atomic::AtomicU32::new(0)).collect()
             } else {
                 Box::new([])
@@ -979,7 +979,7 @@ pub(crate) mod drawstat {
         tracing::debug!(
             "  title slots device calls wrote, since the start: the highest {} (the host's title slots end at {}), {past} writes at or past that end",
             highest.saturating_sub(1),
-            larp_shader::emit::view_title_limit(),
+            mivc_shader::emit::view_title_limit(),
         );
     }
 }
@@ -988,7 +988,7 @@ impl HostHeap {
     /// `n` consecutive free dynamic slots (view heaps only), taken until
     /// [`HostHeap::release`]: the first's index.
     pub(crate) fn dynamic(&self, n: u32) -> Option<u32> {
-        let _zone = larp_tracy::zone_fine!("tables: take dynamic slots");
+        let _zone = mivc_tracy::zone_fine!("tables: take dynamic slots");
         if self.sampler || n == 0 || n > self.dynamic {
             return None;
         }
@@ -1045,13 +1045,13 @@ impl HostHeap {
     /// Where the `size` bytes at title address `address` (a table's
     /// constant view's constants, a buffer view's bytes) lie in the heap
     /// view, in units of 16 bytes, if they lie in it on 16 bytes: what a
-    /// list's dword names with `larp_shader::emit::CONSTANTS_IN_HEAP`
+    /// list's dword names with `mivc_shader::emit::CONSTANTS_IN_HEAP`
     /// or `BYTES_IN_HEAP`.
     ///
     /// The heap view is a raw view of the title's graphics heap fed in the
     /// card's memory (`crate::heapfeed`: its card buffer, from the heap's
     /// title buffer's start), at the first dynamic slot of a view heap
-    /// (`larp_shader::emit::heap_view_slot`, the same number in every
+    /// (`mivc_shader::emit::heap_view_slot`, the same number in every
     /// translated shader). It is made once, at the first ask after the card
     /// buffer is made, and never made again or let go: an offset a list
     /// names stands for the run. Memory outside it has no offset (none),
@@ -1077,14 +1077,14 @@ impl HostHeap {
         if self.sampler || self.dynamic == 0 {
             return None;
         }
-        if self.dynamic_base != larp_shader::emit::heap_view_slot() {
+        if self.dynamic_base != mivc_shader::emit::heap_view_slot() {
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| {
                 tracing::warn!(
                     "heap view: none in a view heap whose first dynamic slot {} is not the slot shaders read it at ({}), \
                      its tables' constants are read through views made at each bind",
                     self.dynamic_base,
-                    larp_shader::emit::heap_view_slot()
+                    mivc_shader::emit::heap_view_slot()
                 );
             });
             return None;
@@ -1102,7 +1102,7 @@ impl HostHeap {
             return None;
         };
         *tried = true;
-        let len = len.min(larp_shader::emit::CONSTANTS_REACH);
+        let len = len.min(mivc_shader::emit::CONSTANTS_REACH);
         self.raw_at(self.dynamic_base, &buffer, 0, len);
         tracing::debug!(
             "heap view: a raw view of {from:#x}+{len:#x} of the title's graphics heap fed in the card's memory at \
@@ -1317,7 +1317,7 @@ impl HostHeap {
         let kind = view.map_or(0, view_kind);
         let stride_val = stride.unwrap_or(0) | kind;
         if let Some((_, _, data)) = &self.strides
-            && index < larp_shader::emit::SLOT_STRIDES_COUNT
+            && index < mivc_shader::emit::SLOT_STRIDES_COUNT
         {
             let write_wc = if opt
                 && let Some(held) = self.strides_held.get(index as usize)
@@ -1650,7 +1650,7 @@ impl HostHeap {
     /// any making of the record makes the slot, and a record of no view
     /// makes it null.
     fn make_from(&self, index: u32, handle: u64, by: By, again: bool) -> Option<View> {
-        let _zone = larp_tracy::zone_fine!("views: mirror a title slot");
+        let _zone = mivc_tracy::zone_fine!("views: mirror a title slot");
         let for_draw = by == By::Draw;
         // Diagnostics: the title slots device calls write (they must lie
         // below the host's own regions).
@@ -2021,7 +2021,7 @@ impl HostHeap {
     /// title's or a sampler heap.
     #[cfg(feature = "diagnostics")]
     pub(crate) fn pick_key(&self, index: u32, handle: Option<u64>) -> (u64, usize, u64, u8) {
-        let end = larp_shader::emit::view_title_limit();
+        let end = mivc_shader::emit::view_title_limit();
         if self.sampler || index >= self.count || (end != 0 && index >= end) {
             return (0, 0, 0, 4);
         }
@@ -2061,8 +2061,8 @@ impl HostHeap {
             return "a sampler heap".to_owned();
         }
         // A computed index is clamped to the end of the host's title slots
-        // (`larp_shader::emit::view_title_limit`), a null slot.
-        let end = larp_shader::emit::view_title_limit();
+        // (`mivc_shader::emit::view_title_limit`), a null slot.
+        let end = mivc_shader::emit::view_title_limit();
         if end != 0 && index >= end {
             return format!(
                 "CLAMPED: past the host's title slots (they end at {end}; the title's heap has {}): the program reads \
@@ -2333,7 +2333,7 @@ pub(super) type Kept = Option<ID3D12Resource>;
 /// view begins
 /// on the 16 bytes at or below the view's start, with as many more dwords,
 /// and the shader adds that shift to every byte offset through the slot and
-/// takes it from the sizes it reports (`larp_shader::emit::SLOT_SHIFTS`,
+/// takes it from the sizes it reports (`mivc_shader::emit::SLOT_SHIFTS`,
 /// [`HostHeap::set_shift`]): it reads the view's own bytes, and the ones
 /// before them are outside it. `None` where the bytes do not start on 4 or
 /// are not whole dwords. A view of no elements has no dwords (and is
@@ -2382,7 +2382,7 @@ static SHIFTS_SET: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomi
 impl Shifts {
     /// Over the table mapped at `card`: `SLOT_STRIDES_COUNT` dwords of zero.
     fn new(card: *mut u32) -> Self {
-        let held = (0..larp_shader::emit::SLOT_STRIDES_COUNT).map(|_| std::sync::atomic::AtomicU8::new(0)).collect();
+        let held = (0..mivc_shader::emit::SLOT_STRIDES_COUNT).map(|_| std::sync::atomic::AtomicU8::new(0)).collect();
         Self { card, held }
     }
 }
@@ -2595,7 +2595,7 @@ fn refusal(format: DXGI_FORMAT, first: u64, count: u32, raw: bool, unit: u64, wi
 /// for the typeless formats of 32-bit channels (R32G32B32A32, R32G32B32,
 /// R32G32, R32): its float one. The host takes no typeless typed view;
 /// translated shaders declare every typed buffer they read with float
-/// channels (`larp-shader` `emit/lower.rs`, `buffer_load_format_*`),
+/// channels (`mivc-shader` `emit/lower.rs`, `buffer_load_format_*`),
 /// and a load of 32-bit channels converts nothing whatever the number
 /// format, so the float format gives the shader the title's bits as any
 /// of the family would. Narrower typeless formats (whose number format
@@ -2648,7 +2648,7 @@ pub(super) enum NotFed {
 /// buffer, registered over all of it, holds the view's buffer. So the bytes
 /// such a view reads are that copy's, at their place in it, whatever the
 /// title registers or releases meanwhile: a list names them by their place
-/// in the heap view (`larp_shader::emit::BYTES_IN_HEAP`, `crate::draw`)
+/// in the heap view (`mivc_shader::emit::BYTES_IN_HEAP`, `crate::draw`)
 /// with no view made and no lookup, and no change can meet them.
 ///
 /// Typed views are left to [`make`]: a shader reads them through a typed
@@ -3804,7 +3804,7 @@ mod tests {
     /// mark leaves the stride as it was. (After cool_fox 9a6c829d6.)
     #[test]
     fn integer_typed_buffer_views_are_marked_in_the_table_of_strides() {
-        use larp_shader::emit::{VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS};
+        use mivc_shader::emit::{VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS};
         // Format, dimension (buffer), first element, count, stride, counter, flags.
         let uav = |format, stride, flags| View::Unordered(0, 0, Some([format, 1, 0, 0, 64, stride, 0, 0, flags, 0]));
         let srv = |format| View::Shader(0, Some([format, 1, 0x1688, 0, 0, 0, 64, 0, 0, 0]));

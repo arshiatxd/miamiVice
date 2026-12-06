@@ -12,11 +12,11 @@ name = "victory"
 path = "src/main.rs"
 
 [dependencies]
-larp-core.workspace = true
-larp-pe.workspace = true
-larp-loader.workspace = true
+mivc-core.workspace = true
+mivc-pe.workspace = true
+mivc-loader.workspace = true
 mivc-hle.workspace = true
-larp-shader = { workspace = true, features = ["host"] }
+mivc-shader = { workspace = true, features = ["host"] }
 mivc-game.workspace = true
 anyhow.workspace = true
 blake3.workspace = true
@@ -25,7 +25,7 @@ memchr.workspace = true
 clap.workspace = true
 walkdir.workspace = true
 zlib-rs.workspace = true
-larp-tracy.workspace = true
+mivc-tracy.workspace = true
 tracing.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
@@ -33,15 +33,15 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_
 # Debug-level logs and the debugging switches (frame capture, stack dumps,
 # the host debug layer, scripted keys). Off in a plain release build.
 diagnostics = [
-    "larp-core/diagnostics",
+    "mivc-core/diagnostics",
     "mivc-hle/diagnostics",
-    "larp-loader/diagnostics",
-    "larp-shader/diagnostics",
+    "mivc-loader/diagnostics",
+    "mivc-shader/diagnostics",
 ]
-# A Tracy profiler client (`larp-tracy`): zones, frame marks, plots and
+# A Tracy profiler client (`mivc-tracy`): zones, frame marks, plots and
 # thread names for `tracy-profiler` or `tracy-capture` to read. Off in the
 # release and diag builds.
-tracy = ["larp-tracy/tracy"]
+tracy = ["mivc-tracy/tracy"]
 # NVIDIA's Aftermath on Windows (`mivc-gpu` `aftermath.rs`, `LARP_AFTERMATH`): built only
 # when asked for (`--features aftermath`).
 aftermath = ["mivc-hle/aftermath"]

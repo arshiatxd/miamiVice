@@ -133,7 +133,7 @@ All runtime variables accept `MIVC_*` (primary), `MIAMIVICE_*`, `LARP_*`, and `V
 
 ## What's Changed (v1.0.5)
 
-- **Rebased Core Runtime & `mivc-*` Workspace:** Integrated upstream compatibility updates, renamed `crates/mivc-{gpu,hle,game,formats}` and `apps/mivc` with `MIVC_*`/`LARP_*`/`VICTORY_*` env fallbacks, Agility SDK `1.620.2.0`, `MIVC_HOLD_PIPELINES=0`, and improved DirectStorage HDD I/O.
+- **Rebased Core Runtime & `mivc-*` Workspace:** Integrated upstream compatibility updates, unified all 10 runtime crates and apps under `crates/mivc-*` and `apps/mivc` with `.mivc-root` marker and `MIVC_*`/`LARP_*`/`VICTORY_*` env fallbacks, Agility SDK `1.620.2.0`, `MIVC_HOLD_PIPELINES=0`, and improved DirectStorage HDD I/O.
 - **Overhauled `MiamiVice.exe` Launcher:** Auto-detects PS5/PS4/Xbox/Xbox 360/KB&M inputs with real Drift-Lift controller click-to-map diagrams, independent Primary & Secondary `Press`/`Tap`/`Hold` keybinds, hardware-aware Auto-Optimize, clean Console-style Graphics/Performance/Mods panels, and Criminal Status + Love Meter Save Editor.
 
 ---

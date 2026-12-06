@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
-use larp_loader::callhook::{self, Regs};
+use mivc_loader::callhook::{self, Regs};
 
 use crate::modules::gameinput::mouse;
 
@@ -71,12 +71,12 @@ static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 /// `LARP_MOUSE_CAMERA=direct`, with mouse and keyboard on.
 static WANTED: LazyLock<bool> = LazyLock::new(|| {
     mouse::mnk_enabled()
-        && larp_core::env("MIVC_MOUSE_CAMERA")
+        && mivc_core::env("MIVC_MOUSE_CAMERA")
             .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "direct" | "1" | "native"))
 });
 /// Radians per count at `sensitivity = 1.0` (`LARP_MOUSE_CAMERA_SENS`).
 static CAMERA_SENS: LazyLock<f32> = LazyLock::new(|| {
-    larp_core::env("MIVC_MOUSE_CAMERA_SENS")
+    mivc_core::env("MIVC_MOUSE_CAMERA_SENS")
         .ok()
         .and_then(|v| v.trim().parse::<f32>().ok())
         .filter(|v| v.is_finite() && (0.00005..=0.05).contains(v))

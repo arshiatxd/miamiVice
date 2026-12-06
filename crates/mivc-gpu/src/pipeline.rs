@@ -119,8 +119,8 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
 
 /// A translated shader and the console resources its code reads.
 pub(crate) struct Translated {
-    pub(crate) host: larp_shader::emit::HostShader,
-    pub(crate) used: Vec<larp_shader::UsedResource>,
+    pub(crate) host: mivc_shader::emit::HostShader,
+    pub(crate) used: Vec<mivc_shader::UsedResource>,
     /// Whether the shader's code can store to buffer memory ([`stores`]);
     /// true when its code is not known.
     pub(crate) stores: bool,
@@ -144,7 +144,7 @@ impl Shader {
         timed(
             &self.translated,
             || {
-                let zone = larp_tracy::zone!("shader translation", "{} {}", self.stage, self.hash);
+                let zone = mivc_tracy::zone!("shader translation", "{} {}", self.stage, self.hash);
                 let mut done = translate(&self.container, false);
                 drop(zone);
                 // A program that does not translate, with a replacement whose interface is made
@@ -164,7 +164,7 @@ impl Shader {
                 }
                 // `LARP_SHADER_SAVE=<dir>`: each shader as the title gave it (`.cdxil`) and as
                 // translated (`.dxil`), by the hash crash reports name it with
-                if let Some(dir) = larp_core::env_os("MIVC_SHADER_SAVE") {
+                if let Some(dir) = mivc_core::env_os("MIVC_SHADER_SAVE") {
                     let dir = std::path::PathBuf::from(dir);
                     let _ = std::fs::create_dir_all(&dir);
                     let stem = format!("{}.{}", self.hash, self.stage);
@@ -222,7 +222,7 @@ impl Shader {
                         "shader: does not translate, its pipelines' draws are dropped"
                     ),
                 }
-                if let Some(e) = larp_shader::emit::live_quads_fell_back() {
+                if let Some(e) = mivc_shader::emit::live_quads_fell_back() {
                     tracing::debug!(
                         hash = %self.hash,
                         error = %e,
@@ -232,7 +232,7 @@ impl Shader {
                 }
                 #[cfg(feature = "diagnostics")]
                 if done.is_ok() && self.stage == "pixel" {
-                    let kills = larp_shader::emit::live_quad_kills(&self.container);
+                    let kills = mivc_shader::emit::live_quad_kills(&self.container);
                     if kills > 0 {
                         use std::sync::atomic::Ordering::Relaxed;
                         LIVE_QUADS[0].fetch_add(1, Relaxed);
@@ -243,7 +243,7 @@ impl Shader {
                 #[cfg(feature = "diagnostics")]
                 if done.is_ok() {
                     use std::sync::atomic::Ordering::Relaxed;
-                    for (k, n) in larp_shader::emit::lane_reads(&self.container).into_iter().enumerate() {
+                    for (k, n) in mivc_shader::emit::lane_reads(&self.container).into_iter().enumerate() {
                         if n > 0 {
                             LANE_READS[2 * k].fetch_add(1, Relaxed);
                             LANE_READS[2 * k + 1].fetch_add(n as u64, Relaxed);
@@ -258,7 +258,7 @@ impl Shader {
     /// A pixel program's quad mask variant, made on first use: its translation
     /// that begins by killing the pixels the draw's quad sample mask leaves out
     /// and is depth-tested after it runs
-    /// (`larp_shader::emit::translate_quad_masked`). None for other stages, for
+    /// (`mivc_shader::emit::translate_quad_masked`). None for other stages, for
     /// a program that does not translate, and for one whose code is a
     /// replacement's (a replacement has no variant): its draws with a quad
     /// sample mask are drawn whole. Each is said once.
@@ -276,7 +276,7 @@ impl Shader {
                     }
                     return None;
                 }
-                let zone = larp_tracy::zone!("shader translation (quad mask variant)", "{}", self.hash);
+                let zone = mivc_tracy::zone!("shader translation (quad mask variant)", "{}", self.hash);
                 let done = translate(&self.container, true);
                 drop(zone);
                 match done {
@@ -336,13 +336,13 @@ fn timed(cell: &OnceLock<Option<Translated>>, init: impl FnOnce() -> Option<Tran
 /// runs (its depth control's test-before-the-program bit, 12, with no depth,
 /// stencil or coverage export, bits 0 to 2 and 8). For the diagnostics'
 /// counts: the translation declares such a program early depth and stencil
-/// to the host unless its outputs' kinds forbid it (`larp_shader`
+/// to the host unless its outputs' kinds forbid it (`mivc_shader`
 /// `lower::early_depth`), and its quad mask variant does not.
 fn depth_first(container: &[u8]) -> bool {
-    use larp_shader::{Container, FourCC, HwStage, native::StageIo};
+    use mivc_shader::{Container, FourCC, HwStage, native::StageIo};
     let Some(programs) = Container::parse(container)
         .ok()
-        .and_then(|c| larp_shader::native_programs(c.part(FourCC::DXIL)?.data).ok())
+        .and_then(|c| mivc_shader::native_programs(c.part(FourCC::DXIL)?.data).ok())
     else {
         return false;
     };
@@ -353,10 +353,10 @@ fn depth_first(container: &[u8]) -> bool {
 }
 
 /// The pixel stage of the quad mask variant of a pipeline that has none, for
-/// its first stage `first` (`larp_shader::emit::quad_mask_ps`): it reads
+/// its first stage `first` (`mivc_shader::emit::quad_mask_ps`): it reads
 /// nothing of the title's and stores nothing.
 pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
-    let host = match larp_shader::emit::quad_mask_ps(&first.translated()?.host.dxil) {
+    let host = match mivc_shader::emit::quad_mask_ps(&first.translated()?.host.dxil) {
         Ok(host) => host,
         Err(e) => {
             tracing::warn!(first = %first.hash, error = %e, "quad mask variant: no pixel stage made");
@@ -387,24 +387,24 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
 /// the folder has one with an interface (`shader_replace::without_translation`),
 /// and the console resources its code reads, as [`translate`] gives them.
 fn untranslated(container: &[u8], hash: &str, stage: &str) -> Option<Translated> {
-    use larp_shader::{Container, FourCC};
+    use mivc_shader::{Container, FourCC};
     let c = Container::parse(container).ok()?;
-    let programs = larp_shader::native_programs(c.part(FourCC::DXIL)?.data).ok()?;
-    use larp_shader::HwStage;
+    let programs = mivc_shader::native_programs(c.part(FourCC::DXIL)?.data).ok()?;
+    use mivc_shader::HwStage;
     let native = programs.iter().find(|p| matches!(p.stage, HwStage::Vs | HwStage::Ps | HwStage::Ms | HwStage::Cs))?;
     let host = crate::shader_replace::without_translation(hash, stage, native)?;
     Some(native_half(host, programs))
 }
 
 /// The translation of `container`, or with `quad_masked` its quad mask variant
-/// (`larp_shader::emit::translate_quad_masked`).
+/// (`mivc_shader::emit::translate_quad_masked`).
 fn translate(container: &[u8], quad_masked: bool) -> Result<Translated, String> {
-    use larp_shader::{Container, FourCC};
+    use mivc_shader::{Container, FourCC};
     // The translation depends on it (a view index past a capped heap).
     crate::descriptor::host::probe_view_limit();
     let c = Container::parse(container).map_err(|e| e.to_string())?;
     let programs = match c.part(FourCC::DXIL) {
-        Some(part) => larp_shader::native_programs(part.data).map_err(|e| e.to_string())?,
+        Some(part) => mivc_shader::native_programs(part.data).map_err(|e| e.to_string())?,
         None => Vec::new(),
     };
     let host = if quad_masked {
@@ -416,13 +416,13 @@ fn translate(container: &[u8], quad_masked: bool) -> Result<Translated, String> 
 }
 
 /// [`Translated`] of `host` and the console programs of its container.
-fn native_half(host: larp_shader::emit::HostShader, programs: Vec<larp_shader::NativeProgram>) -> Translated {
-    use larp_shader::HwStage;
+fn native_half(host: mivc_shader::emit::HostShader, programs: Vec<mivc_shader::NativeProgram>) -> Translated {
+    use mivc_shader::HwStage;
     let stores = programs.is_empty() || programs.iter().any(stores);
     let stores_by_address = programs.is_empty() || programs.iter().any(stores_by_address);
     let stores_images = programs.is_empty() || programs.iter().any(stores_images);
     let threads = programs.iter().find_map(|p| match p.io {
-        larp_shader::native::StageIo::Cs(cs) => Some(cs.threads),
+        mivc_shader::native::StageIo::Cs(cs) => Some(cs.threads),
         _ => None,
     });
     let used = programs
@@ -445,7 +445,7 @@ fn native_half(host: larp_shader::emit::HostShader, programs: Vec<larp_shader::N
 /// one is dropped (`draw.rs`).
 /// Whether `shaders` are a pipeline of the structure builder.
 fn of_builder(shaders: &[Arc<Shader>]) -> bool {
-    use larp_shader::{Container, FourCC};
+    use mivc_shader::{Container, FourCC};
     let [shader] = shaders else { return false };
     if shader.stage != "compute" {
         return false;
@@ -454,8 +454,8 @@ fn of_builder(shaders: &[Arc<Shader>]) -> bool {
         return false;
     };
     c.part(FourCC::DXIL)
-        .and_then(|part| larp_shader::native_programs(part.data).ok())
-        .is_some_and(|programs| programs.iter().any(larp_shader::spill::is_spilled))
+        .and_then(|part| mivc_shader::native_programs(part.data).ok())
+        .is_some_and(|programs| programs.iter().any(mivc_shader::spill::is_spilled))
 }
 
 /// Whether the title's pipeline `this` is one of the structure builder's.
@@ -470,8 +470,8 @@ pub(crate) fn is_builder(this: This) -> bool {
 /// (image instructions) and to the program's own scratch memory do not
 /// count: neither reaches a buffer's host copy. After upstream #413,
 /// which leaves scalar-memory stores out and counts image stores.
-fn stores(program: &larp_shader::NativeProgram) -> bool {
-    use larp_shader::gfx10::{Encoding, decode};
+fn stores(program: &mivc_shader::NativeProgram) -> bool {
+    use mivc_shader::gfx10::{Encoding, decode};
     let Ok(code) = decode(&program.code) else {
         return true;
     };
@@ -494,8 +494,8 @@ fn stores(program: &larp_shader::NativeProgram) -> bool {
 /// Whether a console program can store to a texture through unordered
 /// access: an image store or atomic, or code that does not decode. With
 /// [`stores`] these are all of a program's unordered-access writes.
-fn stores_images(program: &larp_shader::NativeProgram) -> bool {
-    use larp_shader::gfx10::{Encoding, decode};
+fn stores_images(program: &mivc_shader::NativeProgram) -> bool {
+    use mivc_shader::gfx10::{Encoding, decode};
     let Ok(code) = decode(&program.code) else {
         return true;
     };
@@ -509,8 +509,8 @@ fn stores_images(program: &larp_shader::NativeProgram) -> bool {
 /// or atomic, or code that is not all known. A program that reads by
 /// address and stores only through its views writes no copy of title
 /// memory by address.
-fn stores_by_address(program: &larp_shader::NativeProgram) -> bool {
-    use larp_shader::gfx10::{Encoding, decode};
+fn stores_by_address(program: &mivc_shader::NativeProgram) -> bool {
+    use mivc_shader::gfx10::{Encoding, decode};
     let Ok(code) = decode(&program.code) else {
         return true;
     };
@@ -634,7 +634,7 @@ fn parse_skip_hashes(value: &str) -> Vec<String> {
 fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
     static HASHES: OnceLock<Vec<String>> = OnceLock::new();
     let hashes = HASHES.get_or_init(|| {
-        let value = larp_core::env("MIVC_SKIP_PIPELINES").unwrap_or_default();
+        let value = mivc_core::env("MIVC_SKIP_PIPELINES").unwrap_or_default();
         parse_skip_hashes(&value)
     });
     if hashes.is_empty() {
@@ -925,7 +925,7 @@ pub(crate) fn removal_note() -> String {
     blobs::removal_note()
 }
 
-/// `dump` prints every thread's stack (`larp_loader::dump_stacks`); the
+/// `dump` prints every thread's stack (`mivc_loader::dump_stacks`); the
 /// stall observer calls it once a run, at its second report of a stall
 /// (`crate::stall`).
 pub fn stacks_at_stall(dump: fn()) {
@@ -938,7 +938,7 @@ pub fn use_pipeline_cache(dir: std::path::PathBuf) {
     blobs::use_pipeline_cache(dir);
 }
 
-/// The title's watchdog heartbeat is at `at` (`larp_loader::watchdog_heartbeat`):
+/// The title's watchdog heartbeat is at `at` (`mivc_loader::watchdog_heartbeat`):
 /// while the title's threads wait for pipelines it is fed ([`make`]).
 pub fn feed_watchdog_at(at: usize) {
     make::feed_watchdog_at(at);
@@ -976,13 +976,13 @@ pub(crate) fn blobs_report() {
 }
 
 /// Pixel programs translated (or taken from the cache) whose killed lanes go on with their
-/// quad, and their kills (`larp_shader::emit::live_quad_kills`).
+/// quad, and their kills (`mivc_shader::emit::live_quad_kills`).
 #[cfg(feature = "diagnostics")]
 static LIVE_QUADS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 /// Compute programs translated (or taken from the cache), not replaced, whose console waves run
 /// as two host waves that meet around their LDS accesses, with their meetings made and left out
-/// (`larp_shader::emit::HostShader::lds_meetings`).
+/// (`mivc_shader::emit::HostShader::lds_meetings`).
 #[cfg(feature = "diagnostics")]
 static LDS_MEETINGS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
@@ -1001,7 +1001,7 @@ pub(crate) fn lds_meetings_report() {
 }
 
 /// Programs translated (or taken from the cache) that read other lanes as the console's lanes, and
-/// those instructions, by kind (`larp_shader::emit::lane_reads`): pixel reads within a quad,
+/// those instructions, by kind (`mivc_shader::emit::lane_reads`): pixel reads within a quad,
 /// compute samples with implicit derivatives, `ds_bpermute_b32` in a compute wave of 64.
 #[cfg(feature = "diagnostics")]
 static LANE_READS: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];

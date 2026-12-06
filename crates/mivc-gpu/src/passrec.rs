@@ -106,7 +106,7 @@ fn config() -> Option<&'static Config> {
 }
 
 fn read_config() -> Option<Config> {
-    let list = larp_core::env("MIVC_RECORD").ok()?;
+    let list = mivc_core::env("MIVC_RECORD").ok()?;
     let mut watch = Vec::new();
     for entry in list.split(',').map(str::trim).filter(|e| !e.is_empty()) {
         let (hash, mode) = entry.split_once(':').unwrap_or((entry, ""));
@@ -122,7 +122,7 @@ fn read_config() -> Option<Config> {
         tracing::warn!("LARP_RECORD: names no program, the pass recorder is off");
         return None;
     }
-    let crop = larp_core::env("MIVC_RECORD_CROP").ok().and_then(|v| {
+    let crop = mivc_core::env("MIVC_RECORD_CROP").ok().and_then(|v| {
         let f: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
         let ok = f.len() == 4
             && f.iter().all(|x| (0.0..=1.0).contains(x))
@@ -142,7 +142,7 @@ fn read_config() -> Option<Config> {
         copies: var("LARP_RECORD_COPIES", 64u32),
         consts: var("LARP_RECORD_CONSTANTS", 512u32),
         ring: mb("LARP_RECORD_RING_MB", 2048),
-        flash: larp_core::env_os("MIVC_RECORD_FLASH").is_some_and(|v| v == "1"),
+        flash: mivc_core::env_os("MIVC_RECORD_FLASH").is_some_and(|v| v == "1"),
         crop,
         depth: var("LARP_RECORD_DEPTH", 1u32) != 0,
         pool: mb("LARP_RECORD_POOL_MB", 1024),
@@ -1225,7 +1225,7 @@ fn trigger(frame: u64, why: String, named: u64) {
 fn base() -> PathBuf {
     crate::capture::folder()
         .cloned()
-        .or_else(|| larp_core::env_os("MIVC_DATA_DIR").map(PathBuf::from))
+        .or_else(|| mivc_core::env_os("MIVC_DATA_DIR").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("."))
 }
 

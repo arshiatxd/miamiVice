@@ -97,7 +97,7 @@ fn parse_env_bool(value: &str) -> Option<bool> {
 }
 
 fn cvv_asked() -> bool {
-    if let Ok(v) = larp_core::env("MIVC_CVV")
+    if let Ok(v) = mivc_core::env("MIVC_CVV")
         && let Some(parsed) = parse_env_bool(&v)
     {
         return parsed;

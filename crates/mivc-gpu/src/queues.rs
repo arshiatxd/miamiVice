@@ -93,7 +93,7 @@ pub(crate) fn for_kind(kind: u32) -> usize {
 fn one() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = larp_core::env_os("MIVC_ONE_QUEUE").is_some_and(|v| v == "1");
+        let on = mivc_core::env_os("MIVC_ONE_QUEUE").is_some_and(|v| v == "1");
         if on {
             tracing::info!("host queues: one (LARP_ONE_QUEUE=1); the title's compute queues' submissions run on the graphics host queue");
         }

@@ -137,7 +137,7 @@ pub fn run() -> Result<()> {
     }
 
     // 3. data\*\crashes.log & settings.ini
-    let data_dir = larp_core::env_os("MIVC_DATA_DIR")
+    let data_dir = mivc_core::env_os("MIVC_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| root.join("data"));
     if let Ok(rd) = fs::read_dir(&data_dir) {

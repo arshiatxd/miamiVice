@@ -31,7 +31,7 @@ fn toggles() -> u32 {
     if t != UNREAD {
         return t;
     }
-    let on = larp_core::env("MIVC_PERF_OVERLAY").is_ok_and(|v| !matches!(v.trim(), "" | "0"));
+    let on = mivc_core::env("MIVC_PERF_OVERLAY").is_ok_and(|v| !matches!(v.trim(), "" | "0"));
     let _ = TOGGLES.compare_exchange(UNREAD, u32::from(on), Ordering::AcqRel, Ordering::Acquire);
     TOGGLES.load(Ordering::Acquire)
 }
@@ -176,7 +176,7 @@ mod sampler {
     /// A span that ends at the panel's right edge.
     fn right(text: impl Into<String>, tone: Tone) -> Span {
         let text = text.into();
-        span(COLUMNS.saturating_sub(larp_core::i18n::display_width(&text) as u16), text, tone)
+        span(COLUMNS.saturating_sub(mivc_core::i18n::display_width(&text) as u16), text, tone)
     }
 
     /// A row of a label at the left and its value at the right.
@@ -250,7 +250,7 @@ mod sampler {
         let mut parts: Vec<(&str, u64, [u8; 3])> =
             a.largest(Place::Card).into_iter().map(|(p, bytes)| (p.name(), bytes, colour(p))).collect();
         if a.free[Place::Card as usize] > 0 {
-            parts.push((larp_core::i18n::text("perf.heaps_free"), a.free[Place::Card as usize], FREE));
+            parts.push((mivc_core::i18n::text("perf.heaps_free"), a.free[Place::Card as usize], FREE));
         }
         parts.sort_by_key(|&(_, bytes, _)| std::cmp::Reverse(bytes));
         let named = a.total(Place::Card);
@@ -265,12 +265,12 @@ mod sampler {
         rows.push(meter(stacked, Some(share(budget)), 4));
         if unnamed > 0 {
             let at = parts.iter().position(|p| p.1 < unnamed).unwrap_or(parts.len());
-            parts.insert(at, (larp_core::i18n::text("perf.unnamed_vram"), unnamed, UNNAMED));
+            parts.insert(at, (mivc_core::i18n::text("perf.unnamed_vram"), unnamed, UNNAMED));
         }
         let small: u64 = parts.iter().filter(|p| p.1 < ROW_LEAST).map(|p| p.1).sum();
         parts.retain(|p| p.1 >= ROW_LEAST);
         if small > 0 {
-            parts.push((larp_core::i18n::text("perf.smaller_pools"), small, OTHER));
+            parts.push((mivc_core::i18n::text("perf.smaller_pools"), small, OTHER));
         }
         for (name, bytes, c) in parts {
             // The remainder's name in the panel's dim tone: its colour is
@@ -349,12 +349,12 @@ mod sampler {
                 slowest[..k].iter().sum::<f32>() / k as f32
             };
             if slowest.len() >= LOWS_LEAST {
-                rows.push(line(larp_core::i18n::text("perf.1pct_low"), rate_and_time(low(0.01)), Tone::Value));
-                rows.push(line(larp_core::i18n::text("perf.01pct_low"), rate_and_time(low(0.001)), Tone::Value));
-                rows.push(line(larp_core::i18n::text("perf.longest"), rate_and_time(slowest[0]), Tone::Dim));
+                rows.push(line(mivc_core::i18n::text("perf.1pct_low"), rate_and_time(low(0.01)), Tone::Value));
+                rows.push(line(mivc_core::i18n::text("perf.01pct_low"), rate_and_time(low(0.001)), Tone::Value));
+                rows.push(line(mivc_core::i18n::text("perf.longest"), rate_and_time(slowest[0]), Tone::Dim));
             } else {
                 for key in ["perf.1pct_low", "perf.01pct_low", "perf.longest"] {
-                    rows.push(line(larp_core::i18n::text(key), "-", Tone::Dim));
+                    rows.push(line(mivc_core::i18n::text(key), "-", Tone::Dim));
                 }
             }
             // The card's last second, from the frame line.
@@ -376,7 +376,7 @@ mod sampler {
                 memory(&mut rows, g[0][0], g[0][1]);
                 if g[1][1] >= 1 << 29 {
                     rows.push(line(
-                        larp_core::i18n::text("perf.shared"),
+                        mivc_core::i18n::text("perf.shared"),
                         format!("{:.1} / {:.1} GB", gb(g[1][1]), gb(g[1][0])),
                         over(g[1]),
                     ));
@@ -389,12 +389,12 @@ mod sampler {
             if let Some(fg_gen) = crate::dlssfg::running().filter(|_| each > 0) {
                 rows.push(line("FG", format!("{} {}x", fg_gen.name(), each + 1), Tone::Now));
             }
-            rows.push(line(larp_core::i18n::text("perf.pipelines"), format!("{}", made + loaded), Tone::Value));
+            rows.push(line(mivc_core::i18n::text("perf.pipelines"), format!("{}", made + loaded), Tone::Value));
             if waiting > 0 {
                 let queued = waiting.saturating_sub(making);
                 rows.push(line(
-                    larp_core::i18n::text("perf.compiling"),
-                    larp_core::i18n::format("perf.compiling_detail", &[&making, &queued]),
+                    mivc_core::i18n::text("perf.compiling"),
+                    mivc_core::i18n::format("perf.compiling_detail", &[&making, &queued]),
                     Tone::Fixed,
                 ));
             }

@@ -875,7 +875,7 @@ pub unsafe extern "system" fn view(resource: *const [u32; 14], desc: *const [u32
 /// [`view`], also for device method 0x230 called with a handle
 /// (`via_device`: a view writer the front end does not replace; counted).
 pub(crate) fn view_of(resource: &[u32; 14], desc: &[u32; 16], slot: u64, via_device: bool) {
-    let _zone = larp_tracy::zone_fine!("mips: a view of a handle");
+    let _zone = mivc_tracy::zone_fine!("mips: a view of a handle");
     let handle = u64::from(desc[10]) | u64::from(desc[11]) << 32;
     add(if via_device { VIEWS_DEVICE } else { VIEWS }, 1);
     let first = crate::resource::first_mip(desc);
@@ -1272,7 +1272,7 @@ fn detile(
     count: usize,
     hashes: bool,
 ) -> Detiled {
-    let _zone = larp_tracy::zone!("mips: detile a read");
+    let _zone = mivc_tracy::zone!("mips: detile a read");
     let mut d = Detiled {
         upload: None,
         base: std::ptr::null(),
@@ -1738,7 +1738,7 @@ fn kept_check() -> bool {
     #[cfg(feature = "diagnostics")]
     {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ON.get_or_init(|| larp_core::env_os("MIVC_KEPT_CHECK").is_some_and(|v| v == "1"))
+        *ON.get_or_init(|| mivc_core::env_os("MIVC_KEPT_CHECK").is_some_and(|v| v == "1"))
     }
     #[cfg(not(feature = "diagnostics"))]
     false
@@ -1844,7 +1844,7 @@ thread_local! {
 /// (`crate::texevents::Hosted::for_loaded`). Its range is noted for this
 /// thread's place ([`placed_pages`]). Never 0.
 pub fn hand_out_loaded(l: &Loaded) -> u64 {
-    let _zone = larp_tracy::zone!("mips: a loaded texture handed out");
+    let _zone = mivc_tracy::zone!("mips: a loaded texture handed out");
     add(LOADED_HANDED, 1);
     let key = crate::resource::placed_desc_key(&l.desc);
     let shape = crate::texevents::handle_shape(&key, 0);
@@ -2190,7 +2190,7 @@ pub(crate) fn sent(handle: u64) {
 /// None, with the premise said: not a live loaded handle, a texture with a
 /// resource object (its state is the title's lists'), a level not held.
 pub fn level_image(handle: u64, level: u32) -> Option<CpuImage> {
-    let _zone = larp_tracy::zone!("mips: a loaded level's image");
+    let _zone = mivc_tracy::zone!("mips: a loaded level's image");
     enum Got {
         Image(CpuImage),
         Card(Arc<Hosted>, Plan),
@@ -2288,7 +2288,7 @@ pub fn placed_row_prefix(handle: u64, len: usize) -> Option<Arc<[u8]>> {
 /// handle, a level's image not to be had, a layout with no address for an
 /// element.
 pub fn memory_start(handle: u64, len: usize) -> Option<Vec<u8>> {
-    let _zone = larp_tracy::zone!("mips: a loaded texture's memory rebuilt");
+    let _zone = mivc_tracy::zone!("mips: a loaded texture's memory rebuilt");
     let layout = with_mips(|m| match record(m, handle) {
         Ok(r) if r.loaded.is_some() => r.shown.as_ref().map(|(_, shape, _)| shape.layout().clone()),
         _ => None,

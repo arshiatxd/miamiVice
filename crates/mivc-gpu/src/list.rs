@@ -892,7 +892,7 @@ extern "system" fn list_type(this: This) -> u32 {
     unsafe { (*this.cast::<List>()).kind }
 }
 extern "system" fn close(this: This) -> HRESULT {
-    let _zone = larp_tracy::zone!("list: close");
+    let _zone = mivc_tracy::zone!("list: close");
     if let Some(host) = host_list(this) {
         host.close();
     }
@@ -902,8 +902,8 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
     if allocator.is_null() {
         return E_INVALIDARG;
     }
-    larp_tracy::title_thread_name("title: records lists");
-    let _zone = larp_tracy::zone!("list: reset");
+    mivc_tracy::title_thread_name("title: records lists");
+    let _zone = mivc_tracy::zone!("list: reset");
     // Every submission of the list has run (submissions are waited for).
     // SAFETY: the title passes one of our lists.
     let uploads = unsafe { &(*this.cast::<List>()).uploads };
@@ -1011,7 +1011,7 @@ const UAV_BARRIER: Barrier = Barrier {
 
 /// Returns the console's barrier "actions" (none).
 extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> u32 {
-    let _zone = larp_tracy::zone_fine!("list: barrier");
+    let _zone = mivc_tracy::zone_fine!("list: barrier");
     if let Some(list) = host_list(this)
         && !barriers.is_null()
     {
@@ -1179,7 +1179,7 @@ extern "system" fn copy_buffer_region(
     src_offset: u64,
     len: u64,
 ) {
-    let _zone = larp_tracy::zone_fine!("list: copy buffer region");
+    let _zone = mivc_tracy::zone_fine!("list: copy buffer region");
     if let Some(list) = host_list(this)
         && let Some(to) = buffer_range(dst, dst_offset, len)
         && let Some(from) = buffer_range(src, src_offset, len)
@@ -1205,7 +1205,7 @@ fn unlike(dst: This, src: This) -> bool {
 }
 
 extern "system" fn copy_resource(this: This, dst: This, src: This) {
-    let _zone = larp_tracy::zone_fine!("list: copy resource");
+    let _zone = mivc_tracy::zone_fine!("list: copy resource");
     let Some(list) = host_list(this) else {
         return;
     };
@@ -1264,7 +1264,7 @@ extern "system" fn copy_texture_region(
     src: *const CopyLocation,
     source_box: *const [u32; 6],
 ) {
-    let _zone = larp_tracy::zone_fine!("list: copy texture region");
+    let _zone = mivc_tracy::zone_fine!("list: copy texture region");
     use windows::Win32::Graphics::Direct3D12::{D3D12_BOX, D3D12_TEXTURE_COPY_LOCATION};
     use windows::core::Interface;
     const FOOTPRINT: u32 = 1;
@@ -1613,7 +1613,7 @@ extern "system" fn resolve(
     src_sub: u32,
     format: u32,
 ) {
-    let _zone = larp_tracy::zone_fine!("list: resolve");
+    let _zone = mivc_tracy::zone_fine!("list: resolve");
     if let Some(list) = host_list(this)
         && let (Some(to), Some(from)) = (
             crate::resource::host_resource(dst),
@@ -1682,7 +1682,7 @@ extern "system" fn clear_rtv(
     count: u32,
     rects: *const Rect,
 ) {
-    let _zone = larp_tracy::zone_fine!("list: clear");
+    let _zone = mivc_tracy::zone_fine!("list: clear");
     let (Some(list), Some(record)) = (host_list(this), crate::descriptor::rtv_record(handle))
     else {
         return;
@@ -1732,7 +1732,7 @@ extern "system" fn clear_dsv(
     count: u32,
     rects: *const Rect,
 ) {
-    let _zone = larp_tracy::zone_fine!("list: clear");
+    let _zone = mivc_tracy::zone_fine!("list: clear");
     use windows::Win32::Graphics::Direct3D12::D3D12_CLEAR_FLAGS;
     let (Some(list), Some(record)) = (host_list(this), crate::descriptor::dsv_record(handle))
     else {
@@ -1777,7 +1777,7 @@ extern "system" fn clear_dsv(
 /// `CopyMemoryToMemoryX(destination, source, size, flags)`: GPU addresses
 /// are title memory, copied at submission like buffer copies (if mapped).
 extern "system" fn copy_memory(this: This, dst: u64, src: u64, len: u64, _flags: u32) {
-    let _zone = larp_tracy::zone_fine!("list: copy memory");
+    let _zone = mivc_tracy::zone_fine!("list: copy memory");
     if let Some(list) = host_list(this)
         && dst != 0
         && src != 0
@@ -1845,7 +1845,7 @@ const USE_THREAD_DIMENSIONS: u32 = 1 << 5;
 /// dispatches this way). Of them [`USE_THREAD_DIMENSIONS`] is followed;
 /// bit 15, waves of 32 lanes, is the program's own.
 extern "system" fn dispatch_x(this: This, x: u32, y: u32, z: u32, flags: u32) {
-    let _zone = larp_tracy::zone_fine!("list: dispatch");
+    let _zone = mivc_tracy::zone_fine!("list: dispatch");
     #[cfg(feature = "diagnostics")]
     {
         *DISPATCH_X.lock().unwrap_or_else(|e| e.into_inner()).entry(flags).or_default() += 1;
@@ -1889,7 +1889,7 @@ extern "system" fn resolve_queries(
     buffer: This,
     offset: u64,
 ) {
-    let _zone = larp_tracy::zone_fine!("list: resolve queries");
+    let _zone = mivc_tracy::zone_fine!("list: resolve queries");
     use crate::query::{BINARY_OCCLUSION as BINARY, OCCLUSION, PIPELINE_STATISTICS, TIMESTAMP};
     let Some((data, size)) = crate::resource::buffer_bytes(buffer) else {
         return;
@@ -1941,7 +1941,7 @@ static ALLOCATOR_FUNCTIONS: Table<24> = {
 };
 
 extern "system" fn set_pipeline(this: This, pipeline: This) {
-    let _zone = larp_tracy::zone_fine!("list: set pipeline");
+    let _zone = mivc_tracy::zone_fine!("list: set pipeline");
     crate::pipeline::bound(pipeline);
     with_state(this, |_, state| state.set_pipeline(pipeline));
 }
@@ -1993,7 +1993,7 @@ extern "system" fn reset_x(this: This, allocator: This, pipeline: This, _flags: 
 /// its range, and a root view bound inside it takes the block's bytes
 /// (`crate::draw::State::upload_block`).
 extern "system" fn allocate_upload(this: This, size: u32, alignment: u32) -> *mut u8 {
-    let _zone = larp_tracy::zone_fine!("list: allocate upload");
+    let _zone = mivc_tracy::zone_fine!("list: allocate upload");
     // (both 32 bits wide: the upper halves of their registers are not the title's)
     let (size, align) = (u64::from(size), (alignment as usize).max(16));
     let Some(len) = usize::try_from(size).ok().and_then(|s| s.checked_add(align)) else {
@@ -2070,11 +2070,11 @@ mod state {
         with_state(this, |_, s| s.set_heaps(items(heaps, count)));
     }
     pub(super) extern "system" fn compute_table(this: This, slot: u32, handle: u64) {
-        let _zone = larp_tracy::zone_fine!("list: table");
+        let _zone = mivc_tracy::zone_fine!("list: table");
         with_state(this, |_, s| s.set_table(true, slot, handle));
     }
     pub(super) extern "system" fn graphics_table(this: This, slot: u32, handle: u64) {
-        let _zone = larp_tracy::zone_fine!("list: table");
+        let _zone = mivc_tracy::zone_fine!("list: table");
         with_state(this, |_, s| s.set_table(false, slot, handle));
     }
     pub(super) extern "system" fn compute_constant(this: This, slot: u32, value: u32, offset: u32) {
@@ -2095,7 +2095,7 @@ mod state {
         values: *const u32,
         offset: u32,
     ) {
-        let _zone = larp_tracy::zone_fine!("list: constants");
+        let _zone = mivc_tracy::zone_fine!("list: constants");
         with_state(this, |_, s| {
             s.set_constants(true, slot, items(values, count), offset)
         });
@@ -2107,20 +2107,20 @@ mod state {
         values: *const u32,
         offset: u32,
     ) {
-        let _zone = larp_tracy::zone_fine!("list: constants");
+        let _zone = mivc_tracy::zone_fine!("list: constants");
         with_state(this, |_, s| {
             s.set_constants(false, slot, items(values, count), offset)
         });
     }
     /// Root constant buffer, shader resource and unordered access views.
     pub(super) extern "system" fn compute_view(this: This, slot: u32, address: u64) {
-        let _zone = larp_tracy::zone_fine!("list: root view");
+        let _zone = mivc_tracy::zone_fine!("list: root view");
         #[cfg(feature = "diagnostics")]
         crate::writers::view(true, slot, address, false);
         with_state(this, |_, s| s.set_view(true, slot, address, 0));
     }
     pub(super) extern "system" fn graphics_view(this: This, slot: u32, address: u64) {
-        let _zone = larp_tracy::zone_fine!("list: root view");
+        let _zone = mivc_tracy::zone_fine!("list: root view");
         #[cfg(feature = "diagnostics")]
         crate::writers::view(false, slot, address, false);
         with_state(this, |_, s| s.set_view(false, slot, address, 0));
@@ -2144,27 +2144,27 @@ mod state {
     /// their own: bound as the views above, with the size the engine has
     /// for a shader resource view (`crate::rootsize`).
     pub(super) extern "system" fn compute_srv(this: This, slot: u32, address: u64) {
-        let _zone = larp_tracy::zone_fine!("list: root view");
+        let _zone = mivc_tracy::zone_fine!("list: root view");
         let size = root_size(true, false, slot, address);
         with_state(this, |_, s| s.set_view(true, slot, address, size));
     }
     pub(super) extern "system" fn graphics_srv(this: This, slot: u32, address: u64) {
-        let _zone = larp_tracy::zone_fine!("list: root view");
+        let _zone = mivc_tracy::zone_fine!("list: root view");
         let size = root_size(false, false, slot, address);
         with_state(this, |_, s| s.set_view(false, slot, address, size));
     }
     pub(super) extern "system" fn compute_uav(this: This, slot: u32, address: u64) {
-        let _zone = larp_tracy::zone_fine!("list: root view");
+        let _zone = mivc_tracy::zone_fine!("list: root view");
         let size = root_size(true, true, slot, address);
         with_state(this, |_, s| s.set_view(true, slot, address, size));
     }
     pub(super) extern "system" fn graphics_uav(this: This, slot: u32, address: u64) {
-        let _zone = larp_tracy::zone_fine!("list: root view");
+        let _zone = mivc_tracy::zone_fine!("list: root view");
         let size = root_size(false, true, slot, address);
         with_state(this, |_, s| s.set_view(false, slot, address, size));
     }
     pub(super) extern "system" fn index_buffer(this: This, view: *const IndexView) {
-        let _zone = larp_tracy::zone_fine!("list: index buffer");
+        let _zone = mivc_tracy::zone_fine!("list: index buffer");
         // SAFETY: the title passes a view or null.
         with_state(this, |_, s| s.set_index_buffer(unsafe { view.as_ref() }));
     }
@@ -2174,7 +2174,7 @@ mod state {
         count: u32,
         views: *const VertexView,
     ) {
-        let _zone = larp_tracy::zone_fine!("list: vertex buffers");
+        let _zone = mivc_tracy::zone_fine!("list: vertex buffers");
         with_state(this, |_, s| {
             if views.is_null() {
                 s.clear_vertex_buffers(start, count);
@@ -2192,7 +2192,7 @@ mod state {
         one_range: i32,
         depth: *const u64,
     ) {
-        let _zone = larp_tracy::zone_fine!("list: targets");
+        let _zone = mivc_tracy::zone_fine!("list: targets");
         // A copy of the handles, on the stack up to the eight targets a
         // list sets at most.
         let mut fixed = [0u64; 8];
@@ -2236,14 +2236,14 @@ mod state {
         first: u32,
         first_instance: u32,
     ) {
-        let _zone = larp_tracy::zone_fine!("list: draw");
+        let _zone = mivc_tracy::zone_fine!("list: draw");
         super::count_draw();
         with_state(this, |list, s| {
             s.draw(list, vertices, instances, first, first_instance)
         });
     }
     pub(super) extern "system" fn dispatch(this: This, x: u32, y: u32, z: u32) {
-        let _zone = larp_tracy::zone_fine!("list: dispatch");
+        let _zone = mivc_tracy::zone_fine!("list: dispatch");
         super::count_dispatch();
         with_state(this, |list, s| s.dispatch(list, x, y, z, false));
     }
@@ -2255,7 +2255,7 @@ mod state {
     /// `DispatchMesh(x, y, z)` (the PC method of List6); the title's mesh
     /// programs take `x` groups only.
     pub(super) extern "system" fn dispatch_mesh(this: This, x: u32, y: u32, z: u32) {
-        let _zone = larp_tracy::zone_fine!("list: mesh dispatch");
+        let _zone = mivc_tracy::zone_fine!("list: mesh dispatch");
         super::count_draw();
         if y * z != 1 {
             static ONCE: std::sync::Once = std::sync::Once::new();
@@ -2273,7 +2273,7 @@ mod state {
         indirect: u64,
         _payload: u64,
     ) {
-        let _zone = larp_tracy::zone_fine!("list: mesh dispatch");
+        let _zone = mivc_tracy::zone_fine!("list: mesh dispatch");
         super::count_draw();
         if indirect != 0 {
             static ONCE: std::sync::Once = std::sync::Once::new();
@@ -2290,7 +2290,7 @@ mod state {
         base: i32,
         first_instance: u32,
     ) {
-        let _zone = larp_tracy::zone_fine!("list: draw");
+        let _zone = mivc_tracy::zone_fine!("list: draw");
         super::count_draw();
         with_state(this, |list, s| {
             s.draw_indexed(list, indices, instances, first, base, first_instance)
@@ -2323,7 +2323,7 @@ extern "system" fn execute_indirect(
     count: This,
     count_offset: u64,
 ) {
-    let _zone = larp_tracy::zone_fine!("list: ExecuteIndirect");
+    let _zone = mivc_tracy::zone_fine!("list: ExecuteIndirect");
     count_draw();
     let Some((stride, args)) = crate::signature::layout(signature) else {
         return;
@@ -2474,7 +2474,7 @@ impl ValueWait {
 }
 
 fn wait_for(this: This, address: u64, comparison: u32, reference: u64, mask: Option<u32>) {
-    let _zone = larp_tracy::zone_fine!("list: wait for a memory value");
+    let _zone = mivc_tracy::zone_fine!("list: wait for a memory value");
     let wait = ValueWait {
         address,
         comparison,
@@ -2530,7 +2530,7 @@ extern "system" fn wait_value64(
 /// syncs and accesses, the texture barriers on the textures' host copies,
 /// which are in the layouts the title states (`crate::barriers`).
 extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
-    let _zone = larp_tracy::zone_fine!("list: barrier groups");
+    let _zone = mivc_tracy::zone_fine!("list: barrier groups");
     // Diagnostics: counted.
     #[cfg(feature = "diagnostics")]
     if count > 0 {
@@ -2601,7 +2601,7 @@ fn write_value(this: This, address: u64, what: Written, bytes: usize) {
 /// The title wrote a value at the bottom of the pipe (not a timestamp, not
 /// a query result): listed (diagnostics).
 fn value_written(this: This, address: u64, value: u64) {
-    let _zone = larp_tracy::zone_fine!("list: write a value");
+    let _zone = mivc_tracy::zone_fine!("list: write a value");
     if address == 0 || this.is_null() {
         return;
     }

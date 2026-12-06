@@ -22,7 +22,7 @@ static HDR_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub fn hdr_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        larp_core::env_os("MIVC_HDR").is_some_and(|v| v == "1")
+        mivc_core::env_os("MIVC_HDR").is_some_and(|v| v == "1")
             || std::env::var_os("DARNER_HDR").is_some_and(|v| v == "1")
     })
 }
@@ -36,7 +36,7 @@ pub fn hdr_active() -> bool {
 pub fn paper_white() -> f32 {
     static NITS: OnceLock<f32> = OnceLock::new();
     *NITS.get_or_init(|| {
-        larp_core::env("MIVC_HDR_PAPER_WHITE")
+        mivc_core::env("MIVC_HDR_PAPER_WHITE")
             .or_else(|_| std::env::var("DARNER_HDR_PAPER_WHITE"))
             .ok()
             .and_then(|s| s.trim().parse::<f32>().ok())
@@ -82,7 +82,7 @@ pub fn display_info() -> Option<[f32; 3]> {
             );
             return None;
         }
-        let override_max = larp_core::env("MIVC_HDR_MAX_NITS")
+        let override_max = mivc_core::env("MIVC_HDR_MAX_NITS")
             .or_else(|_| std::env::var("DARNER_HDR_MAX_NITS"))
             .ok()
             .and_then(|v| v.trim().parse::<f32>().ok())

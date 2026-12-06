@@ -47,7 +47,7 @@ pub(crate) fn wanted() -> bool {
     static OFF: AtomicBool = AtomicBool::new(false);
     static CHECKED: AtomicBool = AtomicBool::new(false);
     if !CHECKED.load(Ordering::Relaxed) {
-        let off = larp_core::env("MIVC_FG_HUDLESS")
+        let off = mivc_core::env("MIVC_FG_HUDLESS")
             .is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no"));
         OFF.store(off, Ordering::Relaxed);
         CHECKED.store(true, Ordering::Relaxed);

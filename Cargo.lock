@@ -206,70 +206,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
-name = "larp-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "thiserror",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "larp-loader"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "iced-x86",
- "larp-core",
- "larp-pe",
- "larp-tracy",
- "thiserror",
- "tracing",
- "windows-sys",
-]
-
-[[package]]
-name = "larp-pe"
-version = "0.1.0"
-dependencies = [
- "object",
- "thiserror",
-]
-
-[[package]]
-name = "larp-pipeline"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "larp-core",
- "larp-tracy",
- "tracing",
-]
-
-[[package]]
-name = "larp-shader"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "larp-tracy",
- "thiserror",
- "windows",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
-name = "larp-tracy"
-version = "0.1.0"
-dependencies = [
- "tracy-client",
- "tracy-client-sys",
- "windows-sys",
-]
-
-[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -323,18 +259,27 @@ dependencies = [
  "blake3",
  "clap",
  "iced-x86",
- "larp-core",
- "larp-loader",
- "larp-pe",
- "larp-shader",
- "larp-tracy",
  "memchr",
+ "mivc-core",
  "mivc-game",
  "mivc-hle",
+ "mivc-loader",
+ "mivc-pe",
+ "mivc-shader",
+ "mivc-tracy",
  "tracing",
  "walkdir",
  "windows-sys",
  "zlib-rs",
+]
+
+[[package]]
+name = "mivc-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "thiserror",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -345,10 +290,10 @@ version = "0.1.0"
 name = "mivc-game"
 version = "0.1.0"
 dependencies = [
- "larp-core",
- "larp-loader",
  "memchr",
+ "mivc-core",
  "mivc-formats",
+ "mivc-loader",
  "thiserror",
  "tracing",
  "windows-sys",
@@ -362,11 +307,11 @@ dependencies = [
  "anyhow",
  "blake3",
  "cc",
- "larp-core",
- "larp-pipeline",
- "larp-shader",
- "larp-tracy",
+ "mivc-core",
  "mivc-formats",
+ "mivc-pipeline",
+ "mivc-shader",
+ "mivc-tracy",
  "tracing",
  "windows",
  "windows-sys",
@@ -378,17 +323,71 @@ name = "mivc-hle"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "larp-core",
- "larp-loader",
- "larp-pe",
- "larp-tracy",
+ "mivc-core",
  "mivc-formats",
  "mivc-game",
  "mivc-gpu",
+ "mivc-loader",
+ "mivc-pe",
+ "mivc-tracy",
  "opus-pure",
  "tracing",
  "windows-sys",
  "zlib-rs",
+]
+
+[[package]]
+name = "mivc-loader"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "iced-x86",
+ "mivc-core",
+ "mivc-pe",
+ "thiserror",
+ "tracing",
+ "windows-sys",
+]
+
+[[package]]
+name = "mivc-pe"
+version = "0.1.0"
+dependencies = [
+ "object",
+ "thiserror",
+]
+
+[[package]]
+name = "mivc-pipeline"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "mivc-core",
+ "mivc-tracy",
+ "tracing",
+]
+
+[[package]]
+name = "mivc-shader"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "mivc-tracy",
+ "thiserror",
+ "windows",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "mivc-tracy"
+version = "0.1.0"
+dependencies = [
+ "tracy-client",
+ "tracy-client-sys",
+ "windows-sys",
 ]
 
 [[package]]

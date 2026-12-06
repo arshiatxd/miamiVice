@@ -11,12 +11,12 @@ publish.workspace = true
 blake3.workspace = true
 zlib-rs.workspace = true
 tracing.workspace = true
-larp-core.workspace = true
-larp-tracy.workspace = true
+mivc-core.workspace = true
+mivc-tracy.workspace = true
 anyhow.workspace = true
 mivc-formats.workspace = true
-larp-pipeline.workspace = true
-larp-shader.workspace = true
+mivc-pipeline.workspace = true
+mivc-shader.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_WinTrust", "Win32_Security_Cryptography", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 windows = { workspace = true, features = [
     "Win32_Devices_Display",
@@ -37,7 +37,7 @@ windows = { workspace = true, features = [
 cc = "1"
 
 [dev-dependencies]
-larp-shader = { workspace = true, features = ["host"] }
+mivc-shader = { workspace = true, features = ["host"] }
 
 [features]
 # Debugging switches (frame capture, the host debug layer, per-draw data).

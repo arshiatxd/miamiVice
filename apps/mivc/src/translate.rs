@@ -7,13 +7,13 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anyhow::Result;
-use larp_shader::emit::host::{self, Host};
-use larp_shader::emit::{self, validator::Validator};
-use larp_shader::structure::{self, Atom, LaneExit};
-use larp_shader::{
+use mivc_shader::emit::host::{self, Host};
+use mivc_shader::emit::{self, validator::Validator};
+use mivc_shader::structure::{self, Atom, LaneExit};
+use mivc_shader::{
     Container, FourCC, HwStage, NativeProgram, RootType, ShaderError, ir, native_programs,
 };
-use larp_shader::{io, resource};
+use mivc_shader::{io, resource};
 
 use crate::shader::{MAX_FILE, Source, sources};
 use mivc_hle::modules::d3d12x::shader_replace;
@@ -179,8 +179,8 @@ pub fn run(
     shader_replace::open().map_err(anyhow::Error::msg)?;
     // `LARP_HOST_MAX_WAVE=32`: translate as for a host whose waves have
     // at most 32 lanes (as the runtime does on such a card).
-    if let Some(n) = larp_core::env("MIVC_HOST_MAX_WAVE").ok().and_then(|v| v.parse().ok()) {
-        larp_shader::emit::set_host_max_wave(n);
+    if let Some(n) = mivc_core::env("MIVC_HOST_MAX_WAVE").ok().and_then(|v| v.parse().ok()) {
+        mivc_shader::emit::set_host_max_wave(n);
     }
     let dll = validate.then(Validator::default_path).flatten();
     if validate {
@@ -215,9 +215,9 @@ pub fn run(
             std::thread::scope(|s| {
                 for _ in 0..threads.min(jobs.len()) {
                     s.spawn(|| {
-                        if larp_tracy::ON {
+                        if mivc_tracy::ON {
                             let n = named.fetch_add(1, Ordering::Relaxed);
-                            larp_tracy::thread_name(&format!("larp-translate-{n}"));
+                            mivc_tracy::thread_name(&format!("larp-translate-{n}"));
                         }
                         let mut t = Tally {
                             list,
@@ -332,7 +332,7 @@ fn translate(
     // The hash a run's log names the shader by (`hash=` in "first bind",
     // "shader does not translate", "host pipeline refused").
     let hash = blake3::hash(&bytes).to_hex()[..16].to_owned();
-    let _zone = larp_tracy::zone!("translate (offline)", "{hash}");
+    let _zone = mivc_tracy::zone!("translate (offline)", "{hash}");
     let example = || format!("{}{} #{hash}", path.display(), source.label());
     t.containers += 1;
     let Ok(container) = Container::parse(&bytes) else {
@@ -375,7 +375,7 @@ fn translate_programs(
         let mut first = Tally { list: t.list, ..Tally::default() };
         let emitted = translate_program(container, hash, &p, example, &mut first, checks);
         let quads = || {
-            larp_shader::spill::build(&p).is_ok_and(|q| !structure::live_quad_sources(&q).is_empty())
+            mivc_shader::spill::build(&p).is_ok_and(|q| !structure::live_quad_sources(&q).is_empty())
         };
         if emitted || !quads() {
             t.merge(first);
@@ -409,10 +409,10 @@ fn translate_program(
     t: &mut Tally,
     checks: &mut Checks,
 ) -> bool {
-    let _zone = larp_tracy::zone!("translate program", "{:?}", p.stage);
+    let _zone = mivc_tracy::zone!("translate program", "{:?}", p.stage);
     t.programs += 1;
     let mut emitted = false;
-    match larp_shader::spill::build(p) {
+    match mivc_shader::spill::build(p) {
         Ok(program) => {
             // Listed structure walks as host ray queries, as the layer translates them.
             let program = emit::sites::substituted(container, p, &program).unwrap_or(program);
@@ -576,7 +576,7 @@ fn check(
     }
     // `LARP_EMIT_DUMP` with `--list`: every emitted shader as a file.
     if t.list
-        && let Ok(dir) = larp_core::env("MIVC_EMIT_DUMP")
+        && let Ok(dir) = mivc_core::env("MIVC_EMIT_DUMP")
     {
         let name: String = label()
             .chars()
@@ -620,7 +620,7 @@ fn check(
                 .find(|l| l.contains("error"))
                 .unwrap_or(text.lines().next().unwrap_or(""))
                 .to_owned();
-            if let Ok(dir) = larp_core::env("MIVC_EMIT_DUMP") {
+            if let Ok(dir) = mivc_core::env("MIVC_EMIT_DUMP") {
                 let n = t
                     .failed
                     .get(&format!("validator: {first}"))
@@ -773,7 +773,7 @@ fn tally_resources(p: &NativeProgram, r: &resource::Resources, t: &mut Tally) {
         .filter(|u| u.root == RootType::ImmediateSampler)
         .count();
     let samplers_match = !values.is_empty() && values.len() <= immediate;
-    let matched = |u: &&larp_shader::UsedResource| {
+    let matched = |u: &&mivc_shader::UsedResource| {
         if u.root == RootType::ImmediateSampler {
             samplers_match
         } else {
@@ -818,7 +818,7 @@ fn tally_structured(program: &ir::Program, s: &structure::Structured, t: &mut Ta
 }
 
 pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
-    let cfg = larp_core::Config::load()?;
+    let cfg = mivc_core::Config::load()?;
     mivc_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
     let paths = crate::default_paths(paths)?;
     let threads =

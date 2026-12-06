@@ -23,7 +23,7 @@ pub fn record_loaded_mod(name: &str) {
 
 pub fn trainer_enabled() -> bool {
     std::env::var("MIAMIVICE_MOD_MENU")
-        .or_else(|_| larp_core::env("MIVC_TRAINER"))
+        .or_else(|_| mivc_core::env("MIVC_TRAINER"))
         .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "on"))
 }
 
@@ -191,21 +191,21 @@ fn render_with_cursor(cursor: usize) {
         let label_tone = if selected { Tone::Heading } else { Tone::Text };
         let (val, val_tone) = match key {
             "_direct_cam" => {
-                let on = larp_core::env("MIVC_MOUSE_CAMERA").is_ok_and(|v| v.trim().eq_ignore_ascii_case("direct"));
+                let on = mivc_core::env("MIVC_MOUSE_CAMERA").is_ok_and(|v| v.trim().eq_ignore_ascii_case("direct"));
                 (
                     if on { "Active (1:1 Raw)".to_owned() } else { "Stick Emulated".to_owned() },
                     if on { Tone::Now } else { Tone::Dim },
                 )
             }
             "_map_mouse" => {
-                let off = larp_core::env("MIVC_MAP_MOUSE").is_ok_and(|v| v.trim() == "0");
+                let off = mivc_core::env("MIVC_MAP_MOUSE").is_ok_and(|v| v.trim() == "0");
                 (
                     if off { "Disabled".to_owned() } else { "Enabled".to_owned() },
                     if off { Tone::Dim } else { Tone::Now },
                 )
             }
             "_zrox" => {
-                let bridge = larp_core::env("MIVC_TRAINER").is_ok_and(|v| v.trim() == "1");
+                let bridge = mivc_core::env("MIVC_TRAINER").is_ok_and(|v| v.trim() == "1");
                 let text = if loaded_mods.is_empty() {
                     if bridge { "Bridge Ready (0 DLLs)".to_owned() } else { "No mods\\ DLLs".to_owned() }
                 } else {

@@ -1,14 +1,14 @@
 //! Host pipelines for title pipelines (decision 0007, step 3): the
 //! title's graphics state with the translated shaders, under a root
 //! signature of our own that the translated shaders' bindings define
-//! (`larp_shader::emit`): per stage one block of root constants for the
+//! (`mivc_shader::emit`): per stage one block of root constants for the
 //! user data, root views for the title's root views, static samplers for
 //! the immediate samplers, and directly indexed heaps.
 
 use std::ffi::{CStr, CString};
 use std::sync::Arc;
 
-use larp_shader::emit::{ROOT_CBV_SPACE, SAMPLER_SPACE, USER_DATA_SPACE};
+use mivc_shader::emit::{ROOT_CBV_SPACE, SAMPLER_SPACE, USER_DATA_SPACE};
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -339,7 +339,7 @@ pub(crate) struct Stage {
     /// Root UAVs: one-view tables.
     pub(crate) root_uavs: Vec<(u8, u32)>,
     /// The program walks structures by the sites table
-    /// (`larp_shader::emit::sites::listed`) and binds no host structure
+    /// (`mivc_shader::emit::sites::listed`) and binds no host structure
     /// view: what `crate::rt::walks_bound` is told of at each bind.
     pub(crate) walks_listed: bool,
     /// Its replacement picks structures from the view heap
@@ -366,9 +366,9 @@ pub(crate) struct Plan {
     pub(crate) biased: [u64; 4],
     /// The user-data entry that holds structure view k's title address:
     /// (root parameter, dword).
-    pub(crate) structure_user: [Option<(u8, u32)>; larp_shader::emit::sites::RTAS_VIEWS as usize],
+    pub(crate) structure_user: [Option<(u8, u32)>; mivc_shader::emit::sites::RTAS_VIEWS as usize],
     /// The used-resource entries read through tables.
-    pub(crate) table_used: Vec<larp_shader::UsedResource>,
+    pub(crate) table_used: Vec<mivc_shader::UsedResource>,
     /// The tables whose user-data dword the stage reads or whose entries it
     /// names, by root parameter in order.
     pub(crate) tables: Vec<TablePlan>,
@@ -378,15 +378,15 @@ pub(crate) struct Plan {
 pub(crate) struct TablePlan {
     pub(crate) slot: u8,
     /// Its used-resource entries.
-    pub(crate) used: Vec<larp_shader::UsedResource>,
+    pub(crate) used: Vec<mivc_shader::UsedResource>,
     /// The kind the stage names entry k as (its first used-resource entry
     /// there), for k up to the highest entry it names.
-    pub(crate) named: Vec<Option<larp_shader::ResourceType>>,
+    pub(crate) named: Vec<Option<mivc_shader::ResourceType>>,
     /// The entries it names, a bit each (entry k: bit k % 64 of word
     /// k / 64): what a bind tests a list's owed entries against.
     pub(crate) named_bits: Vec<u64>,
     /// The views it picks by a root constant (`root_indexed_views`).
-    pub(crate) indexed: Vec<larp_shader::resource::RootIndexedView>,
+    pub(crate) indexed: Vec<mivc_shader::resource::RootIndexedView>,
     /// The entries the shader moves halves through (`half_views`), in order,
     /// each once; and their dwords as the shader gives them.
     pub(crate) halves: Vec<u32>,
@@ -406,8 +406,8 @@ pub(crate) struct TablePlan {
 
 impl Plan {
     fn of(t: &Translated) -> Plan {
-        use larp_shader::RootType;
-        use larp_shader::emit::{SLOT_MEMORY, SLOT_TABLES, USER_VIEW_BIAS, sites};
+        use mivc_shader::RootType;
+        use mivc_shader::emit::{SLOT_MEMORY, SLOT_TABLES, USER_VIEW_BIAS, sites};
         let host = &t.host;
         let mut biased = [0u64; 4];
         for u in host.user_data.iter().filter(|u| u.root == RootType::Other(USER_VIEW_BIAS)) {
@@ -461,7 +461,7 @@ impl Plan {
                     half_dwords,
                     slot_bits: {
                         let mut bits = Vec::new();
-                        for v in host.slot_views.iter().filter(|v| v.0 == slot && v.1 != larp_shader::emit::EVERY_ENTRY) {
+                        for v in host.slot_views.iter().filter(|v| v.0 == slot && v.1 != mivc_shader::emit::EVERY_ENTRY) {
                             let at = v.1 as usize / 64;
                             if bits.len() <= at {
                                 bits.resize(at + 1, 0u64);
@@ -470,7 +470,7 @@ impl Plan {
                         }
                         bits
                     },
-                    every_slot: host.slot_views.contains(&(slot, larp_shader::emit::EVERY_ENTRY)),
+                    every_slot: host.slot_views.contains(&(slot, mivc_shader::emit::EVERY_ENTRY)),
                     #[cfg(feature = "diagnostics")]
                     constant_reads: host
                         .constant_reads
@@ -518,7 +518,7 @@ pub(crate) struct HostPipeline {
     pub(crate) slots: u32,
     pub(crate) inputs: Vec<Input>,
     /// Has the geometry stage that completes the console's rectangles
-    /// (`larp_shader::emit::rect_list_gs`): its rectangle draws go out
+    /// (`mivc_shader::emit::rect_list_gs`): its rectangle draws go out
     /// as the title gives them, three vertices a rectangle.
     pub(crate) rects: bool,
     /// Its shaders, for reports of slow submissions.
@@ -556,7 +556,7 @@ impl HostPipeline {
     /// state `g`, or for one compute shader. With `quad`, the quad mask
     /// variant of the graphics one (`super::quad_pipeline`).
     pub(crate) fn new(shaders: &[Arc<Shader>], g: Option<&GraphicsState>, quad: bool) -> Option<HostPipeline> {
-        let _zone = larp_tracy::zone!("host pipeline", "{shaders:?}");
+        let _zone = mivc_tracy::zone!("host pipeline", "{shaders:?}");
         // For the report when the host device is removed: what this thread
         // has on disk from here on.
         super::blobs::label(format!("{shaders:?}"));
@@ -625,8 +625,8 @@ impl HostPipeline {
                 root_cbvs: Vec::new(),
                 root_srvs: Vec::new(),
                 root_uavs: Vec::new(),
-                walks_listed: !t.root_srvs.iter().any(|&s| larp_shader::emit::sites::is_rtas_slot(s))
-                    && u64::from_str_radix(&shader.hash, 16).is_ok_and(larp_shader::emit::sites::listed),
+                walks_listed: !t.root_srvs.iter().any(|&s| mivc_shader::emit::sites::is_rtas_slot(s))
+                    && u64::from_str_radix(&shader.hash, 16).is_ok_and(mivc_shader::emit::sites::listed),
                 heap_structures: crate::shader_replace::heap_structures(&shader.hash),
                 quad,
                 plan: Plan::of(translated),
@@ -675,11 +675,11 @@ impl HostPipeline {
                     // of raw view shifts, the directory of title memory by
                     // address and its fault notes, ray tracing's).
                     let tabled = if uav {
-                        !(slot == larp_shader::emit::SLOT_FAULTS
-                            || slot == larp_shader::emit::sites::SLOT_RT_COUNTS
+                        !(slot == mivc_shader::emit::SLOT_FAULTS
+                            || slot == mivc_shader::emit::sites::SLOT_RT_COUNTS
                             || crate::rt::is_positions_slot(slot))
                     } else {
-                        kind == D3D12_ROOT_PARAMETER_TYPE_SRV && slot == larp_shader::emit::SLOT_TABLES
+                        kind == D3D12_ROOT_PARAMETER_TYPE_SRV && slot == mivc_shader::emit::SLOT_TABLES
                     };
                     if tabled {
                         ranges.push(Box::new(D3D12_DESCRIPTOR_RANGE1 {
@@ -876,7 +876,7 @@ impl HostPipeline {
         if g.topology.0 == RECTANGLES {
             let ps = stages.get(1).and_then(|&(s, _, quad)| translation(s, quad));
             let vs = &stages[0].0.translated()?.host.dxil;
-            match larp_shader::emit::rect_list_gs(vs, ps.map(|t| &t.host.dxil[..])) {
+            match mivc_shader::emit::rect_list_gs(vs, ps.map(|t| &t.host.dxil[..])) {
                 Ok(gs) => rect_gs = Some(gs),
                 Err(e) => tracing::warn!(error = %e, ?shaders, "rectangle geometry stage: not made, the draws fall back"),
             }

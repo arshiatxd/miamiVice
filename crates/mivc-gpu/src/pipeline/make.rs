@@ -371,7 +371,7 @@ fn parse_wait_budget(raw: Option<&str>) -> Option<Duration> {
 fn pipeline_wait_budget() -> Option<Duration> {
     static BUDGET: OnceLock<Option<Duration>> = OnceLock::new();
     *BUDGET.get_or_init(|| {
-        let budget = parse_wait_budget(larp_core::env("MIVC_PIPELINE_WAIT_MS").ok().as_deref());
+        let budget = parse_wait_budget(mivc_core::env("MIVC_PIPELINE_WAIT_MS").ok().as_deref());
         if let Some(d) = budget {
             tracing::info!(
                 budget_ms = d.as_millis() as u64,
@@ -412,7 +412,7 @@ fn waits_for_all() -> bool {
 /// The title's watchdog heartbeat (0: not known for this build).
 static HEARTBEAT: AtomicUsize = AtomicUsize::new(0);
 
-/// The title's watchdog heartbeat is at `at` (`larp_loader::watchdog_heartbeat`).
+/// The title's watchdog heartbeat is at `at` (`mivc_loader::watchdog_heartbeat`).
 pub(crate) fn feed_watchdog_at(at: usize) {
     HEARTBEAT.store(at, Ordering::Relaxed);
     feeder();
@@ -429,8 +429,8 @@ pub(crate) fn feed_watchdog_at(at: usize) {
 fn feeds_always() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        larp_core::env_os("MIVC_D3D12_DEBUG").is_some()
-            && larp_core::env_os("MIVC_D3D12_GBV").is_some()
+        mivc_core::env_os("MIVC_D3D12_DEBUG").is_some()
+            && mivc_core::env_os("MIVC_D3D12_GBV").is_some()
     })
 }
 
@@ -480,7 +480,7 @@ static SHORT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// workers. (The budgeted waits leave compute to the workers: a compile
 /// can take many seconds, and those waits can end.)
 fn wait_for(p: &Arc<Pending>, frame: u64) {
-    let _zone = larp_tracy::zone!("pipeline: wait until made");
+    let _zone = mivc_tracy::zone!("pipeline: wait until made");
     feeder();
     if IN_WAIT.fetch_add(1, Ordering::Relaxed) == 0 {
         let mut episode = EPISODE.lock().unwrap_or_else(|e| e.into_inner());
@@ -622,7 +622,7 @@ fn feeder() {
                         || feeds_always())
                 {
                     // SAFETY: the heartbeat of this build of the title
-                    // (`larp_loader::watchdog_heartbeat`), an aligned
+                    // (`mivc_loader::watchdog_heartbeat`), an aligned
                     // 8-byte value in its mapped data; the title only
                     // stores times there and compares them.
                     unsafe { (*(at as *const AtomicU64)).fetch_add(1, Ordering::Relaxed) };
@@ -738,11 +738,11 @@ const LASTING_FRAME: Duration = Duration::from_secs(4);
 /// or dispatch writes would be lost for good: up to [`LASTING_FRAME`] for
 /// all of a frame's such waits together, and what is banked
 /// ([`LASTING_BANK`]), so no frame is held anywhere near the title's watchdog (about 30 s
-/// without its main thread advancing, `larp-loader` `hooks`). A compute
+/// without its main thread advancing, `mivc-loader` `hooks`). A compute
 /// pipeline is waited for, not made here: one can take a driver many
 /// seconds, and a wait can end.
 fn wait_lasting(p: &Arc<Pending>, frame: u64) {
-    let _zone = larp_tracy::zone!("pipeline: wait past the frame's budget");
+    let _zone = mivc_tracy::zone!("pipeline: wait past the frame's budget");
     /// The frame `frame_spent` is of; what was taken of it; what is
     /// banked ([`LASTING_BANK`]) and when that was last counted.
     struct Spent {
@@ -893,7 +893,7 @@ fn hold_pipelines_enabled() -> bool {
 
 fn listed() {
     HOLD.store(hold_pipelines_enabled(), Ordering::Relaxed);
-    let spawned = std::thread::Builder::new().name("larp-pipelines-listed".into()).spawn(|| {
+    let spawned = std::thread::Builder::new().name("mivc-pipelines-listed".into()).spawn(|| {
         let began = Instant::now();
         let list = super::created::list();
         let bytes = super::created::container_bytes();
@@ -1007,7 +1007,7 @@ fn progress() {
     /// A batch smaller than this after the hold is not shown: a handful
     /// made in play would flash the bar.
     const SHOWN_FROM: u64 = 10;
-    let spawned = std::thread::Builder::new().name("larp-pipelines-progress".into()).spawn(|| {
+    let spawned = std::thread::Builder::new().name("mivc-pipelines-progress".into()).spawn(|| {
         // What was finished when the batch began, and since when the queue is empty.
         let mut batch_from = FINISHED.load(Ordering::Relaxed);
         let mut batch_made_from = super::blobs::MADE.load(Ordering::Relaxed);
@@ -1034,7 +1034,7 @@ fn progress() {
                         created_without_blob = super::blobs::MADE.load(Ordering::Relaxed),
                         "pipelines: every queued one is made, the title gets its input"
                     );
-                    if larp_core::env_os("MIVC_PRELOAD").is_some_and(|v| v != "0") {
+                    if mivc_core::env_os("MIVC_PRELOAD").is_some_and(|v| v != "0") {
                         preload_done(made);
                     }
                 }
@@ -1067,9 +1067,9 @@ fn progress_panel(made: u64, of: u64, loading_cache: bool) -> crate::overlay::Pa
     use crate::overlay::{Band, Panel, Row, Span, Tone};
     const COLUMNS: u16 = 40;
     let key = if loading_cache { "overlay.loading_pipelines" } else { "overlay.compiling_pipelines" };
-    let title = larp_core::i18n::text(key);
+    let title = mivc_core::i18n::text(key);
     let count = format!("{made} / {of}");
-    let count_w = larp_core::i18n::display_width(&count) as u16;
+    let count_w = mivc_core::i18n::display_width(&count) as u16;
     let filled = if of == 0 { u16::MAX } else { (made * u64::from(u16::MAX) / of) as u16 };
     Panel {
         columns: COLUMNS,
@@ -1134,7 +1134,7 @@ fn run_with_frame_budget(
 }
 
 fn wait(p: &Pending, frame: u64) {
-    let _zone = larp_tracy::zone!("pipeline: wait in the frame's budget");
+    let _zone = mivc_tracy::zone!("pipeline: wait in the frame's budget");
     // The frame the budget belongs to, and what was waited of it (or is
     // taken by a thread waiting now).
     static SPENT: Mutex<(u64, Duration)> = Mutex::new((u64::MAX, Duration::ZERO));
@@ -1152,7 +1152,7 @@ fn wait(p: &Pending, frame: u64) {
 /// Waits up to `budget` per title frame (shared across all threads) for a
 /// worker to finish `p`, never calling `make_here()` on the title thread.
 fn wait_budgeted(p: &Pending, frame: u64, budget: Duration) {
-    let _zone = larp_tracy::zone!("pipeline: budgeted worker wait");
+    let _zone = mivc_tracy::zone!("pipeline: budgeted worker wait");
     static SPENT: Mutex<(u64, Duration)> = Mutex::new((u64::MAX, Duration::ZERO));
     run_with_frame_budget(&SPENT, budget, frame, |left| {
         until_made(p, left);
@@ -1259,8 +1259,8 @@ fn next() -> Arc<Pending> {
 /// 83,579 listed pipelines anew in 253 s.
 fn worker_count() -> usize {
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let env_val = larp_core::env("MIVC_PRELOAD_THREADS")
-        .or_else(|_| larp_core::env("MIVC_PRELOAD_CPU"))
+    let env_val = mivc_core::env("MIVC_PRELOAD_THREADS")
+        .or_else(|_| mivc_core::env("MIVC_PRELOAD_CPU"))
         .ok();
     let workers = match env_val.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
         Some("low") => (logical / 4).max(1),
@@ -1283,7 +1283,7 @@ fn worker_count() -> usize {
 /// under Wine, the default elsewhere. Reserved, not committed: it costs
 /// address space, not memory.
 fn worker_stack() -> Option<usize> {
-    let mb = larp_core::env("MIVC_WORKER_STACK_MB").ok().and_then(|v| v.trim().parse::<usize>().ok());
+    let mb = mivc_core::env("MIVC_WORKER_STACK_MB").ok().and_then(|v| v.trim().parse::<usize>().ok());
     match mb {
         Some(0) => None,
         Some(mb) => Some(mb.min(1024) << 20),
@@ -1298,7 +1298,7 @@ fn workers() -> bool {
         let mut running = false;
         let workers = worker_count();
         for i in 0..workers {
-            let mut builder = std::thread::Builder::new().name(format!("larp-pipelines-{i}"));
+            let mut builder = std::thread::Builder::new().name(format!("mivc-pipelines-{i}"));
             if let Some(stack) = worker_stack() {
                 builder = builder.stack_size(stack);
             }
@@ -1382,7 +1382,7 @@ const AMD_GLASS_PREPASS: &str = "cad3ecfdcdcf2a7d";
 fn leave_out() -> &'static [String] {
     static HASHES: OnceLock<Vec<String>> = OnceLock::new();
     HASHES.get_or_init(|| {
-        larp_core::env("MIVC_LEAVE_OUT")
+        mivc_core::env("MIVC_LEAVE_OUT")
             .unwrap_or_default()
             .split(',')
             .map(|h| h.trim().to_ascii_lowercase())
@@ -1393,7 +1393,7 @@ fn leave_out() -> &'static [String] {
 
 fn amd_glass_left_out(shaders: &[Arc<Shader>]) -> bool {
     static KEEP: OnceLock<bool> = OnceLock::new();
-    if *KEEP.get_or_init(|| larp_core::env_os("MIVC_AMD_GLASS_PREPASS").is_some_and(|v| v == "1")) {
+    if *KEEP.get_or_init(|| mivc_core::env_os("MIVC_AMD_GLASS_PREPASS").is_some_and(|v| v == "1")) {
         return false;
     }
     static IS_AMD: OnceLock<bool> = OnceLock::new();
@@ -1420,7 +1420,7 @@ fn preload_done(made: u64) {
     super::blobs::save_created();
     // The blobs are written by their own thread: give it time to drain.
     std::thread::sleep(Duration::from_secs(
-        larp_core::env("MIVC_PRELOAD_FLUSH_S").ok().and_then(|s| s.parse().ok()).unwrap_or(10),
+        mivc_core::env("MIVC_PRELOAD_FLUSH_S").ok().and_then(|s| s.parse().ok()).unwrap_or(10),
     ));
     tracing::info!(made, "pipelines: preload done, leaving");
     std::process::exit(0);

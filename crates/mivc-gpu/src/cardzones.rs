@@ -1,5 +1,5 @@
 //! Where the card's time goes: as zones in the profiler (builds that are
-//! its client, `larp_tracy::ON`), and in any build with
+//! its client, `mivc_tracy::ON`), and in any build with
 //! `LARP_CARD_TIMES` set as sums by what ran, printed with the frame
 //! line ([`report`]). Nothing otherwise.
 //!
@@ -106,13 +106,13 @@ pub(crate) const START: &str = "list start, before a draw or dispatch";
 /// set and not 0).
 pub(crate) fn times() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| larp_core::env("MIVC_CARD_TIMES").is_ok_and(|value| !value.is_empty() && value != "0"))
+    *ON.get_or_init(|| mivc_core::env("MIVC_CARD_TIMES").is_ok_and(|value| !value.is_empty() && value != "0"))
 }
 
 /// Whether lists take timestamps at all in this run.
 #[inline(always)]
 fn on() -> bool {
-    larp_tracy::ON || times()
+    mivc_tracy::ON || times()
 }
 
 /// Whether a draw is marked by its pipeline and not by its targets.
@@ -287,7 +287,7 @@ fn marked(
     zones.key.store(key, Ordering::Relaxed);
     let mut m = zones.marks();
     if m.marks.is_empty() {
-        m.on = times() || larp_tracy::connected();
+        m.on = times() || mivc_tracy::connected();
         if m.on && m.stamps.is_none() {
             m.stamps = stamps(limit() as u32 + 2);
             m.on = m.stamps.is_some();
@@ -392,7 +392,7 @@ static SPARE: Mutex<Vec<Layer>> = Mutex::new(Vec::new());
 /// goes to the graphics queue at once, ahead of the submission's lists;
 /// else it runs among them. [`layer_close`] takes its last.
 pub(crate) fn layer(list: &ID3D12GraphicsCommandList, ahead: bool, name: &'static str) {
-    if !on() || !(times() || larp_tracy::connected()) {
+    if !on() || !(times() || mivc_tracy::connected()) {
         return;
     }
     let spare = SPARE.lock().unwrap_or_else(|e| e.into_inner()).pop();
@@ -579,20 +579,20 @@ pub(crate) fn layers_landed(layers: &mut Vec<Layer>, run: usize, sent: Sending) 
 /// A host queue's row in the profiler, and when the profiler was last told
 /// what the queue's clock reads.
 struct Row {
-    row: larp_tracy::CardRow,
+    row: mivc_tracy::CardRow,
     synced: Mutex<std::time::Instant>,
 }
 
 /// Host queue `queue`'s row, made at its first use; the profiler is told
 /// the clock's reading again every second.
-fn row(queue: usize) -> Option<&'static larp_tracy::CardRow> {
+fn row(queue: usize) -> Option<&'static mivc_tracy::CardRow> {
     static ROWS: [OnceLock<Option<Row>>; 2] = [const { OnceLock::new() }; 2];
     let host = crate::host::host()?;
     let row = ROWS[queue]
         .get_or_init(|| {
             let made = host.queue_clock(queue).and_then(|(now, hz)| {
                 let name = ["card: graphics queue", "card: compute queue"][queue];
-                larp_tracy::CardRow::new(name, now as i64, (1e9 / hz.max(1) as f64) as f32)
+                mivc_tracy::CardRow::new(name, now as i64, (1e9 / hz.max(1) as f64) as f32)
             });
             if made.is_none() {
                 tracing::warn!(queue, "card time zones: none for this queue; its clock could not be read against ours");
@@ -646,7 +646,7 @@ fn landed_on(queue: usize, zones: &OnList, sent: Sending) {
             last: m.marks[m.marks.len() - 1].name.clone(),
         });
     }
-    if !larp_tracy::ON || !larp_tracy::connected() {
+    if !mivc_tracy::ON || !mivc_tracy::connected() {
         return;
     }
     let Some(row) = row(queue) else {
@@ -960,7 +960,7 @@ pub(crate) fn pipeline(p: &crate::pipeline::host::HostPipeline) -> Cow<'static, 
 pub(crate) fn program(stage: &str, hash: &str) -> Cow<'static, str> {
     static NAMES: OnceLock<std::collections::HashMap<String, String>> = OnceLock::new();
     let names = NAMES.get_or_init(|| {
-        let text = larp_core::env_os("MIVC_SHADER_NAMES").and_then(|path| std::fs::read_to_string(path).ok());
+        let text = mivc_core::env_os("MIVC_SHADER_NAMES").and_then(|path| std::fs::read_to_string(path).ok());
         text.iter()
             .flat_map(|t| t.lines())
             .filter_map(|line| {

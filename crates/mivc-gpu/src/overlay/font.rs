@@ -307,7 +307,7 @@ mod windows_gdi {
         static LATIN: OnceLock<Vec<u16>> = OnceLock::new();
         static CJK_SC: OnceLock<Vec<u16>> = OnceLock::new();
         static CJK_TC: OnceLock<Vec<u16>> = OnceLock::new();
-        if larp_core::i18n::char_width(c) == 2 {
+        if mivc_core::i18n::char_width(c) == 2 {
             if traditional_cjk {
                 CJK_TC.get_or_init(|| installed(&["Microsoft JhengHei UI", "Microsoft JhengHei", "Microsoft YaHei UI"]))
             } else {

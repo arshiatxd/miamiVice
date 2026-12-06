@@ -690,7 +690,7 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
     if let Some(host) = crate::host::host() {
         // SAFETY: the title passes `count` lists.
         let lists = unsafe { std::slice::from_raw_parts(lists, count as usize) };
-        larp_tracy::title_thread_name("title: submits");
+        mivc_tracy::title_thread_name("title: submits");
         let _zones = crate::submitzones::enter(crate::submitzones::Place::Queue);
         #[cfg(feature = "diagnostics")]
         crate::passes::submitted(
@@ -976,7 +976,7 @@ extern "system" fn present(
     plane_parameters: *const Plane,
     _parameters: *const u8,
 ) -> HRESULT {
-    larp_tracy::title_thread_name("title: presents");
+    mivc_tracy::title_thread_name("title: presents");
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Present);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Present);
     #[cfg(feature = "diagnostics")]
@@ -1077,7 +1077,7 @@ extern "system" fn present(
         hook();
     }
     // The profiler's frame: from present to present.
-    larp_tracy::frame_mark();
+    mivc_tracy::frame_mark();
     S_OK
 }
 /// Diagnostics: logs a presented frame that is black after one that was

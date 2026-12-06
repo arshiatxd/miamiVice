@@ -141,7 +141,7 @@ impl Api {
     /// `SDL3.dll` from `LARP_SDL_PATH`'s folder or the executable's, and its
     /// path.
     fn load() -> Result<(Api, PathBuf), String> {
-        let folder = match larp_core::env_os("MIVC_SDL_PATH").filter(|p| !p.is_empty()) {
+        let folder = match mivc_core::env_os("MIVC_SDL_PATH").filter(|p| !p.is_empty()) {
             Some(folder) => PathBuf::from(folder),
             None => std::env::current_exe()
                 .map_err(|e| format!("no SDL3.dll: the executable's folder is not known ({e})"))?
@@ -261,7 +261,7 @@ pub(super) fn start() -> Result<Box<dyn Source>, String> {
     let (ready, started) = std::sync::mpsc::sync_channel(0);
     let theirs = shared.clone();
     std::thread::spawn(move || {
-        larp_tracy::thread_name("gameinput: sdl");
+        mivc_tracy::thread_name("gameinput: sdl");
         run(ready, &theirs);
     });
     match started.recv_timeout(START_WAIT) {

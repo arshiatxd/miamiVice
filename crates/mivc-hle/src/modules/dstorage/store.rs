@@ -41,7 +41,7 @@ use super::{BCPACK, MEMORY_SOURCE, Request, ZLIB};
 pub(crate) fn check() -> bool {
     static CHECK: OnceLock<bool> = OnceLock::new();
     cfg!(feature = "diagnostics")
-        && *CHECK.get_or_init(|| larp_core::env_os("MIVC_DSTORAGE_CACHE_CHECK").is_some_and(|v| v == "1"))
+        && *CHECK.get_or_init(|| mivc_core::env_os("MIVC_DSTORAGE_CACHE_CHECK").is_some_and(|v| v == "1"))
 }
 
 const MAGIC: &[u8; 16] = b"larp dstorage\0\0\0";
@@ -126,7 +126,7 @@ static STORE: OnceLock<Store> = OnceLock::new();
 /// Keeps decoded results in `dir` (a folder of the cache) across runs. The
 /// store is read on a thread of its own; until it is, nothing is served.
 pub(crate) fn open(dir: PathBuf) {
-    let cap = larp_core::env("MIVC_DSTORAGE_CACHE_GB")
+    let cap = mivc_core::env("MIVC_DSTORAGE_CACHE_GB")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(DEFAULT_CAP_GB)

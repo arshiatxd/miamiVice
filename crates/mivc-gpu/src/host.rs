@@ -736,7 +736,7 @@ pub(crate) fn started() -> u64 {
 /// logged as they are made and as they go ([`note_buffer`], [`note_texture`]).
 fn notes_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| larp_core::env_os("MIVC_NOTE_BUFFERS").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| mivc_core::env_os("MIVC_NOTE_BUFFERS").is_some_and(|v| v == "1"))
 }
 
 /// `LARP_NOTE_BUFFERS=1`: a log line for each host buffer of 1 MiB or
@@ -1860,7 +1860,7 @@ fn create() -> windows::core::Result<Host> {
     unsafe {
         // The debug layer under its switch, in every build: a fault that
         // shows only at a release build's frame times is looked for there.
-        let debug = larp_core::env_os("MIVC_D3D12_DEBUG").is_some();
+        let debug = mivc_core::env_os("MIVC_D3D12_DEBUG").is_some();
         if debug {
             let mut layer: Option<ID3D12Debug> = None;
             match D3D12GetDebugInterface(&mut layer) {
@@ -1871,7 +1871,7 @@ fn create() -> windows::core::Result<Host> {
             // descriptor heap indices and the like become messages naming
             // the command instead of page faults. Without state tracking
             // (directly indexed textures are not transitioned).
-            if larp_core::env_os("MIVC_D3D12_GBV").is_some()
+            if mivc_core::env_os("MIVC_D3D12_GBV").is_some()
                 && let Some(l) = &layer
             {
                 if let Ok(d1) = l.cast::<ID3D12Debug1>() {
@@ -1929,7 +1929,7 @@ fn create() -> windows::core::Result<Host> {
             .is_ok()
         {
             tracing::info!(min = o1.WaveLaneCountMin, max = o1.WaveLaneCountMax, "host device: wave lanes");
-            larp_shader::emit::set_host_max_wave(o1.WaveLaneCountMax);
+            mivc_shader::emit::set_host_max_wave(o1.WaveLaneCountMax);
         }
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
@@ -2675,7 +2675,7 @@ fn record_twin_copy(
 /// the card stood in.
 pub(crate) fn dred_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| larp_core::env_os("MIVC_D3D12_DRED").is_some())
+    *ON.get_or_init(|| mivc_core::env_os("MIVC_D3D12_DRED").is_some())
 }
 
 /// Indirect mesh dispatches since the last frame line: the largest group
@@ -2699,7 +2699,7 @@ static CLAMP_NOTES: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atom
 #[cfg(feature = "diagnostics")]
 fn timing() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| larp_core::env_os("MIVC_GPU_TIMING").is_some())
+    *ON.get_or_init(|| mivc_core::env_os("MIVC_GPU_TIMING").is_some())
 }
 
 /// [`timing`] for the other modules.
@@ -2759,7 +2759,7 @@ fn aftermath_wanted() -> bool {
 pub(crate) fn names_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        dred_on() || aftermath_wanted() || larp_core::env_os("MIVC_NAME_OBJECTS").is_some()
+        dred_on() || aftermath_wanted() || mivc_core::env_os("MIVC_NAME_OBJECTS").is_some()
     })
 }
 
@@ -3778,7 +3778,7 @@ impl Drop for Deferred {
 /// when it runs, not when the list is submitted).
 pub(crate) fn late() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| larp_core::env_os("MIVC_GPU_TIMING").is_none())
+    *ON.get_or_init(|| mivc_core::env_os("MIVC_GPU_TIMING").is_none())
 }
 
 /// Told when something joins [`LINE`], for the thread that lands flights
@@ -4820,7 +4820,7 @@ static RECHECK: [std::sync::atomic::AtomicU64; 9] = [const { std::sync::atomic::
 /// [`refresh_late`]); and, with [`fill_late`], counts its fills that meet
 /// a flight's writes now.
 fn plan_card_order(runs: &[&HostList]) {
-    let _zone = larp_tracy::zone!("plan_card_order");
+    let _zone = mivc_tracy::zone!("plan_card_order");
     use std::sync::Arc;
     PLANNED.with(|p| p.borrow_mut().clear());
     CARD_COPIES.with(|c| c.borrow_mut().clear());
@@ -5274,7 +5274,7 @@ fn flying() -> bool {
 /// another host copy over the same bytes) and runs steps of ours that may
 /// read or write it anywhere; what the flights write is not there yet.
 fn late_blocked(runs: &[&HostList]) -> Option<usize> {
-    let _zone = larp_tracy::zone!("late_blocked");
+    let _zone = mivc_tracy::zone!("late_blocked");
     let (written, by_copy) = {
         let line = line();
         if line.written.is_empty() {
@@ -5573,7 +5573,7 @@ fn late_helper() {
             }
             line.poke = false;
         }
-        let _zone = larp_tracy::zone!("queues looked at after a landing");
+        let _zone = mivc_tracy::zone!("queues looked at after a landing");
         crate::queue::release_held(false, crate::queue::Releaser::Helper);
     }
 }
@@ -5726,7 +5726,7 @@ fn relay_worker() {
 /// `Shadow::relay_merge`, which does not write the copy, and the ranges
 /// are not done with here (each flight's are, afterwards).
 fn relay_hand_back(back: &[Declared]) {
-    let _zone = larp_tracy::zone!("relay: hand back what shaders wrote");
+    let _zone = mivc_tracy::zone!("relay: hand back what shaders wrote");
     let mut work: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)> = Vec::new();
     for (shadow, declared) in back {
         if shadow.carded() {
@@ -6107,7 +6107,7 @@ fn read_backs(list: &HostList) {
 /// After the card ran what declared `back`: what shaders wrote there goes
 /// into title memory, and the ranges are done with.
 fn hand_back(back: &[Declared]) {
-    let _zone = larp_tracy::zone!("hand back what shaders wrote");
+    let _zone = mivc_tracy::zone!("hand back what shaders wrote");
     // Every range first (the pieces that differ, found on several threads),
     // then the merges, in order. Each byte compared once: the world
     // declares dozens of views of its 174 MB heap that overlap almost
@@ -6327,7 +6327,7 @@ impl Host {
     /// A host list, open on one of this thread's allocators or closed on
     /// none.
     fn make_list(&self, open: bool) -> windows::core::Result<HostList> {
-        let _zone = larp_tracy::zone!("host list made");
+        let _zone = mivc_tracy::zone!("host list made");
         let (lease, list) = if open {
             let (lease, list) = crate::allocators::create(crate::allocators::DIRECT, &self.device)?;
             (Some(lease), list)
@@ -6502,7 +6502,7 @@ impl Host {
     /// `small_send` (non-readback), and `heapfeed` copies into a single
     /// `copy_send_refs` submission with zero per-copy COM clones and batched retirement.
     fn small_and_heap_send(&self, number: u64) {
-        let _zone = larp_tracy::zone!("small_and_heap_send");
+        let _zone = mivc_tracy::zone!("small_and_heap_send");
         let pieces = crate::pieces::take();
         let owned_all = if crate::shadow::owned_sends_waiting() {
             crate::shadow::owned_sends(number)
@@ -6639,7 +6639,7 @@ impl Host {
     }
 
     fn small_send(&self, number: u64) {
-        let _zone = larp_tracy::zone!("small_send");
+        let _zone = mivc_tracy::zone!("small_send");
         let owned = if crate::shadow::owned_sends_waiting() { crate::shadow::owned_sends(number) } else { Vec::new() };
         if owned.is_empty() {
             return;
@@ -6775,7 +6775,7 @@ impl Host {
     }
 
     pub(crate) fn copy_send_refs(&self, number: u64, copies: &[CopyRef<'_>]) {
-        let _zone = larp_tracy::zone!("copy_send");
+        let _zone = mivc_tracy::zone!("copy_send");
         if copies.is_empty() {
             return;
         }
@@ -6959,7 +6959,7 @@ impl Host {
     /// piece takes its chunks before its bytes are queued), and the copy
     /// queue goes behind them ([`Host::copies_behind_tiles`]).
     fn pieces_send(&self, number: u64) {
-        let _zone = larp_tracy::zone!("pieces_send");
+        let _zone = mivc_tracy::zone!("pieces_send");
         let copies = crate::pieces::take();
         if copies.is_empty() {
             return;
@@ -6994,7 +6994,7 @@ impl Host {
     /// copy now runs before every list that may read them, or whose texture
     /// left the registry.
     fn texture_send(&self, number: u64) {
-        let _zone = larp_tracy::zone!("texture_send");
+        let _zone = mivc_tracy::zone!("texture_send");
         // The mip handles' first: a handle's slots are made again after its
         // texture's copies, under the same holds.
         self.mips_send(number);
@@ -7144,7 +7144,7 @@ impl Host {
         if ops.is_empty() {
             return;
         }
-        let _zone = larp_tracy::zone!("mips: the handles' copies");
+        let _zone = mivc_tracy::zone!("mips: the handles' copies");
         struct Seen {
             hosted: std::sync::Arc<Hosted>,
             texture: ID3D12Resource,
@@ -7288,7 +7288,7 @@ impl Host {
     /// where those do not hold a copy's write (`crate::barriers::bracket`),
     /// copies every upload in event order, and takes it back.
     fn object_send(&self, number: u64) {
-        let _zone = larp_tracy::zone!("object_send");
+        let _zone = mivc_tracy::zone!("object_send");
         let uploads = crate::texevents::take_objects();
         if uploads.is_empty() {
             return;
@@ -7547,7 +7547,7 @@ impl Host {
     /// then stores the hashes it makes (see [`flagged_pieces`] and
     /// `crate::shadow`'s notes on the relay).
     fn card_before(&self, runs: &[&HostList], flown: bool) -> Option<CardPlan> {
-        let _zone = larp_tracy::zone!("card_before: copies in the card's memory up");
+        let _zone = mivc_tracy::zone!("card_before: copies in the card's memory up");
         use std::sync::Arc;
         // The ranges this submission's shaders may write, per copy.
         let mut declared: Vec<(Arc<crate::shadow::Shadow>, Vec<(usize, usize)>)> = Vec::new();
@@ -7989,7 +7989,7 @@ impl Host {
         // SAFETY: D3D12 objects and an event handle, used under the lock.
         unsafe impl Send for Own {}
         static OWN: Mutex<Option<Own>> = Mutex::new(None);
-        let _zone = larp_tracy::zone!("mips: a level read back");
+        let _zone = mivc_tracy::zone!("mips: a level read back");
         let mut own = OWN.lock().unwrap_or_else(|e| e.into_inner());
         if own.is_none() {
             let list = self.own_pair()?;
@@ -8030,7 +8030,7 @@ impl Host {
                 graphics.Signal(fence, sent)?;
                 self.card_sent(crate::queues::GRAPHICS);
                 fence.SetEventOnCompletion(sent, event)?;
-                let _waiting = larp_tracy::zone!("wait: the card (a level read back)");
+                let _waiting = mivc_tracy::zone!("wait: the card (a level read back)");
                 WaitForSingleObject(event, INFINITE);
                 Ok(())
             })()
@@ -8068,7 +8068,7 @@ impl Host {
     /// flights' own compare lists put them ([`Host::relay_card_inflight`]);
     /// only a landing that cannot take them from there fetches, as here.
     fn relay_card_back(&self, plans: &[&CardPlan], fetch: &mut Option<RelayFetch>) {
-        let _zone = larp_tracy::zone!("relay: card copies back");
+        let _zone = mivc_tracy::zone!("relay: card copies back");
         if inflight_fetch() {
             let landed = self.relay_card_inflight(plans);
             inflight_tickets_landed(plans);
@@ -8186,7 +8186,7 @@ impl Host {
                 drop(order);
                 self.card_sent(crate::queues::GRAPHICS);
                 fence.SetEventOnCompletion(sent, event)?;
-                let waiting = larp_tracy::zone!("wait: the card (card copies fetched)");
+                let waiting = mivc_tracy::zone!("wait: the card (card copies fetched)");
                 WaitForSingleObject(event, INFINITE);
                 drop(waiting);
                 Ok(after)
@@ -8274,7 +8274,7 @@ impl Host {
     /// the slots lands the old way for all its pieces, not only the ones
     /// left out.
     fn relay_card_inflight(&self, plans: &[&CardPlan]) -> bool {
-        let _zone = larp_tracy::zone!("relay: card copies fetched in flight");
+        let _zone = mivc_tracy::zone!("relay: card copies fetched in flight");
         use std::sync::Arc;
         type Piece = (Arc<crate::shadow::Shadow>, usize, usize, usize, u64);
         let mut pieces: Vec<Piece> = Vec::new();
@@ -8398,7 +8398,7 @@ impl Host {
     /// bottom-of-pipe writes and the fence signals behind it. Title memory
     /// is complete before the title is told anything.
     fn relay_land(&self, items: Vec<Late>, fetch: &mut Option<RelayFetch>) {
-        let _zone = larp_tracy::zone!("relay: land flights");
+        let _zone = mivc_tracy::zone!("relay: land flights");
         let landing = std::time::Instant::now();
         let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::RelayLand);
         {
@@ -8563,7 +8563,7 @@ impl Host {
         submitted: &mut [u64; 2],
         seen: &mut std::collections::HashSet<(usize, usize, usize)>,
     ) {
-        let _zone = larp_tracy::zone!("card copies back");
+        let _zone = mivc_tracy::zone!("card copies back");
         if plan.ranges.is_empty() {
             return;
         }
@@ -9179,7 +9179,7 @@ impl Host {
         if !late() {
             return;
         }
-        let _zone = larp_tracy::zone!("settle: every flight landed", "why {why}");
+        let _zone = mivc_tracy::zone!("settle: every flight landed", "why {why}");
         let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::RelayWait);
         relay_wait(why, |line| line.line.is_empty() && !line.settling);
     }
@@ -9680,7 +9680,7 @@ impl Host {
         // Behind every copy the copy queue was sent so far, as above.
         self.behind_copies(crate::queues::GRAPHICS);
         for (i, group) in groups.iter().enumerate() {
-            let _zone = larp_tracy::zone!("synchronous submission: run and wait");
+            let _zone = mivc_tracy::zone!("synchronous submission: run and wait");
             let started = std::time::Instant::now();
             // SAFETY: closed lists; the fence and event are ours.
             unsafe {
@@ -10614,7 +10614,7 @@ impl HostList {
     /// fills done on the card ([`fill_late`]), if it has any. What it
     /// reads goes into `noted`.
     fn prelude(&self, noted: &mut PreludeNotes) -> Option<ID3D12CommandList> {
-        let _zone = larp_tracy::zone!("list prelude");
+        let _zone = mivc_tracy::zone!("list prelude");
         let fills = std::mem::take(&mut *self.card_fills.lock().unwrap_or_else(|e| e.into_inner()));
         noted.read.extend(fills.iter().map(|(_, _, shadow, _, _)| std::sync::Arc::as_ptr(shadow) as usize));
         if fills.is_empty() {
@@ -11542,7 +11542,7 @@ impl HostList {
     fn run_deferred(&self, batch: &mut Batch) {
         #[cfg(feature = "diagnostics")]
         use crate::copystat::{C, add};
-        let _zone = larp_tracy::zone!("steps of a list");
+        let _zone = mivc_tracy::zone!("steps of a list");
         #[cfg(feature = "diagnostics")]
         crate::texlevels::submitted(std::ptr::from_ref(self) as usize, started());
         {
@@ -11570,9 +11570,9 @@ impl HostList {
         self.card_closed.lock().unwrap_or_else(|e| e.into_inner()).clear();
         for step in &self.deferred().copies {
             // The profiler's zone of the step, by kind (fine zones).
-            let _zone = if larp_tracy::fine() {
-                use larp_tracy::location as at;
-                larp_tracy::Zone::at(match step {
+            let _zone = if mivc_tracy::fine() {
+                use mivc_tracy::location as at;
+                mivc_tracy::Zone::at(match step {
                     Step::Copy(..) => at!("step: title buffer copy"),
                     Step::Fill(..) => at!("step: fill of upload memory"),
                     Step::Refresh(..) => at!("step: refresh"),
@@ -11582,7 +11582,7 @@ impl HostList {
                     Step::GpuWrite(..) => at!("step: shader writes declared"),
                 })
             } else {
-                larp_tracy::Zone::off()
+                mivc_tracy::Zone::off()
             };
             // Timed only where it is counted (the CPU's copies, fills and
             // steps of ours): most steps are refreshes and shader-write
@@ -11938,7 +11938,7 @@ impl Batch {
     }
 
     fn flush(&mut self) {
-        let _zone = larp_tracy::zone!("flush: refreshes");
+        let _zone = mivc_tracy::zone!("flush: refreshes");
         self.index.clear();
         let _phase = crate::vmcalls::enter(if self.refreshes.len() >= WIDE_FROM {
             crate::vmcalls::Phase::RefreshWide
@@ -12019,7 +12019,7 @@ impl Batch {
 /// tables to the region's end), which made copies run at 100-200 MB/s.
 #[track_caller]
 pub(crate) fn copy_mapped(dst: *mut u8, src: *const u8, len: usize, title_dst: bool) {
-    let _zone = larp_tracy::zone_fine!("copy of title memory");
+    let _zone = mivc_tracy::zone_fine!("copy of title memory");
     // A title copy to or from a piece's address (`crate::pieces`) is made
     // on the card (`crate::list` `copy_owned`); here it is refused.
     if title_dst && (crate::pieces::holds(dst as u64, len as u64) || crate::pieces::holds(src as u64, len as u64)) {
@@ -12093,7 +12093,7 @@ pub(crate) fn copy_mapped(dst: *mut u8, src: *const u8, len: usize, title_dst: b
 /// After a failed bulk read into host memory, skip contiguous holes. Never
 /// cache the query across copies: the title may remap the same address.
 fn read_sparse(src: *const u8, dst: *mut u8, len: usize) {
-    let _zone = larp_tracy::zone!("read around unmapped pages");
+    let _zone = mivc_tracy::zone!("read around unmapped pages");
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_NOACCESS, VirtualQuery,
     };
@@ -12615,7 +12615,7 @@ struct Presenter {
     meter: Meter,
 }
 
-/// The profiler's plots (`larp_tracy`), at each present: the frame's
+/// The profiler's plots (`mivc_tracy`), at each present: the frame's
 /// time and its share of counters, some of which the lines below take
 /// every second (`Second`) or every five (`Lines`, diagnostics builds).
 /// Each is read at every present and the difference plotted; a counter
@@ -12638,7 +12638,7 @@ impl Plots {
 
     fn read() -> [u64; PLOTTED] {
         let mut v = [0; PLOTTED];
-        if !larp_tracy::ON {
+        if !mivc_tracy::ON {
             return v;
         }
         v[0] = crate::draw::drawn();
@@ -12667,7 +12667,7 @@ impl Plots {
 
     /// A frame was presented: its plots.
     fn frame(&mut self) {
-        if !larp_tracy::ON {
+        if !mivc_tracy::ON {
             return;
         }
         let now = Plots::read();
@@ -12675,28 +12675,28 @@ impl Plots {
         self.last = now;
         let at = std::time::Instant::now();
         if let Some(before) = self.at.replace(at) {
-            larp_tracy::plot!("frame ms", (at - before).as_secs_f64() * 1e3);
+            mivc_tracy::plot!("frame ms", (at - before).as_secs_f64() * 1e3);
         }
-        larp_tracy::plot!("draws", d[0]);
-        larp_tracy::plot!("dispatches", d[1]);
-        larp_tracy::plot!("draws dropped", d[2]);
-        larp_tracy::plot!("pipelines being made", crate::pipeline::making() as f64);
-        larp_tracy::plot!("submissions", d[3]);
-        larp_tracy::plot!("submissions: preparing ms", d[4] / 1e3);
-        larp_tracy::plot!("submissions: waiting for the card ms", d[5] / 1e3);
-        larp_tracy::plot!("copies ms", d[6] / 1e3);
-        larp_tracy::plot!("copies MB", d[7] / 1e6);
-        larp_tracy::plot!("copying back ms", d[8] / 1e3);
-        larp_tracy::plot!("copying back MB", d[9] / 1e6);
+        mivc_tracy::plot!("draws", d[0]);
+        mivc_tracy::plot!("dispatches", d[1]);
+        mivc_tracy::plot!("draws dropped", d[2]);
+        mivc_tracy::plot!("pipelines being made", crate::pipeline::making() as f64);
+        mivc_tracy::plot!("submissions", d[3]);
+        mivc_tracy::plot!("submissions: preparing ms", d[4] / 1e3);
+        mivc_tracy::plot!("submissions: waiting for the card ms", d[5] / 1e3);
+        mivc_tracy::plot!("copies ms", d[6] / 1e3);
+        mivc_tracy::plot!("copies MB", d[7] / 1e6);
+        mivc_tracy::plot!("copying back ms", d[8] / 1e3);
+        mivc_tracy::plot!("copying back MB", d[9] / 1e6);
         #[cfg(feature = "diagnostics")]
         {
-            larp_tracy::plot!("title copies", d[10]);
-            larp_tracy::plot!("title copies MB", d[11] / 1e6);
-            larp_tracy::plot!("refreshes", d[12]);
-            larp_tracy::plot!("refreshes MB", d[13] / 1e6);
-            larp_tracy::plot!("list calls", d[14]);
-            larp_tracy::plot!("list calls ms", d[15] / 1e6);
-            larp_tracy::plot!("write-watch askings ms", d[16] / 1e3);
+            mivc_tracy::plot!("title copies", d[10]);
+            mivc_tracy::plot!("title copies MB", d[11] / 1e6);
+            mivc_tracy::plot!("refreshes", d[12]);
+            mivc_tracy::plot!("refreshes MB", d[13] / 1e6);
+            mivc_tracy::plot!("list calls", d[14]);
+            mivc_tracy::plot!("list calls ms", d[15] / 1e6);
+            mivc_tracy::plot!("write-watch askings ms", d[16] / 1e3);
         }
     }
 
@@ -13143,7 +13143,7 @@ impl Host {
         over: &[std::sync::Arc<crate::resource::HostTexture>],
         frame: u64,
     ) -> Option<bool> {
-        let _zone = larp_tracy::zone!("present: copy and Present");
+        let _zone = mivc_tracy::zone!("present: copy and Present");
         let texture = &shown.texture;
         // SAFETY: a live resource.
         let desc = unsafe { texture.GetDesc() };
@@ -13170,7 +13170,7 @@ impl Host {
             .collect();
         let own = (desc.Width as u32, desc.Height);
         let (width, height) = crate::output_mode::for_planes(own, over.iter().map(|p| (p.2, p.3)));
-        if larp_core::NATIVE_OUTPUT.get() == Some(&own) {
+        if mivc_core::NATIVE_OUTPUT.get() == Some(&own) {
             static FIRST: std::sync::Once = std::sync::Once::new();
             FIRST.call_once(|| println!("resolution     title presented a {}x{} primary plane", own.0, own.1));
         }
@@ -13350,7 +13350,7 @@ impl Host {
                 crate::capture::save_read_back(frame, &buffer, &footprint);
             }
             {
-                let _zone = larp_tracy::zone!("swap chain Present");
+                let _zone = mivc_tracy::zone!("swap chain Present");
                 let called = std::time::Instant::now();
                 if streamline {
                     crate::slfg::before_present(crate::reflex::presenting(), [width, height]);
@@ -13447,7 +13447,7 @@ impl Host {
             // Apply startup display mode (`LARP_DISPLAY_MODE=borderless|fullscreen|windowed`)
             // asynchronously via PostMessageW to the window thread so we never deadlock the
             // Win32 message loop from the render thread (Issue #31 & Wine PR #23).
-            let display_mode = larp_core::env("MIVC_DISPLAY_MODE")
+            let display_mode = mivc_core::env("MIVC_DISPLAY_MODE")
                 .or_else(|_| std::env::var("DARNER_DISPLAY_MODE"))
                 .unwrap_or_default()
                 .trim()

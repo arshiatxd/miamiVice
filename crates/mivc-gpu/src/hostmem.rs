@@ -135,7 +135,7 @@ impl Pool {
             Pool::Diagnostics => ("pool.diagnostics", "diagnostics"),
             Pool::AliasPool => ("pool.alias_pool", "alias pool, shared"),
         };
-        larp_core::i18n::lookup(key).unwrap_or(fallback)
+        mivc_core::i18n::lookup(key).unwrap_or(fallback)
     }
 }
 

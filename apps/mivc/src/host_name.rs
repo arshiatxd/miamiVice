@@ -14,7 +14,7 @@
 
 /// The configured file name, if it is a usable one.
 pub fn configured() -> Option<String> {
-    let value = larp_core::env("MIVC_HOST_NAME").ok()?;
+    let value = mivc_core::env("MIVC_HOST_NAME").ok()?;
     let name = value.trim();
     if name.is_empty() {
         return None;

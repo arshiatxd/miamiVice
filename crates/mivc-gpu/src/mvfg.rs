@@ -68,7 +68,7 @@ const F_SHOW_B: u32 = 4;
 fn switches() -> u32 {
     static FLAGS: OnceLock<u32> = OnceLock::new();
     *FLAGS.get_or_init(|| {
-        let Ok(list) = larp_core::env("MIVC_MVFG_OFF") else { return 0 };
+        let Ok(list) = mivc_core::env("MIVC_MVFG_OFF") else { return 0 };
         let mut flags = 0;
         for name in list.split(',').map(str::trim) {
             flags |= match name {

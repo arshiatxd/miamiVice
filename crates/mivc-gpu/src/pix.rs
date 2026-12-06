@@ -39,7 +39,7 @@ fn installed() -> Option<PathBuf> {
 
 /// Loads the capture libraries if the switch is set; says which, or why not.
 pub(crate) fn load() {
-    if larp_core::env_os("MIVC_PIX").is_none() {
+    if mivc_core::env_os("MIVC_PIX").is_none() {
         return;
     }
     let Some(folder) = installed() else {

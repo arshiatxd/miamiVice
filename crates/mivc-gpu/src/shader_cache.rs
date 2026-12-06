@@ -2,11 +2,11 @@
 //! cache folder, keyed by the container's content, by the translator
 //! that translated it (the BLAKE3 of its sources and settings, [`build`]),
 //! and by the rules by hash that apply to the container's program
-//! (`larp_shader::emit::rules_for`), so a changed translator never serves
+//! (`mivc_shader::emit::rules_for`), so a changed translator never serves
 //! an old translation, one that did not change keeps its translations
 //! through a rebuild, and a rule by hash edited, added or removed translates
 //! again only the programs it applies to. Entries go through
-//! `larp-pipeline`'s content-addressed cache, which writes them
+//! `mivc-pipeline`'s content-addressed cache, which writes them
 //! atomically; an entry that does not read back is translated again.
 //!
 //! The entry is our own encoding of [`HostShader`]: a field added to it
@@ -17,10 +17,10 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use larp_pipeline::{Cache, Converter};
-use larp_shader::emit::{HostShader, StaticSampler, UserData};
-use larp_shader::resource::RootIndexedView;
-use larp_shader::{HwStage, RootType};
+use mivc_pipeline::{Cache, Converter};
+use mivc_shader::emit::{HostShader, StaticSampler, UserData};
+use mivc_shader::resource::RootIndexedView;
+use mivc_shader::{HwStage, RootType};
 
 static CACHE: OnceLock<Cache> = OnceLock::new();
 static HITS: AtomicU64 = AtomicU64::new(0);
@@ -42,23 +42,23 @@ pub(crate) fn counts() -> (u64, u64) {
 }
 
 /// What identifies this translator: the BLAKE3 of its sources
-/// (`larp_shader::sources`: the rules by hash are not among them, each
+/// (`mivc_shader::sources`: the rules by hash are not among them, each
 /// program's key takes its own, [`cached`]), of this file (the entries' encoding), of
 /// the package version, and of the translation settings it runs with (the loop limit, the view heap's null slot and the
 /// end of the title's slots there, the clean-up passes, and every
-/// `LARP_` switch a translation reads, `larp_shader::SWITCHES`).
+/// `LARP_` switch a translation reads, `mivc_shader::SWITCHES`).
 fn build() -> &'static [u8; 32] {
     static BUILD: OnceLock<[u8; 32]> = OnceLock::new();
     BUILD.get_or_init(|| {
-        let limit = larp_shader::emit::loop_limit();
-        if limit != larp_shader::emit::DEFAULT_LOOP_LIMIT {
+        let limit = mivc_shader::emit::loop_limit();
+        if limit != mivc_shader::emit::DEFAULT_LOOP_LIMIT {
             tracing::info!(
                 limit,
                 "LARP_SHADER_LOOP_LIMIT: translated loops stop sooner"
             );
         }
         let mut hash = blake3::Hasher::new();
-        for source in larp_shader::sources().iter().copied().chain([include_str!("shader_cache.rs")]) {
+        for source in mivc_shader::sources().iter().copied().chain([include_str!("shader_cache.rs")]) {
             hash.update(&(source.len() as u64).to_le_bytes());
             hash.update(source.as_bytes());
         }
@@ -69,15 +69,15 @@ fn build() -> &'static [u8; 32] {
         // host's own regions, `descriptor/host.rs`): a translation cached
         // with another clamp must not be served.
         crate::descriptor::host::probe_view_limit();
-        hash.update(&larp_shader::emit::view_heap_limit().to_le_bytes());
-        hash.update(&larp_shader::emit::view_title_limit().to_le_bytes());
+        hash.update(&mivc_shader::emit::view_heap_limit().to_le_bytes());
+        hash.update(&mivc_shader::emit::view_title_limit().to_le_bytes());
         // And whether the host runs waves of 32 (wave64 programs are made
         // for them then): known once the host is made, as it is now.
-        hash.update(&[u8::from(larp_shader::emit::host_uses_wave32())]);
+        hash.update(&[u8::from(mivc_shader::emit::host_uses_wave32())]);
         // So are the switches a translation reads: without them here a
         // run with a translator switch set is served the translations an
         // earlier run of the same executable cached with the switch unset.
-        for name in larp_shader::SWITCHES {
+        for name in mivc_shader::SWITCHES {
             hash.update(name.as_bytes());
             hash.update(b"=");
             if let Some(value) = std::env::var_os(name) {
@@ -86,7 +86,7 @@ fn build() -> &'static [u8; 32] {
             hash.update(&[0]);
         }
         // And which clean-up passes ran over the translated code.
-        hash.update(&larp_shader::emit::shader_opt().to_le_bytes());
+        hash.update(&mivc_shader::emit::shader_opt().to_le_bytes());
         *hash.finalize().as_bytes()
     })
 }
@@ -101,15 +101,15 @@ pub fn warm_shader(container: &[u8]) -> Result<bool, String> {
 /// The translation of a console shader container, from the cache when
 /// there is one.
 pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
-    let translate = |c: &[u8]| larp_shader::emit::translate(c).map_err(|e| e.to_string());
+    let translate = |c: &[u8]| mivc_shader::emit::translate(c).map_err(|e| e.to_string());
     translation(container, "shader.dxil", translate)
 }
 
 /// The quad mask variant of a pixel program's translation
-/// (`larp_shader::emit::translate_quad_masked`), from the cache when there
+/// (`mivc_shader::emit::translate_quad_masked`), from the cache when there
 /// is one: an entry of its own, beside the program's translation.
 pub(crate) fn host_shader_quad_masked(container: &[u8]) -> Result<HostShader, String> {
-    let translate = |c: &[u8]| larp_shader::emit::translate_quad_masked(c).map_err(|e| e.to_string());
+    let translate = |c: &[u8]| mivc_shader::emit::translate_quad_masked(c).map_err(|e| e.to_string());
     translation(container, "shader-quad-mask.dxil", translate)
 }
 
@@ -123,9 +123,9 @@ fn translation(
             cache,
             id,
             build(),
-            larp_shader::emit::host_uses_wave32(),
-            larp_shader::emit::differs_by_diagnostics(container),
-            &larp_shader::emit::rules_for(container),
+            mivc_shader::emit::host_uses_wave32(),
+            mivc_shader::emit::differs_by_diagnostics(container),
+            &mivc_shader::emit::rules_for(container),
             container,
             translate,
         ),
@@ -154,7 +154,7 @@ impl<F: Fn(&[u8]) -> Result<HostShader, String> + Send + Sync> Converter for Tra
     fn convert(&self, input: &[u8]) -> anyhow::Result<Vec<u8>> {
         self.ran.store(true, Ordering::Relaxed);
         let shader = (self.translate)(&input[KEYED..]).map_err(anyhow::Error::msg)?;
-        let _zone = larp_tracy::zone!("shader cache: encode");
+        let _zone = mivc_tracy::zone!("shader cache: encode");
         Ok(encode(&shader))
     }
 }
@@ -165,10 +165,10 @@ const KEYED: usize = 32 + 1 + 1 + 32;
 
 /// `diagnostics`: whether this build's translation of the container is one a
 /// build without the diagnostics feature does not make
-/// (`larp_shader::emit::differs_by_diagnostics`). Only those entries are
+/// (`mivc_shader::emit::differs_by_diagnostics`). Only those entries are
 /// kept apart: every other translation is the same in both builds, which
 /// share them. `rules`: the digest of the rules by hash that apply to the
-/// container's program (`larp_shader::emit::rules_for`).
+/// container's program (`mivc_shader::emit::rules_for`).
 fn cached(
     cache: &Cache,
     id: &'static str,
@@ -191,7 +191,7 @@ fn cached(
             .get_or_convert(&converter, &input)
             .map_err(|e| format!("{e:#}"))?;
         let read = {
-            let _zone = larp_tracy::zone!("shader cache: read");
+            let _zone = mivc_tracy::zone!("shader cache: read");
             std::fs::read(&path).ok().and_then(|b| decode(&b))
         };
         if let Some(shader) = read {
@@ -426,21 +426,21 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
 }
 
 #[cfg(test)]
-#[path = "../../larp-shader/tests/page_boundaries/dispatch.rs"]
+#[path = "../../mivc-shader/tests/page_boundaries/dispatch.rs"]
 mod page_boundary;
 
 #[cfg(test)]
 #[test]
 #[ignore = "requires D3D12 with shader model 6.6"]
 fn page_boundary_shader_cache_replays_dispatch() {
-    use larp_shader::emit::{self, host::Host};
+    use mivc_shader::emit::{self, host::Host};
 
     let host = Host::new().expect("D3D12 host");
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("larp-shader-boundary-{}-{unique}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("mivc-shader-boundary-{}-{unique}", std::process::id()));
     let cache = Cache::open(&dir).expect("create empty shader cache");
     let lookup = |cache: &Cache, container: &[u8], translate: fn(&[u8]) -> Result<HostShader, String>| {
         let build = build();

@@ -53,7 +53,7 @@ fn workspace_root() -> PathBuf {
     // supplies the manifest directory of the checkout that invoked the alias.
     if let Some(manifest) = std::env::var_os("CARGO_MANIFEST_DIR")
         && let Some(root) = Path::new(&manifest).parent()
-        && root.join(".victory-root").is_file()
+        && root.join(".mivc-root").is_file()
     {
         return root.to_owned();
     }

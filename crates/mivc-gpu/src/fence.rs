@@ -72,7 +72,7 @@ extern "system" fn release(this: This) -> u32 {
 }
 /// The title's call: the value.
 extern "system" fn completed(this: This) -> u64 {
-    let _zone = larp_tracy::zone_fine!("fence: completed value");
+    let _zone = mivc_tracy::zone_fine!("fence: completed value");
     fence(this).value.load(Ordering::Acquire)
 }
 /// The value, for the layer's own looks.
@@ -80,7 +80,7 @@ pub(crate) fn value(this: This) -> u64 {
     fence(this).value.load(Ordering::Acquire)
 }
 extern "system" fn set_event_on_completion(this: This, value: u64, event: *mut c_void) -> HRESULT {
-    let _zone = larp_tracy::zone!("fence: SetEventOnCompletion");
+    let _zone = mivc_tracy::zone!("fence: SetEventOnCompletion");
     let fence = fence(this);
     let mut waiters = fence.waiters.lock().unwrap_or_else(|e| e.into_inner());
     if fence.value.load(Ordering::Acquire) >= value {

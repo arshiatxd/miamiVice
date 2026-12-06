@@ -109,7 +109,7 @@ pub fn exposure_status() -> String {
     } else {
         let sign_ev = format!("{ev:+.2}");
         let mul = format!("{:.2}", ev.exp2());
-        larp_core::i18n::format("status.exposure_active", &[&sign_ev, &mul])
+        mivc_core::i18n::format("status.exposure_active", &[&sign_ev, &mul])
     }
 }
 
@@ -328,7 +328,7 @@ fn aspect_viewport_for(buf: [u32; 2], win: [u32; 2]) -> Option<D3D12_VIEWPORT> {
 
 pub(crate) fn aspect_viewport(buf: [u32; 2]) -> Option<D3D12_VIEWPORT> {
     static STRETCH: OnceLock<bool> = OnceLock::new();
-    if *STRETCH.get_or_init(|| larp_core::env("MIVC_STRETCH").is_ok_and(|v| v.trim() == "1")) {
+    if *STRETCH.get_or_init(|| mivc_core::env("MIVC_STRETCH").is_ok_and(|v| v.trim() == "1")) {
         return None;
     }
     let win = crate::host::shown_client_size()?;
@@ -390,7 +390,7 @@ pub(crate) fn record(
             MaxDepth: 1.0,
         });
         if blend && !crate::hud_layout::active()
-            && larp_core::NATIVE_OUTPUT.get() == Some(&(size[0], size[1])) {
+            && mivc_core::NATIVE_OUTPUT.get() == Some(&(size[0], size[1])) {
             let source = plane.GetDesc();
             if source.Height > 0 && source.Width * 9 == u64::from(source.Height) * 16 {
                 let width = vp.Width * (size[1] as f32 * 16.0 / 9.0) / size[0] as f32;

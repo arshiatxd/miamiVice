@@ -150,19 +150,19 @@ fn slot() -> Option<&'static Slot> {
 /// What [`doing`] returns: puts the slot back as it was when dropped.
 pub(crate) struct Noted {
     before: Option<(u32, u64, u64)>,
-    /// The profiler's zone of it (`larp_tracy`).
+    /// The profiler's zone of it (`mivc_tracy`).
     #[allow(dead_code)]
-    zone: larp_tracy::Zone,
+    zone: mivc_tracy::Zone,
 }
 
 /// The profiler's zone of `what`.
-fn zone(what: Doing) -> larp_tracy::Zone {
-    use larp_tracy::location as at;
-    if !larp_tracy::connected() {
-        return larp_tracy::Zone::off();
+fn zone(what: Doing) -> mivc_tracy::Zone {
+    use mivc_tracy::location as at;
+    if !mivc_tracy::connected() {
+        return mivc_tracy::Zone::off();
     }
-    larp_tracy::Zone::at(match what {
-        Doing::Nothing => return larp_tracy::Zone::off(),
+    mivc_tracy::Zone::at(match what {
+        Doing::Nothing => return mivc_tracy::Zone::off(),
         Doing::Idle => at!("idle"),
         Doing::GuardsLock => at!("wait: the guards' lock"),
         Doing::JournalLock => at!("wait: the write-watch journal's lock"),
@@ -241,7 +241,7 @@ pub(crate) fn took(which: usize) {
 /// (`LARP_STALL_S`, 20 by default; 0: never).
 fn after_s() -> u64 {
     static S: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *S.get_or_init(|| larp_core::env("MIVC_STALL_S").ok().and_then(|v| v.parse().ok()).unwrap_or(20))
+    *S.get_or_init(|| mivc_core::env("MIVC_STALL_S").ok().and_then(|v| v.parse().ok()).unwrap_or(20))
 }
 
 /// Starts the thread that watches for stalls, once.
@@ -280,7 +280,7 @@ pub(crate) fn start() {
     });
 }
 
-/// What prints every thread's stack (`larp_loader::dump_stacks`,
+/// What prints every thread's stack (`mivc_loader::dump_stacks`,
 /// [`stacks_with`]).
 static STACKS: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
 
@@ -379,7 +379,7 @@ pub(crate) fn say(why: &str) {
     // Into a file of its own first (`stalls.log` in `LARP_DATA_DIR`):
     // if what stopped the title is the log itself (a writer that no
     // longer reads the output), the lines below never come out.
-    if let Some(dir) = larp_core::env_os("MIVC_DATA_DIR") {
+    if let Some(dir) = mivc_core::env_os("MIVC_DATA_DIR") {
         use std::io::Write;
         if let Ok(mut file) =
             std::fs::OpenOptions::new().create(true).append(true).open(std::path::Path::new(&dir).join("stalls.log"))

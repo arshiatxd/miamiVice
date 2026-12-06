@@ -76,7 +76,7 @@ impl Opt {
     fn when(&self, live: bool) -> When {
         match self.def.when {
             _ if matches!(self.def.target, Target::HudPlacement | Target::HudScale)
-                && larp_core::env("MIVC_EXPERIMENTAL_VIRTUAL_HUD").as_deref() == Ok("1") =>
+                && mivc_core::env("MIVC_EXPERIMENTAL_VIRTUAL_HUD").as_deref() == Ok("1") =>
             {
                 if mivc_gpu::hud_layout::live() {
                     When::Reset
@@ -110,17 +110,17 @@ impl Opt {
         match pick {
             Some(i) => display_choice(self.def.target, self.def.choices[i].text),
             None if let Some(ours) = self.def.target.layer_default() => {
-                let default_word = larp_core::i18n::text("menu.value.default");
+                let default_word = mivc_core::i18n::text("menu.value.default");
                 let ours_label = match self.def.target {
                     Target::Upscaler | Target::FrameGenerator => {
-                        larp_core::i18n::text("menu.default.dlss_or_fsr").to_owned()
+                        mivc_core::i18n::text("menu.default.dlss_or_fsr").to_owned()
                     }
                     _ => display_choice(self.def.target, ours),
                 };
                 format!("{default_word} ({ours_label})")
             }
             None => {
-                let title_word = larp_core::i18n::text("menu.value.title");
+                let title_word = mivc_core::i18n::text("menu.value.title");
                 match self.title {
                     Some(v) => format!("{title_word} ({})", self.number(v)),
                     None => title_word.to_owned(),
@@ -201,9 +201,9 @@ fn env(s: &Setting) -> Option<(String, f64)> {
     let text = if matches!(s.target, Target::OutputSize { .. }) {
         ["MIVC_NATIVE_OUTPUT", "MIVC_NATIVE_SIZE", var]
             .into_iter()
-            .find_map(|name| larp_core::env(name).ok())?
+            .find_map(|name| mivc_core::env(name).ok())?
     } else {
-        larp_core::env(var).ok()?
+        mivc_core::env(var).ok()?
     };
     let value = match s.target {
         Target::UpscalerScale => match text.trim().to_ascii_lowercase().as_str() {
@@ -271,7 +271,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             if trimmed.eq_ignore_ascii_case("auto") || trimmed.eq_ignore_ascii_case("system") {
                 Some(-1.0)
             } else {
-                larp_core::i18n::language_tag(trimmed)
+                mivc_core::i18n::language_tag(trimmed)
                     .and_then(|tag| s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(tag)))
                     .map(|c| c.value)
             }
@@ -316,7 +316,7 @@ fn ours(target: Target, value: Option<f64>) {
                 Some(v) if v >= 0.0 => LANG_TAGS.get(v as usize).copied(),
                 _ => None,
             };
-            larp_core::i18n::set_language(tag);
+            mivc_core::i18n::set_language(tag);
         }
         Target::Field { .. } | Target::OutputSize { .. } => {}
     }
@@ -324,7 +324,7 @@ fn ours(target: Target, value: Option<f64>) {
 
 fn display_choice(target: Target, text: &str) -> String {
     if target == Target::Language {
-        return larp_core::i18n::language_name(text).unwrap_or(text).to_owned();
+        return mivc_core::i18n::language_name(text).unwrap_or(text).to_owned();
     }
     let key = match text {
         "off" => Some("menu.choice.off"),
@@ -346,7 +346,7 @@ fn display_choice(target: Target, text: &str) -> String {
         "auto" => Some("menu.choice.auto"),
         _ => None,
     };
-    key.map_or_else(|| text.to_owned(), |k| larp_core::i18n::text(k).to_owned())
+    key.map_or_else(|| text.to_owned(), |k| mivc_core::i18n::text(k).to_owned())
 }
 
 /// How one of the layer's own options stands, where it can say: a line
@@ -777,7 +777,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
                 // HUD/menus scale properly and match the patched UI memory pool (Issues #7, #14).
                 if (w, h) != (3840, 2160) {
                     write(block, 0x638, Kind::Bool, 1.0);
-                    let legacy = if larp_core::env("MIVC_EXPERIMENTAL_VIRTUAL_HUD").as_deref() == Ok("1") {
+                    let legacy = if mivc_core::env("MIVC_EXPERIMENTAL_VIRTUAL_HUD").as_deref() == Ok("1") {
                         mivc_gpu::hud_layout::active_virtual_size()
                             .or_else(|| mivc_gpu::hud_layout::selected_virtual_size((w, h)))
                             .unwrap_or((3840, 2160))

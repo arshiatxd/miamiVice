@@ -71,8 +71,8 @@ pub use mivc_gpu::tablefill;
 pub use mivc_gpu::texevents;
 pub use mivc_gpu::wcheap;
 
-use larp_loader::{ImportResolver, Provenance, Resolution};
-use larp_pe::ImportSymbol;
+use mivc_loader::{ImportResolver, Provenance, Resolution};
+use mivc_pe::ImportSymbol;
 
 /// Resolves a title's imports against our runtime and the host.
 #[derive(Debug, Default)]

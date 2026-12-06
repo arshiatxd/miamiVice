@@ -386,11 +386,11 @@ fn raster(panel: &Panel, look: Look) -> Picture {
         }
         y += rh;
     }
-    let is_zh_tw = larp_core::i18n::language() == "zh-TW";
+    let is_zh_tw = mivc_core::i18n::language() == "zh-TW";
     for (column, top, big, text, colour) in texts {
         let mut col = column;
         for c in text.chars() {
-            let cw = larp_core::i18n::char_width(c) as u32 * big;
+            let cw = mivc_core::i18n::char_width(c) as u32 * big;
             if col + cw > u32::from(panel.columns) {
                 break;
             }

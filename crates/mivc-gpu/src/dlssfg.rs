@@ -268,27 +268,27 @@ pub fn status() -> String {
     }
     let (generator, most) = match offered() {
         Ok(found) => found,
-        Err(why) => return larp_core::i18n::format("status.not_there", &[&why]),
+        Err(why) => return mivc_core::i18n::format("status.not_there", &[&why]),
     };
     // The layer's upscaler, whose dispatch gives the inputs: as the title
     // was last told, without fixing what it is told first.
     if !crate::dlss::on() {
-        return larp_core::i18n::text("status.fg_needs_upscaler").to_owned();
+        return mivc_core::i18n::text("status.fg_needs_upscaler").to_owned();
     }
     let count = asked.min(most);
     let mut said = if (running(), generated_each()) != (Some(generator), count) {
-        larp_core::i18n::format("status.fg_next_present", &[&generator.name()])
+        mivc_core::i18n::format("status.fg_next_present", &[&generator.name()])
     } else {
         match generator {
-            Generator::Dlss => larp_core::i18n::format("status.fg_dlss_active", &[&count, &(count + 1)]),
-            Generator::Fsr => larp_core::i18n::format("status.fg_fsr_active", &[&count, &(count + 1), &fsr_version()]),
-            Generator::Mvfg => larp_core::i18n::format("status.fg_mvfg_active", &[&count, &(count + 1)]),
-            Generator::Ditto => larp_core::i18n::format("status.fg_ditto_active", &[&count, &(count + 1)]),
+            Generator::Dlss => mivc_core::i18n::format("status.fg_dlss_active", &[&count, &(count + 1)]),
+            Generator::Fsr => mivc_core::i18n::format("status.fg_fsr_active", &[&count, &(count + 1), &fsr_version()]),
+            Generator::Mvfg => mivc_core::i18n::format("status.fg_mvfg_active", &[&count, &(count + 1)]),
+            Generator::Ditto => mivc_core::i18n::format("status.fg_ditto_active", &[&count, &(count + 1)]),
         }
     };
     if asked > most {
         said.push(' ');
-        said.push_str(&larp_core::i18n::format("status.fg_most", &[&(most + 1)]));
+        said.push_str(&mivc_core::i18n::format("status.fg_most", &[&(most + 1)]));
     }
     said
 }
@@ -614,7 +614,7 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     if generated_each() == 0 && !(crate::slfg::live() && asked() != 0) {
         return;
     }
-    let _zone = larp_tracy::zone!("frame generation: copy the frame's inputs");
+    let _zone = mivc_tracy::zone!("frame generation: copy the frame's inputs");
     let (Some(depth), Some(vectors)) = (crate::resource::host_resource(d.depth), crate::resource::host_resource(d.vectors)) else {
         return;
     };
@@ -1103,7 +1103,7 @@ impl Presenting {
     }
 
     fn present(&self) {
-        let _zone = larp_tracy::zone!("frame generation: swap chain Present");
+        let _zone = mivc_tracy::zone!("frame generation: swap chain Present");
         // SAFETY: our swap chain, whose current buffer a list on the queue writes.
         crate::host::presented(unsafe { self.swap_chain.Present(0, crate::host::present_flags()) });
         PRESENTED.fetch_add(1, Relaxed);
@@ -1181,7 +1181,7 @@ impl Presenting {
 
 /// Makes the feature `made` names (NGX's on `list`).
 fn make_feature(list: &ID3D12GraphicsCommandList, made: Made) -> Option<Feature> {
-    let _zone = larp_tracy::zone!("frame generation: make the feature");
+    let _zone = mivc_tracy::zone!("frame generation: make the feature");
     let (picture, render) = (made.picture, made.render);
     // (What the feature takes of the card is in no pool of the account:
     // the system's figures around its making say it.)
@@ -1502,7 +1502,7 @@ pub(crate) fn present(
         return false;
     }
     let mut presenting = held(&PRESENTING);
-    let _zone = larp_tracy::zone!("frame generation: present");
+    let _zone = mivc_tracy::zone!("frame generation: present");
     let each = switch(&mut presenting, host, swap_chain, (window, format), target);
     if each == 0 {
         return false;
@@ -1831,7 +1831,7 @@ pub(crate) fn before_resize() {
 /// title's present, as before.
 fn pace_from_made() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| larp_core::env("MIVC_FG_PACE_MADE").map_or(true, |v| v.trim() != "0"))
+    *ON.get_or_init(|| mivc_core::env("MIVC_FG_PACE_MADE").map_or(true, |v| v.trim() != "0"))
 }
 
 /// The thread that shows the pictures that wait, each at its time.
@@ -1879,7 +1879,7 @@ fn pacer() {
                         && let Some((shown, skipped)) = take_due(&mut p.waiting, now)
                     {
                         if skipped != 0 { DROPPED.fetch_add(skipped, Relaxed); }
-                        let _zone = larp_tracy::zone!("frame generation: show a waiting picture");
+                        let _zone = mivc_tracy::zone!("frame generation: show a waiting picture");
                         p.show(host, shown);
                     }
                     presenting

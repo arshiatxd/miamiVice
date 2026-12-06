@@ -81,7 +81,7 @@ pub(crate) fn ask_ahead(ranges: &[(usize, usize)]) {
     if kept() {
         return;
     }
-    let _zone = larp_tracy::zone!("write watch: ask ahead");
+    let _zone = mivc_tracy::zone!("write watch: ask ahead");
     let mut pieces: Vec<(usize, usize)> = ranges
         .iter()
         .filter(|r| r.0 < r.1)
@@ -184,7 +184,7 @@ pub(crate) fn ask_ahead_done() {
 /// writes into title memory while preparing are told to the journal
 /// ([`wrote`]) or end the asking ([`ask_once_end`]).
 pub(crate) fn ask_once(ranges: &[(usize, usize)]) {
-    let _zone = larp_tracy::zone!("write watch: one asking");
+    let _zone = mivc_tracy::zone!("write watch: one asking");
     ask_once_end();
     ask_ahead(ranges);
     let mut j = journal_write();
@@ -273,7 +273,7 @@ fn ask_run(j: &mut Journal, pieces: &[(usize, usize)]) {
 /// them in the journal under the ahead asking; false (and nothing changed)
 /// if the range is not write-watched memory of one reservation.
 fn ask_kernel(j: &mut Journal, first: usize, last: usize) -> bool {
-    let _zone = larp_tracy::zone!("write watch: GetWriteWatch over the asked run");
+    let _zone = mivc_tracy::zone!("write watch: GetWriteWatch over the asked run");
     use windows_sys::Win32::System::Memory::GetWriteWatch;
     const WRITE_WATCH_FLAG_RESET: u32 = 1;
     let mut count = (last - first) * PAGE / KERNEL_PAGE;
@@ -340,7 +340,7 @@ pub(crate) fn asked(start: usize, end: usize) -> Option<(u64, Vec<(usize, u64)>)
 /// kernel just reported. `None` if the memory is neither write-watched nor
 /// view memory, which is guarded.
 pub(crate) fn writes(start: usize, end: usize) -> Option<(u64, Vec<(usize, u64)>)> {
-    let _zone = larp_tracy::zone_fine!("write watch: writes in a range");
+    let _zone = mivc_tracy::zone_fine!("write watch: writes in a range");
     use windows_sys::Win32::System::Memory::GetWriteWatch;
     const WRITE_WATCH_FLAG_RESET: u32 = 1;
     let (first, last) = (start / PAGE, end.div_ceil(PAGE));
@@ -487,7 +487,7 @@ struct Guards {
 fn hot() -> Option<std::time::Duration> {
     static HOT: std::sync::OnceLock<Option<std::time::Duration>> = std::sync::OnceLock::new();
     *HOT.get_or_init(|| {
-        let given = larp_core::env("MIVC_GUARD_HOT").ok().and_then(|v| v.trim().parse::<f64>().ok());
+        let given = mivc_core::env("MIVC_GUARD_HOT").ok().and_then(|v| v.trim().parse::<f64>().ok());
         let ms = match given {
             Some(ms) => ms,
             None if crate::host::on_wine() => 20.0,
@@ -660,7 +660,7 @@ pub(crate) fn locks_state() -> (bool, bool, String) {
 /// they were last guarded (all of a block's pages), guarding them again
 /// before the caller copies them. `None` if the memory is not a view.
 fn guard(start: usize, end: usize) -> Option<Vec<usize>> {
-    let _zone = larp_tracy::zone_fine!("guards: guard a range");
+    let _zone = mivc_tracy::zone_fine!("guards: guard a range");
     // A range whose first block the guards hold already (read-only by our
     // hand, or noted absent) is a view: no question to Windows. The
     // question walks the page tables to the end of the pages that share the
@@ -687,7 +687,7 @@ fn guard(start: usize, end: usize) -> Option<Vec<usize>> {
 /// [`guard`] for memory known to be a view, under the guards' lock
 /// throughout.
 fn guard_view(start: usize, end: usize) -> Vec<usize> {
-    let _zone = larp_tracy::zone_fine!("guards: guard a view");
+    let _zone = mivc_tracy::zone_fine!("guards: guard a view");
     install();
     let mut g = guards();
     let mut written = Vec::new();
@@ -818,7 +818,7 @@ fn is_view(start: usize, end: usize) -> bool {
 /// block by block if they span views, leaving out any that fail, and
 /// noting those not committed (unmapped) absent.
 fn protect(g: &mut Guards, from: usize, to: usize) {
-    let _zone = larp_tracy::zone!("guards: protect blocks");
+    let _zone = mivc_tracy::zone!("guards: protect blocks");
     use windows_sys::Win32::System::Memory::{PAGE_READONLY, VirtualProtect};
     let set = |from: usize, to: usize| {
         let mut old = 0;
@@ -1073,7 +1073,7 @@ fn open_into(g: &mut Guards, start: usize, end: usize, to_open: &mut Vec<usize>)
 /// Gives write access back to `to_open` (blocks [`open_into`] took off the
 /// guards), one protection change per run of adjoining blocks.
 fn open_blocks(mut to_open: Vec<usize>) {
-    let _zone = larp_tracy::zone!("guards: open blocks");
+    let _zone = mivc_tracy::zone!("guards: open blocks");
     use windows_sys::Win32::System::Memory::PAGE_READWRITE;
     if !to_open.is_empty() {
         to_open.sort_unstable();

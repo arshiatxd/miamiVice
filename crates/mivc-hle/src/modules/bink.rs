@@ -31,8 +31,8 @@ use std::ffi::OsStr;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use larp_loader::{ImportResolver, Provenance, Resolution};
-use larp_pe::ImportSymbol;
+use mivc_loader::{ImportResolver, Provenance, Resolution};
+use mivc_pe::ImportSymbol;
 
 /// Which movies are skipped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,8 +130,8 @@ static MOVIES: Mutex<Option<HashMap<usize, bool>>> = Mutex::new(None);
 pub fn wrap(dll: &str, name: &str, address: usize) -> usize {
     static FROM_ENV: OnceLock<Mode> = OnceLock::new();
     let mode = *FROM_ENV.get_or_init(|| {
-        let mut mode = parse_mode(larp_core::env_os("MIVC_SKIP_BINK").as_deref());
-        if mode == Mode::Off && larp_core::env("MIVC_SKIP_INTRO").is_ok_and(|v| v.trim() == "1") {
+        let mut mode = parse_mode(mivc_core::env_os("MIVC_SKIP_BINK").as_deref());
+        if mode == Mode::Off && mivc_core::env("MIVC_SKIP_INTRO").is_ok_and(|v| v.trim() == "1") {
             mode = Mode::Intro;
         }
         if mode != Mode::Off {

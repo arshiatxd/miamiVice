@@ -44,12 +44,12 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-use larp_shader::emit::sites::{RTAS_VIEWS, SLOT_RT_COUNTS, SLOT_RTAS, USER_RTAS, is_rtas_slot};
-use larp_shader::emit::{
+use mivc_shader::emit::sites::{RTAS_VIEWS, SLOT_RT_COUNTS, SLOT_RTAS, USER_RTAS, is_rtas_slot};
+use mivc_shader::emit::{
     HostShader, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_SHIFTS, SLOT_STRIDES, SLOT_TABLES, StaticSampler, USER_DATA_SPACE,
     USER_GROUP_BASE, UserData,
 };
-use larp_shader::{Container, DxilProgram, FourCC, HwStage, NativeProgram, ResourceType, RootType, ShaderKind};
+use mivc_shader::{Container, DxilProgram, FourCC, HwStage, NativeProgram, ResourceType, RootType, ShaderKind};
 
 /// The stages a replacement can be for, as the layer names them.
 const STAGES: [(&str, ShaderKind); 4] = [
@@ -186,7 +186,7 @@ struct Interface {
 fn file(hash: &str, stage: &str) -> Option<&'static File> {
     let stage = STAGES.iter().find(|s| s.0 == stage)?.0;
     let file = files().get(&(hash.to_owned(), stage))?;
-    if larp_shader::emit::view_heap_limit() == (1 << 21) - 1 {
+    if mivc_shader::emit::view_heap_limit() == (1 << 21) - 1 {
         return file.wide.as_deref();
     }
     Some(file)
@@ -493,7 +493,7 @@ fn load(path: &Path) -> Result<((String, &'static str), File), String> {
         return Err("it has a root signature of its own (RTS0); the host's is made from the translation".to_owned());
     }
     let bindings = bindings(&c)?;
-    let digest = larp_shader::emit::container_digest(&bytes);
+    let digest = mivc_shader::emit::container_digest(&bytes);
     let digest_set = bytes[4..20] != digest;
     if digest_set {
         bytes[4..20].copy_from_slice(&digest);
@@ -664,7 +664,7 @@ fn skip_nvidia_shadow_oom(hash: &str, stage: &str) -> bool {
     if stage != "compute" || hash != "191ecaed66eea3b1" {
         return false;
     }
-    match larp_core::env("MIVC_NVIDIA_SHADOW_REPLACE").ok().as_deref().map(str::trim) {
+    match mivc_core::env("MIVC_NVIDIA_SHADOW_REPLACE").ok().as_deref().map(str::trim) {
         Some("1") => return false,
         Some("0") => return true,
         _ => {}
@@ -728,12 +728,12 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
     host.half_accesses = 0;
     // And it takes every entry of its tables as a view's slot alone: none
     // is named by its bytes' place for it
-    // (`larp_shader::emit::BYTES_IN_HEAP`).
+    // (`mivc_shader::emit::BYTES_IN_HEAP`).
     host.slot_views = host
         .user_data
         .iter()
         .filter(|u| u.root == RootType::Table)
-        .map(|u| (u.slot, larp_shader::emit::EVERY_ENTRY))
+        .map(|u| (u.slot, mivc_shader::emit::EVERY_ENTRY))
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
@@ -806,7 +806,7 @@ pub fn without_translation(hash: &str, stage: &str, native: &NativeProgram) -> O
         tracing::warn!(hash, stage, file = %file.path.display(), "shader replacement refused: {why}");
         None
     };
-    if larp_shader::spill::is_spilled(native) {
+    if mivc_shader::spill::is_spilled(native) {
         return refuse("the program does not translate and has a spilled user-data table".to_owned());
     }
     let mut host = HostShader {
