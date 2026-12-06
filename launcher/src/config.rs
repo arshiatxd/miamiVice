@@ -1065,7 +1065,7 @@ impl LauncherConfig {
         self.pipeline_binary_cache = true;
         self.disk_texture_store = true;
         self.texture_catchup = false;
-        self.skip_startup_pipeline_hold = false;
+        self.skip_startup_pipeline_hold = true;
         self.ambient_light = true;
         self.hudless_fg = true;
         self.dstorage_hdd_io = hw.game_is_hdd;
@@ -1086,6 +1086,8 @@ impl LauncherConfig {
             )
         };
 
+        let constrain_to_series_s = hw.vram_mb <= 10_500 && (hw.is_16gb_or_less() || hw.game_is_hdd);
+
         if hw.gpu_tier == GpuTier::Entry || hw.is_8gb_tier() {
             let base = if hw.is_8gb_tier() { HardwarePreset::LowMaxFps } else { HardwarePreset::XboxSeriesS };
             self.apply_preset(base, hw);
@@ -1103,7 +1105,11 @@ impl LauncherConfig {
             self.motion_blur = false;
             self.anisotropic = 4;
         } else if hw.gpu_tier == GpuTier::Mid {
-            let base = if hw.vram_mb >= 8000 { HardwarePreset::XboxSeriesX } else { HardwarePreset::XboxSeriesS };
+            let base = if hw.vram_mb >= 8000 && !constrain_to_series_s {
+                HardwarePreset::XboxSeriesX
+            } else {
+                HardwarePreset::XboxSeriesS
+            };
             self.apply_preset(base, hw);
             self.resolution = pick_res(1920, 1080);
             self.upscale_quality = if hw.vram_mb >= 11_000 {
@@ -1119,7 +1125,12 @@ impl LauncherConfig {
             self.motion_blur = true;
             self.anisotropic = 8;
         } else {
-            self.apply_preset(HardwarePreset::XboxSeriesX, hw);
+            let base = if constrain_to_series_s {
+                HardwarePreset::XboxSeriesS
+            } else {
+                HardwarePreset::XboxSeriesX
+            };
+            self.apply_preset(base, hw);
             self.resolution = if hw.vram_mb >= 14_000 && !hw.is_16gb_or_less() && !hw.game_is_hdd {
                 pick_res(2560, 1440)
             } else {
@@ -1129,7 +1140,7 @@ impl LauncherConfig {
             self.shadow_quality = 3;
             self.reflection_quality = 3;
             self.water_quality = 1;
-            self.ray_tracing = hw.dxr_supported && hw.vram_mb >= 10_000;
+            self.ray_tracing = hw.dxr_supported && hw.vram_mb >= 12_000 && hw.logical_cpus > 12 && !hw.is_16gb_or_less();
             self.ambient_specular = true;
             self.motion_blur = true;
             self.anisotropic = 16;

@@ -2,9 +2,7 @@
 
 // --- Setup Wizard State & Extraction ---
 
-#[cfg(not(has_embedded_bundle))]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
@@ -66,8 +64,108 @@ struct InstallerApp {
     state: Arc<Mutex<InstallState>>,
 }
 
-/// Returns the default per-user installation directory under LOCALAPPDATA.
+/// Parsed command-line options controlling silent update mode and target directory.
+struct CliOptions {
+    silent: bool,
+    dir: Option<PathBuf>,
+}
+
+/// Queries the raw `InstallLocation` value from the MiamiVice uninstall registry entry.
+fn query_uninstall_install_location() -> Option<String> {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("reg.exe");
+        cmd.args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\MiamiVice",
+            "/v",
+            "InstallLocation",
+        ]);
+        hide_window(&mut cmd);
+        let out = cmd.output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        for line in stdout.lines() {
+            if let Some((_, val)) = line.split_once("REG_SZ") {
+                return Some(val.trim().trim_matches('"').to_owned());
+            }
+        }
+    }
+    None
+}
+
+/// Returns the existing MiamiVice install folder from the registry when it still contains runtime files.
+fn detect_existing_registry_install_dir() -> Option<String> {
+    let candidate = query_uninstall_install_location()?;
+    let p = Path::new(&candidate);
+    if !candidate.is_empty()
+        && p.is_dir()
+        && (p.join("MiamiVice.exe").is_file() || p.join("victory.exe").is_file())
+    {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+/// Checks whether the Windows Installed Apps entry is already registered for MiamiVice.
+fn has_uninstall_registry_entry() -> bool {
+    query_uninstall_install_location().is_some()
+}
+
+/// Normalizes a `--dir` CLI argument while preserving Windows drive roots like `F:\`.
+fn clean_dir_arg(raw: &str) -> Option<PathBuf> {
+    let stripped = raw.trim().trim_matches('"');
+    let without_trailing_dot = stripped.strip_suffix("\\.").or_else(|| stripped.strip_suffix("/.")).unwrap_or(stripped);
+    let trimmed = without_trailing_dot.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.len() == 2 && trimmed.as_bytes()[1] == b':' {
+        Some(PathBuf::from(format!("{trimmed}\\")))
+    } else {
+        Some(PathBuf::from(trimmed))
+    }
+}
+
+/// Parses `--silent` (`/S`) and `--dir <path>` / `--dir=<path>` from installer CLI arguments.
+fn parse_cli_options<I, S>(args: I) -> CliOptions
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let items: Vec<String> = args.into_iter().map(|s| s.as_ref().to_string()).collect();
+    let mut silent = false;
+    let mut dir = None;
+    let mut i = 1usize;
+    while i < items.len() {
+        let arg = items[i].trim();
+        if arg.eq_ignore_ascii_case("--silent") || arg.eq_ignore_ascii_case("/S") {
+            silent = true;
+        } else if let Some(val) = arg.strip_prefix("--dir=") {
+            if let Some(p) = clean_dir_arg(val) {
+                dir = Some(p);
+            }
+        } else if arg.eq_ignore_ascii_case("--dir")
+            && let Some(next) = items.get(i + 1)
+        {
+            if let Some(p) = clean_dir_arg(next) {
+                dir = Some(p);
+            }
+            i += 1;
+        }
+        i += 1;
+    }
+    CliOptions { silent, dir }
+}
+
+/// Returns an existing install directory if detected, or the default per-user LOCALAPPDATA path.
 fn default_install_dir() -> String {
+    if let Some(existing) = detect_existing_registry_install_dir() {
+        return existing;
+    }
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
         PathBuf::from(local)
             .join("MiamiVice")
@@ -104,6 +202,20 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Waits briefly for an existing `MiamiVice.exe` binary in `dir` to become writable after exit.
+fn wait_exe_unlocked(dir: &Path) {
+    let exe = dir.join("MiamiVice.exe");
+    if !exe.is_file() {
+        return;
+    }
+    for _ in 0..15 {
+        if std::fs::OpenOptions::new().write(true).open(&exe).is_ok() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
 /// Extracts the embedded bundle, creates optional shortcuts, and registers uninstall metadata.
 fn run_install(
     install_dir: PathBuf,
@@ -124,6 +236,7 @@ fn run_install(
 
     push(0.10, &format!("Creating install folder: {}", install_dir.display()));
     std::fs::create_dir_all(&install_dir).map_err(|e| format!("Cannot create folder: {e}"))?;
+    wait_exe_unlocked(&install_dir);
 
     #[cfg(has_embedded_bundle)]
     {
@@ -260,8 +373,8 @@ fn run_install(
 
 // --- Wizard UI & Entry Point ---
 impl InstallerApp {
-    /// Initializes installer fonts, theme visuals, logo texture, and default options.
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    /// Initializes installer fonts, theme visuals, logo texture, and prefilled destination folder.
+    fn new(cc: &eframe::CreationContext<'_>, dir_override: Option<PathBuf>) -> Self {
         let mut fonts = FontDefinitions::default();
         #[cfg(has_embedded_fonts)]
         {
@@ -309,7 +422,9 @@ impl InstallerApp {
 
         Self {
             step: Step::Welcome,
-            install_dir: default_install_dir(),
+            install_dir: dir_override
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(default_install_dir),
             desktop_shortcut: true,
             start_menu_shortcut: true,
             register_uninstall: true,
@@ -581,14 +696,11 @@ impl eframe::App for InstallerApp {
 
 /// Launches silent CLI installation or the interactive setup wizard window.
 fn main() -> eframe::Result<()> {
-    let args: Vec<String> = std::env::args().collect();
-    if args.iter().any(|a| a == "--silent" || a == "/S") {
-        let dir = args
-            .windows(2)
-            .find(|w| w[0] == "--dir")
-            .map(|w| PathBuf::from(&w[1]))
-            .unwrap_or_else(|| PathBuf::from(default_install_dir()));
-        let _ = run_install(dir, false, false, false, None);
+    let cli = parse_cli_options(std::env::args());
+    if cli.silent {
+        let dir = cli.dir.unwrap_or_else(|| PathBuf::from(default_install_dir()));
+        let refresh_reg = has_uninstall_registry_entry();
+        let _ = run_install(dir, false, false, refresh_reg, None);
         return Ok(());
     }
 
@@ -608,6 +720,7 @@ fn main() -> eframe::Result<()> {
         });
     }
 
+    let initial_dir = cli.dir;
     let options = eframe::NativeOptions {
         viewport,
         ..Default::default()
@@ -615,6 +728,22 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "MiamiVice Setup",
         options,
-        Box::new(|cc| Ok(Box::new(InstallerApp::new(cc)))),
+        Box::new(move |cc| Ok(Box::new(InstallerApp::new(cc, initial_dir)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_cli_options_handles_silent_and_dir_forms() {
+        let c1 = parse_cli_options(["MiamiViceSetup.exe", "--silent", "--dir", r"F:\MiamiVice\"]);
+        assert!(c1.silent);
+        assert_eq!(c1.dir, Some(PathBuf::from(r"F:\MiamiVice")));
+
+        let c2 = parse_cli_options(["MiamiViceSetup.exe", r"--dir=D:\Games\MiamiVice"]);
+        assert!(!c2.silent);
+        assert_eq!(c2.dir, Some(PathBuf::from(r"D:\Games\MiamiVice")));
+    }
 }

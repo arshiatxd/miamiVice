@@ -62,6 +62,8 @@ const CATALOG_BUFFER_CAPACITY: usize = 64 * 1024;
 const QUADS_FILE: &str = "quad-pipelines.txt";
 /// The keys of the graphics pipelines a draw actually used, a line each.
 const DRAWN_FILE: &str = "drawn-pipelines.txt";
+/// The keys of the compute pipelines a dispatch actually used, a line each.
+const DISPATCHED_FILE: &str = "dispatched-pipelines.txt";
 
 /// The stages a record names, by their number in it.
 const STAGES: [&str; 8] = ["vertex", "pixel", "domain", "hull", "geometry", "compute", "amplification", "mesh"];
@@ -158,6 +160,8 @@ struct Noted {
     fresh_quads: Vec<String>,
     drawn: HashSet<String>,
     fresh_drawn: Vec<String>,
+    dispatched: HashSet<String>,
+    fresh_dispatched: Vec<String>,
 }
 
 impl Noted {
@@ -202,13 +206,23 @@ pub(crate) fn note_quad(key: &str) {
 /// A draw asked for the graphics pipeline with `key` (called at most once per
 /// pipeline per run from `make::ready`).
 pub(crate) fn note_drawn(key: &str) {
+    note_key_into(key, |n| (&mut n.drawn, &mut n.fresh_drawn));
+}
+
+/// A dispatch asked for the compute pipeline with `key`.
+pub(crate) fn note_dispatched(key: &str) {
+    note_key_into(key, |n| (&mut n.dispatched, &mut n.fresh_dispatched));
+}
+
+fn note_key_into(key: &str, pick: impl FnOnce(&mut Noted) -> (&mut HashSet<String>, &mut Vec<String>)) {
     if super::blobs::dir().is_none() {
         return;
     }
     let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
     let noted = noted.get_or_insert_with(Noted::default);
-    if noted.drawn.insert(key.to_owned()) {
-        noted.fresh_drawn.push(key.to_owned());
+    let (seen, fresh) = pick(noted);
+    if seen.insert(key.to_owned()) {
+        fresh.push(key.to_owned());
     }
 }
 
@@ -223,13 +237,14 @@ pub(crate) fn waiting() -> bool {
                 || !n.fresh_shaders.is_empty()
                 || !n.fresh_quads.is_empty()
                 || !n.fresh_drawn.is_empty()
+                || !n.fresh_dispatched.is_empty()
         })
 }
 
 /// The files as the saves of this run know them: the keys of the list's
 /// records, the hashes of the stored containers, each file's length up to
 /// its last whole record, the pipelines with a quad mask variant, and the
-/// graphics pipelines draws asked for.
+/// graphics/compute pipelines draws/dispatches asked for.
 struct Disk {
     keys: HashSet<String>,
     whole: u64,
@@ -237,6 +252,7 @@ struct Disk {
     shaders_whole: u64,
     quads: HashSet<String>,
     drawn: HashSet<String>,
+    dispatched: HashSet<String>,
 }
 
 static DISK: Mutex<Option<Disk>> = Mutex::new(None);
@@ -259,6 +275,7 @@ impl Disk {
             shaders_whole,
             quads: read_key_file(dir, QUADS_FILE),
             drawn: read_key_file(dir, DRAWN_FILE),
+            dispatched: read_key_file(dir, DISPATCHED_FILE),
         })
     }
 }
@@ -332,7 +349,7 @@ fn save_to(
     noted: &Mutex<Option<Noted>>,
     append_shaders: impl FnOnce(&Path, u64, &[Arc<Shader>]) -> io::Result<u64>,
 ) -> Option<io::Result<(usize, usize)>> {
-    let (fresh, fresh_shaders, fresh_quads, fresh_drawn) = {
+    let (fresh, fresh_shaders, fresh_quads, fresh_drawn, fresh_dispatched) = {
         let mut noted = noted.lock().unwrap_or_else(|e| e.into_inner());
         let noted = noted.as_mut()?;
         (
@@ -340,17 +357,24 @@ fn save_to(
             std::mem::take(&mut noted.fresh_shaders),
             std::mem::take(&mut noted.fresh_quads),
             std::mem::take(&mut noted.fresh_drawn),
+            std::mem::take(&mut noted.fresh_dispatched),
         )
     };
-    if fresh.is_empty() && fresh_shaders.is_empty() && fresh_quads.is_empty() && fresh_drawn.is_empty() {
+    if fresh.is_empty()
+        && fresh_shaders.is_empty()
+        && fresh_quads.is_empty()
+        && fresh_drawn.is_empty()
+        && fresh_dispatched.is_empty()
+    {
         return None;
     }
-    let put_back = |new_shaders, new, new_quads: Vec<String>, new_drawn: Vec<String>| {
+    let put_back = |new_shaders, new, new_quads: Vec<String>, new_drawn: Vec<String>, new_dispatched: Vec<String>| {
         if let Some(noted) = noted.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             noted.fresh_shaders.extend::<Vec<_>>(new_shaders);
             noted.fresh.extend::<Vec<_>>(new);
             noted.fresh_quads.extend(new_quads);
             noted.fresh_drawn.extend(new_drawn);
+            noted.fresh_dispatched.extend(new_dispatched);
         }
     };
     let disk = match disk {
@@ -358,7 +382,7 @@ fn save_to(
         slot => match Disk::read(dir) {
             Ok(index) => slot.insert(index),
             Err(error) => {
-                put_back(fresh_shaders, fresh, fresh_quads, fresh_drawn);
+                put_back(fresh_shaders, fresh, fresh_quads, fresh_drawn, fresh_dispatched);
                 return Some(Err(error));
             }
         },
@@ -367,6 +391,7 @@ fn save_to(
     let new: Vec<_> = fresh.into_iter().filter(|(key, _)| !disk.keys.contains(key)).collect();
     let new_quads: Vec<_> = fresh_quads.into_iter().filter(|key| !disk.quads.contains(key)).collect();
     let new_drawn: Vec<_> = fresh_drawn.into_iter().filter(|key| !disk.drawn.contains(key)).collect();
+    let new_dispatched: Vec<_> = fresh_dispatched.into_iter().filter(|key| !disk.dispatched.contains(key)).collect();
     if !new_shaders.is_empty() {
         match append_shaders(&dir.join(SHADERS_FILE), disk.shaders_whole, &new_shaders) {
             Ok(whole) => {
@@ -374,7 +399,7 @@ fn save_to(
                 disk.shaders.extend(new_shaders.iter().map(|s| s.hash.clone()));
             }
             Err(e) => {
-                put_back(new_shaders, new, new_quads, new_drawn);
+                put_back(new_shaders, new, new_quads, new_drawn, new_dispatched);
                 return Some(Err(e));
             }
         }
@@ -383,33 +408,32 @@ fn save_to(
         match append(&dir.join(FILE), disk.whole, TAG, new.iter().map(|(_, body)| body.as_slice())) {
             Ok(whole) => disk.whole = whole,
             Err(e) => {
-                put_back(Vec::new(), new, new_quads, new_drawn);
+                put_back(Vec::new(), new, new_quads, new_drawn, new_dispatched);
                 return Some(Err(e));
             }
         }
     }
     let count = new.len();
     disk.keys.extend(new.into_iter().map(|(key, _)| key));
-    if !new_quads.is_empty() {
-        let written = OpenOptions::new().create(true).append(true).open(dir.join(QUADS_FILE)).and_then(|mut file| {
-            file.write_all(new_quads.iter().map(|key| format!("{key}\n")).collect::<String>().as_bytes())
-        });
-        match written {
-            Ok(()) => disk.quads.extend(new_quads),
-            Err(e) => {
-                put_back(Vec::new(), Vec::new(), new_quads, new_drawn);
-                return Some(Err(e));
-            }
+    for (file, seen, keys, slot) in [
+        (QUADS_FILE, &mut disk.quads, new_quads, 0usize),
+        (DRAWN_FILE, &mut disk.drawn, new_drawn, 1usize),
+        (DISPATCHED_FILE, &mut disk.dispatched, new_dispatched, 2usize),
+    ] {
+        if keys.is_empty() {
+            continue;
         }
-    }
-    if !new_drawn.is_empty() {
-        let written = OpenOptions::new().create(true).append(true).open(dir.join(DRAWN_FILE)).and_then(|mut file| {
-            file.write_all(new_drawn.iter().map(|key| format!("{key}\n")).collect::<String>().as_bytes())
+        let written = OpenOptions::new().create(true).append(true).open(dir.join(file)).and_then(|mut f| {
+            f.write_all(keys.iter().map(|k| format!("{k}\n")).collect::<String>().as_bytes())
         });
         match written {
-            Ok(()) => disk.drawn.extend(new_drawn),
+            Ok(()) => seen.extend(keys),
             Err(e) => {
-                put_back(Vec::new(), Vec::new(), Vec::new(), new_drawn);
+                match slot {
+                    0 => put_back(Vec::new(), Vec::new(), keys, Vec::new(), Vec::new()),
+                    1 => put_back(Vec::new(), Vec::new(), Vec::new(), keys, Vec::new()),
+                    _ => put_back(Vec::new(), Vec::new(), Vec::new(), Vec::new(), keys),
+                }
                 return Some(Err(e));
             }
         }
@@ -507,6 +531,11 @@ pub(crate) fn quads() -> HashSet<String> {
 /// The keys of the graphics pipelines draws of earlier runs asked for.
 pub(crate) fn drawn() -> HashSet<String> {
     super::blobs::dir().map_or_else(HashSet::new, |dir| read_key_file(dir, DRAWN_FILE))
+}
+
+/// The keys of the compute pipelines dispatches of earlier runs asked for.
+pub(crate) fn dispatched() -> HashSet<String> {
+    super::blobs::dir().map_or_else(HashSet::new, |dir| read_key_file(dir, DISPATCHED_FILE))
 }
 
 fn read_key_file(dir: &Path, file: &str) -> HashSet<String> {

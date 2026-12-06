@@ -223,13 +223,17 @@ impl Pending {
     }
 
 
+    /// Whether it uses a one-shot bake pixel shader whose missed draw permanently zeroes skin/LUT targets.
+    fn is_one_shot_bake(&self) -> bool {
+        self.shaders.iter().any(|s| crate::draw::BAKE_PIXEL_SHADERS.contains(&s.hash.as_str()))
+    }
+
     /// Whether what a draw or dispatch with it would have written can be
     /// lost for good when it is dropped ([`wait_lasting`]): a dispatch's
     /// results are read by later passes and frames, and the title's
     /// decoration bake draws its characters' skin once, while it loads.
     fn lasting(&self) -> bool {
-        self.computes()
-            || self.shaders.iter().any(|s| crate::draw::BAKE_PIXEL_SHADERS.contains(&s.hash.as_str()))
+        self.computes() || self.is_one_shot_bake()
     }
 
     /// Its shaders with the title's names for them, from their containers
@@ -384,6 +388,20 @@ fn drawn_before(key: &str) -> bool {
         .contains(key)
 }
 
+fn dispatched_before(key: &str) -> bool {
+    static DISPATCHED: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
+    DISPATCHED
+        .get_or_init(|| {
+            let dispatched = super::created::dispatched();
+            tracing::info!(
+                count = dispatched.len(),
+                "pipelines: compute pipelines dispatches asked for in earlier runs are pre-queued"
+            );
+            dispatched
+        })
+        .contains(key)
+}
+
 fn keep_drawn_pipeline(key: &str) -> bool {
     keep_drawn_pipelines_enabled() && !DRAWN_COMMIT_LOW.load(Ordering::Relaxed) && drawn_before(key)
 }
@@ -481,7 +499,9 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
             // The next start makes the variant with its pipeline ([`listed`]).
             super::created::note_quad(&base.key);
         }
-        if !p.computes() {
+        if p.computes() {
+            super::created::note_dispatched(&p.key);
+        } else {
             // The next start keeps it resident once made ([`drawn_before`]).
             super::created::note_drawn(&p.key);
         }
@@ -499,16 +519,41 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
                 // one-time draw can only be lost once, never forever.
                 p.dropped_once.store(true, Ordering::Relaxed);
             }
-        } else if waits_for_all() {
-            wait_for(p, frame);
         } else {
-            wait(p, frame);
-            if p.made.get().is_none() && p.lasting() && p.asked.load(Ordering::Relaxed) == frame {
-                wait_lasting(p, frame);
+            let blob_on_disk = !p.computes() && super::blobs::has_on_disk(&p.key);
+            let has_heartbeat = HEARTBEAT.load(Ordering::Relaxed) != 0;
+            match wait_policy(p.is_one_shot_bake(), p.computes(), waits_for_all(), blob_on_disk, has_heartbeat) {
+                WaitPolicy::WaitFor => wait_for(p, frame),
+                WaitPolicy::BudgetedThenLasting => {
+                    wait(p, frame);
+                    if p.made.get().is_none() && p.lasting() && p.asked.load(Ordering::Relaxed) == frame {
+                        wait_lasting(p, frame);
+                    }
+                }
             }
         }
     }
     p.made.get()?.as_ref()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WaitPolicy {
+    WaitFor,
+    BudgetedThenLasting,
+}
+
+fn wait_policy(
+    is_bake: bool,
+    is_compute: bool,
+    waits_all: bool,
+    blob_on_disk: bool,
+    has_heartbeat: bool,
+) -> WaitPolicy {
+    if is_bake || waits_all || (!is_compute && blob_on_disk && has_heartbeat) {
+        WaitPolicy::WaitFor
+    } else {
+        WaitPolicy::BudgetedThenLasting
+    }
 }
 
 fn parse_wait_budget(raw: Option<&str>) -> Option<Duration> {
@@ -546,10 +591,14 @@ fn pipeline_wait_budget() -> Option<Duration> {
 /// pipeline is rare (18 first drops in all of it) and costs one load or
 /// compile (a tenth of a second mostly; graphics ones are made on the
 /// waiting thread), so it is waited for too.
+fn waits_for_all_when(heartbeat: usize, hold_enabled: bool) -> bool {
+    heartbeat != 0 && hold_enabled
+}
+
 fn waits_for_all() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = HEARTBEAT.load(Ordering::Relaxed) != 0;
+        let on = waits_for_all_when(HEARTBEAT.load(Ordering::Relaxed), hold_pipelines_enabled());
         tracing::info!(
             on,
             "pipelines: draws and dispatches wait for every pipeline being made, however long (where the title's \
@@ -1037,7 +1086,11 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
     LISTED.call_once(listed);
     CREATED[usize::from(p.computes())].fetch_add(1, Ordering::Relaxed);
     let p = shared(p);
-    if hold_pipelines_enabled() {
+    if hold_pipelines_enabled()
+        || keep_drawn_pipeline(&p.key)
+        || p.is_one_shot_bake()
+        || (p.computes() && dispatched_before(&p.key))
+    {
         queue(&p);
     }
     p
@@ -1092,50 +1145,85 @@ fn hold_pipelines_enabled() -> bool {
     })
 }
 
-fn listed() {
-    let hold_on = hold_pipelines_enabled();
-    HOLD.store(hold_on, Ordering::Relaxed);
-    if !hold_on {
-        LISTED_QUEUED.store(true, Ordering::Relaxed);
+fn queue_listed(only_used: bool) {
+    let began = Instant::now();
+    let bytes = super::created::container_bytes();
+    let mut stored = super::created::ListedShaders::new(&bytes);
+    let with_variant = super::created::quads();
+    let [mut queued, mut variants, mut without_shader, mut bakes] = [0u64; 4];
+    super::created::visit_list(|listed| {
+        let shaders: Option<Vec<Arc<Shader>>> = listed
+            .shaders
+            .iter()
+            .map(|(stage, hash)| stored.resolve(stage, hash))
+            .collect();
+        let Some(shaders) = shaders else {
+            without_shader += 1;
+            return;
+        };
+        let p = shared(Pending::new(shaders, listed.graphics()));
+        let bake = p.is_one_shot_bake();
+        let keep_used = keep_drawn_pipeline(&p.key)
+            || bake
+            || (p.computes() && dispatched_before(&p.key));
+        if only_used && !keep_used {
+            return;
+        }
+        queue(&p);
+        queued += 1;
+        if bake {
+            bakes += 1;
+        }
+        if p.graphics.is_some()
+            && with_variant.contains(p.key())
+            && (!only_used || keep_drawn_pipeline(&p.key))
+        {
+            queue(&shared(Pending::quad_of(&p)));
+            variants += 1;
+        }
+    });
+    if only_used {
         tracing::info!(
-            "pipelines: startup preload & hold skipped (MIVC_HOLD_PIPELINES=0); compiling on demand from blob cache"
+            queued,
+            bakes,
+            quad_mask_variants = variants,
+            without_a_stored_shader = without_shader,
+            ms = began.elapsed().as_millis() as u64,
+            "pipelines: previously drawn, dispatched, and bake pipelines pre-queued in background"
         );
-        return;
-    }
-    let spawned = std::thread::Builder::new().name("mivc-pipelines-listed".into()).spawn(|| {
-        let began = Instant::now();
-        let bytes = super::created::container_bytes();
-        let mut stored = super::created::ListedShaders::new(&bytes);
-        let with_variant = super::created::quads();
-        let [mut queued, mut variants, mut without_shader] = [0u64; 3];
-        super::created::visit_list(|listed| {
-            let shaders: Option<Vec<Arc<Shader>>> = listed
-                .shaders
-                .iter()
-                .map(|(stage, hash)| stored.resolve(stage, hash))
-                .collect();
-            let Some(shaders) = shaders else {
-                without_shader += 1;
-                return;
-            };
-            let p = shared(Pending::new(shaders, listed.graphics()));
-            queue(&p);
-            queued += 1;
-            if p.graphics.is_some() && with_variant.contains(p.key()) {
-                queue(&shared(Pending::quad_of(&p)));
-                variants += 1;
-            }
-        });
+    } else {
         tracing::info!(
             listed = queued + without_shader,
             queued,
+            bakes,
             quad_mask_variants = variants,
             without_a_stored_shader = without_shader,
             ms = began.elapsed().as_millis() as u64,
             "pipelines: those of the title's creations in earlier runs are queued"
         );
         LISTED_QUEUED.store(true, Ordering::Relaxed);
-    });
+    }
+}
+
+fn listed() {
+    let hold_on = hold_pipelines_enabled();
+    HOLD.store(hold_on, Ordering::Relaxed);
+    if !hold_on {
+        LISTED_QUEUED.store(true, Ordering::Relaxed);
+        tracing::info!(
+            "pipelines: startup preload & hold skipped (MIVC_HOLD_PIPELINES=0); pre-warming used and bake blobs in background"
+        );
+        let spawned = std::thread::Builder::new()
+            .name("mivc-pipelines-listed-used".into())
+            .spawn(|| queue_listed(true));
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "pipelines: no thread to pre-warm used listed ones");
+        }
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("mivc-pipelines-listed".into())
+        .spawn(|| queue_listed(false));
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "pipelines: no thread to queue the listed ones");
         LISTED_QUEUED.store(true, Ordering::Relaxed);
@@ -1527,6 +1615,12 @@ fn worker_count() -> (usize, usize) {
         Some(n) => (n, n),
         None => (default, hold_workers_for(logical, ram_gib)),
     };
+    let (workers, while_held) = if hold_pipelines_enabled() {
+        (workers, while_held)
+    } else {
+        let cap = (logical / 4).clamp(1, 2);
+        (workers.min(cap), while_held.min(cap))
+    };
     tracing::info!(workers, while_held, logical, ram_gib = ?ram_gib, "host pipeline workers: started");
     (workers, while_held)
 }
@@ -1837,15 +1931,18 @@ mod tests {
         assert_eq!(default_workers_for(4, Some(127)), 3);
     }
 
-    fn pending(stage: &'static str, name: &str) -> Arc<Pending> {
-        let shader = Arc::new(Shader {
+    fn test_shader(stage: &'static str, name: &str) -> Arc<Shader> {
+        Arc::new(Shader {
             stage,
             hash: name.to_owned(),
             container: Default::default(),
             translated: OnceLock::new(),
             quad: OnceLock::new(),
-        });
-        Arc::new(Pending::new(vec![shader], None))
+        })
+    }
+
+    fn pending(stage: &'static str, name: &str) -> Arc<Pending> {
+        Arc::new(Pending::new(vec![test_shader(stage, name)], None))
     }
 
     fn drained(queue: &mut Queue) -> Vec<String> {
@@ -1940,6 +2037,9 @@ mod tests {
         assert!(!parse_hold_pipelines(None, Some("1"), None));
         assert!(parse_hold_pipelines(Some("1"), Some("1"), Some("0")));
         assert!(!parse_hold_pipelines(Some("0"), None, Some("0")));
+        assert!(waits_for_all_when(0x1234, true));
+        assert!(!waits_for_all_when(0x1234, false));
+        assert!(!waits_for_all_when(0, true));
     }
 
     #[test]
@@ -1956,5 +2056,30 @@ mod tests {
         assert!(drawn_commit_headroom_low(DRAWN_LOW_COMMIT_HEADROOM_BYTES - 1));
         assert!(!drawn_commit_headroom_low(DRAWN_LOW_COMMIT_HEADROOM_BYTES));
         assert!(!drawn_commit_headroom_low(16 << 30));
+    }
+
+    #[test]
+    fn bake_and_on_disk_graphics_pipelines_wait_without_starvation() {
+        let bake = Pending::new(vec![test_shader("pixel", crate::draw::BAKE_PIXEL_SHADERS[0])], None);
+        assert!(bake.is_one_shot_bake());
+        assert!(bake.lasting());
+
+        let compute = pending("compute", "c1");
+        assert!(!compute.is_one_shot_bake());
+        assert!(compute.lasting());
+
+        let gfx = Pending::new(vec![test_shader("vertex", "v1"), test_shader("pixel", "p1")], None);
+        assert!(!gfx.is_one_shot_bake());
+        assert!(!gfx.lasting());
+
+        // One-shot bakes always wait in full regardless of compute waits or hold mode.
+        assert_eq!(wait_policy(true, false, false, false, false), WaitPolicy::WaitFor);
+        assert_eq!(wait_policy(true, false, false, false, true), WaitPolicy::WaitFor);
+        // Cached graphics blobs wait in full when watchdog heartbeat exists.
+        assert_eq!(wait_policy(false, false, false, true, true), WaitPolicy::WaitFor);
+        assert_eq!(wait_policy(false, false, false, true, false), WaitPolicy::BudgetedThenLasting);
+        // Compute dispatches only wait in full when hold mode is on.
+        assert_eq!(wait_policy(false, true, false, true, true), WaitPolicy::BudgetedThenLasting);
+        assert_eq!(wait_policy(false, true, true, false, true), WaitPolicy::WaitFor);
     }
 }

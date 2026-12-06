@@ -128,13 +128,25 @@ type Factory = *const Object;
 
 const FILE_FLAG_SEQUENTIAL_SCAN: u32 = 0x0800_0000;
 
-fn hdd_mode() -> bool {
+pub(crate) fn hdd_mode() -> bool {
     static HDD: OnceLock<bool> = OnceLock::new();
     *HDD.get_or_init(|| {
         ["MIVC_DSTORAGE_HDD_MODE", "MIAMIVICE_DSTORAGE_HDD_MODE", "LARP_DSTORAGE_HDD_MODE", "LARP_DSTORAGE_HDD_ELEVATOR"]
             .into_iter()
             .filter_map(|k| std::env::var(k).ok())
             .any(|v| v.trim() == "1")
+    })
+}
+
+fn hdd_concurrency() -> usize {
+    static CONC: OnceLock<usize> = OnceLock::new();
+    *CONC.get_or_init(|| {
+        ["MIVC_DSTORAGE_HDD_CONCURRENCY", "LARP_DSTORAGE_HDD_CONCURRENCY"]
+            .into_iter()
+            .filter_map(|k| std::env::var(k).ok())
+            .find_map(|s| s.trim().parse::<usize>().ok())
+            .map(|n| n.clamp(1, 8))
+            .unwrap_or(4)
     })
 }
 
@@ -146,9 +158,10 @@ impl HddIoPermit {
         if !hdd_mode() {
             return None;
         }
+        let limit = hdd_concurrency();
         let (mtx, cv) = HDD_IO_LOCK.get_or_init(|| (Mutex::new(0), Condvar::new()));
         let mut active = mtx.lock().unwrap_or_else(|e| e.into_inner());
-        while *active >= 2 {
+        while *active >= limit {
             active = cv.wait(active).unwrap_or_else(|e| e.into_inner());
         }
         *active += 1;
@@ -419,6 +432,7 @@ struct Lanes {
     clock: [u64; 3],
     now: u64,
     lane_now: [u64; 3],
+    hdd_urgent_streak: u8,
 }
 
 /// A queue's requests in the scheduler.
@@ -479,6 +493,7 @@ fn scheduler() -> Option<&'static Scheduler> {
                     clock: [0; 3],
                     now: 0,
                     lane_now: [0; 3],
+                    hdd_urgent_streak: 0,
                 }),
                 work: Condvar::new(),
                 finished: Condvar::new(),
@@ -563,18 +578,94 @@ fn work(scheduler: &'static Scheduler) {
     }
 }
 
+const HDD_URGENT_STREAK_MAX: u8 = 6;
+
+fn lane_has_urgent_read(lane: &Lane) -> bool {
+    lane.class == 2 || matches!(lane.reads.front(), Some((_, _, _, Some(Destination::Buffer(_)))))
+}
+
+fn pick_lane_id(
+    lanes: &HashMap<u64, Lane>,
+    clock: &[u64; 3],
+    hdd: bool,
+    streak: &mut u8,
+) -> Option<u64> {
+    let busy = || lanes.iter().filter(|(_, l)| !l.reads.is_empty());
+    if hdd && *streak < HDD_URGENT_STREAK_MAX {
+        if let Some((_, _, id)) = busy()
+            .filter(|(_, l)| lane_has_urgent_read(l))
+            .filter_map(|(&id, l)| Some((l.clock, l.reads.front()?.0, id)))
+            .min()
+        {
+            *streak += 1;
+            return Some(id);
+        }
+    }
+    *streak = 0;
+    let (_, class) = busy().map(|(_, l)| (clock[l.class], l.class)).min()?;
+    let (_, _, id) = busy()
+        .filter(|(_, l)| l.class == class)
+        .filter_map(|(&id, l)| Some((l.clock, l.reads.front()?.0, id)))
+        .min()?;
+    Some(id)
+}
+
+/// Sorts contiguous non-overlapping file-read spans within each status barrier by `(source, offset)`.
+fn sort_hdd_read_batches(commands: &mut [Command]) {
+    let mut start = 0;
+    while start < commands.len() {
+        while start < commands.len() && matches!(commands[start], Command::Status(_)) {
+            start += 1;
+        }
+        let mut end = start;
+        while end < commands.len() && matches!(commands[end], Command::Read(..)) {
+            end += 1;
+        }
+        let span = &mut commands[start..end];
+        if span.len() > 1 {
+            let mut ranges = Vec::with_capacity(span.len());
+            let mut sortable = true;
+            for cmd in span.iter() {
+                let Command::Read(req, _) = cmd else {
+                    sortable = false;
+                    break;
+                };
+                if req.options & MEMORY_SOURCE != 0 {
+                    sortable = false;
+                    break;
+                }
+                let Some((addr, len)) = req.address_destination() else {
+                    sortable = false;
+                    break;
+                };
+                let Some(stop) = addr.checked_add(len) else {
+                    sortable = false;
+                    break;
+                };
+                ranges.push((addr, stop));
+            }
+            if sortable {
+                ranges.sort_unstable_by_key(|r| r.0);
+                if ranges.windows(2).all(|w| w[0].1 <= w[1].0) {
+                    span.sort_by_key(|cmd| match cmd {
+                        Command::Read(req, _) => (req.source as usize, req.offset),
+                        Command::Status(_) => (usize::MAX, u64::MAX),
+                    });
+                }
+            }
+        }
+        start = end;
+    }
+}
+
 impl Lanes {
     /// Starts the next read of the class with the least virtual time, from
     /// its lane that has started the fewest bytes, if the staging buffer
     /// has room for it (or nothing else holds any).
     fn start(&mut self) -> Option<Job> {
-        let busy = || self.lanes.iter().filter(|(_, l)| !l.reads.is_empty());
-        let (_, class) = busy().map(|(_, l)| (self.clock[l.class], l.class)).min()?;
-        let (_, _, id) = busy()
-            .filter(|(_, l)| l.class == class)
-            .filter_map(|(&id, l)| Some((l.clock, l.reads.front()?.0, id)))
-            .min()?;
+        let id = pick_lane_id(&self.lanes, &self.clock, hdd_mode(), &mut self.hdd_urgent_streak)?;
         let lane = self.lanes.get_mut(&id)?;
+        let class = lane.class;
         let staging = staging_bytes(&lane.reads.front()?.1);
         if self.staged > 0 && self.staged + staging > self.staging {
             self.starved = true;
@@ -631,8 +722,12 @@ impl Lanes {
         if lane.reads.is_empty() {
             lane.clock = lane.clock.max(self.lane_now[class]);
         }
+        let mut unsubmitted = std::mem::take(&mut lane.unsubmitted);
+        if hdd_mode() {
+            sort_hdd_read_batches(&mut unsubmitted);
+        }
         let now = Stamp::now();
-        for command in std::mem::take(&mut lane.unsubmitted) {
+        for command in unsubmitted {
             let seq = self.next_seq;
             self.next_seq += 1;
             match command {
@@ -990,12 +1085,30 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         // faults into the guard like the title's own writes.
         // Opening title pages before file I/O leaves them exposed throughout
         // the disk wait, and reports a write even if no bytes could be read.
+        let wanted = (options & MEMORY_SOURCE == 0)
+            .then(|| store::wanted(request, file_id(request)))
+            .flatten();
+        if let (Some(_), Some(stored)) = (&wanted, wanted.as_ref().and_then(|w| stats::timed(Phase::Store, || w.get()))) {
+            let bytes = stored.bytes();
+            let n = bytes.len().min(size);
+            stats::timed(Phase::Write, || {
+                into_destination(request, into, size, |out| {
+                    out[..n].copy_from_slice(&bytes[..n]);
+                    Ok(n)
+                })
+            })?;
+            return Ok(Served::Stored);
+        }
         let bytes = if options & MEMORY_SOURCE == 0 {
             let mut data = vec![0; size];
             read_into(request, &mut data).map_err(|hr| fail(hr, "reading the plain source"))?;
             Some(data)
         } else { None };
-        return stats::timed(Phase::Write, || {
+        let kept = match (&wanted, &bytes) {
+            (Some(w), Some(data)) => stats::timed(Phase::Store, || w.keep(data)),
+            _ => None,
+        };
+        let write_result = stats::timed(Phase::Write, || {
             into_destination(request, into, size, |out| {
                 if let Some(data) = &bytes { out.copy_from_slice(data); }
                 else { read_into(request, out)?; }
@@ -1004,6 +1117,12 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         })
         .map(|()| Served::Plain)
         .map_err(|hr| fail(hr, "copying"));
+        if write_result.is_ok()
+            && let (Some(wanted), Some(kept)) = (wanted, kept)
+        {
+            wanted.put(kept);
+        }
+        return write_result;
     }
     let tables = if bc != 0 { Some(bcpack_tables()?) } else { None };
     // The store: a BCPack request from a file it holds is written from
@@ -1354,5 +1473,92 @@ mod queue_tests {
         assert!(!destination_in_flight(at, 32));
         release(a);
         release(b);
+    }
+
+    #[test]
+    fn hdd_elevator_sort_orders_reads_per_status_segment_and_skips_overlaps() {
+        let mut buf = [0u8; 256];
+        let dst_base = buf.as_mut_ptr();
+        let src_a = 0x1000usize as *const c_void;
+        let src_b = 0x2000usize as *const c_void;
+        let req = |off: u64, dst_off: usize, src: *const c_void| Request {
+            options: 0,
+            // SAFETY: dst_off + 16 <= 256 in all test cases.
+            destination: unsafe { dst_base.add(dst_off) }.cast(),
+            _page_offset: 0,
+            destination_size: 16,
+            source: src,
+            offset: off,
+            source_size: 16,
+            intermediate_size: 0,
+            tag: 0,
+            name: std::ptr::null(),
+        };
+        let mut status_raw = std::ptr::null_mut();
+        assert_eq!(create_status_array(std::ptr::null(), 1, std::ptr::null(), std::ptr::null(), &mut status_raw), S_OK);
+        let status_array: Array = status_raw.cast();
+        let mut cmds = vec![
+            Command::Read(req(300, 0, src_b), Some(Destination::Title)),
+            Command::Read(req(200, 16, src_a), Some(Destination::Title)),
+            Command::Read(req(100, 32, src_a), Some(Destination::Title)),
+            Command::Status(Status { array: status_array, index: 0, submitted: Stamp::now() }),
+            Command::Read(req(900, 48, src_a), Some(Destination::Title)),
+            Command::Read(req(400, 64, src_a), Some(Destination::Title)),
+        ];
+        sort_hdd_read_batches(&mut cmds);
+        let offsets: Vec<Option<u64>> = cmds
+            .iter()
+            .map(|c| match c {
+                Command::Read(r, _) => Some(r.offset),
+                Command::Status(_) => None,
+            })
+            .collect();
+        assert_eq!(offsets, [Some(100), Some(200), Some(300), None, Some(400), Some(900)]);
+
+        let mut overlap = vec![
+            Command::Read(req(500, 0, src_a), Some(Destination::Title)),
+            Command::Read(req(100, 8, src_a), Some(Destination::Title)),
+        ];
+        sort_hdd_read_batches(&mut overlap);
+        let overlap_offsets: Vec<u64> = overlap
+            .iter()
+            .filter_map(|c| match c {
+                Command::Read(r, _) => Some(r.offset),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(overlap_offsets, [500, 100]);
+    }
+
+    #[test]
+    fn hdd_urgent_priority_favors_high_priority_and_caps_starvation() {
+        let mut lanes = HashMap::new();
+        let mut bg = Lane::new(-1, 8);
+        let mut urgent = Lane::new(1, 8);
+        let req = Request {
+            options: MEMORY_SOURCE,
+            destination: std::ptr::null_mut(),
+            _page_offset: 0,
+            destination_size: 16,
+            source: std::ptr::null(),
+            offset: 0,
+            source_size: 16,
+            intermediate_size: 0,
+            tag: 0,
+            name: std::ptr::null(),
+        };
+        bg.reads.push_back((1, req, Stamp::now(), Some(Destination::Title)));
+        urgent.reads.push_back((2, req, Stamp::now(), Some(Destination::Title)));
+        lanes.insert(10, bg);
+        lanes.insert(20, urgent);
+        let mut clock = [0u64; 3];
+        clock[2] = 1_000_000;
+        let mut streak = 0;
+        for expected_streak in 1..=HDD_URGENT_STREAK_MAX {
+            assert_eq!(pick_lane_id(&lanes, &clock, true, &mut streak), Some(20));
+            assert_eq!(streak, expected_streak);
+        }
+        assert_eq!(pick_lane_id(&lanes, &clock, true, &mut streak), Some(10));
+        assert_eq!(streak, 0);
     }
 }

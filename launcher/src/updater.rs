@@ -172,6 +172,88 @@ pub fn spawn_update_check(state: Arc<Mutex<UpdateState>>) {
     });
 }
 
+/// Resolves the active MiamiVice installation directory from the running exe or configured runtime folder.
+pub fn resolve_install_dir(current_exe: Option<&Path>, runtime_dir: &str) -> PathBuf {
+    let exe_dir = current_exe.and_then(|p| p.parent()).map(Path::to_path_buf);
+    let has_runtime_files = |dir: &Path| {
+        dir.join("victory.exe").is_file() || dir.join("miamivice_launcher.json").is_file()
+    };
+    let chosen = match exe_dir {
+        Some(ref dir) if has_runtime_files(dir) => dir.clone(),
+        Some(dir) => {
+            let rt = Path::new(runtime_dir.trim());
+            if !runtime_dir.trim().is_empty() && has_runtime_files(rt) {
+                rt.to_path_buf()
+            } else {
+                dir
+            }
+        }
+        None => PathBuf::from(runtime_dir.trim()),
+    };
+    sanitize_cli_dir(&chosen)
+}
+
+/// Strips redundant trailing path separators (preserving drive roots) so cmd quotes never escape.
+fn sanitize_cli_dir(dir: &Path) -> PathBuf {
+    let raw = dir.to_string_lossy();
+    let trimmed = raw.trim().trim_end_matches(['/', '\\']);
+    if trimmed.len() == 2 && trimmed.as_bytes()[1] == b':' {
+        PathBuf::from(format!("{trimmed}\\."))
+    } else if trimmed.is_empty() {
+        dir.to_path_buf()
+    } else {
+        PathBuf::from(trimmed)
+    }
+}
+
+/// Builds the self-update batch script for a downloaded Setup installer or standalone executable.
+fn build_exe_update_script(
+    dest: &Path,
+    cache_dir: &Path,
+    current_exe: &Path,
+    install_dir: &Path,
+    is_setup: bool,
+) -> String {
+    let wait_exit = "for /L %%i in (1,1,15) do (\r\n\
+                     tasklist /FI \"IMAGENAME eq MiamiVice.exe\" 2>nul | find /I \"MiamiVice.exe\" >nul || goto mv_ready\r\n\
+                     ping 127.0.0.1 -n 2 >nul\r\n\
+                     )\r\n\
+                     :mv_ready\r\n";
+    let clean_dir = sanitize_cli_dir(install_dir);
+    let target_exe = clean_dir.join("MiamiVice.exe");
+    if is_setup {
+        format!(
+            "@echo off\r\n\
+             {wait_exit}\
+             \"{}\" --silent --dir \"{}\"\r\n\
+             del /F /Q \"{}\" >nul 2>&1\r\n\
+             rmdir /S /Q \"{}\" >nul 2>&1\r\n\
+             start \"\" \"{}\"\r\n\
+             del \"%~f0\" >nul 2>&1\r\n",
+            dest.display(),
+            clean_dir.display(),
+            dest.display(),
+            cache_dir.display(),
+            target_exe.display(),
+        )
+    } else {
+        format!(
+            "@echo off\r\n\
+             {wait_exit}\
+             copy /Y \"{}\" \"{}\" >nul\r\n\
+             del /F /Q \"{}\" >nul 2>&1\r\n\
+             rmdir /S /Q \"{}\" >nul 2>&1\r\n\
+             start \"\" \"{}\"\r\n\
+             del \"%~f0\" >nul 2>&1\r\n",
+            dest.display(),
+            current_exe.display(),
+            dest.display(),
+            cache_dir.display(),
+            current_exe.display(),
+        )
+    }
+}
+
 /// Downloads the release asset in the background and prepares the self-update script.
 pub fn spawn_update_download(
     state: Arc<Mutex<UpdateState>>,
@@ -271,47 +353,19 @@ pub fn spawn_update_download(
         }
 
         let lower = asset_name.to_ascii_lowercase();
-        let current_exe = std::env::current_exe().unwrap_or_else(|_| {
-            Path::new(&runtime_dir).join("MiamiVice.exe")
-        });
-        let install_dir = current_exe
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from(&runtime_dir));
+        let current_exe_opt = std::env::current_exe().ok();
+        let install_dir = resolve_install_dir(current_exe_opt.as_deref(), &runtime_dir);
+        let current_exe = current_exe_opt.unwrap_or_else(|| install_dir.join("MiamiVice.exe"));
 
         if lower.ends_with(".exe") {
             let script = std::env::temp_dir().join("miamivice_apply_update.cmd");
-            let cmd_body = if lower.contains("setup") {
-                format!(
-                    "@echo off\r\n\
-                     ping 127.0.0.1 -n 2 >nul\r\n\
-                     \"{}\" --silent --dir \"{}\"\r\n\
-                     del /F /Q \"{}\" >nul 2>&1\r\n\
-                     rmdir /S /Q \"{}\" >nul 2>&1\r\n\
-                     start \"\" \"{}\"\r\n\
-                     del \"%~f0\" >nul 2>&1\r\n",
-                    dest.display(),
-                    install_dir.display(),
-                    dest.display(),
-                    cache_dir.display(),
-                    install_dir.join("MiamiVice.exe").display(),
-                )
-            } else {
-                format!(
-                    "@echo off\r\n\
-                     ping 127.0.0.1 -n 2 >nul\r\n\
-                     copy /Y \"{}\" \"{}\" >nul\r\n\
-                     del /F /Q \"{}\" >nul 2>&1\r\n\
-                     rmdir /S /Q \"{}\" >nul 2>&1\r\n\
-                     start \"\" \"{}\"\r\n\
-                     del \"%~f0\" >nul 2>&1\r\n",
-                    dest.display(),
-                    current_exe.display(),
-                    dest.display(),
-                    cache_dir.display(),
-                    current_exe.display(),
-                )
-            };
+            let cmd_body = build_exe_update_script(
+                &dest,
+                &cache_dir,
+                &current_exe,
+                &install_dir,
+                lower.contains("setup"),
+            );
             if std::fs::write(&script, cmd_body).is_ok() {
                 let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
                 st.status = UpdateStatus::ReadyToApply {
@@ -336,7 +390,11 @@ pub fn spawn_update_download(
             let script = std::env::temp_dir().join("miamivice_apply_update.cmd");
             let cmd_body = format!(
                 "@echo off\r\n\
+                 for /L %%i in (1,1,15) do (\r\n\
+                 tasklist /FI \"IMAGENAME eq MiamiVice.exe\" 2>nul | find /I \"MiamiVice.exe\" >nul || goto mv_zip_ready\r\n\
                  ping 127.0.0.1 -n 2 >nul\r\n\
+                 )\r\n\
+                 :mv_zip_ready\r\n\
                  xcopy /E /Y /I /Q \"{}\\*\" \"{}\" >nul\r\n\
                  rmdir /S /Q \"{}\" >nul 2>&1\r\n\
                  start \"\" \"{}\"\r\n\
@@ -383,5 +441,40 @@ pub fn launch_apply_target(target: &Path, is_exe_script: bool) -> bool {
             .creation_flags(CREATE_NO_WINDOW)
             .spawn();
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_update_targets_runtime_install_dir_and_sanitizes_trailing_slash() {
+        let setup = Path::new(r"C:\Temp\MiamiVice-Setup-v1.0.6.exe");
+        let cache = Path::new(r"C:\Temp\MiamiViceUpdate");
+        let exe = Path::new(r"F:\MiamiVice\MiamiVice.exe");
+        let dir = Path::new(r"F:\MiamiVice\");
+        let script = build_exe_update_script(setup, cache, exe, dir, true);
+        assert!(script.contains("--silent --dir \"F:\\MiamiVice\""));
+        assert!(script.contains("start \"\" \"F:\\MiamiVice\\MiamiVice.exe\""));
+    }
+
+    #[test]
+    fn resolve_install_dir_falls_back_to_runtime_dir_when_exe_dir_has_no_runtime_files() {
+        let pid = std::process::id();
+        let tmp = std::env::temp_dir().join(format!("mivc_upd_test_{pid}"));
+        let rt_dir = tmp.join("installed");
+        let exe_dir = tmp.join("other");
+        let _ = std::fs::create_dir_all(&rt_dir);
+        let _ = std::fs::create_dir_all(&exe_dir);
+        std::fs::write(rt_dir.join("victory.exe"), b"x").unwrap();
+
+        let resolved = resolve_install_dir(
+            Some(&exe_dir.join("MiamiVice.exe")),
+            &rt_dir.to_string_lossy(),
+        );
+        assert_eq!(resolved, rt_dir);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -30,8 +30,8 @@ Playable in the open world on Windows 10/11 (64-bit) with DirectX 12. Performanc
 
 | Area | Current State |
 | :--- | :--- |
-| **Raw Frame Rate** | **13.9 - 14.7 fps** outdoor and **10.3 - 10.9 fps** interior on 6C/12T Zen 2 (720p DLSS Performance, FG OFF); higher-IPC CPUs (Alder Lake / Zen 3+) approach **20 - 30 fps** raw |
-| **Shaders & PSOs** | Built-in DXIL shader compiler + D3D12 PSO warm-up with isolated NVIDIA (`Wave32`) and AMD (`Wave64`) caches, plus optional `MIVC_HOLD_PIPELINES=0` fast menu boot |
+| **Frame Rate** | **26.5 - 28.2 raw fps** (**~56 fps** shown with FSR 3 FG 2x) at 1080p DLSS Quality in open-world free roam on 6C/12T Zen 2 (RTX 3080 10 GB); higher-IPC CPUs (Alder Lake / Zen 3+) reach **30+ fps** raw |
+| **Shaders & PSOs** | Built-in DXIL shader compiler + D3D12 PSO warm-up with isolated NVIDIA (`Wave32`) and AMD (`Wave64`) caches; `MIVC_HOLD_PIPELINES=0` skips startup hold while background-warming used & one-shot bake pipelines with zero dropped character/skin bakes |
 | **Upscaling & FG** | NVIDIA DLSS Super Resolution, AMD FSR, and DLSS / FSR 3 / MVFG Frame Generation (`2x` to `8x`) via official local SDK installers |
 | **Controls** | Auto-detects DualSense (PS5), DualShock 4 (PS4), Xbox Series, Xbox 360, or Keyboard & Mouse; dual Primary/Secondary Press, Tap & Hold keybinds |
 | **Save Editor** | Live `ASAV` / `JSAV` inspection and editing (cash, Criminal Status, Love Meter, outfits, clock, player stats) with automatic slot backups |
@@ -40,7 +40,7 @@ Playable in the open world on Windows 10/11 (64-bit) with DirectX 12. Performanc
 
 ## Quick Start
 
-1. **Install or extract MiamiVice** from the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (`MiamiVice-Setup-v1.0.51.exe` or `MiamiVice-v1.0.51-win64.zip`) into a local folder, preferably on an SSD.
+1. **Install or extract MiamiVice** from the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (`MiamiVice-Setup-v1.0.6.exe` or `MiamiVice-v1.0.6-win64.zip`) into a local folder, preferably on an SSD.
 2. **Launch `MiamiVice.exe`**: On first launch, an interactive product tour highlights where every essential setting lives.
 3. **Select your game folder**: Open **Game & Paths** -> **Auto-Detect** (or **Browse**) and pick your local `game_scarlett_master.exe` folder. Cache and Save folders automatically route to your fastest SSD unless customized.
 4. *(Optional)* **Install Upscaler SDKs**: In **Performance** -> **Upscaler SDKs**, click **NVIDIA DLSS** or **AMD FSR** to download official binaries locally (`Get-NVIDIA-DLSS.cmd` / `Get-AMD-FSR.cmd`).
@@ -54,12 +54,11 @@ Playable in the open world on Windows 10/11 (64-bit) with DirectX 12. Performanc
 Requires Windows 10/11 (64-bit), MSVC Build Tools, and the Rust toolchain in `rust-toolchain.toml`.
 
 ```powershell
-# Runtime (`dist` profile enables fat LTO, single codegen unit, and x86-64-v3 AVX2)
+# Release / distribution binaries
 cargo build --profile dist -p mivc --bin victory
 copy target\dist\victory.exe .\victory.exe
 
-# Native desktop launcher
-cargo build --release --bin MiamiVice --manifest-path launcher\Cargo.toml
+cargo build --release --manifest-path launcher\Cargo.toml
 copy launcher\target\release\MiamiVice.exe .\MiamiVice.exe
 ```
 
@@ -82,9 +81,12 @@ All runtime variables accept `MIVC_*` (primary), `MIAMIVICE_*`, `LARP_*`, and `V
 
 | Variable | Values | Effect |
 | :--- | :--- | :--- |
-| `MIVC_HOLD_PIPELINES` | `1` (default) / `0` | `0` lets you enter the main menu immediately without waiting for queued host pipelines (`Skip Startup Pipeline Hold`). |
+| `MIVC_HOLD_PIPELINES` | `1` (default) / `0` | `0` skips startup pipeline holding while background-warming previously used and one-shot bake pipelines and still waiting on cached on-disk blobs. |
 | `MIVC_AUDIO_LOCK` | `1` (launcher default) / `0` | Locks the APU audio heap in RAM to prevent Windows paging crackles/stutters. |
-| `MIVC_DSTORAGE_HDD_MODE` | `1` / `0` | Forces elevator-sorted sequential DirectStorage reads for mechanical HDDs. |
+| `MIVC_DSTORAGE_HDD_MODE` | `1` / `0` | Enables status-safe elevator-sorted sequential DirectStorage reads and urgent texture/mip prioritization for mechanical HDDs. |
+| `MIVC_DSTORAGE_HDD_CONCURRENCY` | `1`–`8` (default `4`) | Controls parallel DirectStorage reads on HDD so SATA NCQ overlaps seeks without thrashing. |
+| `MIVC_DSTORAGE_HDD_CACHE_MB` | `0`–`4096` (default `2048` on HDD) | Caps small hot-seek reads (`<= 512 KiB` source / `<= 1 MiB` dest) cached in the SSD DirectStorage store (`MIVC_DSTORAGE_CACHE_GB`, default `4` GiB in HDD mode). |
+| `MIVC_KEPT_MIPS_MB` | `192`–`768` (auto `target / 14`) | Caps retained mip caches in VRAM; launcher forces `256` only on `<= 8.5 GB` VRAM GPUs. |
 | `MIVC_PIPELINE_CACHE_DIR` / `MIVC_PIPELINE_BLOBS` | `<path>` / `0` | Relocates pipeline cache directory or disables disk pipeline blobs (`0`). |
 | `MIVC_MEMORY_ORPHANS` / `MIVC_OWNERLESS_VIEWS` | `1` / `<cap>` | Releases orphaned numbered copies and caps ownerless placed descriptor views. |
 | `MIVC_FRAME_GENERATION` | `1` / `0` & `MIVC_FRAME_GENERATOR` (`dlss`/`fsr3`/`mvfg`) | Enables HUD-isolated Frame Generation and multiplier (`2`–`8`). |
@@ -105,12 +107,13 @@ All runtime variables accept `MIVC_*` (primary), `MIAMIVICE_*`, `LARP_*`, and `V
 ### Frame Rate Benchmarks
 
 <details open>
-<summary><strong>v1.0.51 Verification & Compatibility Baseline</strong></summary>
+<summary><strong>v1.0.6 Verification & Compatibility Baseline</strong></summary>
 
 | System Specs (CPU · GPU · RAM · Storage) | Preset | Resolution & Upscaler | Frame Gen | Measured Result | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Ryzen 5 3600X · RTX 3080 10 GB · 16 GB · HDD** | Xbox Series X | 1080p · DLSS Quality (1280x720 -> 1920x1080) | **Auto (FSR 3 FG 2x) + Reflex** | **54.1s menu boot · 60.0 fps menu/load** | Zero setting warnings (`LARP_FRAME_RATE=1000`, `LARP_TEXTURE_DETAIL=full`); `70,997` warmed PSO blobs & `51,508` shaders synced; streamed heap auto-tuned to `3,094 MB` (`256 MB` kept mips) |
-| **Core i5-11400F · RTX 3060 12 GB · 16 GB · HDD** | Standard | 720p / 1080p · Upscaled | **OFF** | **~30 fps (cap)** | Enters free roam reliably; `v1.0.51` syncs `#939` placed-view SRV/UAV rebuild to resolve missing NPC faces/textures |
+| **Ryzen 5 3600X · RTX 3080 10 GB · 16 GB · HDD** | Xbox Series S (Auto-Optimize) | 1080p · DLSS Balanced/Quality | **Auto (FSR 3 FG 2x) + Reflex** | **26.5 - 28.2 raw fps (~56 shown)** | Warm HDD open-world free roam in `152.1s - 274.0s`; `4606 MB` auto stream budget (`3977 MB` title pool kept cleanly); `0` `StarvedFrames`, `0` `LowerCalls`, `0` `KEPT_DROPPED`, `0` dropped one-shot bakes; crisp NPC faces & skin |
+| **Ryzen 5 3600X · RTX 3080 10 GB · 16 GB · HDD** | Xbox Series X | 1080p · DLSS Balanced/Quality | **Auto (FSR 3 FG 2x) + Reflex** | **17.9 - 23.2 raw fps (37 shown HUD)** | Warm HDD boot-to-3D in `145.8s`; `5.8 GB` VRAM (`+0.8 GB` shared spill); streamed pool smoothly tuned `6236 -> 4606 MB`; `0` dropped draws |
+| **Core i5-11400F · RTX 3060 12 GB · 16 GB · HDD** | Standard | 720p / 1080p · Upscaled | **OFF** | **~30 fps (cap)** | Enters free roam reliably; `12 GB` cards remain uncapped (`>= 11.5 GiB` threshold) with protected one-shot face/skin bakes |
 
 </details>
 
@@ -124,21 +127,29 @@ All runtime variables accept `MIVC_*` (primary), `MIAMIVICE_*`, `LARP_*`, and `V
 
 </details>
 
-### Loading Screen Times (Measured on Pre-Warmed vs Cold HDD)
+### Loading Screen Times (Measured on Pre-Warmed vs Pre-Fix HDD)
 
 | Load Stage | Storage & State | Measured Time | Notes |
 | :--- | :--- | :--- | :--- |
-| **Boot to Main Menu** | HDD · Warm shader/PSO cache | **~64 seconds** | `~120 seconds` on cold boot; setting `Skip Startup Pipeline Hold` (`MIVC_HOLD_PIPELINES=0`) enters menu immediately |
-| **Story / Open-World Load** | Mechanical HDD · Pre-warmed PSOs | **~6m 57s (417s)** | Initial open-world load on HDD still exceeds 5 min; `MIVC_DSTORAGE_HDD_MODE=1` prevents seek thrashing |
-| **Cutscene & Area Streaming** | NVMe / SATA SSD vs HDD | **Under 5 min on SSD** | Moving game + cache + save folders onto an SSD removes HDD streaming stalls and blackouts |
+| **Boot to Main Menu** | HDD · Warm shader/PSO cache | **51.5s - 68.5s** | `MIVC_HOLD_PIPELINES=0` enters menu without waiting on full shader holds while background-warming used & bake pipelines |
+| **Story / Open-World Load** | Mechanical HDD (`v1.0.6` tuned) | **2m 26s - 4m 34s (145.8s - 274.0s)** | Down from `8m 36s` (`515.9s`) pre-fix via `MIVC_DSTORAGE_HDD_CONCURRENCY=4`, status-safe elevator sort, urgent mip prioritization, and `2 GiB` bounded SSD hot-seek cache (`~51%` open-world hit rate) |
+| **Cutscene & Area Streaming** | Mechanical HDD vs NVMe / SATA SSD | **Zero blackouts on entry** | One-shot bake protection + waiting on on-disk cached graphics blobs eliminates black cutscene entry frames even with `MIVC_HOLD_PIPELINES=0` |
 
 ---
 
-## What's Changed (v1.0.51)
+## What's Changed (v1.0.6)
 
-- **Upstream `gamingwithhomie/larp` Sync (85 Commits) & Missing NPC Face Fix:** Rebuilt placed-view SRV/UAV slots (`#939`) so streaming character face and skin textures bind consistently instead of showing missing NPC faces; added mip/upload memory reaping (`#1256`, `#889`), `MIVC_HOST_RAM_FLOOR_MB=768` (`#1162`), `<10 GiB` VRAM/RAM stream-budget auto-capping (`#1122`), built-in Ada/Blackwell MFG unlocker, null UAV float-channel fix, lock-free `RangeSet`, AVX2 shadow diffing, one-recipe-at-a-time pipeline catalog, Streamline search-path fix, cursor center-locking, and `F8` vehicle camera auto-center toggle.
-- **Startup Pipeline Hold & Setting Parser Fixes:** Updated `created()`, `listed()`, and `wait_until_all_made()` (`frame_render_phases_create`) to honor `MIVC_HOLD_PIPELINES=0` (`MIVC_SKIP_HOLD=1`) so menu entry never stalls waiting on background pipelines; added `"unlimited"` / `"uncapped"` and `"high"` / `"medium"` / `"low"` env aliases; updated `nvprofile.rs`, `run.rs`, `advisor.rs`, and `locales/*.json` to target `victory.exe`.
-- **`MiamiVice.exe` Launcher (`v1.0.51`) Fixes:** Fixed invalid `LARP_FRAME_RATE="unlimited"` -> `1000` and `LARP_TEXTURE_DETAIL="high"` -> `"full"` / `"1 level down"` / `"2 levels down"`; removed dead/stale `VICTORY_*` overrides; wired `MIVC_NO_TEARING`, `MIVC_SUBRENDER_WORKERS`, `MIVC_DSTORAGE_WORKERS`, `MIVC_HOST_RAM_FLOOR_MB=768`, `MIVC_KEPT_MIPS_MB=256`, and `MIVC_VEHICLE_AUTO_CENTER` / `MIVC_KEYBOARD_DRIVING` / `MIVC_WHEEL_SCROLL_INVERT`; fixed **Performance** hashed `blobs*` scanning so `Warmed PSOs` & `Driver Cache` show synced PSO counts instead of `0`; mapped PlayStation (`L1`/`Cross`/etc.) labels in the **Controls** selected-button bar; documented `F8` in hotkeys.
+- **Zero Dropped One-Shot Character/Face Bakes & Non-Black Fast Entry (`mivc-gpu`):** Separated true one-shot `BAKE_PIXEL_SHADERS` character/skin/decoration/LUT passes from repeating compute dispatches so compute work can never exhaust `LASTING_BANK` or permanently drop a face/skin bake. Updated `MIVC_HOLD_PIPELINES=0` to wait on one-shot bakes and on-disk cached graphics blobs while background-warming `drawn-pipelines.txt`, `dispatched-pipelines.txt`, and `BAKE_PIXEL_SHADERS`, eliminating black cutscene entry frames and blank/black NPC skins.
+- **Smooth 8–12 GB VRAM Stream Budgeting & Reduced Mip Thrashing (`mivc-gpu`):** Replaced the hard `< 10 GiB -> budget / 3` cliff in `auto_stream_budget()` with a headroom-proportional curve (lifting `RTX 3080 10 GB` stream budget from `3,094 MB` to `4,606 MB` while keeping `>= 11.5 GiB` GPUs uncapped), and increased `kept_limit()` from `target / 24` (`128..512 MiB`) to `target / 14` (`192..768 MiB`). Verified `0` `StarvedFrames`, `0` `LowerCalls`, `0` `KEPT_DROPPED`, and view-heap peak `341,413 <= 606,782`.
+- **Sub-5-Minute Mechanical HDD Streaming (`mivc-hle` DirectStorage):** Added barrier-safe `(source, offset)` elevator sorting per `Command::Status` segment, urgent priority queueing for real-time/mip buffer reads (`HDD_URGENT_STREAK_MAX = 6`), parallel SATA NCQ queue depth (`MIVC_DSTORAGE_HDD_CONCURRENCY=4` instead of serialized `1`), and a bounded `2 GiB` small-read (`<= 512 KiB` source / `<= 1 MiB` dest) SSD hot-seek cache (`MIVC_DSTORAGE_HDD_CACHE_MB=2048`), cutting warm HDD boot-to-3D times from `8m 36s` down to `2m 26s - 4m 34s`.
+- **`MiamiVice.exe` Launcher (`v1.0.6`) Auto-Optimize & Env Sync:** Synced `MIVC_DSTORAGE_HDD_CONCURRENCY=4` and `MIVC_DSTORAGE_HDD_CACHE_MB=2048` into `build_launch_env()`, relaxed the forced `MIVC_KEPT_MIPS_MB=256` cap to `<= 8,500 MB` VRAM GPUs so `10 GB+` cards use dynamic kept-mip sizing, and tuned `apply_auto_optimize()` to select `Xbox Series S` on constrained `<= 10.5 GB VRAM` + `16 GB RAM` / `HDD` setups for ~30% higher raw & FG open-world FPS.
+
+<details>
+<summary>Previous Release: v1.0.51 Summary</summary>
+
+- Synced 85 upstream compatibility commits (`#939` placed-view SRV/UAV rebuild, `#1256`/`#889` memory reaping, `#1162` RAM floor, `#1122` budget scaling, Ada/Blackwell MFG unlocker, AVX2 shadow diffing, `F8` auto-center toggle) and fixed launcher env mismatches (`LARP_FRAME_RATE=1000`, `LARP_TEXTURE_DETAIL`, `blobs*` PSO scanning, PlayStation control labels).
+
+</details>
 
 ---
 

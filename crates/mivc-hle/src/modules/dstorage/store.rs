@@ -60,6 +60,10 @@ const RECORD_HEAD: usize = 4 + 4 + KEY;
 /// Decoded bytes waiting for the writer.
 const QUEUE_BYTES: u64 = 256 << 20;
 const DEFAULT_CAP_GB: u64 = 256;
+const DEFAULT_HDD_STORE_CAP_GB: u64 = 4;
+const DEFAULT_HDD_SMALL_CACHE_MB: u64 = 2048;
+const HDD_SMALL_SOURCE_MAX: u32 = 512 << 10;
+const HDD_SMALL_DEST_MAX: u32 = 1 << 20;
 /// Largest thread-local read/write scratch buffer retained between requests.
 const SCRATCH_RETAIN_CAP: usize = 8 << 20;
 /// Payloads up to this size are merged with their record header into one write.
@@ -95,6 +99,8 @@ static STORED_BYTES: AtomicU64 = AtomicU64::new(0);
 static DUPLICATES: AtomicU64 = AtomicU64::new(0);
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 static OVER_CAP: AtomicU64 = AtomicU64::new(0);
+static HDD_STORED_BYTES: AtomicU64 = AtomicU64::new(0);
+static HDD_FULL: AtomicBool = AtomicBool::new(false);
 static CHECKED: AtomicU64 = AtomicU64::new(0);
 static DIFFERENT: AtomicU64 = AtomicU64::new(0);
 static ENTRIES: AtomicU64 = AtomicU64::new(0);
@@ -166,20 +172,47 @@ struct Entry {
     key: Key,
     path: Box<str>,
     bytes: Kept,
+    is_hdd_small: bool,
 }
 
 static STORE: OnceLock<Store> = OnceLock::new();
 
-fn parse_cap_bytes(raw: Option<&str>) -> u64 {
+fn parse_cap_bytes(raw: Option<&str>, default_gb: u64) -> u64 {
     raw.and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(DEFAULT_CAP_GB)
+        .unwrap_or(default_gb)
         .saturating_mul(1 << 30)
+}
+
+fn parse_hdd_cache_cap_bytes(hdd: bool, raw: Option<&str>) -> u64 {
+    if let Some(mb) = raw.and_then(|v| v.trim().parse::<u64>().ok()) {
+        return mb.saturating_mul(1 << 20);
+    }
+    if hdd {
+        DEFAULT_HDD_SMALL_CACHE_MB.saturating_mul(1 << 20)
+    } else {
+        0
+    }
+}
+
+fn hdd_cache_cap_bytes() -> u64 {
+    static CAP: OnceLock<u64> = OnceLock::new();
+    *CAP.get_or_init(|| {
+        parse_hdd_cache_cap_bytes(
+            super::hdd_mode(),
+            ["MIVC_DSTORAGE_HDD_CACHE_MB", "LARP_DSTORAGE_HDD_CACHE_MB"]
+                .into_iter()
+                .filter_map(|k| std::env::var(k).ok())
+                .next()
+                .as_deref(),
+        )
+    })
 }
 
 /// Keeps decoded results in `dir` (a folder of the cache) across runs. The
 /// store is read on a thread of its own; until it is, nothing is served.
 pub(crate) fn open(dir: PathBuf) {
-    let cap = parse_cap_bytes(mivc_core::env("MIVC_DSTORAGE_CACHE_GB").ok().as_deref());
+    let default_gb = if super::hdd_mode() { DEFAULT_HDD_STORE_CAP_GB } else { DEFAULT_CAP_GB };
+    let cap = parse_cap_bytes(mivc_core::env("MIVC_DSTORAGE_CACHE_GB").ok().as_deref(), default_gb);
     let store = Store::new(&dir, cap);
     if STORE.set(store).is_err() {
         return;
@@ -298,7 +331,7 @@ fn load(store: &Store, dir: &Path) -> std::io::Result<Files> {
     let index_len = index.metadata()?.len();
     let whole = (index_len - HEADER) as usize / INDEX_RECORD;
     let mut map = IndexMap::with_capacity_and_hasher(whole, Default::default());
-    let (mut data_end, mut bad) = (HEADER, 0u64);
+    let (mut data_end, mut bad, mut hdd_small_bytes) = (HEADER, 0u64, 0u64);
     let mut chunk = vec![0u8; INDEX_CHUNK_RECORDS.min(whole.max(1)) * INDEX_RECORD];
     let mut remaining = whole;
     let mut at = HEADER;
@@ -323,6 +356,10 @@ fn load(store: &Store, dir: &Path) -> std::io::Result<Files> {
                 continue;
             }
             let key = Key(record[..KEY].try_into().unwrap_or([0; KEY]));
+            let decoding = u32::from_le_bytes(record[44..48].try_into().unwrap_or_default());
+            if decoding & (BCPACK as u32) == 0 {
+                hdd_small_bytes = hdd_small_bytes.saturating_add(u64::from(loc.len));
+            }
             // A later record of a key (one stored again after a bad read) wins.
             map.insert(key, loc);
             data_end = data_end.max(loc.offset + loc.record_len());
@@ -339,6 +376,10 @@ fn load(store: &Store, dir: &Path) -> std::io::Result<Files> {
     }
     ENTRIES.store(map.len() as u64, Relaxed);
     DATA_END.store(data_end, Relaxed);
+    HDD_STORED_BYTES.store(hdd_small_bytes, Relaxed);
+    if hdd_cache_cap_bytes() > 0 && hdd_small_bytes >= hdd_cache_cap_bytes() {
+        HDD_FULL.store(true, Relaxed);
+    }
     tracing::info!(
         dir = %dir.display(),
         entries = map.len(),
@@ -387,6 +428,10 @@ fn append_entry(
         len,
         crc: zlib_rs::crc32::crc32(0, bytes),
     };
+    if entry.is_hdd_small && HDD_STORED_BYTES.load(Relaxed).saturating_add(u64::from(len)) > hdd_cache_cap_bytes() {
+        HDD_FULL.store(true, Relaxed);
+        return Ok(WriteOutcome::OverCap);
+    }
     if files.data_end.saturating_add(loc.record_len()) > store.cap {
         return Ok(WriteOutcome::OverCap);
     }
@@ -429,6 +474,9 @@ fn append_entry(
     };
     STORED.fetch_add(1, Relaxed);
     STORED_BYTES.fetch_add(u64::from(loc.len), Relaxed);
+    if entry.is_hdd_small {
+        HDD_STORED_BYTES.fetch_add(u64::from(loc.len), Relaxed);
+    }
     ENTRIES.store(entries as u64, Relaxed);
     DATA_END.store(files.data_end, Relaxed);
     Ok(WriteOutcome::Stored)
@@ -541,16 +589,26 @@ impl Key {
 pub(crate) struct Wanted<'a> {
     key: Key,
     file: &'a FileId,
+    is_hdd_small: bool,
 }
 
-/// The store's interest in a request: a BCPack request (with or without
-/// zlib) from a file the store can tell apart, while the store is open.
-/// zlib alone is not stored: its inflate is a small part of the requests'
-/// time, and a hit would read more bytes than the source it saves.
-pub(crate) fn wanted<'a>(request: &Request, file: Option<&'a FileId>) -> Option<Wanted<'a>> {
-    if request.options & BCPACK == 0 {
-        return None;
+fn request_is_wanted(request: &Request, hdd_cache_cap: u64) -> Option<bool> {
+    if request.options & BCPACK != 0 {
+        return Some(false);
     }
+    if hdd_cache_cap > 0
+        && request.source_size <= HDD_SMALL_SOURCE_MAX
+        && request.destination_size <= HDD_SMALL_DEST_MAX
+    {
+        return Some(true);
+    }
+    None
+}
+
+/// The store's interest in a request: a BCPack request (always), or a small
+/// non-BCPack request in HDD mode within the bounded SSD hot-seek budget.
+pub(crate) fn wanted<'a>(request: &Request, file: Option<&'a FileId>) -> Option<Wanted<'a>> {
+    let is_hdd_small = request_is_wanted(request, hdd_cache_cap_bytes())?;
     match STATE.load(Acquire) {
         LOADING | READY => {}
         _ => return None,
@@ -566,6 +624,7 @@ pub(crate) fn wanted<'a>(request: &Request, file: Option<&'a FileId>) -> Option<
     Some(Wanted {
         key: Key::of(file, request),
         file,
+        is_hdd_small,
     })
 }
 
@@ -734,6 +793,13 @@ impl Wanted<'_> {
             return None;
         }
         let n = bytes.len() as u64;
+        if self.is_hdd_small
+            && (HDD_FULL.load(Relaxed)
+                || HDD_STORED_BYTES.load(Relaxed).saturating_add(n) > hdd_cache_cap_bytes())
+        {
+            OVER_CAP.fetch_add(1, Relaxed);
+            return None;
+        }
         if PENDING.fetch_add(n, Relaxed) + n > QUEUE_BYTES {
             PENDING.fetch_sub(n, Relaxed);
             DROPPED.fetch_add(1, Relaxed);
@@ -750,6 +816,7 @@ impl Wanted<'_> {
             key: self.key,
             path: self.file.path.clone(),
             bytes,
+            is_hdd_small: self.is_hdd_small,
         };
         let mut queue = store.queue.lock().unwrap_or_else(|e| e.into_inner());
         if !WRITING.load(Acquire) {
@@ -891,16 +958,45 @@ mod tests {
             key,
             path: file.path.clone(),
             bytes: Kept(payload),
+            is_hdd_small: false,
         }
     }
 
     #[test]
     fn cap_parsing_saturates_without_overflow() {
-        assert_eq!(parse_cap_bytes(None), DEFAULT_CAP_GB << 30);
-        assert_eq!(parse_cap_bytes(Some("0")), 0);
-        assert_eq!(parse_cap_bytes(Some(" 64 ")), 64 << 30);
-        assert_eq!(parse_cap_bytes(Some("not-a-number")), DEFAULT_CAP_GB << 30);
-        assert_eq!(parse_cap_bytes(Some("18446744073709551615")), u64::MAX);
+        assert_eq!(parse_cap_bytes(None, DEFAULT_CAP_GB), DEFAULT_CAP_GB << 30);
+        assert_eq!(parse_cap_bytes(None, DEFAULT_HDD_STORE_CAP_GB), DEFAULT_HDD_STORE_CAP_GB << 30);
+        assert_eq!(parse_cap_bytes(Some("0"), DEFAULT_CAP_GB), 0);
+        assert_eq!(parse_cap_bytes(Some(" 64 "), DEFAULT_CAP_GB), 64 << 30);
+        assert_eq!(parse_cap_bytes(Some("not-a-number"), DEFAULT_CAP_GB), DEFAULT_CAP_GB << 30);
+        assert_eq!(parse_cap_bytes(Some("18446744073709551615"), DEFAULT_CAP_GB), u64::MAX);
+
+        assert_eq!(parse_hdd_cache_cap_bytes(false, None), 0);
+        assert_eq!(parse_hdd_cache_cap_bytes(true, None), DEFAULT_HDD_SMALL_CACHE_MB << 20);
+        assert_eq!(parse_hdd_cache_cap_bytes(true, Some("0")), 0);
+        assert_eq!(parse_hdd_cache_cap_bytes(false, Some("512")), 512 << 20);
+    }
+
+    #[test]
+    fn hdd_small_cache_filters_by_request_size_and_mode() {
+        let req = |options: u64, src: u32, dst: u32| Request {
+            options,
+            destination: std::ptr::null_mut(),
+            _page_offset: 0,
+            destination_size: dst,
+            source: std::ptr::null(),
+            offset: 0,
+            source_size: src,
+            intermediate_size: 0,
+            tag: 0,
+            name: std::ptr::null(),
+        };
+        assert_eq!(request_is_wanted(&req(BCPACK, 4 << 20, 8 << 20), 0), Some(false));
+        assert_eq!(request_is_wanted(&req(ZLIB, 128 << 10, 256 << 10), 0), None);
+        assert_eq!(request_is_wanted(&req(0, HDD_SMALL_SOURCE_MAX, HDD_SMALL_DEST_MAX), 2048 << 20), Some(true));
+        assert_eq!(request_is_wanted(&req(ZLIB, HDD_SMALL_SOURCE_MAX, HDD_SMALL_DEST_MAX), 2048 << 20), Some(true));
+        assert_eq!(request_is_wanted(&req(0, HDD_SMALL_SOURCE_MAX + 1, HDD_SMALL_DEST_MAX), 2048 << 20), None);
+        assert_eq!(request_is_wanted(&req(0, HDD_SMALL_SOURCE_MAX, HDD_SMALL_DEST_MAX + 1), 2048 << 20), None);
     }
 
     #[test]
@@ -931,8 +1027,8 @@ mod tests {
             WriteOutcome::Stored
         ));
 
-        let w_small = Wanted { key: e_small.key, file: &file };
-        let w_large = Wanted { key: e_large.key, file: &file };
+        let w_small = Wanted { key: e_small.key, file: &file, is_hdd_small: false };
+        let w_large = Wanted { key: e_large.key, file: &file, is_hdd_small: false };
         assert_eq!(w_small.get_from(&store).expect("hit small").bytes(), small.as_slice());
         assert_eq!(w_large.get_from(&store).expect("hit large").bytes(), large.as_slice());
 
@@ -970,7 +1066,7 @@ mod tests {
         READER.with(|c| c.borrow_mut().scratch.clear());
         READER.with(|c| c.borrow_mut().scratch.shrink_to_fit());
 
-        let w_normal = Wanted { key: e_normal.key, file: &file };
+        let w_normal = Wanted { key: e_normal.key, file: &file, is_hdd_small: false };
         let first_ptr = {
             let s = w_normal.get_from(&store).expect("first read");
             assert_eq!(s.bytes(), normal.as_slice());
@@ -983,7 +1079,7 @@ mod tests {
         };
         assert_eq!(first_ptr, second_ptr, "steady-state cache hits must reuse the scratch buffer");
 
-        let w_outlier = Wanted { key: e_outlier.key, file: &file };
+        let w_outlier = Wanted { key: e_outlier.key, file: &file, is_hdd_small: false };
         {
             let s = w_outlier.get_from(&store).expect("outlier read");
             assert_eq!(s.bytes(), outlier.as_slice());
@@ -1003,7 +1099,7 @@ mod tests {
         let file = fake_file("G:\\data\\transient.rpf");
         let payload = vec![0x33u8; 4096];
         let entry = make_entry(&file, 0x400, payload.clone());
-        let wanted = Wanted { key: entry.key, file: &file };
+        let wanted = Wanted { key: entry.key, file: &file, is_hdd_small: false };
 
         // Before `data.bin` exists, `read` returns `NoReader` without permanently
         // poisoning the thread-local reader handle.
@@ -1043,8 +1139,8 @@ mod tests {
         let payload_at = loc_a.offset + (RECORD_HEAD + loc_a.path_len as usize) as u64;
         write_all_at(&files.data, &[0xFF], payload_at).expect("corrupt a");
 
-        let w_a = Wanted { key: e_a.key, file: &file };
-        let w_b = Wanted { key: e_b.key, file: &file };
+        let w_a = Wanted { key: e_a.key, file: &file, is_hdd_small: false };
+        let w_b = Wanted { key: e_b.key, file: &file, is_hdd_small: false };
         assert!(w_a.get_from(&store).is_none());
         assert!(!store.index.read().unwrap().contains_key(&e_a.key));
         assert_eq!(w_b.get_from(&store).expect("b intact").bytes(), b.as_slice());
@@ -1072,7 +1168,7 @@ mod tests {
         let _files = load(&reloaded, &dir.0).expect("reload store");
         assert_eq!(reloaded.index.read().unwrap().len(), count);
         for &idx in &[0, INDEX_CHUNK_RECORDS - 1, INDEX_CHUNK_RECORDS, count - 1] {
-            let w = Wanted { key: keys[idx], file: &file };
+            let w = Wanted { key: keys[idx], file: &file, is_hdd_small: false };
             let got = w.get_from(&reloaded).expect("entry present");
             assert_eq!(got.bytes(), vec![(idx & 0xff) as u8; 64].as_slice());
         }
@@ -1095,7 +1191,7 @@ mod tests {
         let mut write_buf = Vec::new();
         append_entry(&store, &mut files, &entry, &mut write_buf).expect("seed");
         let loc = store.index.read().unwrap()[&entry.key];
-        let wanted = Wanted { key: entry.key, file: &file };
+        let wanted = Wanted { key: entry.key, file: &file, is_hdd_small: false };
         let iters = 1000usize;
 
         // Baseline read (old implementation: fresh `vec![0u8; need]` every hit).
@@ -1154,7 +1250,7 @@ mod tests {
         std::thread::scope(|s| {
             for _ in 0..threads {
                 s.spawn(|| {
-                    let w = Wanted { key: entry.key, file: &file };
+                    let w = Wanted { key: entry.key, file: &file, is_hdd_small: false };
                     let mut local = 0u64;
                     for _ in 0..per_thread {
                         let st = w.get_from(&store).expect("hit");

@@ -177,14 +177,25 @@ pub fn install(title: Title, in_flight: fn(usize, usize) -> bool, budget: Option
 /// and the layer's own heaps; a third leaves that memory its room while
 /// staying near the 2500 MB the setup guide recommends there.
 /// [`lower_budget`] still only ever lowers.
+/// Pool budget to lower the title's to: an explicit launch override stands;
+/// otherwise cards below ~11.5 GiB reserve fixed non-stream headroom (~4 GiB +
+/// 1/16 of usable VRAM) with a 1/3 floor so 8–10 GB GPUs scale smoothly without
+/// overflowing into system RAM, while 12 GB+ cards keep the title's own budget.
 fn auto_stream_budget(asked: u64, process_budget: u64, physical: u64) -> u64 {
     if asked != 0 {
         return asked;
     }
-    if physical == 0 || physical >= (10 << 30) {
+    const UNCAPPED_PHYSICAL: u64 = 11_500 << 20;
+    if physical == 0 || physical >= UNCAPPED_PHYSICAL {
         return 0;
     }
-    (process_budget.min(physical) / 3) & !0xFFFF
+    let usable = process_budget.min(physical);
+    if usable == 0 {
+        return 0;
+    }
+    let reserve = (4_096 << 20) + (usable / 16);
+    let floor = usable / 3;
+    usable.saturating_sub(reserve).max(floor) & !0xFFFF
 }
 
 /// The budget the launch asked for (`larp run --stream-budget`) takes
@@ -1083,17 +1094,21 @@ mod tests {
         // An asked-for budget always stands, whatever the card.
         assert_eq!(auto_stream_budget(2000 * MIB, 8 << 30, 8 << 30), 2000 * MIB);
         assert_eq!(auto_stream_budget(2000 * MIB, 16 << 30, 16 << 30), 2000 * MIB);
-        // No ask: a third of the smaller of process budget and the adapter's
-        // physical memory, gated on the physical size being under 10 GiB.
-        assert_eq!(auto_stream_budget(0, 8 << 30, 8 << 30), ((8 << 30) / 3) & !0xFFFF);
+        // 6 GB usable: 1/3 floor (2048 MiB) beats usable - reserve (1664 MiB).
         assert_eq!(auto_stream_budget(0, 6 << 30, 8 << 30), 2 << 30);
-        // A larger adapter whose process budget currently sits below the
-        // gate (pressure, or a low --card-budget) is not a small card.
+        // 8 GB usable: 8192 - (4096 + 512) = 3584 MiB (above 2730 MiB floor).
+        assert_eq!(auto_stream_budget(0, 8 << 30, 8 << 30), 3584 * MIB);
+        // RTX 3080 10 GB class (10,054 MiB physical, ~9,505 MiB budget): ~4815 MiB.
+        let rtx3080 = auto_stream_budget(0, 9505 * MIB, 10_054 * MIB);
+        assert!(rtx3080 > 4700 * MIB && rtx3080 < 5000 * MIB, "got {} MiB", rtx3080 >> 20);
+        // Monotonic scaling across 6 GB -> 8 GB -> 10 GB.
+        let b6 = auto_stream_budget(0, 6 << 30, 6 << 30);
+        let b8 = auto_stream_budget(0, 7372 * MIB, 8 << 30);
+        assert!(b6 < b8 && b8 < rtx3080);
+        // Larger cards (>= 11,500 MiB) leave the title budget alone even under transient pressure.
         assert_eq!(auto_stream_budget(0, 8 << 30, 16 << 30), 0);
         assert_eq!(auto_stream_budget(0, 4 << 30, 16 << 30), 0);
-        // At and above the physical gate, and with either figure unknown,
-        // nothing is asked for.
-        assert_eq!(auto_stream_budget(0, 10 << 30, 10 << 30), 0);
+        assert_eq!(auto_stream_budget(0, 12_115 * MIB, 12_115 * MIB), 0);
         assert_eq!(auto_stream_budget(0, 16 << 30, 16 << 30), 0);
         assert_eq!(auto_stream_budget(0, 0, 0), 0);
         assert_eq!(auto_stream_budget(0, 8 << 30, 0), 0);

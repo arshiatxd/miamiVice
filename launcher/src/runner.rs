@@ -516,11 +516,17 @@ pub fn build_launch_env(
     }
 
     let hdd_flag = if cfg.dstorage_hdd_io { "1" } else { "0" };
-    env.insert("MIVC_DSTORAGE_WORKERS".into(), if cfg.dstorage_hdd_io { "1" } else { "2" }.into());
+    let ds_workers = (hw.logical_cpus / 2).clamp(4, 8);
+    env.insert("MIVC_DSTORAGE_WORKERS".into(), ds_workers.to_string());
+    env.insert("MIVC_DSTORAGE_HDD_MODE".into(), hdd_flag.into());
     env.insert("LARP_DSTORAGE_HDD_MODE".into(), hdd_flag.into());
     env.insert("MIAMIVICE_DSTORAGE_HDD_MODE".into(), hdd_flag.into());
     env.insert("LARP_DSTORAGE_HDD_ELEVATOR".into(), hdd_flag.into());
     env.insert("VICTORY_DSTORAGE_HDD_ELEVATOR".into(), hdd_flag.into());
+    if cfg.dstorage_hdd_io {
+        env.insert("MIVC_DSTORAGE_HDD_CONCURRENCY".into(), "4".into());
+        env.insert("MIVC_DSTORAGE_HDD_CACHE_MB".into(), "2048".into());
+    }
     env.insert("LARP_DSTORAGE_STAGING_MB".into(), cfg.dstorage_staging_mb.to_string());
     env.insert(
         "VICTORY_DSTORAGE_STAGING_MB".into(),
@@ -529,7 +535,7 @@ pub fn build_launch_env(
     if hw.is_16gb_or_less() {
         env.insert("MIVC_HOST_RAM_FLOOR_MB".into(), "768".into());
     }
-    if hw.vram_mb <= 10_500 {
+    if hw.vram_mb <= 8_500 {
         env.insert("MIVC_KEPT_MIPS_MB".into(), "256".into());
     }
     if cfg.shader_replace_enabled {
@@ -1908,5 +1914,22 @@ mod tests {
         assert!(!targets.contains(&ttpf));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_launch_env_sets_hdd_defaults_and_vram_kept_mip_threshold() {
+        let mut cfg = LauncherConfig::default();
+        cfg.dstorage_hdd_io = true;
+
+        let mut hw = HardwareInfo::default();
+        hw.vram_mb = 10_054;
+        let env_10g = build_launch_env(&cfg, &hw, Some(GpuVendor::Nvidia));
+        assert_eq!(env_10g.get("MIVC_DSTORAGE_HDD_CONCURRENCY").map(String::as_str), Some("4"));
+        assert_eq!(env_10g.get("MIVC_DSTORAGE_HDD_CACHE_MB").map(String::as_str), Some("2048"));
+        assert!(!env_10g.contains_key("MIVC_KEPT_MIPS_MB"));
+
+        hw.vram_mb = 8_192;
+        let env_8g = build_launch_env(&cfg, &hw, Some(GpuVendor::Nvidia));
+        assert_eq!(env_8g.get("MIVC_KEPT_MIPS_MB").map(String::as_str), Some("256"));
     }
 }

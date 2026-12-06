@@ -10,7 +10,7 @@
 //! the clock to presentation if a title paces by them.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -24,6 +24,38 @@ const ORIGIN: u32 = 0;
 /// frame early).
 const TOKEN_ON_TIMEOUT: u32 = 2;
 const SIXTIETH: Duration = Duration::from_micros(16_667);
+
+/// Minimum frame interval override from `MIVC_FRAME_RATE` / `LARP_FRAME_RATE` when uncapped or > 60 FPS.
+fn parse_frame_cap_interval(raw: Option<&str>) -> Option<Duration> {
+    let text = raw?.trim().to_ascii_lowercase();
+    if matches!(text.as_str(), "0" | "unlimited" | "uncapped" | "off") {
+        return Some(Duration::from_millis(1));
+    }
+    let fps = text.parse::<u64>().ok()?;
+    if fps <= 60 {
+        return None;
+    }
+    Some(Duration::from_micros((1_000_000 / fps.min(1000)).max(1000)))
+}
+
+fn env_frame_cap_interval() -> Option<Duration> {
+    static CAP: OnceLock<Option<Duration>> = OnceLock::new();
+    *CAP.get_or_init(|| {
+        let raw = mivc_core::env("MIVC_FRAME_RATE").ok();
+        let cap = parse_frame_cap_interval(raw.as_deref());
+        if let Some(d) = cap {
+            tracing::info!(?d, "frame interval: env cap override active");
+        }
+        cap
+    })
+}
+
+fn effective_interval(title_interval: Duration) -> Duration {
+    match env_frame_cap_interval() {
+        Some(cap) => title_interval.min(cap),
+        None => title_interval,
+    }
+}
 
 struct Clock {
     start: Instant,
@@ -49,11 +81,12 @@ pub(crate) extern "system" fn set_interval(
     _period: u32,
     _flags: u32,
 ) -> HRESULT {
-    let interval = match length {
+    let requested = match length {
         0 => SIXTIETH,
         us => Duration::from_micros(u64::from(us)),
     };
-    tracing::info!(?interval, "frame interval: asked by the title");
+    let interval = effective_interval(requested);
+    tracing::info!(?interval, ?requested, "frame interval: asked by the title");
     // A new interval starts from now, after the last tick handed out.
     let first = LAST
         .iter()
@@ -104,7 +137,7 @@ fn next_tick(kind: u32) -> (u64, Duration) {
     let mut clock = clock();
     let c = clock.get_or_insert_with(|| Clock {
         start: Instant::now(),
-        interval: SIXTIETH,
+        interval: effective_interval(SIXTIETH),
         first: 0,
     });
     let elapsed = c.start.elapsed().as_nanos();
@@ -208,4 +241,20 @@ pub(crate) extern "system" fn statistics(
         unsafe { count.write(0) };
     }
     S_OK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn env_frame_cap_interval_unlocks_loading_and_high_refresh() {
+        assert_eq!(parse_frame_cap_interval(None), None);
+        assert_eq!(parse_frame_cap_interval(Some("60")), None);
+        assert_eq!(parse_frame_cap_interval(Some("30")), None);
+        assert_eq!(parse_frame_cap_interval(Some("120")), Some(Duration::from_micros(8333)));
+        assert_eq!(parse_frame_cap_interval(Some("1000")), Some(Duration::from_millis(1)));
+        assert_eq!(parse_frame_cap_interval(Some("unlimited")), Some(Duration::from_millis(1)));
+        assert_eq!(parse_frame_cap_interval(Some("0")), Some(Duration::from_millis(1)));
+    }
 }
