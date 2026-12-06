@@ -23,6 +23,10 @@ fn main() {
         "assets/love_1.png",
         "assets/love_2.png",
         "assets/love_3.png",
+        "assets/controllers/ps5_base.png",
+        "assets/controllers/ps4_base.png",
+        "assets/controllers/xb_base.png",
+        "assets/controllers/xb360_base.png",
         "bundle/MiamiVice-win64.zip",
     ] {
         println!("cargo:rerun-if-changed={asset}");
@@ -37,6 +41,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(has_embedded_fonts)");
     println!("cargo:rustc-check-cfg=cfg(has_embedded_play_font)");
     println!("cargo:rustc-check-cfg=cfg(has_embedded_save_icons)");
+    println!("cargo:rustc-check-cfg=cfg(has_embedded_controllers)");
     println!("cargo:rustc-check-cfg=cfg(has_embedded_bundle)");
 
     if Path::new("bundle/MiamiVice-win64.zip").is_file() {
@@ -70,6 +75,12 @@ fn main() {
         && (0..4).all(|i| Path::new(&format!("assets/love_{i}.png")).is_file())
     {
         println!("cargo:rustc-cfg=has_embedded_save_icons");
+    }
+    if ["ps5_base.png", "ps4_base.png", "xb_base.png", "xb360_base.png"]
+        .iter()
+        .all(|f| Path::new(&format!("assets/controllers/{f}")).is_file())
+    {
+        println!("cargo:rustc-cfg=has_embedded_controllers");
     }
     if Path::new("assets/miamivice.ico").is_file() {
         println!("cargo:rustc-cfg=has_embedded_icon");

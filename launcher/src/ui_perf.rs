@@ -378,7 +378,7 @@ fn draw_streaming_subtab(
     if !focus_key.starts_with("dstorage")
         && !matches!(
             focus_key.as_str(),
-            "staging_mb" | "stage_budget" | "texture_catchup" | "pipeline_workers" | "vendor_cache" | "binary_cache" | "preload_launch"
+            "staging_mb" | "stage_budget" | "texture_catchup" | "pipeline_workers" | "vendor_cache" | "binary_cache" | "preload_launch" | "skip_pipeline_hold"
         )
     {
         *focus_key = "dstorage_hdd".into();
@@ -524,6 +524,18 @@ fn draw_streaming_subtab(
             );
             if f_pl {
                 *focus_key = "preload_launch".into();
+            }
+
+            let (_, f_sh) = console_toggle_row(
+                ui,
+                pal,
+                focus_key == "skip_pipeline_hold",
+                false,
+                "Skip Startup Pipeline Hold",
+                &mut cfg.skip_startup_pipeline_hold,
+            );
+            if f_sh {
+                *focus_key = "skip_pipeline_hold".into();
             }
         },
         );

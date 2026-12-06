@@ -627,23 +627,24 @@ pub fn console_detail_pane(
             );
             ui.add_space(8.0);
 
-            let prev_w = inner_w;
-            let (prev_r, _) = ui.allocate_exact_size(Vec2::new(prev_w, 118.0), Sense::hover());
-            let box_bg = if pal.dark {
-                Color32::from_rgba_unmultiplied(20, 10, 38, 200)
-            } else {
-                Color32::from_rgb(245, 224, 220)
-            };
-            ui.painter().rect(
-                prev_r,
-                CornerRadius::same(4),
-                box_bg,
-                Stroke::new(1.0_f32, pal.border.gamma_multiply(0.45)),
-                egui::StrokeKind::Inside,
-            );
-            paint_setting_preview(ui.painter(), pal, prev_r, doc, cfg);
-
-            ui.add_space(10.0);
+            if doc.preview_kind != "none" {
+                let prev_w = inner_w;
+                let (prev_r, _) = ui.allocate_exact_size(Vec2::new(prev_w, 118.0), Sense::hover());
+                let box_bg = if pal.dark {
+                    Color32::from_rgba_unmultiplied(20, 10, 38, 200)
+                } else {
+                    Color32::from_rgb(245, 224, 220)
+                };
+                ui.painter().rect(
+                    prev_r,
+                    CornerRadius::same(4),
+                    box_bg,
+                    Stroke::new(1.0_f32, pal.border.gamma_multiply(0.45)),
+                    egui::StrokeKind::Inside,
+                );
+                paint_setting_preview(ui.painter(), pal, prev_r, doc, cfg);
+                ui.add_space(10.0);
+            }
             ui.add(egui::Label::new(RichText::new(&doc.summary).size(12.0).color(pal.text_muted)).wrap());
             ui.add_space(8.0);
 
@@ -731,21 +732,60 @@ fn paint_setting_preview(
             let shadow = Rect::from_min_size(Pos2::new(blk.right(), blk.bottom() - 10.0), Vec2::new(56.0, 10.0));
             painter.rect_filled(shadow, CornerRadius::same(2), Color32::from_rgba_unmultiplied(10, 4, 22, 160));
         }
+        "preset" => {
+            let (sku, scale_frac, rt_txt) = match cfg.preset {
+                HardwarePreset::XboxSeriesX => ("XSX PROFILE", 1.0_f32, if cfg.ray_tracing { "RT ON" } else { "HIGH" }),
+                HardwarePreset::XboxSeriesS => ("XSS PROFILE", 0.68_f32, "MED"),
+                HardwarePreset::LowMaxFps => ("LOW FPS BOOST", 0.42_f32, "FAST"),
+                HardwarePreset::Custom => (
+                    if cfg.custom_console_series_x { "CUSTOM · XSX" } else { "CUSTOM · XSS" },
+                    cfg.lod_scale.clamp(0.35, 1.0),
+                    if cfg.ray_tracing { "RT ON" } else { "TUNED" },
+                ),
+            };
+            let badge_r = Rect::from_min_size(Pos2::new(inner.left() + 8.0, inner.top() + 8.0), Vec2::new(112.0, 22.0));
+            painter.rect_filled(badge_r, CornerRadius::same(4), accent.gamma_multiply(0.35));
+            painter.rect_stroke(badge_r, CornerRadius::same(4), Stroke::new(1.0_f32, pal.cyan), egui::StrokeKind::Inside);
+            painter.text(badge_r.center(), egui::Align2::CENTER_CENTER, sku, FontId::proportional(10.5), pal.text);
+            painter.text(Pos2::new(inner.right() - 8.0, badge_r.center().y), egui::Align2::RIGHT_CENTER, rt_txt, FontId::proportional(10.5), pal.cyan);
+
+            let track_y = inner.center().y + 10.0;
+            let track_r = Rect::from_min_max(Pos2::new(inner.left() + 8.0, track_y), Pos2::new(inner.right() - 8.0, track_y + 10.0));
+            painter.rect_filled(track_r, CornerRadius::same(4), Color32::from_rgba_unmultiplied(255, 255, 255, 22));
+            let fill_r = Rect::from_min_max(track_r.min, Pos2::new(track_r.left() + track_r.width() * scale_frac, track_r.bottom()));
+            painter.rect_filled(fill_r, CornerRadius::same(4), accent);
+            painter.text(
+                Pos2::new(inner.left() + 8.0, inner.bottom() - 10.0),
+                egui::Align2::LEFT_CENTER,
+                &format!("{}  |  LOD {:.0}%  |  Shadow Q{}", cfg.resolution.label(), cfg.lod_scale * 100.0, cfg.shadow_quality),
+                FontId::proportional(10.0),
+                pal.text_muted,
+            );
+        }
         _ => {
-            let bars = 5;
-            let bar_w = ((inner.width() - 28.0) / bars as f32) - 6.0;
-            for i in 0..bars {
-                let h = 24.0 + ((i as f32 + 1.0) * 14.0) * match cfg.preset {
-                    HardwarePreset::XboxSeriesX => 1.0,
-                    HardwarePreset::XboxSeriesS => 0.72,
-                    HardwarePreset::LowMaxFps => 0.45,
-                    HardwarePreset::Custom => 0.85,
-                };
-                let b = Rect::from_min_size(
-                    Pos2::new(inner.left() + 14.0 + i as f32 * (bar_w + 6.0), inner.bottom() - h),
-                    Vec2::new(bar_w, h),
-                );
-                painter.rect_filled(b, CornerRadius::same(2), if i == 4 { pal.cyan } else { accent.gamma_multiply(0.7) });
+            let cpu_load = ((cfg.population_density + cfg.vehicle_density) * 0.5)
+                * if cfg.cpu_draw_boost { 0.72 } else { 1.0 };
+            let gpu_load = match cfg.texture_max_dim {
+                0 => 0.92,
+                4096 => 0.78,
+                2048 => 0.58,
+                _ => 0.36,
+            };
+            let io_load = if cfg.dstorage_hdd_io { 0.48 } else { 0.85 };
+            for (idx, (lbl, val, col)) in [
+                ("CPU LOAD", cpu_load.clamp(0.15, 1.0), pal.pink),
+                ("GPU / VRAM", gpu_load, pal.cyan),
+                ("I/O STREAM", io_load, pal.peach),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let y = inner.top() + 14.0 + idx as f32 * 26.0;
+                painter.text(Pos2::new(inner.left() + 6.0, y), egui::Align2::LEFT_CENTER, lbl, FontId::proportional(9.5), pal.text_muted);
+                let tr = Rect::from_min_max(Pos2::new(inner.left() + 84.0, y - 4.0), Pos2::new(inner.right() - 8.0, y + 4.0));
+                painter.rect_filled(tr, CornerRadius::same(3), Color32::from_rgba_unmultiplied(255, 255, 255, 20));
+                let fr = Rect::from_min_max(tr.min, Pos2::new(tr.left() + tr.width() * *val, tr.bottom()));
+                painter.rect_filled(fr, CornerRadius::same(3), *col);
             }
         }
     }

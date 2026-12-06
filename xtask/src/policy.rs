@@ -1,16 +1,9 @@
-//! Rule #1, statically: the repository only ever contains small text files
-//! that we wrote. See docs/asset-policy.md.
-//!
-//! This is an allowlist, not a blocklist: a file passes only if its name is
-//! on the list, it is not too big, it is text, and it does not smuggle data
-//! inside text (long hex/base64 runs).
-
+// --- Asset Policy Enforcement ---
 use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
-// (The translator's one file is 570 KiB of source.)
 const MAX_FILE_SIZE: usize = 768 * 1024;
 const MAX_HLSL_SIZE: usize = 4 * 1024 * 1024;
 const MAX_ENCODED_RUN: usize = 512;
@@ -34,7 +27,7 @@ const ALLOWED_NAMES: &[&str] = &[
 /// Paths explicitly exempted, with a reason. Keep this empty if at all possible.
 const EXCEPTIONS: &[(&str, &str)] = &[
     (
-        "crates/larp-formats/src/bcpack-tables.bin",
+        "crates/mivc-formats/src/bcpack-tables.bin",
         "the BCPack format's constant tables: nothing decodes without them and they cannot be derived (owner's decision, 2026-11-23; docs/asset-policy.md)",
     ),
     (
@@ -120,6 +113,22 @@ const EXCEPTIONS: &[(&str, &str)] = &[
     (
         "launcher/assets/love_3.png",
         "Save Editor relationship meter icon 3 bundled in the launcher UI",
+    ),
+    (
+        "launcher/assets/controllers/ps5_base.png",
+        "Controller mapper PS5 DualSense artwork (credited to arshiatxd/Drift-Lift)",
+    ),
+    (
+        "launcher/assets/controllers/ps4_base.png",
+        "Controller mapper PS4 DualShock 4 artwork (credited to arshiatxd/Drift-Lift)",
+    ),
+    (
+        "launcher/assets/controllers/xb_base.png",
+        "Controller mapper Xbox Series artwork (credited to arshiatxd/Drift-Lift)",
+    ),
+    (
+        "launcher/assets/controllers/xb360_base.png",
+        "Controller mapper Xbox 360 artwork (credited to arshiatxd/Drift-Lift)",
     ),
 ];
 

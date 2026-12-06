@@ -10,8 +10,8 @@ use egui::{
 use crate::config::{BindContext, LauncherConfig};
 use crate::controller::{ControllerLayout, detect_connected_controller};
 use crate::embedded::{
-    install_fonts, load_bg_frames, load_criminal_icons, load_github_icon, load_logo,
-    load_love_icons, load_palms, load_tommy,
+    install_fonts, load_bg_frames, load_controller_images, load_criminal_icons, load_github_icon,
+    load_logo, load_love_icons, load_palms, load_tommy,
 };
 use crate::gpu::{GameValidation, GpuVendor, HardwareInfo, validate_game_path};
 use crate::icons::{TabIcon, paint_floppy_icon, paint_tab_icon};
@@ -128,6 +128,7 @@ pub struct MiamiViceApp {
     ctrl_subtab: usize,
     controller_layout: ControllerLayout,
     detected_controller: ControllerLayout,
+    controller_auto_follow: bool,
     selected_pad_btn: Option<String>,
     last_pad_poll: Instant,
     quick_popup_open: bool,
@@ -156,6 +157,7 @@ pub struct MiamiViceApp {
     palms_tex: Option<TextureHandle>,
     crim_tex: Vec<TextureHandle>,
     love_tex: Vec<TextureHandle>,
+    ctrl_tex: Vec<TextureHandle>,
     nvidia_stats: CacheStats,
     amd_stats: CacheStats,
     game_val: GameValidation,
@@ -177,15 +179,19 @@ impl MiamiViceApp {
 
         let detected_controller = detect_connected_controller();
         let mut controller_layout = match detected_controller {
-            ControllerLayout::Xbox => ControllerLayout::Xbox,
-            _ => ControllerLayout::DualSense,
+            ControllerLayout::DualSense
+            | ControllerLayout::DualShock4
+            | ControllerLayout::XboxSeries
+            | ControllerLayout::Xbox360 => detected_controller,
+            ControllerLayout::KeyboardMouse => ControllerLayout::DualSense,
         };
+        let mut bind_context = BindContext::OnFoot;
 
         let preview_mode = std::env::var("MIAMIVICE_PREVIEW_STATE").ok();
         let mut tab = Tab::Home;
         let mut gfx_subtab = 0usize;
         let mut perf_subtab = 0usize;
-        let mut ctrl_subtab = 0usize;
+        let mut ctrl_subtab = if detected_controller == ControllerLayout::KeyboardMouse { 1 } else { 0 };
         let mut selected_pad_btn = None;
         let quick_popup_open = false;
         let mut demo_progress = None;
@@ -243,6 +249,26 @@ impl MiamiViceApp {
                     controller_layout = ControllerLayout::DualSense;
                     selected_pad_btn = Some("LB".into());
                 }
+                "controls_xbox" => {
+                    cfg.dark_mode = true;
+                    tab = Tab::Controls;
+                    ctrl_subtab = 0;
+                    controller_layout = ControllerLayout::XboxSeries;
+                    selected_pad_btn = Some("RB".into());
+                }
+                "controls_ps4" => {
+                    cfg.dark_mode = true;
+                    tab = Tab::Controls;
+                    ctrl_subtab = 0;
+                    controller_layout = ControllerLayout::DualShock4;
+                    selected_pad_btn = Some("X".into());
+                }
+                "controls_kbm" => {
+                    cfg.dark_mode = true;
+                    tab = Tab::Controls;
+                    ctrl_subtab = 1;
+                    bind_context = BindContext::Aircraft;
+                }
                 "saves_editor" => {
                     cfg.dark_mode = true;
                     tab = Tab::Saves;
@@ -284,6 +310,11 @@ impl MiamiViceApp {
             .into_iter()
             .enumerate()
             .map(|(i, im)| cc.egui_ctx.load_texture(format!("mv_love_{i}"), im, TextureOptions::LINEAR))
+            .collect();
+        let ctrl_tex = load_controller_images()
+            .into_iter()
+            .enumerate()
+            .map(|(i, im)| cc.egui_ctx.load_texture(format!("mv_ctrl_{i}"), im, TextureOptions::LINEAR))
             .collect();
 
         let bg_raw_frames: Vec<ColorImage> = load_bg_frames().into_iter().map(|(img, _)| img).collect();
@@ -342,6 +373,7 @@ impl MiamiViceApp {
             ctrl_subtab,
             controller_layout,
             detected_controller,
+            controller_auto_follow: true,
             selected_pad_btn,
             last_pad_poll: Instant::now(),
             quick_popup_open,
@@ -352,7 +384,7 @@ impl MiamiViceApp {
             tour_step,
             tour_dont_show,
             tour_anchors: TourAnchors::default(),
-            bind_context: BindContext::OnFoot,
+            bind_context,
             capturing_bind: None,
             external_mods,
             status_toast: String::new(),
@@ -370,6 +402,7 @@ impl MiamiViceApp {
             palms_tex,
             crim_tex,
             love_tex,
+            ctrl_tex,
             nvidia_stats,
             amd_stats,
             game_val,
@@ -853,8 +886,21 @@ impl eframe::App for MiamiViceApp {
             self.last_dark_applied = Some(self.cfg.dark_mode);
         }
 
-        if self.last_pad_poll.elapsed() > Duration::from_secs(2) {
-            self.detected_controller = detect_connected_controller();
+        if self.last_pad_poll.elapsed() > Duration::from_millis(1500) {
+            let new_det = detect_connected_controller();
+            if new_det != self.detected_controller {
+                self.detected_controller = new_det;
+                if self.controller_auto_follow {
+                    if new_det != ControllerLayout::KeyboardMouse {
+                        self.controller_layout = new_det;
+                        if self.tab == Tab::Controls {
+                            self.ctrl_subtab = 0;
+                        }
+                    } else if self.tab == Tab::Controls {
+                        self.ctrl_subtab = 1;
+                    }
+                }
+            }
             self.last_pad_poll = Instant::now();
         }
         if let Some(until) = self.toast_until
@@ -1019,6 +1065,8 @@ impl eframe::App for MiamiViceApp {
                                     &mut self.ctrl_subtab,
                                     &mut self.controller_layout,
                                     self.detected_controller,
+                                    &mut self.controller_auto_follow,
+                                    &self.ctrl_tex,
                                     &mut self.selected_pad_btn,
                                     &mut self.capturing_bind,
                                     &mut do_save,

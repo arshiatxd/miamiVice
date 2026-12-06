@@ -206,87 +206,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
-name = "larp"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "clap",
- "larp-core",
- "larp-game",
- "larp-hle",
- "larp-loader",
- "larp-pe",
- "larp-shader",
- "larp-tracy",
- "memchr",
- "tracing",
- "walkdir",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
 name = "larp-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "thiserror",
  "tracing-subscriber",
-]
-
-[[package]]
-name = "larp-formats"
-version = "0.1.0"
-
-[[package]]
-name = "larp-game"
-version = "0.1.0"
-dependencies = [
- "larp-core",
- "larp-formats",
- "larp-loader",
- "memchr",
- "thiserror",
- "tracing",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
-name = "larp-gpu"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "cc",
- "larp-core",
- "larp-formats",
- "larp-pipeline",
- "larp-shader",
- "larp-tracy",
- "tracing",
- "windows",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
-name = "larp-hle"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "larp-core",
- "larp-formats",
- "larp-game",
- "larp-gpu",
- "larp-loader",
- "larp-pe",
- "larp-tracy",
- "opus-pure",
- "tracing",
- "windows-sys",
- "zlib-rs",
 ]
 
 [[package]]
@@ -389,6 +314,82 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "mivc"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "clap",
+ "iced-x86",
+ "larp-core",
+ "larp-loader",
+ "larp-pe",
+ "larp-shader",
+ "larp-tracy",
+ "memchr",
+ "mivc-game",
+ "mivc-hle",
+ "tracing",
+ "walkdir",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "mivc-formats"
+version = "0.1.0"
+
+[[package]]
+name = "mivc-game"
+version = "0.1.0"
+dependencies = [
+ "larp-core",
+ "larp-loader",
+ "memchr",
+ "mivc-formats",
+ "thiserror",
+ "tracing",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "mivc-gpu"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "cc",
+ "larp-core",
+ "larp-pipeline",
+ "larp-shader",
+ "larp-tracy",
+ "mivc-formats",
+ "tracing",
+ "windows",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "mivc-hle"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "larp-core",
+ "larp-loader",
+ "larp-pe",
+ "larp-tracy",
+ "mivc-formats",
+ "mivc-game",
+ "mivc-gpu",
+ "opus-pure",
+ "tracing",
+ "windows-sys",
+ "zlib-rs",
+]
 
 [[package]]
 name = "nu-ansi-term"

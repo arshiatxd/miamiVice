@@ -41,6 +41,13 @@ const LOVE_BYTES: [&[u8]; 4] = [
     include_bytes!("../assets/love_2.png"),
     include_bytes!("../assets/love_3.png"),
 ];
+#[cfg(has_embedded_controllers)]
+const CTRL_BYTES: [&[u8]; 4] = [
+    include_bytes!("../assets/controllers/ps5_base.png"),
+    include_bytes!("../assets/controllers/ps4_base.png"),
+    include_bytes!("../assets/controllers/xb_base.png"),
+    include_bytes!("../assets/controllers/xb360_base.png"),
+];
 
 // --- Font Registration ---
 /// Registers UI regular/bold, script, and Play button fonts cleanly.
@@ -191,6 +198,21 @@ pub fn load_love_icons() -> Vec<ColorImage> {
     #[cfg(not(has_embedded_save_icons))]
     {
         fallbacks.iter().map(|c| circle_badge(*c)).collect()
+    }
+}
+
+/// Loads real Drift-Lift controller base images [PS5, PS4, Xbox, Xbox 360].
+pub fn load_controller_images() -> Vec<ColorImage> {
+    #[cfg(has_embedded_controllers)]
+    {
+        CTRL_BYTES
+            .iter()
+            .map(|b| decode_rgba(b).unwrap_or_else(|| circle_badge([80, 72, 108])))
+            .collect()
+    }
+    #[cfg(not(has_embedded_controllers))]
+    {
+        (0..4).map(|_| circle_badge([80, 72, 108])).collect()
     }
 }
 

@@ -38,7 +38,7 @@ pub enum ShaderError {
 }
 
 /// The translator's own sources, by which translations kept on disk tell
-/// whether this translator made them (`larp-gpu` `shader_cache`): a
+/// whether this translator made them (`mivc-gpu` `shader_cache`): a
 /// rebuild that changed no file here keeps them (the fork larp-amd,
 /// 4436f8f1). Every source file of the crate but the data files of the
 /// rules by hash (`emit/by_hash/*.rs` and `emit/sites/table.rs`, the
@@ -54,6 +54,7 @@ pub fn sources() -> &'static [&'static str] {
         include_str!("emit/bitcode.rs"),
         include_str!("emit/bitcode/opt.rs"),
         include_str!("emit/bitcode/pairs.rs"),
+        include_str!("emit/buffer_tests.rs"),
         include_str!("emit/by_hash.rs"),
         include_str!("emit/container.rs"),
         include_str!("emit/counted.rs"),
@@ -94,3 +95,20 @@ pub const SWITCHES: &[&str] = &[
     "LARP_SHADER_LOOP_LIMIT",
     "LARP_SHADER_OPT",
 ];
+
+// --- Environment Fallback Helpers ---
+/// Reads a runtime environment variable checking `MIVC_`, `MIAMIVICE_`, `LARP_`, and `VICTORY_` prefixes.
+pub(crate) fn env_var(suffix: &str) -> Option<String> {
+    let suffix = suffix.strip_prefix("LARP_").unwrap_or(suffix);
+    ["MIVC_", "MIAMIVICE_", "LARP_", "VICTORY_"]
+        .into_iter()
+        .find_map(|prefix| std::env::var(format!("{prefix}{suffix}")).ok())
+}
+
+/// Reads an OS environment variable checking `MIVC_`, `MIAMIVICE_`, `LARP_`, and `VICTORY_` prefixes.
+pub(crate) fn env_var_os(suffix: &str) -> Option<std::ffi::OsString> {
+    let suffix = suffix.strip_prefix("LARP_").unwrap_or(suffix);
+    ["MIVC_", "MIAMIVICE_", "LARP_", "VICTORY_"]
+        .into_iter()
+        .find_map(|prefix| std::env::var_os(format!("{prefix}{suffix}")))
+}

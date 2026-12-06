@@ -76,7 +76,6 @@ pub fn draw_interactive_tour(
     .expand(6.0)
     .intersect(sr);
 
-    // 4-rect spotlight mask leaving the real target control cleanly illuminated.
     egui::Area::new(egui::Id::new("tour_spotlight_mask"))
         .order(egui::Order::Foreground)
         .fixed_pos(sr.min)
@@ -104,11 +103,9 @@ pub fn draw_interactive_tour(
     let tip_w = 340.0_f32;
     let tip_h = 166.0_f32;
 
-    // Choose non-overlapping speech-bubble side relative to target control.
     let (tip_pos, arrow_pts) = compute_bubble_placement(sr, target, tip_w, tip_h);
     let bubble_col = Color32::from_rgb(138, 63, 252);
 
-    // Draw triangular pointer tail before foreground tooltip area.
     egui::Area::new(egui::Id::new("tour_bubble_tail"))
         .order(egui::Order::Tooltip)
         .fixed_pos(sr.min)

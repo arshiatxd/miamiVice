@@ -240,11 +240,11 @@ pub fn draw_saves_panel(
                             ui.label(RichText::new("Criminal Status").size(12.0).strong().color(pal.text));
                             ui.add_space(4.0);
                             let crim_vals: [(&str, i64); 5] = [
-                                ("Clean", 0),
-                                ("Hustler", 50),
-                                ("Wanted", 100),
-                                ("Kingpin", 175),
-                                ("Outlaw", 250),
+                                ("Professional", 0),
+                                ("Hardened", 50),
+                                ("Violent", 100),
+                                ("Psycho", 175),
+                                ("Irredeemable", 250),
                             ];
                             let active_crim = crim_vals
                                 .iter()
@@ -267,16 +267,32 @@ pub fn draw_saves_panel(
                             ui.add_space(10.0);
                             ui.label(RichText::new("Love Meter").size(12.0).strong().color(pal.text));
                             ui.add_space(4.0);
-                            let rel_vals: [(&str, i64); 4] = [
-                                ("Cold", -100),
-                                ("Tense", -25),
-                                ("Close", 50),
-                                ("Devoted", 100),
+                            let rel_vals: [(&str, i64, &str); 4] = [
+                                (
+                                    "Running on Empty",
+                                    -100,
+                                    "1/4 · Gray broken heart: connection is strained and nearly depleted.",
+                                ),
+                                (
+                                    "Partners in Crime",
+                                    -25,
+                                    "2/4 · Pink & gray broken heart: romance is fading; they behave more like platonic crime partners than lovers.",
+                                ),
+                                (
+                                    "Crazy in Love",
+                                    50,
+                                    "3/4 · Pink heart: firmly in love and warmly affectionate toward each other.",
+                                ),
+                                (
+                                    "Hot Together",
+                                    100,
+                                    "4/4 · Burning heart: madly in love; constantly affectionate with kisses, hugs, and compliments. Settles back toward level 3 over time without maintenance.",
+                                ),
                             ];
                             let active_love = rel_vals
                                 .iter()
                                 .enumerate()
-                                .min_by_key(|(_, (_, v))| (save_draft.relationship_raw - *v).abs())
+                                .min_by_key(|(_, (_, v, _))| (save_draft.relationship_raw - *v).abs())
                                 .map(|(i, _)| i)
                                 .unwrap_or(0);
                             if let Some(chosen) = draw_glow_icon_row(
@@ -284,12 +300,21 @@ pub fn draw_saves_panel(
                                 "love_icon_list",
                                 love_tex,
                                 &LOVE_GLOW_COLORS,
-                                &rel_vals.iter().map(|(l, _)| *l).collect::<Vec<_>>(),
+                                &rel_vals.iter().map(|(l, _, _)| *l).collect::<Vec<_>>(),
                                 active_love,
                                 pal,
                             ) {
                                 save_draft.relationship_raw = rel_vals[chosen].1;
                             }
+                            ui.add_space(4.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(rel_vals[active_love].2)
+                                        .size(11.0)
+                                        .color(pal.text_muted),
+                                )
+                                .wrap(),
+                            );
                         });
 
                     Frame::new()
@@ -406,15 +431,20 @@ fn draw_glow_icon_row(
     pal: &Palette,
 ) -> Option<usize> {
     let mut picked = None;
+    let slot_w = if !textures.is_empty() {
+        ((ui.available_width() - 4.0 * (textures.len().saturating_sub(1) as f32)) / textures.len() as f32)
+            .clamp(52.0, 84.0)
+    } else {
+        72.0
+    };
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 6.0);
         for (i, tex) in textures.iter().enumerate() {
-            let (slot_r, resp) = ui.allocate_exact_size(Vec2::new(62.0, 68.0), Sense::click());
-            let icon_c = Pos2::new(slot_r.center().x, slot_r.top() + 26.0);
+            let (slot_r, resp) = ui.allocate_exact_size(Vec2::new(slot_w, 72.0), Sense::click());
+            let icon_c = Pos2::new(slot_r.center().x, slot_r.top() + 24.0);
             let sel = i == selected_idx;
             let g_col = glow_colors.get(i).copied().unwrap_or(pal.pink);
 
-            // Soft multi-pass outer radial glow in the icon's own signature color when selected.
             if sel {
                 for (rad, alpha) in [(27.0, 20), (24.0, 34), (21.0, 52), (18.0, 74), (15.0, 96)] {
                     ui.painter().circle_filled(
@@ -431,7 +461,7 @@ fn draw_glow_icon_row(
                 );
             }
 
-            let draw_sz = if sel { Vec2::splat(44.0) } else { Vec2::splat(38.0) };
+            let draw_sz = if sel { Vec2::splat(42.0) } else { Vec2::splat(36.0) };
             let img_r = Rect::from_center_size(icon_c, draw_sz);
             let tint = if sel || resp.hovered() {
                 Color32::WHITE
@@ -445,13 +475,14 @@ fn draw_glow_icon_row(
                 tint,
             );
             let lbl = labels.get(i).copied().unwrap_or("");
-            ui.painter().text(
-                Pos2::new(slot_r.center().x, slot_r.bottom() - 8.0),
-                egui::Align2::CENTER_CENTER,
-                lbl,
-                FontId::proportional(10.0),
+            let galley = ui.painter().layout(
+                lbl.to_owned(),
+                FontId::proportional(9.5),
                 if sel { g_col } else { pal.text_muted },
+                slot_w + 4.0,
             );
+            let tx = slot_r.center().x - galley.size().x * 0.5;
+            ui.painter().galley(Pos2::new(tx, slot_r.top() + 49.0), galley, Color32::WHITE);
             if resp.clicked() {
                 picked = Some(i);
             }

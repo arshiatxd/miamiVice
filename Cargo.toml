@@ -16,12 +16,12 @@ publish = false
 larp-core = { path = "crates/larp-core" }
 larp-pe = { path = "crates/larp-pe" }
 larp-loader = { path = "crates/larp-loader" }
-larp-hle = { path = "crates/larp-hle" }
-larp-gpu = { path = "crates/larp-gpu" }
+mivc-hle = { path = "crates/mivc-hle" }
+mivc-gpu = { path = "crates/mivc-gpu" }
 larp-shader = { path = "crates/larp-shader" }
-larp-formats = { path = "crates/larp-formats" }
+mivc-formats = { path = "crates/mivc-formats" }
 larp-pipeline = { path = "crates/larp-pipeline" }
-larp-game = { path = "crates/larp-game" }
+mivc-game = { path = "crates/mivc-game" }
 larp-tracy = { path = "crates/larp-tracy" }
 
 # External crates

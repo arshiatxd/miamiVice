@@ -36,7 +36,7 @@ pub fn describe_setting(
                 HardwarePreset::Custom => "Modified manually beyond stock console presets; individual toggles and sliders override console defaults.".into(),
             },
             warning: None,
-            preview_kind: "bars",
+            preview_kind: "preset",
         },
         "custom_sku" => SettingDoc {
             title: "Console SKU Base".into(),
@@ -48,7 +48,7 @@ pub fn describe_setting(
                 "Boots with lighter Series S render targets and reduced memory footprint.".into()
             },
             warning: None,
-            preview_kind: "bars",
+            preview_kind: "preset",
         },
         "display_mode" => SettingDoc {
             title: "Display Mode".into(),
@@ -312,7 +312,7 @@ pub fn describe_setting(
                 "Full console-density crowds; demands strong single-thread CPU performance.".into()
             },
             warning: None,
-            preview_kind: "bars",
+            preview_kind: "workload",
         },
         "vehicle_density" => SettingDoc {
             title: "Vehicle Traffic Density (CPU-Bound)".into(),
@@ -326,7 +326,7 @@ pub fn describe_setting(
                 "Peak console traffic density across highways and downtown intersections.".into()
             },
             warning: None,
-            preview_kind: "bars",
+            preview_kind: "workload",
         },
         "lod_scale" => SettingDoc {
             title: "World LOD Scale".into(),
@@ -338,7 +338,7 @@ pub fn describe_setting(
                 "Maintains detailed far-horizon skyline meshes and road props.".into()
             },
             warning: None,
-            preview_kind: "bars",
+            preview_kind: "workload",
         },
         "grass_lod" => SettingDoc {
             title: "Grass & Foliage Density".into(),
@@ -350,7 +350,7 @@ pub fn describe_setting(
                 "Lush coastal vegetation with heavier geometry fill rate cost.".into()
             },
             warning: None,
-            preview_kind: "bars",
+            preview_kind: "workload",
         },
         "small_cull" => SettingDoc {
             title: "Small Object Culling".into(),
@@ -362,7 +362,7 @@ pub fn describe_setting(
                 "Preserves small roadside debris, signs, and fixtures at longer distances.".into()
             },
             warning: None,
-            preview_kind: "bars",
+            preview_kind: "workload",
         },
         "cpu_draw_boost" => SettingDoc {
             title: "CPU Draw-Call Reduction".into(),
@@ -374,7 +374,7 @@ pub fn describe_setting(
                 "Keeps full async compute and maximum vehicle mesh fidelity.".into()
             },
             warning: None,
-            preview_kind: "bars",
+            preview_kind: "workload",
         },
         "texture_max_dim" => SettingDoc {
             title: "Texture Detail Cap".into(),
@@ -392,7 +392,7 @@ pub fn describe_setting(
                 _ => "1K cap eliminating VRAM thrashing on entry GPUs or 8 GB configurations.".into(),
             },
             warning: None,
-            preview_kind: "bars",
+            preview_kind: "workload",
         },
         "anisotropic" => SettingDoc {
             title: "Anisotropic Filtering".into(),
@@ -415,7 +415,7 @@ pub fn describe_setting(
                 format!("+{:.2} bias trims distant texture memory bandwidth cleanly.", cfg.mip_lod_bias)
             },
             warning: None,
-            preview_kind: "bars",
+            preview_kind: "workload",
         },
         "reflex" => SettingDoc {
             title: "NVIDIA Reflex Low Latency".into(),
@@ -439,7 +439,7 @@ pub fn describe_setting(
                 "Disables early depth optimization (debug use only).".into()
             },
             warning: None,
-            preview_kind: "bars",
+            preview_kind: "workload",
         },
         "dstorage_hdd" => SettingDoc {
             title: "Storage & DirectStorage Reader Mode".into(),
@@ -451,7 +451,7 @@ pub fn describe_setting(
                 "Queues concurrent NVMe/SATA I/O handles for fast SSD streaming — slow on spinning disks.".into()
             },
             warning: None,
-            preview_kind: "bars",
+            preview_kind: "workload",
         },
         "staging_mb" => SettingDoc {
             title: "DirectStorage Staging Buffer".into(),
@@ -462,7 +462,7 @@ pub fn describe_setting(
                 cfg.dstorage_staging_mb
             ),
             warning: None,
-            preview_kind: "bars",
+            preview_kind: "workload",
         },
         "stage_budget" => SettingDoc {
             title: "Per-Frame Texture Stage Budget".into(),
@@ -473,7 +473,7 @@ pub fn describe_setting(
                 cfg.texture_stage_ms
             ),
             warning: None,
-            preview_kind: "bars",
+            preview_kind: "workload",
         },
         "texture_catchup" => SettingDoc {
             title: "Bounded Texture Catch-Up".into(),
@@ -485,7 +485,7 @@ pub fn describe_setting(
                 "Recommended OFF — prevents sudden 200ms frame freezes during world streaming.".into()
             },
             warning: None,
-            preview_kind: "bars",
+            preview_kind: "workload",
         },
         "pipeline_workers" => SettingDoc {
             title: "PSO Background Workers".into(),
@@ -496,7 +496,19 @@ pub fn describe_setting(
                 cfg.pipeline_workers
             ),
             warning: None,
-            preview_kind: "bars",
+            preview_kind: "workload",
+        },
+        "skip_pipeline_hold" => SettingDoc {
+            title: "Skip Startup Pipeline Hold".into(),
+            summary: "Enters the menu immediately while host pipelines compile in the background.".into(),
+            value_name: if cfg.skip_startup_pipeline_hold { "On" } else { "Off" }.into(),
+            value_detail: if cfg.skip_startup_pipeline_hold {
+                "Sets MIVC_HOLD_PIPELINES=0 to enter the title screen right away; background pipeline compilation may still pause briefly before the world loads.".into()
+            } else {
+                "Waits for queued host pipelines before completing boot to minimize mid-load pauses.".into()
+            },
+            warning: None,
+            preview_kind: "workload",
         },
         "vendor_cache" => SettingDoc {
             title: "Active GPU Cache Route".into(),
@@ -508,7 +520,7 @@ pub fn describe_setting(
                 VendorCacheMode::Amd => "Routes shaders and pipelines to C:\\miamivice-cache\\amd (Wave64).".into(),
             },
             warning: None,
-            preview_kind: "bars",
+            preview_kind: "workload",
         },
         "binary_cache" => SettingDoc {
             title: "Pipeline Binary Library".into(),
@@ -520,7 +532,7 @@ pub fn describe_setting(
                 "Rebuilds D3D12 pipelines fresh every session (not recommended).".into()
             },
             warning: None,
-            preview_kind: "bars",
+            preview_kind: "workload",
         },
         "preload_launch" => SettingDoc {
             title: "Verify Shaders Before Launch".into(),
@@ -532,7 +544,7 @@ pub fn describe_setting(
                 "Boots immediately using existing shaders; compile missing shaders manually in Performance.".into()
             },
             warning: None,
-            preview_kind: "bars",
+            preview_kind: "workload",
         },
         "mod_menu" => SettingDoc {
             title: "In-Game Mod Menu Overlay (F2)".into(),
@@ -544,7 +556,7 @@ pub fn describe_setting(
                 "F2 overlay disabled cleanly for vanilla console behavior.".into()
             },
             warning: None,
-            preview_kind: "bars",
+            preview_kind: "none",
         },
         "first_person" => SettingDoc {
             title: "First-Person Camera Mode (F7)".into(),
@@ -556,7 +568,7 @@ pub fn describe_setting(
                 "Starts in standard third-person camera; press F7 in-game to switch.".into()
             },
             warning: None,
-            preview_kind: "display",
+            preview_kind: "none",
         },
         "direct_mouse" => SettingDoc {
             title: "Direct 1:1 Mouse Camera Look".into(),
@@ -568,7 +580,7 @@ pub fn describe_setting(
                 "Uses default emulated right-stick response curve.".into()
             },
             warning: None,
-            preview_kind: "display",
+            preview_kind: "none",
         },
         "map_mouse" => SettingDoc {
             title: "World Map Mouse Navigation".into(),
@@ -580,7 +592,7 @@ pub fn describe_setting(
                 "Restricts pause map navigation to standard controller pan controls.".into()
             },
             warning: None,
-            preview_kind: "display",
+            preview_kind: "none",
         },
         "skip_intro" => SettingDoc {
             title: "Skip Boot Intro Sequence".into(),
@@ -592,7 +604,7 @@ pub fn describe_setting(
                 "Plays full boot splash sequence cleanly before entering the title screen.".into()
             },
             warning: None,
-            preview_kind: "display",
+            preview_kind: "none",
         },
         "prompts" => SettingDoc {
             title: "On-Screen Button Prompts".into(),
@@ -610,7 +622,7 @@ pub fn describe_setting(
                 _ => "Switches prompts dynamically between Controller and KB/M as you type or press pad buttons.".into(),
             },
             warning: None,
-            preview_kind: "fg",
+            preview_kind: "none",
         },
         _ => SettingDoc {
             title: "Settings".into(),
@@ -618,7 +630,7 @@ pub fn describe_setting(
             value_name: "Active".into(),
             value_detail: "Changes apply after clicking Save & Apply (or clicking the sidebar Save All icon).".into(),
             warning: None,
-            preview_kind: "bars",
+            preview_kind: "none",
         },
     }
 }

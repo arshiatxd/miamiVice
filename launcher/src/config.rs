@@ -337,28 +337,33 @@ impl BindTrigger {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
+/// Stores primary/secondary bindings and independent Press/Tap/Hold trigger modes.
 pub struct ActionBind {
     pub primary: String,
     pub secondary: String,
     pub trigger: BindTrigger,
+    pub secondary_trigger: BindTrigger,
 }
 
 impl ActionBind {
+    /// Creates an action bind initialized with primary, secondary, and trigger mode.
     pub fn new(primary: &str, secondary: &str, trigger: BindTrigger) -> Self {
         Self {
             primary: primary.to_owned(),
             secondary: secondary.to_owned(),
             trigger,
+            secondary_trigger: if secondary.is_empty() { BindTrigger::Press } else { trigger },
         }
     }
 
+    /// Formats primary and secondary keys with their trigger prefixes for controls.ini.
     pub fn to_ini_value(&self) -> String {
         let mut parts = Vec::new();
         let p = self.trigger.format_token(&self.primary);
         if !p.is_empty() {
             parts.push(p);
         }
-        let s = self.trigger.format_token(&self.secondary);
+        let s = self.secondary_trigger.format_token(&self.secondary);
         if !s.is_empty() {
             parts.push(s);
         }
@@ -597,6 +602,7 @@ pub struct LauncherConfig {
     pub pipeline_binary_cache: bool,
     pub disk_texture_store: bool,
     pub preload_before_launch: bool,
+    pub skip_startup_pipeline_hold: bool,
 
     pub controls_mode: ControlsMode,
     pub use_both_inputs: bool,
@@ -718,6 +724,7 @@ impl Default for LauncherConfig {
             pipeline_binary_cache: true,
             disk_texture_store: true,
             preload_before_launch: false,
+            skip_startup_pipeline_hold: false,
             controls_mode: ControlsMode::Auto,
             use_both_inputs: true,
             keybinds: KeybindConfig::defaults(),
@@ -1048,6 +1055,7 @@ impl LauncherConfig {
         }
     }
 
+    /// Tunes GPU quality, CPU crowd/LOD budgets, VRAM caps, and storage streaming from hardware telemetry.
     pub fn apply_auto_optimize(&mut self, hw: &HardwareInfo, sl_ok: bool, fsr_ok: bool) -> String {
         self.vendor_cache_mode = VendorCacheMode::AutoDetect;
         self.display_mode = DisplayMode::Borderless;
@@ -1057,70 +1065,164 @@ impl LauncherConfig {
         self.pipeline_binary_cache = true;
         self.disk_texture_store = true;
         self.texture_catchup = false;
+        self.skip_startup_pipeline_hold = false;
         self.ambient_light = true;
-        self.ambient_specular = true;
         self.hudless_fg = true;
         self.dstorage_hdd_io = hw.game_is_hdd;
 
         let pick_res = |target_w: u32, target_h: u32| -> DisplayResolution {
-            let max_w = hw.native_resolution.0.max(1280);
-            let max_h = hw.native_resolution.1.max(720);
-            if target_w <= max_w && target_h <= max_h {
-                DisplayResolution::new(target_w, target_h)
-            } else {
-                DisplayResolution::new(max_w, max_h)
+            let capped: Option<(u32, u32)> = hw
+                .available_resolutions
+                .iter()
+                .copied()
+                .filter(|&(w, h)| w <= target_w && h <= target_h)
+                .max_by_key(|&(w, h)| (w as u64) * (h as u64));
+            if let Some((w, h)) = capped {
+                return DisplayResolution::new(w, h);
             }
+            DisplayResolution::new(
+                hw.native_resolution.0.min(target_w).max(1280),
+                hw.native_resolution.1.min(target_h).max(720),
+            )
         };
 
-        if hw.is_8gb_tier() || hw.gpu_tier == GpuTier::Entry || hw.logical_cpus <= 6 {
-            self.apply_preset(HardwarePreset::XboxSeriesS, hw);
+        if hw.gpu_tier == GpuTier::Entry || hw.is_8gb_tier() {
+            let base = if hw.is_8gb_tier() { HardwarePreset::LowMaxFps } else { HardwarePreset::XboxSeriesS };
+            self.apply_preset(base, hw);
             self.resolution = pick_res(1280, 720);
-            self.frame_lock = FRAME_LOCK_UNLIMITED;
-            self.upscaler = match hw.vendor {
-                GpuVendor::Nvidia if sl_ok => UpscalerChoice::NvidiaDlss,
-                _ if fsr_ok => UpscalerChoice::AmdFsr,
-                _ => UpscalerChoice::Auto,
+            self.upscale_quality = if hw.gpu_tier == GpuTier::Entry {
+                UpscaleQuality::Performance
+            } else {
+                UpscaleQuality::Balanced
             };
-            self.upscale_quality = UpscaleQuality::Balanced;
-            self.frame_gen = FrameGenChoice::Auto;
-            self.frame_gen_multiplier = 2;
-            self.cpu_draw_boost = hw.logical_cpus <= 8;
+            self.shadow_quality = 1;
+            self.reflection_quality = 1;
+            self.water_quality = 0;
+            self.ray_tracing = false;
+            self.ambient_specular = false;
+            self.motion_blur = false;
+            self.anisotropic = 4;
+        } else if hw.gpu_tier == GpuTier::Mid {
+            let base = if hw.vram_mb >= 8000 { HardwarePreset::XboxSeriesX } else { HardwarePreset::XboxSeriesS };
+            self.apply_preset(base, hw);
+            self.resolution = pick_res(1920, 1080);
+            self.upscale_quality = if hw.vram_mb >= 11_000 {
+                UpscaleQuality::Quality
+            } else {
+                UpscaleQuality::Balanced
+            };
+            self.shadow_quality = 2;
+            self.reflection_quality = 2;
+            self.water_quality = 1;
+            self.ray_tracing = false;
+            self.ambient_specular = true;
+            self.motion_blur = true;
+            self.anisotropic = 8;
         } else {
             self.apply_preset(HardwarePreset::XboxSeriesX, hw);
-            self.upscaler = match hw.vendor {
-                GpuVendor::Nvidia if sl_ok => UpscalerChoice::NvidiaDlss,
-                GpuVendor::Amd if fsr_ok => UpscalerChoice::AmdFsr,
-                _ => UpscalerChoice::Auto,
-            };
-            if hw.gpu_tier == GpuTier::High && !hw.is_16gb_or_less() && !hw.game_is_hdd {
-                self.resolution = if hw.vram_mb >= 14_000 {
-                    pick_res(2560, 1440)
-                } else {
-                    pick_res(1920, 1080)
-                };
-                self.upscale_quality = UpscaleQuality::Quality;
-                self.ray_tracing = hw.dxr_supported;
-                self.texture_max_dim = if hw.vram_mb <= 11_000 { 2048 } else { 0 };
+            self.resolution = if hw.vram_mb >= 14_000 && !hw.is_16gb_or_less() && !hw.game_is_hdd {
+                pick_res(2560, 1440)
             } else {
-                let constrained = hw.vram_mb <= 11_000 || hw.is_16gb_or_less();
-                self.resolution = pick_res(1920, 1080);
-                self.upscale_quality = if constrained {
-                    UpscaleQuality::Balanced
-                } else {
-                    UpscaleQuality::Quality
-                };
-                self.ray_tracing = hw.dxr_supported && hw.gpu_tier == GpuTier::High;
-                self.cpu_draw_boost = hw.logical_cpus <= 12;
-                if self.cpu_draw_boost {
-                    self.population_density = 0.75;
-                    self.vehicle_density = 0.75;
-                }
-                self.texture_max_dim = if constrained { 2048 } else { 0 };
-            }
-            self.frame_lock = FRAME_LOCK_UNLIMITED;
-            self.frame_gen = FrameGenChoice::Auto;
-            self.frame_gen_multiplier = 2;
+                pick_res(1920, 1080)
+            };
+            self.upscale_quality = UpscaleQuality::Quality;
+            self.shadow_quality = 3;
+            self.reflection_quality = 3;
+            self.water_quality = 1;
+            self.ray_tracing = hw.dxr_supported && hw.vram_mb >= 10_000;
+            self.ambient_specular = true;
+            self.motion_blur = true;
+            self.anisotropic = 16;
         }
+
+        let cpu_tier = if hw.logical_cpus <= 6 || !hw.avx2_supported {
+            self.cpu_draw_boost = true;
+            self.population_density = 0.45;
+            self.vehicle_density = 0.45;
+            self.lod_scale = 0.55;
+            self.grass_lod = 0.25;
+            self.small_cull_threshold = 3.0;
+            self.pipeline_workers = 2;
+            "Low CPU"
+        } else if hw.logical_cpus <= 12 {
+            self.cpu_draw_boost = true;
+            self.population_density = 0.70;
+            self.vehicle_density = 0.70;
+            self.lod_scale = 0.80;
+            self.grass_lod = 0.55;
+            self.small_cull_threshold = 1.75;
+            self.pipeline_workers = 4;
+            "Mid CPU"
+        } else if hw.logical_cpus <= 16 {
+            self.cpu_draw_boost = false;
+            self.population_density = 0.90;
+            self.vehicle_density = 0.90;
+            self.lod_scale = 0.95;
+            self.grass_lod = 0.75;
+            self.small_cull_threshold = 1.15;
+            self.pipeline_workers = 6;
+            "High CPU"
+        } else {
+            self.cpu_draw_boost = false;
+            self.population_density = 1.0;
+            self.vehicle_density = 1.0;
+            self.lod_scale = 1.0;
+            self.grass_lod = 0.90;
+            self.small_cull_threshold = 1.0;
+            self.pipeline_workers = 8;
+            "Ultra CPU"
+        };
+        self.thin_threads = 0;
+
+        self.texture_max_dim = if hw.vram_mb <= 7500 || hw.is_8gb_tier() {
+            1024
+        } else if hw.vram_mb <= 11_000 || hw.is_16gb_or_less() {
+            2048
+        } else if hw.vram_mb <= 15_000 {
+            4096
+        } else {
+            0
+        };
+        self.mip_lod_bias = if hw.vram_mb <= 7500 {
+            0.5
+        } else if hw.vram_mb <= 8500 {
+            0.25
+        } else {
+            0.0
+        };
+        self.dstorage_staging_mb = if hw.is_8gb_tier() {
+            128
+        } else if hw.is_16gb_or_less() || hw.game_is_hdd {
+            256
+        } else {
+            512
+        };
+        self.texture_stage_ms = if hw.game_is_hdd || hw.logical_cpus <= 6 {
+            12
+        } else if !hw.game_is_hdd && hw.logical_cpus >= 16 && hw.vram_mb >= 12_000 {
+            24
+        } else {
+            16
+        };
+
+        self.upscaler = match hw.vendor {
+            GpuVendor::Nvidia if sl_ok => UpscalerChoice::NvidiaDlss,
+            GpuVendor::Amd if fsr_ok => UpscalerChoice::AmdFsr,
+            _ if fsr_ok => UpscalerChoice::AmdFsr,
+            _ => UpscalerChoice::Auto,
+        };
+        self.reflex_mode = if hw.vendor == GpuVendor::Nvidia {
+            if sl_ok { "boost".into() } else { "on".into() }
+        } else {
+            "off".into()
+        };
+        self.frame_lock = FRAME_LOCK_UNLIMITED;
+        self.frame_gen = FrameGenChoice::Auto;
+        self.frame_gen_multiplier = if hw.supports_dlss_fg() && hw.gpu_name.to_ascii_uppercase().contains("RTX 50") {
+            3
+        } else {
+            2
+        };
 
         let fg = self.resolve_frame_gen(hw, sl_ok, fsr_ok);
         let fg_desc = if fg.active {
@@ -1129,10 +1231,11 @@ impl LauncherConfig {
             "Off".into()
         };
         format!(
-            "Auto-Optimized ({}): {} · {} · {} · FG: {}",
+            "Auto-Optimized ({} · {cpu_tier}): {} · {} ({}) · {} · FG: {}",
             self.preset.label(),
             self.resolution.label(),
             self.upscaler.label(),
+            self.upscale_quality.label(),
             hw.game_drive_label,
             fg_desc,
         )

@@ -10,11 +10,13 @@ use crate::config::{BindContext, KeybindConfig, LauncherConfig};
 use crate::theme::{Palette, console_section_label, console_stepper_row, soft_btn};
 
 // --- Connected Device Detection ---
-/// Represents the active detected or selected input controller layout.
+/// Active detected or manually previewed controller hardware layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControllerLayout {
     DualSense,
-    Xbox,
+    DualShock4,
+    XboxSeries,
+    Xbox360,
     KeyboardMouse,
 }
 
@@ -23,8 +25,25 @@ impl ControllerLayout {
     pub fn label(self) -> &'static str {
         match self {
             Self::DualSense => "DualSense (PS5)",
-            Self::Xbox => "Xbox Wireless",
+            Self::DualShock4 => "DualShock 4 (PS4)",
+            Self::XboxSeries => "Xbox Series / One",
+            Self::Xbox360 => "Xbox 360",
             Self::KeyboardMouse => "Keyboard & Mouse",
+        }
+    }
+
+    /// Returns whether this layout uses PlayStation button glyphs.
+    pub fn is_playstation(self) -> bool {
+        matches!(self, Self::DualSense | Self::DualShock4)
+    }
+
+    /// Maps layout to embedded controller asset index `(ps5, ps4, xb, xb360)`.
+    pub fn texture_index(self) -> usize {
+        match self {
+            Self::DualSense | Self::KeyboardMouse => 0,
+            Self::DualShock4 => 1,
+            Self::XboxSeries => 2,
+            Self::Xbox360 => 3,
         }
     }
 }
@@ -105,10 +124,16 @@ pub fn detect_connected_controller() -> ControllerLayout {
                         && matches!(info.hid.us_usage, 0x0004 | 0x0005)
                     {
                         if info.hid.dw_vendor_id == 0x054C {
+                            if matches!(info.hid.dw_product_id, 0x05C4 | 0x09CC | 0x0BA0) {
+                                return ControllerLayout::DualShock4;
+                            }
                             return ControllerLayout::DualSense;
                         }
                         if info.hid.dw_vendor_id == 0x045E {
-                            return ControllerLayout::Xbox;
+                            if matches!(info.hid.dw_product_id, 0x028E | 0x028F | 0x0291 | 0x02A1 | 0x0719) {
+                                return ControllerLayout::Xbox360;
+                            }
+                            return ControllerLayout::XboxSeries;
                         }
                     }
                 }
@@ -132,7 +157,7 @@ pub fn detect_connected_controller() -> ControllerLayout {
             }
             FreeLibrary(dll);
             if connected {
-                return ControllerLayout::Xbox;
+                return ControllerLayout::XboxSeries;
             }
         }
     }
@@ -271,13 +296,15 @@ fn resolve_action(
 }
 
 // --- Interactive Diagram Stage ---
-/// Renders the console-style left scheme/preview pane and clickable DualSense/Xbox diagram.
+/// Renders the control-scheme selector, live device detector, and real controller diagram.
 pub fn draw_controller_stage(
     ui: &mut Ui,
     pal: &Palette,
     cfg: &mut LauncherConfig,
     layout: &mut ControllerLayout,
     detected: ControllerLayout,
+    auto_follow: &mut bool,
+    ctrl_tex: &[egui::TextureHandle],
     ctx_tab: &mut BindContext,
     selected_btn: &mut Option<String>,
     toast_out: &mut Option<String>,
@@ -331,21 +358,44 @@ pub fn draw_controller_stage(
                                 pal.cyan
                             }),
                     );
-                    ui.add_space(4.0);
+                    ui.add_space(5.0);
                     ui.horizontal_wrapped(|ui| {
-                        for l in [ControllerLayout::DualSense, ControllerLayout::Xbox] {
+                        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                        let auto_btn = egui::Button::new(
+                            RichText::new("Auto")
+                                .size(10.5)
+                                .strong()
+                                .color(if *auto_follow { Color32::WHITE } else { pal.text_muted }),
+                        )
+                        .fill(if *auto_follow { pal.pink } else { pal.card })
+                        .stroke(Stroke::new(1.0_f32, if *auto_follow { pal.cyan } else { pal.border.gamma_multiply(0.5) }))
+                        .corner_radius(CornerRadius::same(4))
+                        .min_size(Vec2::new(42.0, 21.0));
+                        if ui.add(auto_btn).clicked() {
+                            *auto_follow = true;
+                            if detected != ControllerLayout::KeyboardMouse {
+                                *layout = detected;
+                            }
+                        }
+                        for (l, lbl) in [
+                            (ControllerLayout::DualSense, "PS5"),
+                            (ControllerLayout::DualShock4, "PS4"),
+                            (ControllerLayout::XboxSeries, "Xbox"),
+                            (ControllerLayout::Xbox360, "360"),
+                        ] {
                             let active = *layout == l;
                             let btn = egui::Button::new(
-                                RichText::new(if l == ControllerLayout::DualSense { "DualSense" } else { "Xbox" })
-                                    .size(11.0)
+                                RichText::new(lbl)
+                                    .size(10.5)
                                     .strong()
                                     .color(if active { Color32::WHITE } else { pal.text }),
                             )
                             .fill(if active { pal.magenta } else { pal.card })
                             .stroke(Stroke::new(1.0_f32, if active { pal.cyan } else { pal.border.gamma_multiply(0.5) }))
                             .corner_radius(CornerRadius::same(4))
-                            .min_size(Vec2::new(78.0, 22.0));
+                            .min_size(Vec2::new(40.0, 21.0));
                             if ui.add(btn).clicked() {
+                                *auto_follow = false;
                                 *layout = l;
                             }
                         }
@@ -400,13 +450,11 @@ pub fn draw_controller_stage(
                 ui.set_max_width(right_w);
                 let (stage_r, _) = ui.allocate_exact_size(Vec2::new(right_w, 340.0), Sense::hover());
 
-            // Vertical divider between left column and controller stage.
             ui.painter().line_segment(
                 [Pos2::new(stage_r.left() - 6.0, stage_r.top() + 8.0), Pos2::new(stage_r.left() - 6.0, stage_r.bottom() - 8.0)],
                 Stroke::new(1.0_f32, pal.border.gamma_multiply(0.45)),
             );
 
-            // Context title and pink vertical leader line.
             let title_pos = Pos2::new(stage_r.center().x, stage_r.top() + 18.0);
             ui.painter().text(
                 title_pos,
@@ -416,30 +464,23 @@ pub fn draw_controller_stage(
                 pal.text,
             );
             let pad_rect = Rect::from_center_size(
-                Pos2::new(stage_r.center().x, stage_r.top() + 182.0),
-                Vec2::new((stage_r.width() * 0.34).clamp(180.0, 232.0), 156.0),
+                Pos2::new(stage_r.center().x, stage_r.top() + 188.0),
+                Vec2::new((stage_r.width() * 0.40).clamp(210.0, 280.0), 175.0),
             );
             ui.painter().line_segment(
-                [Pos2::new(title_pos.x, title_pos.y + 16.0), Pos2::new(pad_rect.center().x, pad_rect.top() - 6.0)],
+                [Pos2::new(title_pos.x, title_pos.y + 16.0), Pos2::new(pad_rect.center().x, pad_rect.top() - 8.0)],
                 Stroke::new(1.2_f32, pal.pink),
             );
 
-            // Paint controller artwork (DualSense or Xbox) and clickable button pads.
             let active_id = selected_btn.clone();
-            let hit_pad = match layout {
-                ControllerLayout::DualSense | ControllerLayout::KeyboardMouse => {
-                    paint_dualsense(ui, pal, pad_rect, active_id.as_deref())
-                }
-                ControllerLayout::Xbox => paint_xbox(ui, pal, pad_rect, active_id.as_deref()),
-            };
-            if let Some(clicked_btn) = hit_pad {
+            if let Some(clicked_btn) = paint_controller_image(ui, pal, pad_rect, *layout, ctrl_tex, active_id.as_deref()) {
                 *selected_btn = Some(clicked_btn);
             }
 
-            // Paint left and right callout labels flanking the controller.
             let col_y0 = stage_r.top() + 56.0;
             let row_step = 28.0;
-            let left_text_x = (pad_rect.left() - 30.0).max(stage_r.left() + 110.0);
+            let is_xbox = !layout.is_playstation();
+            let left_text_x = (pad_rect.left() - 22.0).max(stage_r.left() + 114.0);
             for (i, entry) in LEFT_CALLOUTS_ON_FOOT.iter().enumerate() {
                 let y = col_y0 + (i as f32) * row_step;
                 let action_lbl = resolve_action(
@@ -455,7 +496,7 @@ pub fn draw_controller_stage(
                 if is_sel || resp.hovered() {
                     ui.painter().rect_filled(row_r, CornerRadius::same(4), pal.pink.gamma_multiply(if is_sel { 0.30 } else { 0.14 }));
                 }
-                let badge = if *layout == ControllerLayout::Xbox { entry.badge_xbox } else { entry.badge_ps };
+                let badge = if is_xbox { entry.badge_xbox } else { entry.badge_ps };
                 paint_mini_btn_badge(ui.painter(), Pos2::new(left_text_x + 6.0, y), badge, is_sel || resp.hovered(), pal);
                 ui.painter().text(
                     Pos2::new(left_text_x - 8.0, y),
@@ -469,7 +510,7 @@ pub fn draw_controller_stage(
                 }
             }
 
-            let right_text_x = (pad_rect.right() + 30.0).min(stage_r.right() - 124.0);
+            let right_text_x = (pad_rect.right() + 22.0).min(stage_r.right() - 122.0);
             for (i, entry) in RIGHT_CALLOUTS_ON_FOOT.iter().enumerate() {
                 let y = col_y0 + (i as f32) * row_step;
                 let action_lbl = resolve_action(
@@ -485,7 +526,7 @@ pub fn draw_controller_stage(
                 if is_sel || resp.hovered() {
                     ui.painter().rect_filled(row_r, CornerRadius::same(4), pal.pink.gamma_multiply(if is_sel { 0.30 } else { 0.14 }));
                 }
-                let badge = if *layout == ControllerLayout::Xbox { entry.badge_xbox } else { entry.badge_ps };
+                let badge = if is_xbox { entry.badge_xbox } else { entry.badge_ps };
                 paint_mini_btn_badge(ui.painter(), Pos2::new(right_text_x - 6.0, y), badge, is_sel || resp.hovered(), pal);
                 ui.painter().text(
                     Pos2::new(right_text_x + 8.0, y),
@@ -499,7 +540,6 @@ pub fn draw_controller_stage(
                 }
             }
 
-            // Drift-Lift style inline click-to-map control bar directly under the diagram.
             ui.add_space(6.0);
             Frame::new()
                 .fill(pal.card_alt.gamma_multiply(0.55))
@@ -571,120 +611,139 @@ fn paint_mini_btn_badge(painter: &egui::Painter, c: Pos2, txt: &str, active: boo
     painter.text(c, egui::Align2::CENTER_CENTER, txt, FontId::proportional(8.5), Color32::WHITE);
 }
 
-/// Renders a crisp DualSense controller diagram and returns clicked button ID if pressed.
-fn paint_dualsense(ui: &mut Ui, pal: &Palette, r: Rect, active: Option<&str>) -> Option<String> {
-    let p = ui.painter();
-    let white = Color32::from_rgb(244, 244, 250);
-    let grip_dark = Color32::from_rgb(30, 26, 40);
+/// Renders the Drift-Lift controller photograph with clickable normalized button hotspots.
+fn paint_controller_image(
+    ui: &mut Ui,
+    pal: &Palette,
+    bounds: Rect,
+    layout: ControllerLayout,
+    ctrl_tex: &[egui::TextureHandle],
+    active: Option<&str>,
+) -> Option<String> {
+    let tex = ctrl_tex.get(layout.texture_index()).or_else(|| ctrl_tex.first());
+    let img_rect = if let Some(t) = tex {
+        let sz = t.size_vec2();
+        let aspect = if sz.y > 0.0 { sz.x / sz.y } else { 1.7 };
+        let w = bounds.width().min(bounds.height() * aspect);
+        let h = w / aspect;
+        let fitted = Rect::from_center_size(bounds.center(), Vec2::new(w, h));
+        ui.painter().image(
+            t.id(),
+            fitted,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+        fitted
+    } else {
+        bounds
+    };
 
-    // Grips and main contoured shell.
-    let l_grip = Rect::from_min_max(Pos2::new(r.left() + r.width() * 0.04, r.top() + r.height() * 0.36), Pos2::new(r.left() + r.width() * 0.25, r.bottom() - 4.0));
-    let r_grip = Rect::from_min_max(Pos2::new(r.right() - r.width() * 0.25, r.top() + r.height() * 0.36), Pos2::new(r.right() - r.width() * 0.04, r.bottom() - 4.0));
-    p.rect_filled(l_grip, CornerRadius::same(18), white);
-    p.rect_filled(r_grip, CornerRadius::same(18), white);
+    const PS5_SPOTS: [(&str, f32, f32, f32); 16] = [
+        ("LT", 0.20, 0.06, 9.0),
+        ("LB", 0.22, 0.14, 9.5),
+        ("RT", 0.81, 0.06, 9.0),
+        ("RB", 0.78, 0.14, 9.5),
+        ("VIEW", 0.50, 0.36, 13.0),
+        ("MENU", 0.74, 0.34, 8.0),
+        ("DP_UP", 0.175, 0.44, 7.5),
+        ("DP_D", 0.175, 0.61, 7.5),
+        ("DP_L", 0.125, 0.53, 7.5),
+        ("DP_R", 0.225, 0.53, 7.5),
+        ("LS", 0.335, 0.72, 14.0),
+        ("RS", 0.665, 0.72, 14.0),
+        ("Y", 0.825, 0.41, 8.5),
+        ("A", 0.825, 0.63, 8.5),
+        ("X", 0.745, 0.52, 8.5),
+        ("B", 0.905, 0.52, 8.5),
+    ];
+    const PS4_SPOTS: [(&str, f32, f32, f32); 16] = [
+        ("LT", 0.205, 0.05, 9.0),
+        ("LB", 0.205, 0.13, 9.5),
+        ("RT", 0.795, 0.05, 9.0),
+        ("RB", 0.795, 0.13, 9.5),
+        ("VIEW", 0.495, 0.37, 13.0),
+        ("MENU", 0.70, 0.35, 8.0),
+        ("DP_UP", 0.20, 0.42, 7.5),
+        ("DP_D", 0.20, 0.59, 7.5),
+        ("DP_L", 0.145, 0.505, 7.5),
+        ("DP_R", 0.255, 0.505, 7.5),
+        ("LS", 0.35, 0.71, 14.0),
+        ("RS", 0.65, 0.71, 14.0),
+        ("Y", 0.80, 0.39, 8.5),
+        ("A", 0.80, 0.62, 8.5),
+        ("X", 0.725, 0.505, 8.5),
+        ("B", 0.875, 0.505, 8.5),
+    ];
+    const XB_SPOTS: [(&str, f32, f32, f32); 16] = [
+        ("LT", 0.20, 0.06, 9.0),
+        ("LB", 0.20, 0.14, 9.5),
+        ("RT", 0.79, 0.06, 9.0),
+        ("RB", 0.79, 0.14, 9.5),
+        ("LS", 0.23, 0.43, 14.0),
+        ("VIEW", 0.425, 0.44, 8.0),
+        ("MENU", 0.575, 0.44, 8.0),
+        ("DP_UP", 0.36, 0.61, 7.5),
+        ("DP_D", 0.36, 0.75, 7.5),
+        ("DP_L", 0.305, 0.68, 7.5),
+        ("DP_R", 0.415, 0.68, 7.5),
+        ("Y", 0.77, 0.325, 8.5),
+        ("A", 0.77, 0.54, 8.5),
+        ("X", 0.695, 0.43, 8.5),
+        ("B", 0.84, 0.43, 8.5),
+        ("RS", 0.64, 0.67, 14.0),
+    ];
+    const XB360_SPOTS: [(&str, f32, f32, f32); 16] = [
+        ("LT", 0.22, 0.07, 9.0),
+        ("LB", 0.24, 0.16, 9.5),
+        ("RT", 0.80, 0.07, 9.0),
+        ("RB", 0.775, 0.16, 9.5),
+        ("LS", 0.19, 0.49, 14.0),
+        ("VIEW", 0.39, 0.515, 8.0),
+        ("MENU", 0.61, 0.515, 8.0),
+        ("DP_UP", 0.345, 0.67, 7.5),
+        ("DP_D", 0.345, 0.80, 7.5),
+        ("DP_L", 0.295, 0.735, 7.5),
+        ("DP_R", 0.395, 0.735, 7.5),
+        ("Y", 0.815, 0.385, 8.5),
+        ("A", 0.815, 0.61, 8.5),
+        ("X", 0.73, 0.50, 8.5),
+        ("B", 0.895, 0.50, 8.5),
+        ("RS", 0.625, 0.72, 14.0),
+    ];
 
-    let center_plate = Rect::from_min_max(Pos2::new(r.left() + r.width() * 0.10, r.top() + r.height() * 0.16), Pos2::new(r.right() - r.width() * 0.10, r.top() + r.height() * 0.68));
-    p.rect_filled(center_plate, CornerRadius::same(22), white);
-
-    let black_trim = Rect::from_center_size(Pos2::new(r.center().x, r.top() + r.height() * 0.60), Vec2::new(r.width() * 0.44, r.height() * 0.28));
-    p.rect_filled(black_trim, CornerRadius::same(14), grip_dark);
-
-    // Touchpad with iconic blue light bar accent edges.
-    let tp = Rect::from_center_size(Pos2::new(r.center().x, r.top() + r.height() * 0.30), Vec2::new(r.width() * 0.34, r.height() * 0.22));
-    p.rect_filled(tp, CornerRadius::same(6), Color32::from_rgb(232, 236, 246));
-    p.line_segment([Pos2::new(tp.left(), tp.top() + 3.0), Pos2::new(tp.left() - 2.0, tp.bottom() - 3.0)], Stroke::new(2.0_f32, pal.cyan));
-    p.line_segment([Pos2::new(tp.right(), tp.top() + 3.0), Pos2::new(tp.right() + 2.0, tp.bottom() - 3.0)], Stroke::new(2.0_f32, pal.cyan));
+    let spots = match layout {
+        ControllerLayout::DualShock4 => &PS4_SPOTS,
+        ControllerLayout::XboxSeries => &XB_SPOTS,
+        ControllerLayout::Xbox360 => &XB360_SPOTS,
+        _ => &PS5_SPOTS,
+    };
 
     let mut hit = None;
-    let mut btn_dot = |id: &'static str, pos: Pos2, rad: f32, lbl: &str| {
-        let rr = Rect::from_center_size(pos, Vec2::splat(rad * 2.3));
-        let resp = ui.interact(rr, ui.id().with(("ds_hit", id)), Sense::click());
-        let sel = active == Some(id);
-        let fill = if sel { pal.pink } else if resp.hovered() { pal.magenta } else { Color32::from_rgb(56, 48, 72) };
-        p.circle_filled(pos, rad, fill);
-        p.circle_stroke(pos, rad, Stroke::new(1.2_f32, if sel { pal.cyan } else { Color32::from_rgb(180, 178, 194) }));
-        p.text(pos, egui::Align2::CENTER_CENTER, lbl, FontId::proportional(8.0), Color32::WHITE);
+    let p = ui.painter();
+    let eff_active = match active {
+        Some("L3") => Some("LS"),
+        Some("R3") => Some("RS"),
+        other => other,
+    };
+
+    for &(id, u, v, rad) in spots {
+        let pos = Pos2::new(img_rect.left() + img_rect.width() * u, img_rect.top() + img_rect.height() * v);
+        let rr = Rect::from_center_size(pos, Vec2::splat(rad * 2.2));
+        let resp = ui.interact(rr, ui.id().with(("pad_spot", id)), Sense::click());
+        let sel = eff_active == Some(id);
+        if sel {
+            p.circle_filled(pos, rad + 3.0, pal.pink.gamma_multiply(0.32));
+            p.circle_stroke(pos, rad + 3.0, Stroke::new(2.0_f32, pal.cyan));
+            p.circle_stroke(pos, rad + 6.0, Stroke::new(1.2_f32, pal.pink.gamma_multiply(0.75)));
+        } else if resp.hovered() {
+            p.circle_filled(pos, rad + 2.0, pal.cyan.gamma_multiply(0.22));
+            p.circle_stroke(pos, rad + 2.0, Stroke::new(1.5_f32, pal.cyan));
+        } else {
+            p.circle_stroke(pos, rad, Stroke::new(0.8_f32, pal.cyan.gamma_multiply(0.18)));
+        }
         if resp.clicked() {
             hit = Some(id.to_owned());
         }
-    };
-
-    // Hitboxes on triggers/bumpers, touchpad, face buttons, sticks, and dpad.
-    btn_dot("VIEW", tp.center(), 10.0, "TP");
-    btn_dot("LB", Pos2::new(r.left() + r.width() * 0.20, r.top() + r.height() * 0.14), 8.5, "L1");
-    btn_dot("LT", Pos2::new(r.left() + r.width() * 0.22, r.top() + r.height() * 0.06), 7.5, "L2");
-    btn_dot("RB", Pos2::new(r.right() - r.width() * 0.20, r.top() + r.height() * 0.14), 8.5, "R1");
-    btn_dot("RT", Pos2::new(r.right() - r.width() * 0.22, r.top() + r.height() * 0.06), 7.5, "R2");
-    btn_dot("MENU", Pos2::new(tp.right() + 10.0, tp.center().y - 8.0), 6.5, "=");
-
-    let dp_c = Pos2::new(r.left() + r.width() * 0.21, r.top() + r.height() * 0.40);
-    btn_dot("DP_UP", dp_c + Vec2::new(0.0, -11.0), 6.5, "^");
-    btn_dot("DP_D", dp_c + Vec2::new(0.0, 11.0), 6.5, "v");
-    btn_dot("DP_L", dp_c + Vec2::new(-11.0, 0.0), 6.5, "<");
-    btn_dot("DP_R", dp_c + Vec2::new(11.0, 0.0), 6.5, ">");
-
-    let abxy_c = Pos2::new(r.right() - r.width() * 0.21, r.top() + r.height() * 0.39);
-    btn_dot("Y", abxy_c + Vec2::new(0.0, -13.0), 7.5, "Y");
-    btn_dot("A", abxy_c + Vec2::new(0.0, 13.0), 7.5, "X");
-    btn_dot("X", abxy_c + Vec2::new(-13.0, 0.0), 7.5, "SQ");
-    btn_dot("B", abxy_c + Vec2::new(13.0, 0.0), 7.5, "O");
-
-    btn_dot("LS", Pos2::new(r.left() + r.width() * 0.36, r.top() + r.height() * 0.59), 13.0, "L");
-    btn_dot("RS", Pos2::new(r.right() - r.width() * 0.36, r.top() + r.height() * 0.59), 13.0, "R");
-
-    hit
-}
-
-/// Renders an Xbox Series wireless controller diagram and returns clicked button ID if pressed.
-fn paint_xbox(ui: &mut Ui, pal: &Palette, r: Rect, active: Option<&str>) -> Option<String> {
-    let p = ui.painter();
-    let white = Color32::from_rgb(245, 245, 250);
-    let body = Rect::from_min_max(Pos2::new(r.left() + r.width() * 0.07, r.top() + r.height() * 0.14), Pos2::new(r.right() - r.width() * 0.07, r.top() + r.height() * 0.72));
-    p.rect_filled(body, CornerRadius::same(24), white);
-    let l_grip = Rect::from_min_max(Pos2::new(r.left() + r.width() * 0.04, r.top() + r.height() * 0.38), Pos2::new(r.left() + r.width() * 0.27, r.bottom() - 4.0));
-    let r_grip = Rect::from_min_max(Pos2::new(r.right() - r.width() * 0.27, r.top() + r.height() * 0.38), Pos2::new(r.right() - r.width() * 0.04, r.bottom() - 4.0));
-    p.rect_filled(l_grip, CornerRadius::same(20), white);
-    p.rect_filled(r_grip, CornerRadius::same(20), white);
-
-    // Guide home orb.
-    let home = Pos2::new(r.center().x, r.top() + r.height() * 0.24);
-    p.circle_filled(home, 9.0, Color32::from_rgb(40, 36, 48));
-    p.text(home, egui::Align2::CENTER_CENTER, "X", FontId::proportional(9.5), Color32::WHITE);
-
-    let mut hit = None;
-    let mut btn_dot = |id: &'static str, pos: Pos2, rad: f32, lbl: &str| {
-        let rr = Rect::from_center_size(pos, Vec2::splat(rad * 2.3));
-        let resp = ui.interact(rr, ui.id().with(("xb_hit", id)), Sense::click());
-        let sel = active == Some(id);
-        let fill = if sel { pal.pink } else if resp.hovered() { pal.magenta } else { Color32::from_rgb(38, 36, 46) };
-        p.circle_filled(pos, rad, fill);
-        p.circle_stroke(pos, rad, Stroke::new(1.2_f32, if sel { pal.cyan } else { Color32::from_rgb(160, 158, 174) }));
-        p.text(pos, egui::Align2::CENTER_CENTER, lbl, FontId::proportional(8.0), Color32::WHITE);
-        if resp.clicked() {
-            hit = Some(id.to_owned());
-        }
-    };
-
-    btn_dot("VIEW", Pos2::new(r.center().x - 20.0, r.top() + r.height() * 0.37), 6.5, "VW");
-    btn_dot("MENU", Pos2::new(r.center().x + 20.0, r.top() + r.height() * 0.37), 6.5, "MN");
-    btn_dot("LB", Pos2::new(r.left() + r.width() * 0.20, r.top() + r.height() * 0.14), 8.5, "LB");
-    btn_dot("LT", Pos2::new(r.left() + r.width() * 0.22, r.top() + r.height() * 0.06), 7.5, "LT");
-    btn_dot("RB", Pos2::new(r.right() - r.width() * 0.20, r.top() + r.height() * 0.14), 8.5, "RB");
-    btn_dot("RT", Pos2::new(r.right() - r.width() * 0.22, r.top() + r.height() * 0.06), 7.5, "RT");
-
-    btn_dot("LS", Pos2::new(r.left() + r.width() * 0.24, r.top() + r.height() * 0.36), 13.0, "L");
-    let dp_c = Pos2::new(r.left() + r.width() * 0.36, r.top() + r.height() * 0.58);
-    btn_dot("DP_UP", dp_c + Vec2::new(0.0, -10.0), 6.0, "^");
-    btn_dot("DP_D", dp_c + Vec2::new(0.0, 10.0), 6.0, "v");
-    btn_dot("DP_L", dp_c + Vec2::new(-10.0, 0.0), 6.0, "<");
-    btn_dot("DP_R", dp_c + Vec2::new(10.0, 0.0), 6.0, ">");
-
-    let abxy_c = Pos2::new(r.right() - r.width() * 0.22, r.top() + r.height() * 0.36);
-    btn_dot("Y", abxy_c + Vec2::new(0.0, -13.0), 7.5, "Y");
-    btn_dot("A", abxy_c + Vec2::new(0.0, 13.0), 7.5, "A");
-    btn_dot("X", abxy_c + Vec2::new(-13.0, 0.0), 7.5, "X");
-    btn_dot("B", abxy_c + Vec2::new(13.0, 0.0), 7.5, "B");
-    btn_dot("RS", Pos2::new(r.right() - r.width() * 0.35, r.top() + r.height() * 0.58), 13.0, "R");
-
+    }
     hit
 }

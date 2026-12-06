@@ -168,7 +168,6 @@ pub fn draw_home_panel(
         None
     };
 
-    // Play & Quick Settings dock at bottom-right.
     let resume_pending = !busy && !cfg.pending_shader_task.is_empty();
     let play_size = Vec2::new(164.0, 48.0);
     let gear_size = Vec2::new(46.0, 48.0);
@@ -182,7 +181,6 @@ pub fn draw_home_panel(
         gear_size,
     );
 
-    // Bottom-left Tommy scooter progress bar + theme-matched Pause/Cancel buttons.
     if let Some((pct, msg)) = active_progress {
         if (*ui_progress - pct).abs() > 0.002 {
             *ui_progress += (pct - *ui_progress) * 0.18;
@@ -228,7 +226,6 @@ pub fn draw_home_panel(
         }
     }
 
-    // Gear Quick Settings button.
     let gear_resp = ui.allocate_rect(gear_rect, Sense::click());
     let gear_active = *quick_popup_open || gear_resp.hovered();
     let gear_bg = if pal.dark {

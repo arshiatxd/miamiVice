@@ -20,6 +20,8 @@ pub fn draw_controls_panel(
     ctrl_subtab: &mut usize,
     controller_layout: &mut ControllerLayout,
     detected_controller: ControllerLayout,
+    controller_auto_follow: &mut bool,
+    ctrl_tex: &[egui::TextureHandle],
     selected_pad_btn: &mut Option<String>,
     capturing_bind: &mut Option<String>,
     on_save_apply: &mut bool,
@@ -55,6 +57,8 @@ pub fn draw_controls_panel(
                 cfg,
                 controller_layout,
                 detected_controller,
+                controller_auto_follow,
+                ctrl_tex,
                 ctx_tab,
                 selected_pad_btn,
                 toast_out,
@@ -115,6 +119,15 @@ fn draw_kbm_table(
         }
     });
     ui.add_space(8.0);
+
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        ui.add_sized([172.0, 16.0], egui::Label::new(RichText::new("ACTION").size(10.5).strong().color(pal.text_muted)));
+        ui.add_sized([232.0, 16.0], egui::Label::new(RichText::new("PRIMARY INPUT · MODE").size(10.5).strong().color(pal.cyan)));
+        ui.add_space(10.0);
+        ui.label(RichText::new("SECONDARY INPUT · MODE").size(10.5).strong().color(pal.pink));
+    });
+    ui.add_space(2.0);
 
     let kb = &mut cfg.keybinds;
     match *ctx_tab {
@@ -240,7 +253,7 @@ fn draw_sensitivity_and_hotkeys(ui: &mut Ui, pal: &Palette, cfg: &mut LauncherCo
     }
 }
 
-/// Renders one keybind row with Primary, Secondary, and Press/Tap/Hold trigger buttons.
+/// Renders one keybind row with independent Press/Tap/Hold pills next to Primary and Secondary inputs.
 fn bind_row(
     ui: &mut Ui,
     pal: &Palette,
@@ -258,60 +271,93 @@ fn bind_row(
         .show(ui, |ui| {
             ui.set_min_width((row_w - 22.0).max(200.0));
             ui.horizontal(|ui| {
-                ui.add_sized([200.0, 22.0], egui::Label::new(RichText::new(label).size(12.5).color(pal.text)));
-                let p_id = format!("{id_prefix}:p");
-                let cap_p = capturing_bind.as_deref() == Some(p_id.as_str());
-                let p_text = if cap_p {
-                    "Press Key / Click...".to_owned()
-                } else if bind.primary.is_empty() {
-                    "(Unbound)".to_owned()
-                } else {
-                    bind.primary.clone()
-                };
-                let p_btn = egui::Button::new(RichText::new(p_text).size(12.0).color(if cap_p { pal.cyan } else { pal.text }))
-                    .fill(if cap_p { pal.magenta.gamma_multiply(0.45) } else { pal.card })
-                    .stroke(Stroke::new(1.0_f32, if cap_p { pal.cyan } else { pal.border }))
-                    .min_size(Vec2::new(122.0, 23.0))
-                    .corner_radius(CornerRadius::same(5));
-                if ui.add(p_btn).clicked() {
-                    *capturing_bind = Some(p_id);
-                }
-
-                let s_id = format!("{id_prefix}:s");
-                let cap_s = capturing_bind.as_deref() == Some(s_id.as_str());
-                let s_text = if cap_s {
-                    "Press Key...".to_owned()
-                } else if bind.secondary.is_empty() {
-                    "+ Alt Key".to_owned()
-                } else {
-                    bind.secondary.clone()
-                };
-                let s_btn = egui::Button::new(RichText::new(s_text).size(11.5).color(if cap_s { pal.cyan } else { pal.text_muted }))
-                    .fill(if cap_s { pal.magenta.gamma_multiply(0.45) } else { pal.card })
-                    .stroke(Stroke::new(1.0_f32, if cap_s { pal.cyan } else { pal.border.gamma_multiply(0.6) }))
-                    .min_size(Vec2::new(92.0, 23.0))
-                    .corner_radius(CornerRadius::same(5));
-                if ui.add(s_btn).clicked() {
-                    *capturing_bind = Some(s_id);
-                }
-
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 3.0;
-                    for &trig in BindTrigger::ALL.iter().rev() {
-                        let active = bind.trigger == trig;
-                        let pill = egui::Button::new(RichText::new(trig.label()).size(11.0).strong().color(if active { Color32::WHITE } else { pal.text_muted }))
-                            .fill(if active { pal.pink } else { pal.bg_sidebar })
-                            .stroke(Stroke::new(1.0_f32, if active { pal.cyan } else { pal.border.gamma_multiply(0.5) }))
-                            .min_size(Vec2::new(46.0, 22.0))
-                            .corner_radius(CornerRadius::same(4));
-                        if ui.add(pill).clicked() {
-                            bind.trigger = trig;
-                        }
-                    }
-                });
+                ui.add_sized([172.0, 22.0], egui::Label::new(RichText::new(label).size(12.5).color(pal.text)));
+                draw_key_slot_with_mode(
+                    ui,
+                    pal,
+                    &format!("{id_prefix}:p"),
+                    &mut bind.primary,
+                    &mut bind.trigger,
+                    "(Unbound)",
+                    true,
+                    capturing_bind,
+                );
+                ui.add_space(10.0);
+                let has_sec = !bind.secondary.is_empty();
+                draw_key_slot_with_mode(
+                    ui,
+                    pal,
+                    &format!("{id_prefix}:s"),
+                    &mut bind.secondary,
+                    &mut bind.secondary_trigger,
+                    "+ Alt Key",
+                    has_sec,
+                    capturing_bind,
+                );
             });
         });
     ui.add_space(3.0);
+}
+
+/// Renders one key capture button paired directly with its Press, Tap, and Hold mode pills.
+fn draw_key_slot_with_mode(
+    ui: &mut Ui,
+    pal: &Palette,
+    slot_id: &str,
+    key_val: &mut String,
+    trigger: &mut BindTrigger,
+    empty_label: &str,
+    active_slot: bool,
+    capturing_bind: &mut Option<String>,
+) {
+    let capturing = capturing_bind.as_deref() == Some(slot_id);
+    let txt = if capturing {
+        "Press Key...".to_owned()
+    } else if key_val.is_empty() {
+        empty_label.to_owned()
+    } else {
+        key_val.clone()
+    };
+    let txt_col = if capturing {
+        pal.cyan
+    } else if key_val.is_empty() {
+        pal.text_muted
+    } else {
+        pal.text
+    };
+    let btn = egui::Button::new(RichText::new(txt).size(11.5).color(txt_col))
+        .fill(if capturing { pal.magenta.gamma_multiply(0.45) } else { pal.card })
+        .stroke(Stroke::new(1.0_f32, if capturing { pal.cyan } else { pal.border.gamma_multiply(0.75) }))
+        .min_size(Vec2::new(98.0, 23.0))
+        .corner_radius(CornerRadius::same(5));
+    let resp = ui.add(btn).on_hover_text("Click to capture input · Right-click to clear");
+    if resp.clicked() {
+        *capturing_bind = Some(slot_id.to_owned());
+    }
+    if resp.secondary_clicked() {
+        key_val.clear();
+        if capturing {
+            *capturing_bind = None;
+        }
+    }
+    ui.spacing_mut().item_spacing.x = 3.0;
+    for trig in BindTrigger::ALL {
+        let on = *trigger == trig;
+        let dim = if active_slot || capturing { 1.0 } else { 0.55 };
+        let pill = egui::Button::new(
+            RichText::new(trig.label())
+                .size(10.5)
+                .strong()
+                .color(if on { Color32::WHITE } else { pal.text_muted }.gamma_multiply(dim)),
+        )
+        .fill(if on { pal.pink.gamma_multiply(dim) } else { pal.bg_sidebar })
+        .stroke(Stroke::new(1.0_f32, if on { pal.cyan.gamma_multiply(dim) } else { pal.border.gamma_multiply(0.45) }))
+        .min_size(Vec2::new(40.0, 22.0))
+        .corner_radius(CornerRadius::same(4));
+        if ui.add(pill).clicked() {
+            *trigger = trig;
+        }
+    }
 }
 
 /// Applies a newly captured key or mouse token to its matching ActionBind field.

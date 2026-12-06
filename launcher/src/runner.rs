@@ -710,7 +710,15 @@ pub fn build_launch_env(
 
     let mm_flag = if cfg.enable_mod_menu { "1" } else { "0" };
     env.insert("MIAMIVICE_MOD_MENU".into(), mm_flag.into());
+    env.insert("MIVC_TRAINER".into(), mm_flag.into());
     env.insert("LARP_TRAINER".into(), mm_flag.into());
+
+    let hold_flag = if cfg.skip_startup_pipeline_hold { "0" } else { "1" };
+    let skip_hold = if cfg.skip_startup_pipeline_hold { "1" } else { "0" };
+    env.insert("MIVC_HOLD_PIPELINES".into(), hold_flag.into());
+    env.insert("LARP_HOLD_PIPELINES".into(), hold_flag.into());
+    env.insert("MIVC_SKIP_HOLD".into(), skip_hold.into());
+    env.insert("LARP_SKIP_HOLD".into(), skip_hold.into());
 
     if cfg.dred {
         env.insert("VICTORY_D3D12_DRED".into(), "1".into());
@@ -722,6 +730,16 @@ pub fn build_launch_env(
     }
     if cfg.timer_log {
         env.insert("VICTORY_TIMER_LOG".into(), "1".into());
+    }
+
+    let mivc_mirror: Vec<(String, String)> = env
+        .iter()
+        .filter_map(|(k, v): (&String, &String)| {
+            k.strip_prefix("LARP_").map(|rest| (format!("MIVC_{rest}"), v.clone()))
+        })
+        .collect();
+    for (k, v) in mivc_mirror {
+        env.entry(k).or_insert(v);
     }
 
     env

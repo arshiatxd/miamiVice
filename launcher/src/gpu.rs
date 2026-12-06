@@ -227,14 +227,18 @@ impl HardwareInfo {
     }
 }
 
+/// Classifies adapter compute tier using architecture family and VRAM capacity.
 fn classify_gpu(name: &str, vram_mb: u64) -> GpuTier {
     let u = name.to_ascii_uppercase();
     if u.contains("GTX ")
         || u.contains("RX 570")
         || u.contains("RX 580")
         || u.contains("RX 590")
-        || u.contains("RTX 3050")
+        || u.contains("RX 6400")
+        || u.contains("RX 6500")
         || u.contains("RTX 2060")
+        || u.contains("RTX 3050")
+        || u.contains("ARC A380")
         || vram_mb <= 6500
     {
         return GpuTier::Entry;
@@ -251,11 +255,27 @@ fn classify_gpu(name: &str, vram_mb: u64) -> GpuTier {
         || u.contains("6900")
         || u.contains("7800")
         || u.contains("7900")
-        || vram_mb >= 10000
+        || u.contains("9070")
+        || vram_mb >= 14_000
     {
         return GpuTier::High;
     }
-    GpuTier::Mid
+    if u.contains("3060")
+        || u.contains("3070")
+        || u.contains("4060")
+        || u.contains("5060")
+        || u.contains("6600")
+        || u.contains("6700")
+        || u.contains("7600")
+        || u.contains("7700")
+        || u.contains("ARC A580")
+        || u.contains("ARC A750")
+        || u.contains("ARC A770")
+        || u.contains("ARC B580")
+    {
+        return GpuTier::Mid;
+    }
+    if vram_mb >= 11_000 { GpuTier::High } else { GpuTier::Mid }
 }
 
 /// Queries Win32 storage seek penalty to distinguish HDD from SSD/NVMe drives.
