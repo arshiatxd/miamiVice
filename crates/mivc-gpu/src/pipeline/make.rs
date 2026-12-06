@@ -860,7 +860,9 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
     LISTED.call_once(listed);
     CREATED[usize::from(p.computes())].fetch_add(1, Ordering::Relaxed);
     let p = shared(p);
-    queue(&p);
+    if hold_pipelines_enabled() {
+        queue(&p);
+    }
     p
 }
 
@@ -875,25 +877,54 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
 /// keys a previous draw requested. Many pipelines share render targets
 /// with fading draws but never use the mask. A first request for a new
 /// variant is handled by [`ready`], including its usual cache lookup.
+fn parse_hold_pipelines(
+    preload: Option<&str>,
+    skip_hold: Option<&str>,
+    hold_pipelines: Option<&str>,
+) -> bool {
+    if preload.is_some_and(|v| {
+        let t = v.trim();
+        !t.is_empty() && t != "0"
+    }) {
+        return true;
+    }
+    if skip_hold.is_some_and(|v| {
+        matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes")
+    }) {
+        return false;
+    }
+    if hold_pipelines.is_some_and(|v| {
+        matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no")
+    }) {
+        return false;
+    }
+    true
+}
+
 fn hold_pipelines_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
+        let preload = mivc_core::env("MIVC_PRELOAD").ok();
         let skip = ["MIVC_SKIP_HOLD", "MIAMIVICE_SKIP_HOLD", "LARP_SKIP_HOLD"]
             .into_iter()
-            .any(|k| std::env::var_os(k).is_some_and(|v| v == "1"));
-        if skip {
-            return false;
-        }
-        let disabled = ["MIVC_HOLD_PIPELINES", "MIAMIVICE_HOLD_PIPELINES", "LARP_HOLD_PIPELINES"]
+            .find_map(|k| std::env::var(k).ok());
+        let hold = ["MIVC_HOLD_PIPELINES", "MIAMIVICE_HOLD_PIPELINES", "LARP_HOLD_PIPELINES"]
             .into_iter()
-            .filter_map(|k| std::env::var(k).ok())
-            .any(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no"));
-        !disabled
+            .find_map(|k| std::env::var(k).ok());
+        parse_hold_pipelines(preload.as_deref(), skip.as_deref(), hold.as_deref())
     })
 }
 
 fn listed() {
-    HOLD.store(hold_pipelines_enabled(), Ordering::Relaxed);
+    let hold_on = hold_pipelines_enabled();
+    HOLD.store(hold_on, Ordering::Relaxed);
+    if !hold_on {
+        LISTED_QUEUED.store(true, Ordering::Relaxed);
+        tracing::info!(
+            "pipelines: startup preload & hold skipped (MIVC_HOLD_PIPELINES=0); compiling on demand from blob cache"
+        );
+        return;
+    }
     let spawned = std::thread::Builder::new().name("mivc-pipelines-listed".into()).spawn(|| {
         let began = Instant::now();
         let list = super::created::list();
@@ -974,6 +1005,13 @@ static AT_PHASES: AtomicBool = AtomicBool::new(false);
 /// returns at once; in a first run the title stands on its loading screen
 /// until the batch is made, the count at the top ([`progress`]).
 pub fn wait_until_all_made() {
+    if !hold_pipelines_enabled() {
+        tracing::info!(
+            queued = WAITING.load(Ordering::Relaxed),
+            "pipelines: render-phase startup hold skipped (MIVC_HOLD_PIPELINES=0)"
+        );
+        return;
+    }
     let began = Instant::now();
     let waiting = WAITING.load(Ordering::Relaxed);
     feeder();
@@ -1277,6 +1315,7 @@ fn worker_count() -> (usize, usize) {
     let default = default_workers_for(logical, ram_gib);
     let env_val = mivc_core::env("MIVC_PRELOAD_THREADS")
         .or_else(|_| mivc_core::env("MIVC_PRELOAD_CPU"))
+        .or_else(|_| mivc_core::env("VICTORY_PIPELINE_WORKERS"))
         .ok();
     let asked = match env_val.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
         Some("low") => Some((logical / 4).max(1)),
@@ -1657,5 +1696,14 @@ mod tests {
         assert!(!raised_now(false, true));
         assert!(!raised_now(true, false));
         assert!(!raised_now(false, false));
+    }
+
+    #[test]
+    fn hold_pipelines_flag_respects_skip_and_preload_override() {
+        assert!(parse_hold_pipelines(None, None, None));
+        assert!(!parse_hold_pipelines(None, None, Some("0")));
+        assert!(!parse_hold_pipelines(None, Some("1"), None));
+        assert!(parse_hold_pipelines(Some("1"), Some("1"), Some("0")));
+        assert!(!parse_hold_pipelines(Some("0"), None, Some("0")));
     }
 }

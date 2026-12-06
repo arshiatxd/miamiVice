@@ -651,14 +651,14 @@ pub fn build_launch_env(
         "VICTORY_LEAVE_OUT".into(),
         "02384a60fda6f2d0,731a39171b568298".into(),
     );
-    env.insert(
-        "VICTORY_PIPELINE_BOOK".into(),
-        if cfg.pipeline_binary_cache { "1" } else { "0" }.into(),
-    );
-    env.insert(
-        "VICTORY_PIPELINE_WORKERS".into(),
-        cfg.pipeline_workers.max(1).to_string(),
-    );
+    let blobs_flag = if cfg.pipeline_binary_cache { "1" } else { "0" };
+    env.insert("VICTORY_PIPELINE_BOOK".into(), blobs_flag.into());
+    env.insert("MIVC_PIPELINE_BLOBS".into(), blobs_flag.into());
+    env.insert("LARP_PIPELINE_BLOBS".into(), blobs_flag.into());
+    let workers_str = cfg.pipeline_workers.max(1).to_string();
+    env.insert("VICTORY_PIPELINE_WORKERS".into(), workers_str.clone());
+    env.insert("MIVC_PRELOAD_THREADS".into(), workers_str.clone());
+    env.insert("LARP_PRELOAD_THREADS".into(), workers_str);
     env.insert("VICTORY_PIPELINE_LOWEST".into(), "0".into());
     env.insert("VICTORY_PIPELINE_SLOW".into(), "0".into());
 
@@ -1820,6 +1820,7 @@ fn stream_command(
                         }
                         let mut st = w.lock().unwrap_or_else(|e| e.into_inner());
                         if !st.paused
+                            && st.active_task != ActiveTask::GameRunning
                             && let Some((frac, status)) = parse_progress_fraction(&line)
                         {
                             st.progress = range.0 + frac * (range.1 - range.0);
@@ -1842,6 +1843,7 @@ fn stream_command(
                         }
                         let mut st = w.lock().unwrap_or_else(|e| e.into_inner());
                         if !st.paused
+                            && st.active_task != ActiveTask::GameRunning
                             && let Some((frac, status)) = parse_progress_fraction(&line)
                         {
                             st.progress = range.0 + frac * (range.1 - range.0);
