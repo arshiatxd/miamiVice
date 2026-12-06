@@ -297,9 +297,9 @@ fn draw_compiler_subtab(
     });
 
     ui.add_space(6.0);
-    let (st_busy, st_prog, st_status) = {
+    let (st_busy, st_paused, st_prog, st_status) = {
         let st = worker.lock().unwrap_or_else(|e| e.into_inner());
-        (st.busy, st.progress, st.status.clone())
+        (st.busy, st.paused, st.progress, st.status.clone())
     };
     let target_pct = if st_busy { st_prog } else { demo_progress.unwrap_or(1.0) };
     if st_busy || demo_progress.is_some() {
@@ -311,26 +311,27 @@ fn draw_compiler_subtab(
         }
     }
     let show_pct = if st_busy || demo_progress.is_some() { *ui_progress } else { 1.0 };
-    let is_active = st_busy || demo_progress.is_some_and(|p| p > 0.0 && p < 0.999);
-    let show_msg = if st_busy {
+    let show_controls = st_busy || demo_progress.is_some_and(|p| p > 0.0 && p < 0.999);
+    let sheen_active = (st_busy && !st_paused) || (demo_progress.is_some_and(|p| p > 0.0 && p < 0.999) && !st_paused);
+    let show_msg = if st_busy || st_paused {
         st_status.as_str()
     } else if demo_progress.is_some() {
-        "Compiling shaders & warming GPU PSO cache (ETA ~1m 40s)"
+        "Compiling shaders & auto-preloading PSO cache (ETA ~1m 40s)"
     } else {
         "Shader compiler idle · cache ready"
     };
 
-    let bar_w = if is_active { (ui.available_width() - 68.0).max(160.0) } else { ui.available_width() };
+    let bar_w = if show_controls { (ui.available_width() - 68.0).max(160.0) } else { ui.available_width() };
     let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, 72.0), Sense::hover());
-    let track_y = draw_tommy_progress(ui, pal, tommy_tex, frame_tick, bar_rect, show_pct, show_msg, is_active);
-    if is_active {
+    let track_y = draw_tommy_progress(ui, pal, tommy_tex, frame_tick, bar_rect, show_pct, show_msg, sheen_active);
+    if show_controls {
         let (p_click, c_click) = draw_task_action_icons(
             ui,
             pal,
             Pos2::new(bar_rect.right() + 24.0, track_y),
             Pos2::new(bar_rect.right() + 54.0, track_y),
             10.0,
-            false,
+            st_paused,
             st_busy,
         );
         if p_click {

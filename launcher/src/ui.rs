@@ -18,7 +18,7 @@ use crate::icons::{TabIcon, paint_floppy_icon, paint_tab_icon};
 use crate::runner::{
     CacheStats, ExternalMod, WorkerState, scan_cache_stats, scan_external_mods,
     spawn_compile_shaders_only, spawn_game, spawn_preload, spawn_warm_psos_only,
-    victory_exe_path,
+    terminate_worker_on_exit, victory_exe_path,
 };
 use crate::saves::{SaveEditorDraft, SaveInventory, apply_save_stats, inspect_save_slot, scan_saves};
 use crate::theme::{Palette, apply_vice_theme};
@@ -255,6 +255,12 @@ impl MiamiViceApp {
                     perf_subtab = 0;
                     demo_progress = Some(0.45);
                 }
+                "performance_paused" => {
+                    cfg.dark_mode = true;
+                    tab = Tab::Performance;
+                    perf_subtab = 0;
+                    demo_progress = Some(0.92);
+                }
                 "controls_controller" => {
                     cfg.dark_mode = true;
                     tab = Tab::Controls;
@@ -355,7 +361,13 @@ impl MiamiViceApp {
         }
 
         let mut worker_state = WorkerState::default();
-        worker_state.status = "Ready.".into();
+        if std::env::var("MIAMIVICE_PREVIEW_STATE").as_deref() == Ok("performance_paused") {
+            worker_state.paused = true;
+            worker_state.progress = 0.92;
+            worker_state.status = "Paused at 92% — click Play to resume".into();
+        } else {
+            worker_state.status = "Ready.".into();
+        }
         worker_state.push_log(format!(
             "Detected: {} ({} GB VRAM, DXR={}) | {} GB RAM | {} threads | {}",
             hw.gpu_name,
@@ -933,7 +945,7 @@ impl eframe::App for MiamiViceApp {
             let fp = st.finished_shader_fingerprint.take();
             let lr = st.launch_ready;
             st.launch_ready = false;
-            if st.busy {
+            if st.busy && !st.paused {
                 ctx.request_repaint_after(Duration::from_millis(80));
             }
             (d, tp, cp, fp, lr)
@@ -1228,6 +1240,10 @@ impl eframe::App for MiamiViceApp {
                 ctx.request_repaint();
             }
         }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        terminate_worker_on_exit(&self.worker);
     }
 }
 

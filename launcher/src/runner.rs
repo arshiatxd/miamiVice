@@ -59,12 +59,144 @@ pub enum StopMode {
     Cancel,
 }
 
+// --- Process Suspend / Resume Helpers ---
+#[cfg(windows)]
+mod win_proc {
+    use std::collections::HashSet;
+    use std::ffi::c_void;
+
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const PROCESS_TERMINATE: u32 = 0x0001;
+    const PROCESS_SUSPEND_RESUME: u32 = 0x0800;
+
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    struct PROCESSENTRY32W {
+        dwSize: u32,
+        cntUsage: u32,
+        th32ProcessID: u32,
+        th32DefaultHeapID: usize,
+        th32ModuleID: u32,
+        cntThreads: u32,
+        th32ParentProcessID: u32,
+        pcPriClassBase: i32,
+        dwFlags: u32,
+        szExeFile: [u16; 260],
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateToolhelp32Snapshot(dwFlags: u32, th32ProcessID: u32) -> *mut c_void;
+        fn Process32FirstW(hSnapshot: *mut c_void, lppe: *mut PROCESSENTRY32W) -> i32;
+        fn Process32NextW(hSnapshot: *mut c_void, lppe: *mut PROCESSENTRY32W) -> i32;
+        fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: i32, dwProcessId: u32) -> *mut c_void;
+        fn CloseHandle(hObject: *mut c_void) -> i32;
+    }
+
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtSuspendProcess(process_handle: *mut c_void) -> i32;
+        fn NtResumeProcess(process_handle: *mut c_void) -> i32;
+    }
+
+    /// Collects `root_pid` and all descendant PIDs in topological parent-first order.
+    fn collect_tree_pids(root_pid: u32) -> Vec<u32> {
+        let mut pairs = Vec::new();
+        // SAFETY: Win32 toolhelp snapshot API with properly initialized PROCESSENTRY32W.
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if !snap.is_null() && snap as isize != -1 {
+                let mut pe: PROCESSENTRY32W = std::mem::zeroed();
+                pe.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+                if Process32FirstW(snap, &mut pe) != 0 {
+                    loop {
+                        pairs.push((pe.th32ProcessID, pe.th32ParentProcessID));
+                        if Process32NextW(snap, &mut pe) == 0 {
+                            break;
+                        }
+                    }
+                }
+                CloseHandle(snap);
+            }
+        }
+        let mut tree = vec![root_pid];
+        let mut seen = HashSet::from([root_pid]);
+        let mut idx = 0;
+        while idx < tree.len() {
+            let cur = tree[idx];
+            idx += 1;
+            for &(pid, ppid) in &pairs {
+                if ppid == cur && seen.insert(pid) {
+                    tree.push(pid);
+                }
+            }
+        }
+        tree
+    }
+
+    /// Suspends `root_pid` and any child processes using `NtSuspendProcess`.
+    pub fn suspend_tree(root_pid: u32) -> bool {
+        let mut ok = false;
+        let mut suspended = HashSet::new();
+        for _ in 0..2 {
+            for pid in collect_tree_pids(root_pid) {
+                if !suspended.insert(pid) {
+                    continue;
+                }
+                // SAFETY: OpenProcess / NtSuspendProcess on live PIDs with handle closed immediately.
+                unsafe {
+                    let h = OpenProcess(PROCESS_SUSPEND_RESUME | PROCESS_TERMINATE, 0, pid);
+                    if !h.is_null() {
+                        let st = NtSuspendProcess(h);
+                        CloseHandle(h);
+                        if pid == root_pid && st >= 0 {
+                            ok = true;
+                        }
+                    }
+                }
+            }
+        }
+        ok
+    }
+
+    /// Resumes `root_pid` and all descendant processes using `NtResumeProcess`.
+    pub fn resume_tree(root_pid: u32) -> bool {
+        let mut ok = false;
+        for pid in collect_tree_pids(root_pid).into_iter().rev() {
+            // SAFETY: OpenProcess / NtResumeProcess on live PIDs with handle closed immediately.
+            unsafe {
+                let h = OpenProcess(PROCESS_SUSPEND_RESUME | PROCESS_TERMINATE, 0, pid);
+                if !h.is_null() {
+                    let st = NtResumeProcess(h);
+                    CloseHandle(h);
+                    if pid == root_pid && st >= 0 {
+                        ok = true;
+                    }
+                }
+            }
+        }
+        ok
+    }
+}
+
+#[cfg(not(windows))]
+mod win_proc {
+    pub fn suspend_tree(_root_pid: u32) -> bool {
+        false
+    }
+    pub fn resume_tree(_root_pid: u32) -> bool {
+        false
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct WorkerState {
     pub busy: bool,
+    pub paused: bool,
     pub active_task: ActiveTask,
     pub active_pid: Option<u32>,
     pub stop_mode: StopMode,
+    pub pre_pause_status: String,
     pub clear_pending_shader_task: bool,
     pub finished_shader_fingerprint: Option<String>,
     pub launch_after_compile: bool,
@@ -757,12 +889,14 @@ pub fn spawn_preload(
             return;
         }
         st.busy = true;
+        st.paused = false;
+        st.pre_pause_status.clear();
         st.active_task = ActiveTask::CompilingShaders;
         st.stop_mode = StopMode::None;
         st.clear_pending_shader_task = false;
         st.progress = 0.04;
         st.status = format!("Scanning & translating {} shaders...", vendor.label());
-        st.push_log(format!("=== Preloading {} cache ===", vendor.label()));
+        st.push_log(format!("=== Compile All + Auto-Preload ({}) ===", vendor.label()));
     }
 
     std::thread::spawn(move || {
@@ -776,6 +910,7 @@ pub fn spawn_preload(
             st.push_log(msg.clone());
             st.status = msg;
             st.busy = false;
+            st.paused = false;
             st.active_task = ActiveTask::Idle;
             st.progress = 0.0;
             return;
@@ -787,6 +922,10 @@ pub fn spawn_preload(
             "VICTORY_GAME_DIR".into(),
             game_dir.to_string_lossy().into_owned(),
         );
+        env.insert(
+            "MIVC_GAME_DIR".into(),
+            game_dir.to_string_lossy().into_owned(),
+        );
         let work_dir = exe
             .parent()
             .and_then(|p| p.parent())
@@ -796,23 +935,26 @@ pub fn spawn_preload(
 
         cfg.sync_game_xml();
 
+        let shader_jobs = hw.logical_cpus.clamp(2, 12).to_string();
         let mut cmd = Command::new(&exe);
         cmd.current_dir(&work_dir)
             .arg("shaders")
             .arg(&game_dir)
             .arg("--jobs")
-            .arg("8")
+            .arg(&shader_jobs)
             .envs(&env)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         hide_window(&mut cmd);
 
-        let pipe_root = Path::new(&env.get("VICTORY_CACHE_DIR").map(String::as_str).unwrap_or(""))
-            .join("pipelines");
-        let has_warm = vendor == hw.vendor
-            && (pipe_root.join("created-pipelines.bin").is_file()
-                || pipe_root.join("known-pipelines.bin").is_file());
-        stream_command(cmd, &worker, "Shader translation", if has_warm { (0.05, 0.72) } else { (0.05, 0.98) }, None);
+        let auto_preload = vendor == hw.vendor;
+        stream_command(
+            cmd,
+            &worker,
+            "Shader translation",
+            if auto_preload { (0.04, 0.58) } else { (0.04, 0.98) },
+            None,
+        );
 
         let stop = worker.lock().unwrap_or_else(|e| e.into_inner()).stop_mode;
         if stop != StopMode::None {
@@ -823,6 +965,8 @@ pub fn spawn_preload(
             }
             let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
             st.busy = false;
+            st.paused = false;
+            st.pre_pause_status.clear();
             st.active_task = ActiveTask::Idle;
             st.launch_after_compile = false;
             st.stats_dirty = true;
@@ -839,24 +983,36 @@ pub fn spawn_preload(
             return;
         }
 
-        if has_warm {
+        if auto_preload {
             {
                 let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
-                st.progress = 0.73;
-                st.status = format!("Warming active {} PSO pipelines...", vendor.label());
-                st.push_log(format!("=== Warming active {} pipelines ===", vendor.label()));
+                st.active_task = ActiveTask::WarmingPsos;
+                st.progress = 0.60;
+                st.status = format!("Auto-preloading & warming {} PSO cache...", vendor.label());
+                st.push_log(format!("=== Auto-preloading & warming {} PSO pipelines ===", vendor.label()));
             }
+            let mut warm_env = env.clone();
+            for k in ["MIVC_PRELOAD", "MIAMIVICE_PRELOAD", "LARP_PRELOAD"] {
+                warm_env.insert(k.into(), "1".into());
+            }
+            for k in ["MIVC_HOLD_PIPELINES", "MIAMIVICE_HOLD_PIPELINES", "LARP_HOLD_PIPELINES"] {
+                warm_env.insert(k.into(), "1".into());
+            }
+            for k in ["MIVC_SKIP_HOLD", "MIAMIVICE_SKIP_HOLD", "LARP_SKIP_HOLD"] {
+                warm_env.insert(k.into(), "0".into());
+            }
+            let warm_jobs = cfg.pipeline_workers.clamp(2, 8).to_string();
             let mut warm = Command::new(&exe);
             warm.current_dir(&work_dir)
                 .arg("warm")
                 .arg("--used")
                 .arg("--jobs")
-                .arg("6")
-                .envs(&env)
+                .arg(&warm_jobs)
+                .envs(&warm_env)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
             hide_window(&mut warm);
-            stream_command(warm, &worker, "Pipeline warm-up", (0.73, 0.99), None);
+            stream_command(warm, &worker, "Auto-Preload PSOs", (0.60, 0.99), None);
 
             let stop = worker.lock().unwrap_or_else(|e| e.into_inner()).stop_mode;
             if stop != StopMode::None {
@@ -867,6 +1023,8 @@ pub fn spawn_preload(
                 }
                 let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
                 st.busy = false;
+                st.paused = false;
+                st.pre_pause_status.clear();
                 st.active_task = ActiveTask::Idle;
                 st.launch_after_compile = false;
                 st.stats_dirty = true;
@@ -882,11 +1040,6 @@ pub fn spawn_preload(
                 st.stop_mode = StopMode::None;
                 return;
             }
-        } else if vendor == hw.vendor {
-            let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
-            st.push_log(
-                "Note: All DXIL shaders compiled. Launch the game once to record known-pipelines.bin before warming PSOs.",
-            );
         } else {
             let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
             st.push_log(format!(
@@ -905,6 +1058,8 @@ pub fn spawn_preload(
         let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
         st.progress = 1.0;
         st.busy = false;
+        st.paused = false;
+        st.pre_pause_status.clear();
         st.active_task = ActiveTask::Idle;
         st.clear_pending_shader_task = true;
         st.finished_shader_fingerprint = Some(fp);
@@ -913,7 +1068,12 @@ pub fn spawn_preload(
             st.launch_ready = true;
         }
         st.stats_dirty = true;
-        st.status = format!("{} shader cache ready!", vendor.label());
+        st.toast_pending = Some(if auto_preload {
+            format!("{} shaders & PSO preload complete!", vendor.label())
+        } else {
+            format!("{} shader cache ready!", vendor.label())
+        });
+        st.status = format!("{} shader & PSO cache ready!", vendor.label());
     });
 }
 
@@ -1080,12 +1240,25 @@ pub fn spawn_warm_psos_only(
             st.progress = 0.0;
             return;
         }
-        let mut env = build_launch_env(&cfg, &hw, Some(vendor));
+        let mut warm_env = build_launch_env(&cfg, &hw, Some(vendor));
         let game_dir = effective_compiler_target(&cfg);
-        env.insert(
+        warm_env.insert(
             "VICTORY_GAME_DIR".into(),
             game_dir.to_string_lossy().into_owned(),
         );
+        warm_env.insert(
+            "MIVC_GAME_DIR".into(),
+            game_dir.to_string_lossy().into_owned(),
+        );
+        for k in ["MIVC_PRELOAD", "MIAMIVICE_PRELOAD", "LARP_PRELOAD"] {
+            warm_env.insert(k.into(), "1".into());
+        }
+        for k in ["MIVC_HOLD_PIPELINES", "MIAMIVICE_HOLD_PIPELINES", "LARP_HOLD_PIPELINES"] {
+            warm_env.insert(k.into(), "1".into());
+        }
+        for k in ["MIVC_SKIP_HOLD", "MIAMIVICE_SKIP_HOLD", "LARP_SKIP_HOLD"] {
+            warm_env.insert(k.into(), "0".into());
+        }
         let work_dir = exe
             .parent()
             .and_then(|p| p.parent())
@@ -1101,7 +1274,7 @@ pub fn spawn_warm_psos_only(
         }
         cmd.arg("--jobs")
             .arg(&jobs)
-            .envs(&env)
+            .envs(&warm_env)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         hide_window(&mut cmd);
@@ -1387,7 +1560,7 @@ pub fn spawn_game(cfg: LauncherConfig, hw: HardwareInfo, worker: Arc<Mutex<Worke
                 .unwrap_or_else(|| Path::new(&cfg.game_exe));
             let mut pre = Command::new(&exe);
             pre.current_dir(&cfg.runtime_dir)
-                .arg("preload")
+                .arg("shaders")
                 .arg(game_dir)
                 .envs(&env)
                 .stdout(Stdio::piped())
@@ -1533,29 +1706,101 @@ fn parse_progress_fraction(line: &str) -> Option<(f32, String)> {
         let eta = format_eta(cur, total, tail);
         return Some((frac, format!("Warming PSOs: {} / {}{eta}", cur as u32, total as u32)));
     }
+    // Pattern 3: preload/warm tracing milestones from victory.exe stderr.
+    if trimmed.contains("preload done") {
+        return Some((1.0, "Preload complete — saving PSO cache...".into()));
+    }
+    if trimmed.contains("every queued one is made") {
+        return Some((0.92, "Flushing warmed PSO cache to disk...".into()));
+    }
+    if trimmed.contains("creations in earlier runs are queued") {
+        return Some((0.25, "Preloading listed PSO pipelines...".into()));
+    }
+    if trimmed.contains("host pipeline workers: started") {
+        return Some((0.12, "Compiling GPU PSO pipelines (Auto-Preload)...".into()));
+    }
     None
 }
 
+/// Suspends or resumes an active background worker process tree in-place without losing progress.
+pub fn toggle_pause_worker(worker: &Arc<Mutex<WorkerState>>) {
+    let (pid, currently_paused) = {
+        let st = worker.lock().unwrap_or_else(|e| e.into_inner());
+        if !st.busy || st.active_task == ActiveTask::GameRunning {
+            return;
+        }
+        (st.active_pid, st.paused)
+    };
+    let Some(pid) = pid else {
+        return;
+    };
+    if currently_paused {
+        win_proc::resume_tree(pid);
+        let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
+        st.paused = false;
+        let restored = std::mem::take(&mut st.pre_pause_status);
+        st.status = if restored.is_empty() {
+            "Resumed.".into()
+        } else {
+            restored
+        };
+        st.toast_pending = Some("Task resumed.".into());
+        st.push_log("[Task] Resumed process.");
+    } else if win_proc::suspend_tree(pid) {
+        let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
+        st.paused = true;
+        if st.pre_pause_status.is_empty() {
+            st.pre_pause_status = st.status.clone();
+        }
+        st.status = format!("Paused at {:.0}% — click Play to resume", st.progress * 100.0);
+        st.toast_pending = Some("Paused — click Play to resume.".into());
+        st.push_log("[Task] Paused process (progress preserved in memory).");
+    }
+}
+
+/// Cancels or pauses an active background worker process.
 pub fn stop_worker_process(worker: &Arc<Mutex<WorkerState>>, pause: bool) {
+    if pause {
+        toggle_pause_worker(worker);
+        return;
+    }
     let pid = {
         let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
         if !st.busy {
             return;
         }
-        st.stop_mode = if pause {
-            StopMode::Pause
-        } else {
-            st.launch_after_compile = false;
-            st.launch_ready = false;
-            StopMode::Cancel
-        };
+        st.paused = false;
+        st.pre_pause_status.clear();
+        st.launch_after_compile = false;
+        st.launch_ready = false;
+        st.stop_mode = StopMode::Cancel;
         st.active_pid
     };
     if let Some(pid) = pid {
+        let _ = win_proc::resume_tree(pid);
         let mut kill = Command::new("taskkill");
         kill.args(["/F", "/T", "/PID", &pid.to_string()]);
         hide_window(&mut kill);
         let _ = kill.spawn();
+    }
+}
+
+/// Terminates any active or paused non-game worker child process on launcher exit.
+pub fn terminate_worker_on_exit(worker: &Arc<Mutex<WorkerState>>) {
+    let pid = {
+        let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
+        if !st.busy || st.active_task == ActiveTask::GameRunning {
+            return;
+        }
+        st.stop_mode = if st.paused { StopMode::Pause } else { StopMode::Cancel };
+        st.active_pid
+    };
+    if let Some(pid) = pid {
+        let _ = win_proc::resume_tree(pid);
+        let mut kill = Command::new("taskkill");
+        kill.args(["/F", "/T", "/PID", &pid.to_string()]);
+        hide_window(&mut kill);
+        let _ = kill.output();
     }
 }
 
@@ -1583,7 +1828,9 @@ fn stream_command(
                             let _ = writeln!(fh, "{line}");
                         }
                         let mut st = w.lock().unwrap_or_else(|e| e.into_inner());
-                        if let Some((frac, status)) = parse_progress_fraction(&line) {
+                        if !st.paused
+                            && let Some((frac, status)) = parse_progress_fraction(&line)
+                        {
                             st.progress = range.0 + frac * (range.1 - range.0);
                             st.status = status;
                         }
@@ -1602,9 +1849,14 @@ fn stream_command(
                         {
                             let _ = writeln!(fh, "{line}");
                         }
-                        w.lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .push_log(format!("[{t}!] {line}"));
+                        let mut st = w.lock().unwrap_or_else(|e| e.into_inner());
+                        if !st.paused
+                            && let Some((frac, status)) = parse_progress_fraction(&line)
+                        {
+                            st.progress = range.0 + frac * (range.1 - range.0);
+                            st.status = status;
+                        }
+                        st.push_log(format!("[{t}!] {line}"));
                     }
                 });
             }
@@ -1736,4 +1988,49 @@ pub fn spawn_desktop_shortcut(
 
 pub fn open_folder(path: &Path) {
     let _ = Command::new("explorer.exe").arg(path).spawn();
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pause_and_resume_preserve_worker_process() {
+        let mut cmd = Command::new("cmd.exe");
+        cmd.args(["/C", "ping -n 6 127.0.0.1 >nul"]);
+        hide_window(&mut cmd);
+        let mut child = cmd.spawn().expect("spawn test child");
+        let pid = child.id();
+
+        let worker = Arc::new(Mutex::new(WorkerState {
+            busy: true,
+            active_task: ActiveTask::CompilingShaders,
+            active_pid: Some(pid),
+            progress: 0.42,
+            status: "Compiling shaders: 10000 / 25,765".into(),
+            ..Default::default()
+        }));
+
+        toggle_pause_worker(&worker);
+        {
+            let st = worker.lock().unwrap();
+            assert!(st.busy);
+            assert!(st.paused);
+            assert!((st.progress - 0.42).abs() < 1e-4);
+            assert!(st.status.contains("Paused"));
+        }
+        assert!(child.try_wait().unwrap().is_none());
+
+        toggle_pause_worker(&worker);
+        {
+            let st = worker.lock().unwrap();
+            assert!(st.busy);
+            assert!(!st.paused);
+            assert_eq!(st.status, "Compiling shaders: 10000 / 25,765");
+        }
+        assert!(child.try_wait().unwrap().is_none());
+
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }

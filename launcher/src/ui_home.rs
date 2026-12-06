@@ -154,14 +154,14 @@ pub fn draw_home_panel(
         }
     }
 
-    let (busy, active_task, progress, status_txt) = {
+    let (busy, paused, active_task, progress, status_txt) = {
         let st = worker.lock().unwrap_or_else(|e| e.into_inner());
-        (st.busy, st.active_task, st.progress, st.status.clone())
+        (st.busy, st.paused, st.active_task, st.progress, st.status.clone())
     };
     let active_progress = if let Some((p, ref s)) = upd_progress {
         Some((p, s.as_str()))
-    } else if busy && progress > 0.01 {
-        Some((progress, status_txt.as_str()))
+    } else if busy {
+        Some((progress.clamp(0.02, 1.0), status_txt.as_str()))
     } else if let Some(dp) = demo_progress {
         Some((dp, "Preloading shaders & warm cache (ETA ~1m 40s)"))
     } else {
@@ -193,7 +193,7 @@ pub fn draw_home_panel(
             Pos2::new(full.left() + 26.0, full.bottom() - 102.0),
             Vec2::new(max_bar_w, 84.0),
         );
-        let is_running = busy || demo_progress.is_some_and(|p| p > 0.0 && p < 0.999);
+        let is_running = (busy && !paused) || (demo_progress.is_some_and(|p| p > 0.0 && p < 0.999) && !paused);
         let track_y = draw_tommy_progress(ui, pal, tommy_tex, frame_tick, bar_rect, *ui_progress, msg, is_running);
 
         if (busy && active_task != ActiveTask::GameRunning) || demo_progress.is_some() {
@@ -203,7 +203,7 @@ pub fn draw_home_panel(
                 Pos2::new(bar_rect.right() + 26.0, track_y),
                 Pos2::new(bar_rect.right() + 56.0, track_y),
                 10.5,
-                false,
+                paused,
                 busy,
             );
             if p_click {
@@ -272,7 +272,9 @@ pub fn draw_home_panel(
     ];
     ui.painter().add(egui::Shape::convex_polygon(tri, Color32::WHITE, Stroke::NONE));
 
-    let play_label = if busy {
+    let play_label = if paused {
+        "Paused..."
+    } else if busy {
         match active_task {
             ActiveTask::CompilingShaders => "Compiling...",
             ActiveTask::WarmingPsos => "Warming...",
