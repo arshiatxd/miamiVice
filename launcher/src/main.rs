@@ -1,31 +1,37 @@
-// Upstream attribution: Built for MiamiVice Launcher v1.0.1
-// (Marvisak/VIctory, trustno1-coder/VIctory-NVIDIA, fxceless/victory-fork,
-// edsuuu/VI-BR-PORT, TaynanGT/Vice-Tay, vitutu1/victory-perf; GPL-3.0).
-//! Unified MiamiVice desktop launcher (`MiamiVice.exe` v1.0.1).
-//! Features a borderless merged Vice City chrome, animated sky background,
-//! Dark/Light Miami sunset palettes, sliding sidebar, Quick Settings popup,
-//! smart Auto-Optimize engine, transparent Tommy Vercetti preload progress,
-//! native Windows folder pickers, and bidirectional in-game `F1` menu sync.
-
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod config;
+mod controller;
+mod descriptions;
 mod embedded;
 mod gpu;
+mod icons;
 mod runner;
 mod saves;
+mod theme;
+mod tour;
 mod ui;
+mod ui_controls;
+mod ui_game;
+mod ui_graphics;
+mod ui_home;
+mod ui_mods;
+mod ui_others;
+mod ui_perf;
+mod ui_saves;
 mod updater;
 
 use std::path::Path;
 use std::process::Command;
 
-use crate::config::{LauncherConfig, Resolution};
+use crate::config::LauncherConfig;
 use crate::embedded::load_icon;
 use crate::gpu::HardwareInfo;
 use crate::runner::{build_launch_env, create_desktop_shortcut, victory_exe_path};
 use crate::ui::MiamiViceApp;
 
+// --- Headless Game Relauncher ---
+/// Relaunches the configured profile headless when invoked with `--launch`.
 fn run_headless_relaunch() {
     let mut hw = HardwareInfo::detect(None);
     let cfg = LauncherConfig::load_or_default(&hw);
@@ -57,21 +63,26 @@ fn run_headless_relaunch() {
 
     cfg.sync_game_xml();
 
-    let console_arg = match cfg.resolution {
-        Resolution::R1440p => "series-x",
-        _ => "series-s",
+    let console_arg = if cfg.effective_console_series_x() {
+        "series-x"
+    } else {
+        "series-s"
     };
-    let _ = Command::new(&exe)
-        .current_dir(&cfg.runtime_dir)
+    let mut cmd = Command::new(&exe);
+    cmd.current_dir(&cfg.runtime_dir)
         .arg("run")
         .arg(&cfg.game_exe)
         .arg("--console")
         .arg(console_arg)
-        .arg("--execute")
-        .envs(&env)
-        .status();
+        .arg("--execute");
+    if cfg.mod_skip_intro {
+        cmd.arg("--").arg("-skipToIIS");
+    }
+    let _ = cmd.envs(&env).status();
 }
 
+// --- Entry Point ---
+/// Starts CLI helpers or launches the MiamiVice desktop application.
 fn main() -> eframe::Result<()> {
     if std::env::args().any(|a| a == "--launch") {
         run_headless_relaunch();

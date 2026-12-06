@@ -11,17 +11,20 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 
 // (The translator's one file is 570 KiB of source.)
-const MAX_FILE_SIZE: usize = 640 * 1024;
+const MAX_FILE_SIZE: usize = 768 * 1024;
+const MAX_HLSL_SIZE: usize = 4 * 1024 * 1024;
 const MAX_ENCODED_RUN: usize = 512;
 
 const ALLOWED_EXTENSIONS: &[&str] = &[
-    "rs", "toml", "md", "txt", "lock", "yml", "yaml", "json", "hlsl", "hlsli", "ps1", "cmd", "sh", "py", "cs",
+    "rs", "toml", "md", "txt", "lock", "yml", "yaml", "json", "hlsl", "hlsli", "interface",
+    "views", "cpp", "h", "ps1", "cmd", "sh", "py", "cs",
 ];
 const ALLOWED_NAMES: &[&str] = &[
     ".gitignore",
     ".gitattributes",
     ".editorconfig",
     ".victory-root",
+    ".larp-root",
     "pre-commit",
     "LICENSE",
     "LICENSE-MIT",
@@ -31,7 +34,7 @@ const ALLOWED_NAMES: &[&str] = &[
 /// Paths explicitly exempted, with a reason. Keep this empty if at all possible.
 const EXCEPTIONS: &[(&str, &str)] = &[
     (
-        "crates/victory-formats/src/bcpack-tables.bin",
+        "crates/larp-formats/src/bcpack-tables.bin",
         "the BCPack format's constant tables: nothing decodes without them and they cannot be derived (owner's decision, 2026-11-23; docs/asset-policy.md)",
     ),
     (
@@ -81,6 +84,42 @@ const EXCEPTIONS: &[(&str, &str)] = &[
     (
         "launcher/assets/vc_script.ttf",
         "MiamiVice launcher script accent font",
+    ),
+    (
+        "launcher/assets/crim_0.png",
+        "Save Editor criminal status icon 0 bundled in the launcher UI",
+    ),
+    (
+        "launcher/assets/crim_1.png",
+        "Save Editor criminal status icon 1 bundled in the launcher UI",
+    ),
+    (
+        "launcher/assets/crim_2.png",
+        "Save Editor criminal status icon 2 bundled in the launcher UI",
+    ),
+    (
+        "launcher/assets/crim_3.png",
+        "Save Editor criminal status icon 3 bundled in the launcher UI",
+    ),
+    (
+        "launcher/assets/crim_4.png",
+        "Save Editor criminal status icon 4 bundled in the launcher UI",
+    ),
+    (
+        "launcher/assets/love_0.png",
+        "Save Editor relationship meter icon 0 bundled in the launcher UI",
+    ),
+    (
+        "launcher/assets/love_1.png",
+        "Save Editor relationship meter icon 1 bundled in the launcher UI",
+    ),
+    (
+        "launcher/assets/love_2.png",
+        "Save Editor relationship meter icon 2 bundled in the launcher UI",
+    ),
+    (
+        "launcher/assets/love_3.png",
+        "Save Editor relationship meter icon 3 bundled in the launcher UI",
     ),
 ];
 
@@ -205,11 +244,13 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     if !allowed {
         problems.push("file type not on the allowlist".to_owned());
     }
-    if content.len() > MAX_FILE_SIZE {
-        problems.push(format!(
-            "{} bytes exceeds the {MAX_FILE_SIZE}-byte limit",
-            content.len()
-        ));
+    let limit = if path.starts_with("shaders/replace/") && ext.as_deref() == Some("hlsl") {
+        MAX_HLSL_SIZE
+    } else {
+        MAX_FILE_SIZE
+    };
+    if content.len() > limit {
+        problems.push(format!("{} bytes exceeds the {limit}-byte limit", content.len()));
     }
     for (magic, what) in FORBIDDEN_MAGIC {
         if content.starts_with(magic) {

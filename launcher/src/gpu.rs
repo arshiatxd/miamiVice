@@ -1,8 +1,4 @@
-// Upstream attribution: Built for MiamiVice Launcher v1.0.4
-// (Marvisak/VIctory & trustno1-coder/VIctory-NVIDIA hardware tiering; GPL-3.0).
-//! Smart DXGI GPU, VRAM, DXR, host RAM, logical CPU, and Win32 game-drive
-//! HDD vs SSD detection for Auto-Optimize and NVIDIA/AMD cache routing.
-
+// --- Hardware Telemetry & Drive Detection ---
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
@@ -29,6 +25,7 @@ use windows::Win32::System::Ioctl::{
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::core::PCWSTR;
 
+/// Enumerates active GPU vendor identifiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GpuVendor {
     Nvidia,
@@ -62,37 +59,6 @@ pub enum GpuTier {
     High,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SpecTier {
-    BelowMinimum,
-    Min720p30,
-    Mid720p60,
-    High1080p30,
-    Rec1080p60,
-}
-
-impl SpecTier {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::BelowMinimum => "Below 720p30 Minimum",
-            Self::Min720p30 => "720p30 (Minimum Tier)",
-            Self::Mid720p60 => "720p60 Tier",
-            Self::High1080p30 => "1080p30 Tier",
-            Self::Rec1080p60 => "1080p60 (Recommended Tier)",
-        }
-    }
-
-    pub fn summary(self) -> &'static str {
-        match self {
-            Self::BelowMinimum => "Missing AVX2, <16 GB RAM, or <8 GB VRAM — expect reduced stability.",
-            Self::Min720p30 => "Matches i5-9400 / R3 3100 + 16 GB RAM + 8 GB GPU baseline (720p 30 FPS).",
-            Self::Mid720p60 => "Matches i5-10600K / R5 3600X + 16 GB RAM + 10-12 GB GPU (720p 60 FPS / 1080p 30 FPS).",
-            Self::High1080p30 => "Matches i5-10400 / R5 3600 + 16 GB RAM + 10-12 GB GPU (1080p 30 FPS; Frame Gen -> 60).",
-            Self::Rec1080p60 => "Matches i5-12600K / R5 5600X + 32 GB RAM + RTX 3080 / RX 6800 XT (1080p 60 FPS).",
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct GameValidation {
     pub exe_found: bool,
@@ -112,6 +78,9 @@ pub struct HardwareInfo {
     pub game_is_hdd: bool,
     pub game_drive_label: String,
     pub gpu_tier: GpuTier,
+    pub available_resolutions: Vec<(u32, u32)>,
+    pub native_resolution: (u32, u32),
+    pub fastest_ssd: Option<char>,
 }
 
 impl Default for HardwareInfo {
@@ -127,6 +96,17 @@ impl Default for HardwareInfo {
             game_is_hdd: true,
             game_drive_label: "HDD".into(),
             gpu_tier: GpuTier::Mid,
+            available_resolutions: vec![
+                (640, 480),
+                (854, 480),
+                (1280, 720),
+                (1600, 900),
+                (1920, 1080),
+                (2560, 1440),
+                (3840, 2160),
+            ],
+            native_resolution: (1920, 1080),
+            fastest_ssd: Some('C'),
         }
     }
 }
@@ -188,6 +168,8 @@ impl HardwareInfo {
 
         let (game_is_hdd, game_drive_label) = detect_storage_type(game_path_hint.unwrap_or(r"F:\ggs\videogame2"));
         let avx2_supported = detect_avx2();
+        let (available_resolutions, native_resolution) = enumerate_display_resolutions();
+        let fastest_ssd = detect_fastest_ssd();
 
         match best {
             Some((gpu_name, vendor, vram_mb, dxr_supported)) => {
@@ -203,6 +185,9 @@ impl HardwareInfo {
                     game_is_hdd,
                     game_drive_label,
                     gpu_tier,
+                    available_resolutions,
+                    native_resolution,
+                    fastest_ssd,
                 }
             }
             None => Self {
@@ -211,32 +196,12 @@ impl HardwareInfo {
                 logical_cpus,
                 game_is_hdd,
                 game_drive_label,
+                available_resolutions,
+                native_resolution,
+                fastest_ssd,
                 ..Self::default()
             },
         }
-    }
-
-    pub fn matched_spec_tier(&self) -> SpecTier {
-        if !self.avx2_supported || self.total_ram_mb < 14_000 || self.vram_mb < 7_200 || self.logical_cpus < 6 {
-            return SpecTier::BelowMinimum;
-        }
-        // 1080p60 (Recommended): 12T+ CPU, 32 GB RAM, High GPU (RTX 3080 / RX 6800 XT / 10+ GB), SSD
-        if self.logical_cpus >= 12
-            && self.total_ram_mb >= 28_000
-            && self.gpu_tier == GpuTier::High
-            && self.vram_mb >= 9_500
-            && !self.game_is_hdd
-        {
-            return SpecTier::Rec1080p60;
-        }
-        // 1080p30 / 720p60: 12T+ CPU, 16+ GB RAM, 10+ GB GPU
-        if self.logical_cpus >= 12 && self.vram_mb >= 9_500 {
-            if self.gpu_tier == GpuTier::High {
-                return SpecTier::High1080p30;
-            }
-            return SpecTier::Mid720p60;
-        }
-        SpecTier::Min720p30
     }
 
     pub fn refresh_drive(&mut self, game_path: &str) {
@@ -293,8 +258,7 @@ fn classify_gpu(name: &str, vram_mb: u64) -> GpuTier {
     GpuTier::Mid
 }
 
-/// Uses Win32 `IOCTL_STORAGE_QUERY_PROPERTY` (`StorageDeviceSeekPenaltyProperty`)
-/// on the game's volume root (e.g. `\\.\F:`) to determine HDD vs SSD without spawning shells.
+/// Queries Win32 storage seek penalty to distinguish HDD from SSD/NVMe drives.
 fn detect_storage_type(path: &str) -> (bool, String) {
     let drive_letter = Path::new(path)
         .to_string_lossy()
@@ -391,8 +355,7 @@ pub fn drive_space_gb(path: &str) -> Option<(f64, f64)> {
     }
 }
 
-/// Validates a game executable or game folder, auto-locating `game_scarlett_master.exe`
-/// and checking for core archive files (`shaders.rpf` / `.rpf` packs).
+/// Validates a game folder or executable and counts RPF archives.
 pub fn validate_game_path(exe_or_dir: &str) -> GameValidation {
     let p = Path::new(exe_or_dir);
     let (dir, resolved_exe) = if p.is_file() {
@@ -442,12 +405,12 @@ pub fn validate_game_path(exe_or_dir: &str) -> GameValidation {
     }
 }
 
+/// Searches a folder and one nested subdirectory for game_scarlett_master.exe.
 pub fn locate_game_exe_in_dir(dir: &Path) -> Option<std::path::PathBuf> {
     let direct = dir.join("game_scarlett_master.exe");
     if direct.is_file() {
         return Some(direct);
     }
-    // Check 1 level deep (e.g. user picked outer folder containing `Content/game_scarlett_master.exe`)
     if let Ok(entries) = std::fs::read_dir(dir) {
         for e in entries.flatten() {
             let p = e.path();
@@ -500,4 +463,100 @@ unsafe fn check_dxr(adapter: &IDXGIAdapter1, name: &str) -> bool {
         )
     };
     ok.is_ok() && opts.RaytracingTier != D3D12_RAYTRACING_TIER_NOT_SUPPORTED
+}
+
+/// Enumerates hardware display resolutions supported by the primary monitor output.
+pub fn enumerate_display_resolutions() -> (Vec<(u32, u32)>, (u32, u32)) {
+    use std::collections::BTreeSet;
+    use windows_sys::Win32::Graphics::Gdi::{
+        DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW,
+    };
+
+    let mut set = BTreeSet::<(u32, u32)>::new();
+    let mut native = (1920u32, 1080u32);
+    let mut max_w = 1920u32;
+    let mut max_h = 1080u32;
+
+    unsafe {
+        let mut cur: DEVMODEW = std::mem::zeroed();
+        cur.dmSize = size_of::<DEVMODEW>() as u16;
+        if EnumDisplaySettingsW(std::ptr::null(), ENUM_CURRENT_SETTINGS, &mut cur) != 0
+            && cur.dmPelsWidth >= 640
+            && cur.dmPelsHeight >= 480
+        {
+            native = (cur.dmPelsWidth, cur.dmPelsHeight);
+            max_w = max_w.max(cur.dmPelsWidth);
+            max_h = max_h.max(cur.dmPelsHeight);
+            set.insert(native);
+        }
+
+        let mut idx = 0u32;
+        loop {
+            let mut dm: DEVMODEW = std::mem::zeroed();
+            dm.dmSize = size_of::<DEVMODEW>() as u16;
+            if EnumDisplaySettingsW(std::ptr::null(), idx, &mut dm) == 0 {
+                break;
+            }
+            idx += 1;
+            let w = dm.dmPelsWidth;
+            let h = dm.dmPelsHeight;
+            if w >= 640 && h >= 480 {
+                max_w = max_w.max(w);
+                max_h = max_h.max(h);
+                set.insert((w, h));
+            }
+        }
+    }
+
+    for (w, h) in [
+        (640, 480),
+        (854, 480),
+        (1280, 720),
+        (1600, 900),
+        (1920, 1080),
+        (2560, 1440),
+        (3840, 2160),
+    ] {
+        if w <= max_w && h <= max_h {
+            set.insert((w, h));
+        }
+    }
+    if set.is_empty() {
+        set.insert((1280, 720));
+        set.insert((1920, 1080));
+    }
+
+    let mut list: Vec<(u32, u32)> = set.into_iter().collect();
+    list.sort_by_key(|&(w, h)| (w as u64 * h as u64, w));
+    (list, native)
+}
+
+/// Selects the fixed SSD volume with the largest free space for caches and saves.
+pub fn detect_fastest_ssd() -> Option<char> {
+    use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+    const DRIVE_FIXED: u32 = 3;
+
+    let mask = unsafe { GetLogicalDrives() };
+    let mut best_ssd: Option<(char, f64)> = None;
+    for bit in 2..26u32 {
+        if (mask & (1u32 << bit)) == 0 {
+            continue;
+        }
+        let letter = (b'A' + bit as u8) as char;
+        let root = format!(r"{letter}:\");
+        let wide: Vec<u16> = OsStr::new(&root).encode_wide().chain(Some(0)).collect();
+        let dtype = unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) };
+        if dtype != DRIVE_FIXED {
+            continue;
+        }
+        let (is_hdd, _) = detect_storage_type(&root);
+        if is_hdd {
+            continue;
+        }
+        let free_gb = drive_space_gb(&root).map_or(0.0, |(f, _)| f);
+        if best_ssd.is_none_or(|(_, bf)| free_gb > bf) {
+            best_ssd = Some((letter, free_gb));
+        }
+    }
+    best_ssd.map(|(c, _)| c)
 }

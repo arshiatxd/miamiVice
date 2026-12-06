@@ -1,0 +1,511 @@
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use egui::{
+    Align, Color32, CornerRadius, FontFamily, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke,
+    TextureHandle, Ui, Vec2,
+};
+
+use crate::config::{
+    DisplayMode, DisplayResolution, FRAME_LOCK_MAX_CAP, FRAME_LOCK_UNLIMITED, FRAME_LOCK_VSYNC,
+    HardwarePreset, LauncherConfig, UpscaleQuality, UpscalerChoice, VendorCacheMode,
+    frame_lock_label,
+};
+use crate::gpu::{GpuVendor, HardwareInfo};
+use crate::runner::{ActiveTask, WorkerState, scan_cache_stats, spawn_game, stop_worker_process};
+use crate::theme::{Palette, draw_task_action_icons, primary_btn, save_apply_btn};
+use crate::tour::TourAnchors;
+use crate::ui_perf::draw_tommy_progress;
+use crate::updater::{UpdateStatus, launch_apply_target, spawn_update_download};
+
+// --- Home Actions ---
+/// Outputs triggered by the Home screen (start shader task, update toast, save settings).
+#[derive(Default)]
+pub struct HomeFrameActions {
+    pub start_shader_task: Option<(&'static str, GpuVendor)>,
+    pub resume_pending: bool,
+    pub toast: Option<String>,
+    pub save_requested: bool,
+}
+
+// --- Home Screen Renderer ---
+/// Renders the animated Vice sunset backdrop, update banner, progress bar, and Play/Gear dock.
+pub fn draw_home_panel(
+    ctx: &egui::Context,
+    ui: &mut Ui,
+    pal: &Palette,
+    cfg: &mut LauncherConfig,
+    hw: &HardwareInfo,
+    worker: &Arc<Mutex<WorkerState>>,
+    updater: &Arc<Mutex<crate::updater::UpdateState>>,
+    bg_tex: Option<&TextureHandle>,
+    tommy_tex: Option<&TextureHandle>,
+    frame_tick: u32,
+    demo_progress: Option<f32>,
+    ui_progress: &mut f32,
+    quick_popup_open: &mut bool,
+    status_toast: &str,
+    anchors: &mut TourAnchors,
+) -> HomeFrameActions {
+    let mut actions = HomeFrameActions::default();
+    let full = ui.max_rect();
+    ui.set_clip_rect(full);
+
+    if let Some(tex) = bg_tex {
+        let tex_sz = tex.size_vec2();
+        let scale = (full.width() / tex_sz.x.max(1.0)).max(full.height() / tex_sz.y.max(1.0));
+        let img_rect = Rect::from_center_size(full.center(), tex_sz * scale);
+        ui.painter().image(
+            tex.id(),
+            img_rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    }
+
+    let veil = if pal.dark {
+        Color32::from_rgba_unmultiplied(22, 9, 42, 96)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 232, 224, 34)
+    };
+    ui.painter().rect_filled(full, 0.0, veil);
+
+    // Bottom edge contrast scrim.
+    let scrim_top = full.bottom() - 104.0;
+    let bot_col = if pal.dark {
+        Color32::from_rgba_unmultiplied(18, 7, 34, 130)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 226, 214, 110)
+    };
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(Pos2::new(full.left(), scrim_top), Color32::TRANSPARENT);
+    mesh.colored_vertex(Pos2::new(full.right(), scrim_top), Color32::TRANSPARENT);
+    mesh.colored_vertex(Pos2::new(full.right(), full.bottom()), bot_col);
+    mesh.colored_vertex(Pos2::new(full.left(), full.bottom()), bot_col);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    ui.painter().add(egui::Shape::mesh(mesh));
+
+    // Top-left GitHub update strip.
+    let (upd_status, upd_dismissed) = {
+        let st = updater.lock().unwrap_or_else(|e| e.into_inner());
+        (st.status.clone(), st.dismissed)
+    };
+    let mut upd_progress: Option<(f32, String)> = None;
+    if !upd_dismissed {
+        let faded = if pal.dark {
+            Color32::from_rgba_unmultiplied(214, 214, 224, 168)
+        } else {
+            Color32::from_rgba_unmultiplied(64, 58, 76, 178)
+        };
+        let btn_fill = if pal.dark {
+            Color32::from_rgba_unmultiplied(210, 210, 222, 24)
+        } else {
+            Color32::from_rgba_unmultiplied(64, 58, 76, 22)
+        };
+        let btn_stroke = Color32::from_rgba_unmultiplied(faded.r(), faded.g(), faded.b(), 54);
+        let banner_rect = Rect::from_min_size(
+            Pos2::new(full.left() + 20.0, full.top() + 14.0),
+            Vec2::new((full.width() - 40.0).max(260.0), 30.0),
+        );
+        match upd_status {
+            UpdateStatus::Available(release) => {
+                let mut b_ui = ui.new_child(egui::UiBuilder::new().max_rect(banner_rect).layout(Layout::left_to_right(Align::Center)));
+                b_ui.label(RichText::new(format!("Update available (v{})", release.version)).size(12.5).color(faded));
+                let dl = egui::Button::new(RichText::new("Download Now").size(11.5).color(faded))
+                    .fill(btn_fill)
+                    .stroke(Stroke::new(1.0_f32, btn_stroke))
+                    .corner_radius(CornerRadius::same(5))
+                    .min_size(Vec2::new(92.0, 23.0));
+                if b_ui.add(dl).clicked() {
+                    spawn_update_download(Arc::clone(updater), release, cfg.runtime_dir.clone());
+                }
+                let later = egui::Button::new(RichText::new("Later").size(11.5).color(faded))
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(Stroke::new(1.0_f32, btn_stroke))
+                    .corner_radius(CornerRadius::same(5))
+                    .min_size(Vec2::new(50.0, 23.0));
+                if b_ui.add(later).clicked() {
+                    updater.lock().unwrap_or_else(|e| e.into_inner()).dismissed = true;
+                }
+            }
+            UpdateStatus::Downloading { version, progress, status } => {
+                ctx.request_repaint_after(Duration::from_millis(80));
+                upd_progress = Some((progress, status));
+                let mut b_ui = ui.new_child(egui::UiBuilder::new().max_rect(banner_rect).layout(Layout::left_to_right(Align::Center)));
+                b_ui.label(RichText::new(format!("Downloading update v{version} ({:.0}%)...", progress * 100.0)).size(12.5).color(faded));
+            }
+            UpdateStatus::ReadyToApply { version, apply_target, is_exe_script } => {
+                let mut b_ui = ui.new_child(egui::UiBuilder::new().max_rect(banner_rect).layout(Layout::left_to_right(Align::Center)));
+                b_ui.label(RichText::new(format!("Update v{version} downloaded")).size(12.5).color(faded));
+                let apply_btn = egui::Button::new(RichText::new(if is_exe_script { "Restart & Apply" } else { "Open Update" }).size(11.5).color(faded))
+                    .fill(btn_fill)
+                    .stroke(Stroke::new(1.0_f32, btn_stroke))
+                    .corner_radius(CornerRadius::same(5));
+                if b_ui.add(apply_btn).clicked() && launch_apply_target(&apply_target, is_exe_script) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            UpdateStatus::Failed(err) => {
+                let mut b_ui = ui.new_child(egui::UiBuilder::new().max_rect(banner_rect).layout(Layout::left_to_right(Align::Center)));
+                b_ui.label(RichText::new(err).size(12.0).color(faded));
+            }
+            UpdateStatus::Idle | UpdateStatus::UpToDate => {}
+        }
+    }
+
+    let (busy, active_task, progress, status_txt) = {
+        let st = worker.lock().unwrap_or_else(|e| e.into_inner());
+        (st.busy, st.active_task, st.progress, st.status.clone())
+    };
+    let active_progress = if let Some((p, ref s)) = upd_progress {
+        Some((p, s.as_str()))
+    } else if busy && progress > 0.01 {
+        Some((progress, status_txt.as_str()))
+    } else if let Some(dp) = demo_progress {
+        Some((dp, "Preloading shaders & warm cache (ETA ~1m 40s)"))
+    } else {
+        None
+    };
+
+    // Play & Quick Settings dock at bottom-right.
+    let resume_pending = !busy && !cfg.pending_shader_task.is_empty();
+    let play_size = Vec2::new(164.0, 48.0);
+    let gear_size = Vec2::new(46.0, 48.0);
+    let play_rect = Rect::from_min_size(
+        Pos2::new(full.right() - 26.0 - play_size.x, full.bottom() - 24.0 - play_size.y),
+        play_size,
+    );
+    anchors.home_play_btn = Some(play_rect);
+    let gear_rect = Rect::from_min_size(
+        Pos2::new(play_rect.left() - 10.0 - gear_size.x, play_rect.top()),
+        gear_size,
+    );
+
+    // Bottom-left Tommy scooter progress bar + theme-matched Pause/Cancel buttons.
+    if let Some((pct, msg)) = active_progress {
+        if (*ui_progress - pct).abs() > 0.002 {
+            *ui_progress += (pct - *ui_progress) * 0.18;
+            ctx.request_repaint_after(Duration::from_millis(16));
+        } else {
+            *ui_progress = pct;
+        }
+        let max_bar_w = (gear_rect.left() - full.left() - 108.0).clamp(220.0, 520.0);
+        let bar_rect = Rect::from_min_size(
+            Pos2::new(full.left() + 26.0, full.bottom() - 102.0),
+            Vec2::new(max_bar_w, 84.0),
+        );
+        let is_running = busy || demo_progress.is_some_and(|p| p > 0.0 && p < 0.999);
+        let track_y = draw_tommy_progress(ui, pal, tommy_tex, frame_tick, bar_rect, *ui_progress, msg, is_running);
+
+        if (busy && active_task != ActiveTask::GameRunning) || demo_progress.is_some() {
+            let (p_click, c_click) = draw_task_action_icons(
+                ui,
+                pal,
+                Pos2::new(bar_rect.right() + 26.0, track_y),
+                Pos2::new(bar_rect.right() + 56.0, track_y),
+                10.5,
+                false,
+                busy,
+            );
+            if p_click {
+                stop_worker_process(worker, true);
+            }
+            if c_click {
+                stop_worker_process(worker, false);
+            }
+        }
+    } else {
+        *ui_progress = 0.0;
+        if !status_toast.is_empty() {
+            ui.painter().text(
+                Pos2::new(full.left() + 26.0, full.bottom() - 38.0),
+                egui::Align2::LEFT_CENTER,
+                status_toast,
+                FontId::proportional(13.0),
+                if pal.dark { pal.peach } else { pal.text },
+            );
+        }
+    }
+
+    // Gear Quick Settings button.
+    let gear_resp = ui.allocate_rect(gear_rect, Sense::click());
+    let gear_active = *quick_popup_open || gear_resp.hovered();
+    let gear_bg = if pal.dark {
+        if gear_active { Color32::from_rgba_unmultiplied(245, 245, 255, 38) } else { Color32::from_rgba_unmultiplied(20, 12, 34, 88) }
+    } else if gear_active {
+        Color32::from_rgba_unmultiplied(54, 42, 74, 38)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 252, 250, 125)
+    };
+    ui.painter().rect(
+        gear_rect,
+        CornerRadius::same(8),
+        gear_bg,
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, if gear_active { 110 } else { 48 })),
+        egui::StrokeKind::Inside,
+    );
+    paint_gear_icon(
+        ui.painter(),
+        gear_rect.center(),
+        9.2,
+        if pal.dark { Color32::WHITE } else { pal.text },
+    );
+    if gear_resp.on_hover_text("Quick Settings").clicked() {
+        *quick_popup_open = !*quick_popup_open;
+    }
+
+    // Play CTA button.
+    let play_resp = ui.allocate_rect(play_rect, if busy { Sense::hover() } else { Sense::click() });
+    if !busy && play_resp.hovered() {
+        ui.painter().rect_filled(play_rect.expand(3.0), CornerRadius::same(10), pal.pink.gamma_multiply(0.28));
+    }
+    ui.painter().rect(
+        play_rect,
+        CornerRadius::same(8),
+        if busy { pal.card_alt } else if play_resp.hovered() { pal.pink } else { pal.coral },
+        Stroke::new(1.4_f32, if play_resp.hovered() { pal.peach } else { pal.pink }),
+        egui::StrokeKind::Inside,
+    );
+    let tri_c = Pos2::new(play_rect.left() + 34.0, play_rect.center().y);
+    let tri = vec![
+        Pos2::new(tri_c.x - 4.7, tri_c.y - 7.2),
+        Pos2::new(tri_c.x + 6.8, tri_c.y),
+        Pos2::new(tri_c.x - 4.7, tri_c.y + 7.2),
+    ];
+    ui.painter().add(egui::Shape::convex_polygon(tri, Color32::WHITE, Stroke::NONE));
+
+    let play_label = if busy {
+        match active_task {
+            ActiveTask::CompilingShaders => "Compiling...",
+            ActiveTask::WarmingPsos => "Warming...",
+            ActiveTask::InstallingSdk => "Installing SDK...",
+            ActiveTask::GameRunning | ActiveTask::Idle => "Running...",
+        }
+    } else if resume_pending {
+        "Resume"
+    } else {
+        "Play"
+    };
+    let play_font = FontId::new(if play_label.len() > 11 { 18.5 } else { 26.0 }, FontFamily::Name("play_vice".into()));
+    let label_pos = Pos2::new(play_rect.center().x + 12.0, play_rect.center().y - 1.0);
+    ui.painter().text(label_pos + Vec2::new(1.5, 1.5), egui::Align2::CENTER_CENTER, play_label, play_font.clone(), Color32::from_rgba_unmultiplied(18, 6, 30, 120));
+    ui.painter().text(label_pos, egui::Align2::CENTER_CENTER, play_label, play_font, Color32::WHITE);
+
+    if !busy && play_resp.clicked() {
+        if resume_pending {
+            actions.resume_pending = true;
+            actions.toast = Some("Resuming shader caching...".into());
+        } else {
+            let active_vendor = if hw.vendor == GpuVendor::Amd { GpuVendor::Amd } else { GpuVendor::Nvidia };
+            if cfg.cache_root.trim().is_empty() {
+                if let Some(folder) = rfd::FileDialog::new().set_title("Select Shader Cache Folder").pick_folder() {
+                    cfg.cache_root = folder.to_string_lossy().into_owned();
+                    actions.save_requested = true;
+                    worker.lock().unwrap_or_else(|e| e.into_inner()).launch_after_compile = true;
+                    actions.start_shader_task = Some(("preload", active_vendor));
+                }
+            } else {
+                let stats = scan_cache_stats(&cfg.effective_cache_dir(hw));
+                let cur_fp = cfg.shader_source_fingerprint(hw);
+                let shaders_missing = stats.shader_files < 25_000;
+                let shaders_changed = !cfg.last_shader_fingerprint.is_empty() && cfg.last_shader_fingerprint != cur_fp;
+                if shaders_missing || shaders_changed {
+                    worker.lock().unwrap_or_else(|e| e.into_inner()).launch_after_compile = true;
+                    actions.toast = Some(if shaders_missing {
+                        "Shader cache incomplete — compiling before launch...".into()
+                    } else {
+                        "Shader changes detected — recompiling before launch...".into()
+                    });
+                    actions.start_shader_task = Some(("preload", active_vendor));
+                } else {
+                    if cfg.last_shader_fingerprint.is_empty() {
+                        cfg.last_shader_fingerprint = cur_fp;
+                    }
+                    actions.save_requested = true;
+                    spawn_game(cfg.clone(), hw.clone(), Arc::clone(worker));
+                    if cfg.close_on_launch {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+            }
+        }
+    }
+
+    // Animated Quick Settings overlay popup.
+    let popup_anim = ctx.animate_bool_with_time(egui::Id::new("quick_popup_fade"), *quick_popup_open, 0.15);
+    if popup_anim > 0.01 {
+        let ease = 1.0 - (1.0 - popup_anim).powi(3);
+        let pop_w = (full.width() - 36.0).clamp(320.0, 464.0);
+        let pop_h = (full.height() - 106.0).clamp(300.0, 412.0);
+        let pop_pos = Pos2::new(
+            (play_rect.right() - pop_w).max(full.left() + 18.0),
+            (play_rect.top() - 12.0 - pop_h + (1.0 - ease) * 10.0).max(full.top() + 12.0),
+        );
+        egui::Area::new(egui::Id::new("quick_settings_popup_area"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pop_pos)
+            .interactable(*quick_popup_open)
+            .show(ctx, |area_ui| {
+                area_ui.set_opacity(ease);
+                let (pop_rect, _) = area_ui.allocate_exact_size(Vec2::new(pop_w, pop_h), Sense::hover());
+                draw_quick_popup(area_ui, pal, cfg, hw, pop_rect, ease, quick_popup_open, &mut actions);
+            });
+    }
+
+    actions
+}
+
+/// Renders the compact Home Quick Settings popover above the Play dock.
+fn draw_quick_popup(
+    ui: &mut Ui,
+    pal: &Palette,
+    cfg: &mut LauncherConfig,
+    hw: &HardwareInfo,
+    rect: Rect,
+    alpha_t: f32,
+    quick_popup_open: &mut bool,
+    actions: &mut HomeFrameActions,
+) {
+    let shadow = Color32::from_rgba_unmultiplied(12, 4, 24, (130.0 * alpha_t) as u8);
+    ui.painter().rect_filled(rect.translate(Vec2::new(0.0, 5.0)).expand(2.0), CornerRadius::same(12), shadow);
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(10),
+        pal.card.gamma_multiply(if pal.dark { 0.97 } else { 0.99 }),
+        Stroke::new(1.5_f32, pal.border),
+        egui::StrokeKind::Inside,
+    );
+
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(18.0)).layout(Layout::top_down(Align::LEFT)));
+    child.horizontal(|ui| {
+        ui.label(RichText::new("Quick Settings").size(16.5).strong().color(pal.pink));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let x_btn = egui::Button::new(RichText::new("x").size(14.0).strong().color(pal.text))
+                .fill(pal.coral.gamma_multiply(0.35))
+                .stroke(Stroke::new(1.0_f32, pal.border))
+                .min_size(Vec2::splat(26.0))
+                .corner_radius(CornerRadius::same(6));
+            if ui.add(x_btn).clicked() {
+                *quick_popup_open = false;
+            }
+            ui.add_space(6.0);
+            if ui.add(primary_btn("Auto-Optimize", pal)).clicked() {
+                let (sl_ok, fsr_ok) = cfg.sdk_presence();
+                actions.toast = Some(cfg.apply_auto_optimize(hw, sl_ok, fsr_ok));
+            }
+        });
+    });
+
+    child.add_space(8.0);
+    child.separator();
+    child.add_space(8.0);
+
+    egui::Grid::new("quick_popup_grid").num_columns(2).spacing([14.0, 10.0]).show(&mut child, |ui| {
+        ui.label(RichText::new("Preset").color(pal.text_muted));
+        let mut chosen = cfg.preset;
+        egui::ComboBox::from_id_salt("pop_preset").width(248.0).selected_text(chosen.label()).show_ui(ui, |ui| {
+            for p in HardwarePreset::ALL {
+                ui.selectable_value(&mut chosen, p, p.label());
+            }
+        });
+        if chosen != cfg.preset {
+            cfg.apply_preset(chosen, hw);
+        }
+        ui.end_row();
+
+        ui.label(RichText::new("Display Mode").color(pal.text_muted));
+        egui::ComboBox::from_id_salt("pop_disp")
+            .width(248.0)
+            .selected_text(match cfg.display_mode {
+                DisplayMode::Borderless => "Borderless Fullscreen",
+                DisplayMode::Windowed => "Windowed",
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut cfg.display_mode, DisplayMode::Borderless, "Borderless Fullscreen");
+                ui.selectable_value(&mut cfg.display_mode, DisplayMode::Windowed, "Windowed");
+            });
+        ui.end_row();
+
+        ui.label(RichText::new("Resolution").color(pal.text_muted));
+        egui::ComboBox::from_id_salt("pop_res").width(248.0).selected_text(cfg.resolution.label()).show_ui(ui, |ui| {
+            for &(w, h) in &hw.available_resolutions {
+                let r = DisplayResolution::new(w, h);
+                if ui.selectable_value(&mut cfg.resolution, r, r.label()).changed() {
+                    cfg.preset = HardwarePreset::Custom;
+                }
+            }
+        });
+        ui.end_row();
+
+        ui.label(RichText::new("Upscaler").color(pal.text_muted));
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("pop_up").width(126.0).selected_text(cfg.upscaler.label()).show_ui(ui, |ui| {
+                for u in UpscalerChoice::ALL {
+                    if ui.selectable_value(&mut cfg.upscaler, u, u.label()).changed() {
+                        cfg.preset = HardwarePreset::Custom;
+                    }
+                }
+            });
+            let q_locked = cfg.upscaler == UpscalerChoice::Native;
+            ui.add_enabled_ui(!q_locked, |ui| {
+                egui::ComboBox::from_id_salt("pop_uq")
+                    .width(114.0)
+                    .selected_text(if q_locked { "Locked (Native)" } else { cfg.upscale_quality.label() })
+                    .show_ui(ui, |ui| {
+                        for q in UpscaleQuality::ALL {
+                            if ui.selectable_value(&mut cfg.upscale_quality, q, q.label()).changed() {
+                                cfg.preset = HardwarePreset::Custom;
+                            }
+                        }
+                    });
+            });
+        });
+        ui.end_row();
+
+        ui.label(RichText::new("GPU Cache").color(pal.text_muted));
+        egui::ComboBox::from_id_salt("pop_cache").width(248.0).selected_text(cfg.vendor_cache_mode.label()).show_ui(ui, |ui| {
+            for m in [VendorCacheMode::AutoDetect, VendorCacheMode::Nvidia, VendorCacheMode::Amd] {
+                ui.selectable_value(&mut cfg.vendor_cache_mode, m, m.label());
+            }
+        });
+        ui.end_row();
+    });
+
+    child.add_space(10.0);
+    child.horizontal(|ui| {
+        ui.label(RichText::new("Frame Lock").color(pal.text_muted));
+        let mut val = cfg.frame_lock.min(FRAME_LOCK_UNLIMITED) as f32;
+        if ui.add(egui::Slider::new(&mut val, 0.0..=(FRAME_LOCK_UNLIMITED as f32)).step_by(1.0).show_value(false)).changed() {
+            cfg.frame_lock = val.round() as u32;
+            cfg.preset = HardwarePreset::Custom;
+        }
+        let col = if cfg.frame_lock == FRAME_LOCK_VSYNC { pal.cyan } else if cfg.frame_lock > FRAME_LOCK_MAX_CAP { pal.peach } else { pal.pink };
+        ui.label(RichText::new(frame_lock_label(cfg.frame_lock)).strong().color(col));
+    });
+
+    child.with_layout(Layout::bottom_up(Align::Max), |ui| {
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(save_apply_btn(pal)).clicked() {
+                    actions.save_requested = true;
+                }
+            });
+        });
+    });
+}
+
+/// Paints the minimalist gear glyph inside the Quick Settings button.
+fn paint_gear_icon(painter: &egui::Painter, c: Pos2, r: f32, col: Color32) {
+    let ring_r = r * 0.60;
+    painter.circle_stroke(c, ring_r, Stroke::new(1.5_f32, col));
+    painter.circle_stroke(c, r * 0.24, Stroke::new(1.4_f32, col));
+    let tooth = Stroke::new(1.7_f32, col);
+    for k in 0..8 {
+        let a = (k as f32) * std::f32::consts::FRAC_PI_4;
+        painter.line_segment(
+            [Pos2::new(c.x + a.cos() * (ring_r + 0.6), c.y + a.sin() * (ring_r + 0.6)), Pos2::new(c.x + a.cos() * (r * 0.96), c.y + a.sin() * (r * 0.96))],
+            tooth,
+        );
+    }
+}

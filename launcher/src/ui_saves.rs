@@ -1,0 +1,462 @@
+use std::path::Path;
+
+use egui::{
+    Align, Color32, CornerRadius, FontId, Frame, Layout, Margin, Pos2, Rect, RichText, Sense,
+    Stroke, TextureHandle, Ui, Vec2,
+};
+
+use crate::config::LauncherConfig;
+use crate::runner::open_folder;
+use crate::saves::{
+    SaveEditorDraft, SaveInventory, archive_and_delete_slot, backup_all_saves, backup_single_slot,
+    restore_backup,
+};
+use crate::theme::{Palette, helper_text, primary_btn, rounded_card, section_header, soft_btn};
+
+const CRIM_GLOW_COLORS: [Color32; 5] = [
+    Color32::from_rgb(247, 227, 168),
+    Color32::from_rgb(245, 186, 140),
+    Color32::from_rgb(176, 98, 234),
+    Color32::from_rgb(230, 72, 85),
+    Color32::from_rgb(143, 153, 171),
+];
+
+const LOVE_GLOW_COLORS: [Color32; 4] = [
+    Color32::from_rgb(155, 102, 212),
+    Color32::from_rgb(213, 120, 222),
+    Color32::from_rgb(255, 76, 152),
+    Color32::from_rgb(255, 122, 61),
+];
+
+// --- Save Manager & Editor ---
+/// Renders the Save Slots inventory, ASAV/JSAV editor with custom glow icons, and Backups.
+pub fn draw_saves_panel(
+    ui: &mut Ui,
+    pal: &Palette,
+    cfg: &LauncherConfig,
+    save_inv: &SaveInventory,
+    selected_save_idx: &mut Option<usize>,
+    save_draft: &mut SaveEditorDraft,
+    crim_tex: &[TextureHandle],
+    love_tex: &[TextureHandle],
+    req_inspect: &mut bool,
+    req_apply: &mut bool,
+    req_refresh: &mut bool,
+    toast_out: &mut Option<String>,
+) {
+    if let Some(sel_idx) = *selected_save_idx
+        && let Some(slot) = save_inv.slots.get(sel_idx)
+        && save_draft.loaded_for_dir.as_ref() != Some(&slot.container_dir)
+        && !save_draft.loading
+    {
+        *req_inspect = true;
+    }
+
+    // Detected saves list card.
+    rounded_card(ui, pal, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Detected Save Files").size(14.5).strong().color(pal.pink));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(soft_btn("Open Saves Folder", pal)).clicked() {
+                    let target = save_inv
+                        .active_saves_dir
+                        .as_deref()
+                        .unwrap_or_else(|| Path::new(&cfg.data_root));
+                    open_folder(target);
+                }
+                if ui.add_enabled(save_inv.active_saves_dir.is_some(), primary_btn("Backup All Saves", pal)).clicked() {
+                    match backup_all_saves(save_inv) {
+                        Ok(dest) => {
+                            *req_refresh = true;
+                            *toast_out = Some(format!(
+                                "Backed up all saves to {}",
+                                dest.file_name().unwrap_or_default().to_string_lossy()
+                            ));
+                        }
+                        Err(e) => *toast_out = Some(e),
+                    }
+                }
+                if ui.add(soft_btn("Refresh", pal)).clicked() {
+                    *req_refresh = true;
+                }
+            });
+        });
+        ui.add_space(4.0);
+        if let Some(dir) = &save_inv.active_saves_dir {
+            helper_text(
+                ui,
+                pal,
+                &format!(
+                    "Source: {}  ·  {} story save(s), {} profile container(s).",
+                    dir.display(),
+                    save_inv.slots.len(),
+                    save_inv.profile_containers
+                ),
+            );
+        } else {
+            helper_text(ui, pal, &format!("No save containers found in {}.", cfg.data_root));
+        }
+
+        ui.add_space(6.0);
+        if save_inv.slots.is_empty() {
+            ui.label(RichText::new("No story save files detected yet.").size(13.0).color(pal.text_muted));
+        } else {
+            for (idx, slot) in save_inv.slots.iter().enumerate() {
+                let selected = *selected_save_idx == Some(idx);
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 64.0), Sense::click());
+                let bg = if selected {
+                    pal.pink_deep.gamma_multiply(if pal.dark { 0.32 } else { 0.16 })
+                } else if resp.hovered() {
+                    pal.card_alt.gamma_multiply(0.95)
+                } else {
+                    pal.card_alt.gamma_multiply(0.65)
+                };
+                ui.painter().rect(
+                    rect,
+                    CornerRadius::same(7),
+                    bg,
+                    Stroke::new(if selected { 1.6_f32 } else { 1.0_f32 }, if selected { pal.pink } else { pal.border.gamma_multiply(0.5) }),
+                    egui::StrokeKind::Inside,
+                );
+                let lx = rect.left() + 14.0;
+                ui.painter().text(Pos2::new(lx, rect.top() + 14.0), egui::Align2::LEFT_TOP, &slot.mission_name, FontId::proportional(14.5), pal.text);
+                let badge = if slot.is_autosave { "AUTOSAVE" } else { "MANUAL" };
+                ui.painter().text(Pos2::new(rect.right() - 14.0, rect.top() + 14.0), egui::Align2::RIGHT_TOP, badge, FontId::proportional(10.5), if slot.is_autosave { pal.peach } else { pal.cyan });
+                ui.painter().text(
+                    Pos2::new(lx, rect.top() + 34.0),
+                    egui::Align2::LEFT_TOP,
+                    format!("{} · v{} · {:.0} KB · {}", slot.slot_id, slot.version_num, slot.size_kb(), slot.display_date()),
+                    FontId::proportional(11.0),
+                    pal.text_muted,
+                );
+                ui.painter().text(
+                    Pos2::new(rect.right() - 14.0, rect.bottom() - 12.0),
+                    egui::Align2::RIGHT_BOTTOM,
+                    format!("{:.2}%", slot.progress_pct),
+                    FontId::proportional(11.5),
+                    pal.peach,
+                );
+                if resp.clicked() {
+                    *selected_save_idx = Some(idx);
+                }
+                ui.add_space(5.0);
+            }
+        }
+    });
+
+    // Save Editor card with transparent custom glowing Criminal & Love icon lists.
+    if let Some(sel_idx) = *selected_save_idx
+        && let Some(slot) = save_inv.slots.get(sel_idx).cloned()
+    {
+        ui.add_space(12.0);
+        rounded_card(ui, pal, |ui| {
+            ui.label(
+                RichText::new(format!("Save Editor · {} ({:.2}%)", slot.mission_name, slot.progress_pct))
+                    .size(14.5)
+                    .strong()
+                    .color(pal.pink),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.add(soft_btn("Backup Slot", pal)).clicked() {
+                    match backup_single_slot(save_inv, &slot) {
+                        Ok(dest) => *toast_out = Some(format!("Saved slot snapshot to {}", dest.file_name().unwrap_or_default().to_string_lossy())),
+                        Err(e) => *toast_out = Some(e),
+                    }
+                }
+                if ui.add(soft_btn("Open Slot Folder", pal)).clicked() {
+                    open_folder(&slot.container_dir);
+                }
+                if ui.add(soft_btn("Open Save Data Folder", pal)).clicked() {
+                    open_folder(Path::new(&cfg.data_root));
+                }
+                if ui.add(soft_btn("Archive & Remove", pal)).clicked() {
+                    match archive_and_delete_slot(save_inv, &slot) {
+                        Ok(arch) => {
+                            *req_refresh = true;
+                            *toast_out = Some(format!("Archived {} to {}", slot.slot_id, arch.file_name().unwrap_or_default().to_string_lossy()));
+                        }
+                        Err(e) => *toast_out = Some(e),
+                    }
+                }
+            });
+
+            ui.add_space(6.0);
+            let status_txt = if save_draft.loading {
+                "Working on ASAV / JSAV save payload...".to_owned()
+            } else if let Some(ref err) = save_draft.error_message {
+                format!("Save Inspection Warning: {err}")
+            } else if save_draft.stats_loaded {
+                format!(
+                    "Live JSAV Editor Ready · MAC {} · JOAAT {} · Pos ({:.1}, {:.1}, {:.1})",
+                    if save_draft.mac_valid { "OK" } else { "WARN" },
+                    if save_draft.header_joaat_valid { "OK" } else { "WARN" },
+                    save_draft.pos_x, save_draft.pos_y, save_draft.pos_z
+                )
+            } else {
+                save_draft.status_message.clone()
+            };
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(status_txt).size(12.0).color(if save_draft.error_message.is_some() { pal.coral } else { pal.cyan }));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add_enabled(!save_draft.loading, soft_btn("Reload Save Values", pal)).clicked() {
+                        save_draft.loaded_for_dir = None;
+                        *req_inspect = true;
+                    }
+                });
+            });
+            ui.add_space(8.0);
+
+            ui.add_enabled_ui(!save_draft.loading, |ui| {
+                ui.columns(2, |cols| {
+                    Frame::new()
+                        .fill(pal.card_alt.gamma_multiply(0.55))
+                        .stroke(Stroke::new(1.0_f32, pal.border.gamma_multiply(0.45)))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::same(12))
+                        .show(&mut cols[0], |ui| {
+                            ui.label(RichText::new("Finances, Criminal Status & Love Meter").size(13.0).strong().color(pal.cyan));
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Cash #1 ($)").color(pal.text_muted));
+                                ui.add(egui::DragValue::new(&mut save_draft.account0_dollars).range(0.0..=999_999_999.0).speed(250.0).max_decimals(2).prefix("$"));
+                                ui.add_space(8.0);
+                                ui.label(RichText::new("Cash #2 ($)").color(pal.text_muted));
+                                ui.add(egui::DragValue::new(&mut save_draft.account1_dollars).range(0.0..=999_999_999.0).speed(250.0).max_decimals(2).prefix("$"));
+                            });
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                if ui.add(soft_btn("+$100K Both", pal)).clicked() {
+                                    save_draft.account0_dollars = (save_draft.account0_dollars + 100_000.0).min(999_999_999.0);
+                                    save_draft.account1_dollars = (save_draft.account1_dollars + 100_000.0).min(999_999_999.0);
+                                }
+                                if ui.add(soft_btn("Max Cash ($10M)", pal)).clicked() {
+                                    save_draft.account0_dollars = 10_000_000.0;
+                                    save_draft.account1_dollars = 10_000_000.0;
+                                }
+                            });
+
+                            ui.add_space(10.0);
+                            ui.label(RichText::new("Criminal Status").size(12.0).strong().color(pal.text));
+                            ui.add_space(4.0);
+                            let crim_vals: [(&str, i64); 5] = [
+                                ("Clean", 0),
+                                ("Hustler", 50),
+                                ("Wanted", 100),
+                                ("Kingpin", 175),
+                                ("Outlaw", 250),
+                            ];
+                            let active_crim = crim_vals
+                                .iter()
+                                .enumerate()
+                                .min_by_key(|(_, (_, v))| (save_draft.criminal_status_raw - *v).abs())
+                                .map(|(i, _)| i)
+                                .unwrap_or(0);
+                            if let Some(chosen) = draw_glow_icon_row(
+                                ui,
+                                "crim_icon_list",
+                                crim_tex,
+                                &CRIM_GLOW_COLORS,
+                                &crim_vals.iter().map(|(l, _)| *l).collect::<Vec<_>>(),
+                                active_crim,
+                                pal,
+                            ) {
+                                save_draft.criminal_status_raw = crim_vals[chosen].1;
+                            }
+
+                            ui.add_space(10.0);
+                            ui.label(RichText::new("Love Meter").size(12.0).strong().color(pal.text));
+                            ui.add_space(4.0);
+                            let rel_vals: [(&str, i64); 4] = [
+                                ("Cold", -100),
+                                ("Tense", -25),
+                                ("Close", 50),
+                                ("Devoted", 100),
+                            ];
+                            let active_love = rel_vals
+                                .iter()
+                                .enumerate()
+                                .min_by_key(|(_, (_, v))| (save_draft.relationship_raw - *v).abs())
+                                .map(|(i, _)| i)
+                                .unwrap_or(0);
+                            if let Some(chosen) = draw_glow_icon_row(
+                                ui,
+                                "love_icon_list",
+                                love_tex,
+                                &LOVE_GLOW_COLORS,
+                                &rel_vals.iter().map(|(l, _)| *l).collect::<Vec<_>>(),
+                                active_love,
+                                pal,
+                            ) {
+                                save_draft.relationship_raw = rel_vals[chosen].1;
+                            }
+                        });
+
+                    Frame::new()
+                        .fill(pal.card_alt.gamma_multiply(0.55))
+                        .stroke(Stroke::new(1.0_f32, pal.border.gamma_multiply(0.45)))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::same(12))
+                        .show(&mut cols[1], |ui| {
+                            ui.label(RichText::new("Characters, World Clock & Outfits").size(13.0).strong().color(pal.peach));
+                            ui.add_space(6.0);
+                            egui::Grid::new("save_edit_right").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                                ui.label(RichText::new("Player Health").color(pal.text_muted));
+                                ui.add(egui::Slider::new(&mut save_draft.health, 1.0..=500.0).max_decimals(1));
+                                ui.end_row();
+                                ui.label(RichText::new("Lucia Meter").color(pal.text_muted));
+                                ui.add(egui::Slider::new(&mut save_draft.lucia_meter, -100.0..=100.0).max_decimals(1));
+                                ui.end_row();
+                                ui.label(RichText::new("Jason Meter").color(pal.text_muted));
+                                ui.add(egui::Slider::new(&mut save_draft.jason_meter, -100.0..=100.0).max_decimals(1));
+                                ui.end_row();
+                                ui.label(RichText::new("Relationship Raw").color(pal.text_muted));
+                                ui.add(egui::Slider::new(&mut save_draft.relationship_raw, -100..=100));
+                                ui.end_row();
+                                ui.label(RichText::new("In-Game Clock").color(pal.text_muted));
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::DragValue::new(&mut save_draft.clock_hour).range(0..=23).suffix("h"));
+                                    ui.add(egui::DragValue::new(&mut save_draft.clock_min).range(0..=59).suffix("m"));
+                                    ui.add(egui::DragValue::new(&mut save_draft.clock_day).range(0..=9999).prefix("Day "));
+                                });
+                                ui.end_row();
+                            });
+                            ui.add_space(6.0);
+                            ui.checkbox(
+                                &mut save_draft.unlock_outfits,
+                                format!("Unlock Secret Outfits ({}/{} unlocked)", save_draft.outfits_unlocked, save_draft.outfits_total),
+                            );
+                            ui.checkbox(&mut save_draft.max_lucia_jason_attrs, "Max All Lucia & Jason Attributes (37 Skills)");
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                if ui.add(soft_btn("Unlock & Max All", pal)).clicked() {
+                                    save_draft.unlock_outfits = true;
+                                    save_draft.max_lucia_jason_attrs = true;
+                                    save_draft.health = 200.0;
+                                    save_draft.relationship_raw = 100;
+                                    save_draft.lucia_meter = 100.0;
+                                    save_draft.jason_meter = 100.0;
+                                }
+                                if ui.add(soft_btn("Revert", pal)).clicked() {
+                                    save_draft.loaded_for_dir = None;
+                                    *req_inspect = true;
+                                }
+                            });
+                        });
+                });
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Auto-backups slot, updates JSAV fields, and re-signs MAC & JOAAT checksums.")
+                            .size(11.5)
+                            .color(pal.text_muted),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let can_apply = save_draft.stats_loaded && !save_draft.loading;
+                        let lbl = if save_draft.loading { "Applying..." } else { "Apply Changes to Save" };
+                        if ui.add_enabled(can_apply, primary_btn(lbl, pal).min_size(Vec2::new(186.0, 30.0))).clicked() {
+                            *req_apply = true;
+                        }
+                    });
+                });
+            });
+        });
+    }
+
+    ui.add_space(12.0);
+    rounded_card(ui, pal, |ui| {
+        section_header(ui, pal, "Save Backups & Restore");
+        if save_inv.backups.is_empty() {
+            helper_text(ui, pal, "No backups yet. Use Backup All Saves before modifying slots.");
+        } else {
+            for bkp in &save_inv.backups {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&bkp.name).strong().color(pal.text));
+                    ui.label(RichText::new(format!("{} slot(s) · {} ({:.2}%)", bkp.slot_count, bkp.latest_mission, bkp.latest_pct)).size(11.5).color(pal.text_muted));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add(soft_btn("Open", pal)).clicked() {
+                            open_folder(&bkp.path);
+                        }
+                        if ui.add(soft_btn("Restore", pal)).clicked() {
+                            match restore_backup(save_inv, bkp) {
+                                Ok(msg) => {
+                                    *req_refresh = true;
+                                    *toast_out = Some(msg);
+                                }
+                                Err(e) => *toast_out = Some(e),
+                            }
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+            }
+        }
+    });
+}
+
+/// Renders transparent icon items with zero borders/boxes and a layered colored radial outer glow.
+fn draw_glow_icon_row(
+    ui: &mut Ui,
+    id_salt: &str,
+    textures: &[TextureHandle],
+    glow_colors: &[Color32],
+    labels: &[&str],
+    selected_idx: usize,
+    pal: &Palette,
+) -> Option<usize> {
+    let mut picked = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for (i, tex) in textures.iter().enumerate() {
+            let (slot_r, resp) = ui.allocate_exact_size(Vec2::new(62.0, 68.0), Sense::click());
+            let icon_c = Pos2::new(slot_r.center().x, slot_r.top() + 26.0);
+            let sel = i == selected_idx;
+            let g_col = glow_colors.get(i).copied().unwrap_or(pal.pink);
+
+            // Soft multi-pass outer radial glow in the icon's own signature color when selected.
+            if sel {
+                for (rad, alpha) in [(27.0, 20), (24.0, 34), (21.0, 52), (18.0, 74), (15.0, 96)] {
+                    ui.painter().circle_filled(
+                        icon_c,
+                        rad,
+                        Color32::from_rgba_unmultiplied(g_col.r(), g_col.g(), g_col.b(), alpha),
+                    );
+                }
+            } else if resp.hovered() {
+                ui.painter().circle_filled(
+                    icon_c,
+                    22.0,
+                    Color32::from_rgba_unmultiplied(g_col.r(), g_col.g(), g_col.b(), 32),
+                );
+            }
+
+            let draw_sz = if sel { Vec2::splat(44.0) } else { Vec2::splat(38.0) };
+            let img_r = Rect::from_center_size(icon_c, draw_sz);
+            let tint = if sel || resp.hovered() {
+                Color32::WHITE
+            } else {
+                Color32::from_rgba_unmultiplied(235, 235, 242, 205)
+            };
+            ui.painter().image(
+                tex.id(),
+                img_r,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                tint,
+            );
+            let lbl = labels.get(i).copied().unwrap_or("");
+            ui.painter().text(
+                Pos2::new(slot_r.center().x, slot_r.bottom() - 8.0),
+                egui::Align2::CENTER_CENTER,
+                lbl,
+                FontId::proportional(10.0),
+                if sel { g_col } else { pal.text_muted },
+            );
+            if resp.clicked() {
+                picked = Some(i);
+            }
+            let _ = ui.id().with((id_salt, i));
+        }
+    });
+    picked
+}

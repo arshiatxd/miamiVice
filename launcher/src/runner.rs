@@ -1,8 +1,4 @@
-// Upstream attribution: Built for MiamiVice Launcher v1.0.4
-// (Marvisak/VIctory, trustno1-coder/VIctory-NVIDIA play-nvidia.ps1 tuning,
-// readmet3xt-lab/foxhound DXGI tearing, fxceless/victory-fork; GPL-3.0).
-//! Embedded profile runner, vendor-split NVIDIA/AMD shader & texture cache
-//! preloader with real-time Tommy progress parsing, SDK installers, and `F1` sync.
+// --- Process & Cache Utilities ---
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -22,8 +18,8 @@ fn hide_window(cmd: &mut Command) {
 }
 
 use crate::config::{
-    ControlsMode, DisplayMode, FRAME_LOCK_MAX_CAP, FRAME_LOCK_VSYNC, FrameGenChoice,
-    HardwarePreset, LauncherConfig, Resolution, UpscaleQuality, UpscalerChoice,
+    ControlsMode, DisplayMode, FRAME_LOCK_MAX_CAP, FRAME_LOCK_VSYNC,
+    HardwarePreset, LauncherConfig, UpscalerChoice,
 };
 use crate::gpu::{GpuVendor, HardwareInfo};
 
@@ -137,29 +133,35 @@ pub fn scan_cache_stats(cache_dir: &Path) -> CacheStats {
     };
 
     let pipe_dir = cache_dir.join("pipelines");
-    let (warmed_psos, driver_hashes) = std::fs::read_to_string(pipe_dir.join("warm-done.txt"))
+    let mut warmed_psos = std::fs::read_to_string(pipe_dir.join("warm-done.txt"))
+        .map(|s| s.lines().filter(|l| !l.trim().is_empty()).count())
+        .unwrap_or(0);
+    let driver_hashes = std::fs::read_to_string(pipe_dir.join("warm-done.txt"))
         .map(|s| {
-            let mut count = 0usize;
             let mut drivers = std::collections::HashSet::new();
             for line in s.lines() {
-                let t = line.trim();
-                if t.is_empty() {
-                    continue;
-                }
-                count += 1;
-                if let Some(first) = t.split_whitespace().next() {
+                if let Some(first) = line.split_whitespace().next() {
                     drivers.insert(first.to_owned());
                 }
             }
-            (count, drivers.len())
+            drivers.len()
         })
-        .unwrap_or((0, 0));
+        .unwrap_or(0);
+    if warmed_psos == 0 {
+        let blobs_dir = pipe_dir.join("blobs");
+        if blobs_dir.is_dir()
+            && let Ok(rd) = std::fs::read_dir(&blobs_dir)
+        {
+            warmed_psos = rd.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file())).count();
+        }
+    }
 
     let failed_shaders = count_lines(cache_dir.join("failed_shaders.txt"));
     let early_psos = count_lines(pipe_dir.join("early-pipelines.txt"));
     let slow_psos = count_lines(pipe_dir.join("slow-pipelines.txt"));
     let bad_psos = count_lines(pipe_dir.join("warm-bad.txt"));
-    let pso_lib_mb = file_mb(pipe_dir.join("host-pipelines.bin"));
+    let pso_lib_mb = file_mb(pipe_dir.join("host-pipelines.bin"))
+        .max(file_mb(pipe_dir.join("created-pipelines.bin")));
     let dstorage_toc_mb = file_mb(cache_dir.join("dstorage_toc.bin"));
 
     CacheStats {
@@ -182,10 +184,83 @@ pub fn scan_cache_stats(cache_dir: &Path) -> CacheStats {
 
 pub fn victory_exe_path(cfg: &LauncherConfig) -> PathBuf {
     let profile = if cfg.use_diag_build { "diag" } else { "release" };
-    Path::new(&cfg.runtime_dir)
+    let target_bin = Path::new(&cfg.runtime_dir)
         .join("target")
         .join(profile)
-        .join("victory.exe")
+        .join("victory.exe");
+    if target_bin.is_file() {
+        return target_bin;
+    }
+    let flat_bin = Path::new(&cfg.runtime_dir).join("victory.exe");
+    if flat_bin.is_file() {
+        return flat_bin;
+    }
+    target_bin
+}
+
+pub fn logs_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Temp"))
+        .join("victory")
+        .join("logs")
+}
+
+#[derive(Debug, Clone)]
+pub struct ExternalMod {
+    pub display_name: String,
+    pub path: PathBuf,
+    pub enabled: bool,
+}
+
+pub fn mods_dir(runtime_dir: &str) -> PathBuf {
+    Path::new(runtime_dir).join("mods")
+}
+
+pub fn scan_external_mods(runtime_dir: &str) -> Vec<ExternalMod> {
+    let dir = mods_dir(runtime_dir);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for e in entries.flatten() {
+        let p = e.path();
+        if !p.is_file() {
+            continue;
+        }
+        let name = e.file_name().to_string_lossy().into_owned();
+        let lower = name.to_ascii_lowercase();
+        if lower.ends_with(".dll") || lower.ends_with(".asi") {
+            out.push(ExternalMod {
+                display_name: name,
+                path: p,
+                enabled: true,
+            });
+        } else if let Some(stem) = lower
+            .strip_suffix(".disabled")
+            .filter(|s| s.ends_with(".dll") || s.ends_with(".asi"))
+        {
+            let _ = stem;
+            let orig_name = name[..name.len() - ".disabled".len()].to_owned();
+            out.push(ExternalMod {
+                display_name: orig_name,
+                path: p,
+                enabled: false,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.display_name.to_ascii_lowercase().cmp(&b.display_name.to_ascii_lowercase()));
+    out
+}
+
+pub fn toggle_external_mod(entry: &ExternalMod) -> Result<(), String> {
+    let target = if entry.enabled {
+        PathBuf::from(format!("{}.disabled", entry.path.display()))
+    } else {
+        let s = entry.path.to_string_lossy();
+        PathBuf::from(s.strip_suffix(".disabled").unwrap_or(&s))
+    };
+    std::fs::rename(&entry.path, &target).map_err(|e| format!("Could not rename mod file: {e}"))
 }
 
 pub fn effective_compiler_exe(cfg: &LauncherConfig) -> PathBuf {
@@ -236,12 +311,29 @@ pub fn build_launch_env(
         game_dir.to_string_lossy().into_owned(),
     );
     env.insert(
+        "LARP_GAME_DIR".into(),
+        game_dir.to_string_lossy().into_owned(),
+    );
+    env.insert(
+        "MIAMIVICE_GAME_DIR".into(),
+        game_dir.to_string_lossy().into_owned(),
+    );
+    env.insert(
         "VICTORY_CACHE_DIR".into(),
         cache_dir.to_string_lossy().into_owned(),
     );
+    env.insert(
+        "LARP_CACHE_DIR".into(),
+        cache_dir.to_string_lossy().into_owned(),
+    );
+    env.insert(
+        "MIAMIVICE_CACHE_DIR".into(),
+        cache_dir.to_string_lossy().into_owned(),
+    );
     env.insert("VICTORY_DATA_DIR".into(), cfg.data_root.clone());
+    env.insert("LARP_DATA_DIR".into(), cfg.data_root.clone());
+    env.insert("MIAMIVICE_DATA_DIR".into(), cfg.data_root.clone());
 
-    // Sync in-game F1 overlay save & restart directly with MiamiVice.exe
     env.insert(
         "VICTORY_MENU_FILE".into(),
         cfg.menu_file_path().to_string_lossy().into_owned(),
@@ -254,21 +346,26 @@ pub fn build_launch_env(
         env.insert("VICTORY_MENU_ARGS".into(), "--launch".into());
     }
 
-    // Display, tearing, VSync, and Frame Lock (0 = V-Sync, 1..=240 = FPS cap, 241 = Unlimited)
-    env.insert(
-        "VICTORY_FULLSCREEN".into(),
-        if cfg.display_mode == DisplayMode::Borderless {
-            "1"
-        } else {
-            "0"
-        }
-        .into(),
-    );
-    // The title's simulation, loading screens, fades and audio are all timed per presented
-    // frame and its own frame-rate setting is patched to match `VICTORY_FRAME_INTERVAL_MS`.
-    // An interval of 0 ("no wait") therefore runs the title hundreds of frames per second:
-    // loading screens skip, fades black out and audio desyncs. Never hand the title an
-    // interval faster than 60 Hz, whatever the launcher's frame lock says.
+    let is_borderless = cfg.display_mode == DisplayMode::Borderless;
+    env.insert("VICTORY_FULLSCREEN".into(), if is_borderless { "1" } else { "0" }.into());
+    env.insert("LARP_DISPLAY_MODE".into(), if is_borderless { "borderless" } else { "windowed" }.into());
+
+    let res_str = cfg.resolution.env_str();
+    env.insert("LARP_RESOLUTION".into(), res_str.clone());
+    env.insert("VICTORY_DISPLAY_MODE".into(), res_str);
+    if cfg.resolution.width >= 2560 {
+        env.insert("VICTORY_NATIVE_1440P".into(), "1".into());
+    }
+
+    let fps_env = if cfg.frame_lock > FRAME_LOCK_MAX_CAP {
+        "unlimited".to_owned()
+    } else if cfg.frame_lock == FRAME_LOCK_VSYNC {
+        "60".to_owned()
+    } else {
+        cfg.frame_lock.to_string()
+    };
+    env.insert("LARP_FRAME_RATE".into(), fps_env);
+
     const TITLE_MAX_FPS: u32 = 60;
     let title_ms = |fps: u32| format!("{:.3}", 1000.0 / (fps.clamp(1, TITLE_MAX_FPS) as f64));
     if cfg.frame_lock == FRAME_LOCK_VSYNC {
@@ -291,20 +388,6 @@ pub fn build_launch_env(
         env.insert("VICTORY_FRAME_INTERVAL_MS".into(), title_ms(cfg.frame_lock));
     }
 
-    let (w, h) = cfg.resolution.dims();
-    if cfg.resolution == Resolution::R1440p {
-        env.insert("VICTORY_NATIVE_1440P".into(), "1".into());
-    } else if cfg.resolution == Resolution::R720p {
-        env.insert("VICTORY_DISPLAY_MODE".into(), format!("{w}x{h}"));
-    } else {
-        env.insert("VICTORY_DISPLAY_MODE".into(), "1920x1080".into());
-    }
-
-    // Proven submission / memory / threading stack scaled to official CPU tiers:
-    // - 720p30 Minimum (i5-9400 6T / R3 3100 8T): tight non-oversubscribed worker caps
-    // - 720p60 / 1080p30 / 1080p60 (12T: R5 3600/3600X/5600X, i5-10400/10600K): zero-contention pool
-    // - 16T+ (i5-12600K+): scaled parallel throughput
-    // Note: Leave VICTORY_HELPER_PRIORITY unset so critical helpers get ABOVE_NORMAL while `thin` stays NORMAL.
     env.insert("VICTORY_THIN".into(), "1".into());
     env.insert(
         "VICTORY_THIN_THREADS".into(),
@@ -384,14 +467,29 @@ pub fn build_launch_env(
     env.insert("VICTORY_WC_NO_BACK_MIN_KB".into(), "1024".into());
     env.insert("VICTORY_SOFT_VIEWS".into(), "copies".into());
 
-    // HDD & texture streaming: multi-handle OS cache + DirectStorage priority
+    let hdd_flag = if cfg.dstorage_hdd_io { "1" } else { "0" };
+    env.insert("LARP_DSTORAGE_HDD_MODE".into(), hdd_flag.into());
+    env.insert("MIAMIVICE_DSTORAGE_HDD_MODE".into(), hdd_flag.into());
+    env.insert("LARP_DSTORAGE_HDD_ELEVATOR".into(), hdd_flag.into());
     env.insert("VICTORY_DSTORAGE_IO".into(), "handles".into());
     env.insert("VICTORY_DSTORAGE_PRIORITY".into(), "high".into());
-    env.insert("VICTORY_DSTORAGE_HDD_ELEVATOR".into(), "0".into());
+    env.insert("VICTORY_DSTORAGE_HDD_ELEVATOR".into(), hdd_flag.into());
+    env.insert("LARP_DSTORAGE_STAGING_MB".into(), cfg.dstorage_staging_mb.to_string());
     env.insert(
         "VICTORY_DSTORAGE_STAGING_MB".into(),
         cfg.dstorage_staging_mb.to_string(),
     );
+    if cfg.shader_replace_enabled {
+        let sr_dir = Path::new(&cfg.runtime_dir).join("shader-replace");
+        if sr_dir.is_dir() {
+            let sr_str = sr_dir.to_string_lossy().into_owned();
+            env.insert("LARP_SHADER_REPLACE".into(), sr_str.clone());
+            env.insert("MIAMIVICE_SHADER_REPLACE".into(), sr_str);
+        }
+    } else {
+        env.insert("LARP_SHADER_REPLACE".into(), "0".into());
+        env.insert("MIAMIVICE_SHADER_REPLACE".into(), "0".into());
+    }
     env.insert("VICTORY_TEXTURE_POOL".into(), "1".into());
     env.insert("VICTORY_POOL_SMALL".into(), "0".into());
     env.insert("VICTORY_RIPE_BLOCKS".into(), "0".into());
@@ -421,7 +519,6 @@ pub fn build_launch_env(
     env.insert("VICTORY_SYNC_FINE".into(), "1".into());
     env.insert("VICTORY_HEAP_SYNC_AT_SUBMIT".into(), "1".into());
 
-    // Lighting & shaders
     if cfg.ambient_light {
         env.insert("VICTORY_AMBIENT".into(), "0.8".into());
         env.insert("VICTORY_AMBIENT_AIR".into(), "1.5".into());
@@ -447,11 +544,9 @@ pub fn build_launch_env(
         "VICTORY_PIPELINE_WORKERS".into(),
         cfg.pipeline_workers.max(1).to_string(),
     );
-    // Keep early world pipelines from starving behind 1-thread slow queue on launch
     env.insert("VICTORY_PIPELINE_LOWEST".into(), "0".into());
     env.insert("VICTORY_PIPELINE_SLOW".into(), "0".into());
 
-    // Vendor shader key alignment
     env.insert(
         "VICTORY_HOST_WAVE".into(),
         if vendor == GpuVendor::Amd { "64" } else { "32" }.into(),
@@ -459,87 +554,107 @@ pub fn build_launch_env(
     env.insert("VICTORY_SHADER_OPT".into(), "191".into());
     env.insert("VICTORY_PORT_CBV".into(), "0".into());
 
-    // Upscaler & Frame Gen
-    let sl_dir = Path::new(&cfg.runtime_dir)
-        .join("nvidia-sdk")
-        .join("Streamline")
-        .join("bin")
-        .join("x64");
-    let fx_dir = Path::new(&cfg.runtime_dir)
-        .join("amd-sdk")
-        .join("FidelityFX")
-        .join("bin");
-
-    let use_dlss = match cfg.upscaler {
-        UpscalerChoice::NvidiaDlss => sl_dir.join("sl.interposer.dll").is_file(),
-        UpscalerChoice::Auto => vendor == GpuVendor::Nvidia && sl_dir.join("sl.interposer.dll").is_file(),
-        UpscalerChoice::AmdFsr | UpscalerChoice::Native => false,
-    };
-    let use_fsr = match cfg.upscaler {
-        UpscalerChoice::AmdFsr => fx_dir.join("amd_fidelityfx_upscaler_dx12.dll").is_file(),
-        UpscalerChoice::Auto => !use_dlss && fx_dir.join("amd_fidelityfx_upscaler_dx12.dll").is_file(),
-        _ => false,
-    };
-
-    let dlss_mode_arg = if cfg.upscale_quality == UpscaleQuality::DlaaNative
-        && cfg.resolution != Resolution::R1440p
-    {
-        // Series S TileHeap overflows at 1.0x DLAA scale during Game Init; clamp safely to Quality.
-        "quality"
+    // --- Upscalers & Frame Gen ---
+    let rt_path = Path::new(&cfg.runtime_dir);
+    let sl_primary = rt_path.join("nvidia-sdk").join("Streamline").join("bin").join("x64");
+    let sl_alt = rt_path.join("dlss");
+    let sl_dir = if sl_primary.join("sl.interposer.dll").is_file() || sl_primary.join("nvngx_dlss.dll").is_file() {
+        sl_primary
     } else {
-        cfg.upscale_quality.dlss_arg()
+        sl_alt
+    };
+    let fx_primary = rt_path.join("amd-sdk").join("FidelityFX").join("bin");
+    let fx_alt = rt_path.join("fsr");
+    let fx_dir = if fx_primary.join("amd_fidelityfx_upscaler_dx12.dll").is_file()
+        || fx_primary.join("amd_fidelityfx_framegeneration_dx12.dll").is_file()
+    {
+        fx_primary
+    } else {
+        fx_alt
     };
 
-    if use_dlss {
+    let sl_ok = sl_dir.join("sl.interposer.dll").is_file() || sl_dir.join("nvngx_dlss.dll").is_file();
+    let fsr_up_ok = fx_dir.join("amd_fidelityfx_upscaler_dx12.dll").is_file();
+    let fsr_fg_ok = fx_dir.join("amd_fidelityfx_framegeneration_dx12.dll").is_file();
+
+    if sl_ok {
+        let sl_str = sl_dir.to_string_lossy().into_owned();
+        env.insert("LARP_DLSS_PATH".into(), sl_str.clone());
+        env.insert("LARP_STREAMLINE_DIR".into(), sl_str.clone());
+        env.insert("VICTORY_STREAMLINE_DIR".into(), sl_str);
+    }
+    if fsr_up_ok || fsr_fg_ok {
+        let fx_str = fx_dir.to_string_lossy().into_owned();
+        env.insert("LARP_FSR_PATH".into(), fx_str.clone());
+        env.insert("VICTORY_FIDELITYFX_DIR".into(), fx_str);
+    }
+
+    let up_arg = match cfg.upscaler {
+        UpscalerChoice::Native => "off",
+        UpscalerChoice::NvidiaDlss => {
+            if sl_ok { "dlss" } else { "off" }
+        }
+        UpscalerChoice::AmdFsr => {
+            if fsr_up_ok { "fsr" } else { "off" }
+        }
+        UpscalerChoice::Auto => {
+            if vendor == GpuVendor::Nvidia && sl_ok {
+                "dlss"
+            } else if fsr_up_ok {
+                "fsr"
+            } else {
+                "auto"
+            }
+        }
+    };
+    env.insert("LARP_UPSCALER".into(), up_arg.into());
+    if cfg.upscaler != UpscalerChoice::Native {
         env.insert(
-            "VICTORY_STREAMLINE_DIR".into(),
-            sl_dir.to_string_lossy().into_owned(),
+            "LARP_UPSCALER_SCALE".into(),
+            cfg.upscale_quality.scale_arg().into(),
         );
+    }
+    env.insert("LARP_SHARPENING".into(), format!("{:.2}", cfg.sharpening));
+    env.insert("LARP_REFLEX".into(), cfg.reflex_mode.clone());
+    env.insert(
+        "LARP_TEXTURE_DETAIL".into(),
+        match cfg.texture_max_dim {
+            0 => "full",
+            1024 => "medium",
+            _ => "high",
+        }
+        .into(),
+    );
+
+    if up_arg == "dlss" {
         env.insert("VICTORY_DLSS".into(), "1".into());
-        env.insert("VICTORY_DLSS_MODE".into(), dlss_mode_arg.into());
-    } else if use_fsr {
-        env.insert(
-            "VICTORY_FIDELITYFX_DIR".into(),
-            fx_dir.to_string_lossy().into_owned(),
-        );
+        env.insert("VICTORY_DLSS_MODE".into(), cfg.upscale_quality.dlss_arg().into());
+    } else if up_arg == "fsr" {
         env.insert("VICTORY_PC_FSR".into(), "1".into());
-        env.insert("VICTORY_DLSS_MODE".into(), dlss_mode_arg.into());
+        env.insert("VICTORY_DLSS_MODE".into(), cfg.upscale_quality.dlss_arg().into());
     }
 
-    match cfg.frame_gen {
-        FrameGenChoice::Off => {}
-        FrameGenChoice::Auto => {
-            if use_dlss && hw.supports_dlss_fg() {
-                env.insert("VICTORY_FRAMEGEN".into(), "1".into());
-                env.insert("VICTORY_FRAMEGEN_X".into(), "2".into());
-            } else if fx_dir.join("amd_fidelityfx_framegeneration_dx12.dll").is_file() && use_dlss {
-                env.insert(
-                    "VICTORY_FIDELITYFX_DIR".into(),
-                    fx_dir.to_string_lossy().into_owned(),
-                );
-                env.insert("VICTORY_FSR_FRAMEGEN".into(), "1".into());
-                env.insert("VICTORY_FRAMEGEN_X".into(), "2".into());
-            }
+    let resolved_fg = cfg.resolve_frame_gen(hw, sl_ok, fsr_fg_ok || fsr_up_ok);
+    if resolved_fg.active {
+        let mult_s = format!("{}x", resolved_fg.effective_mult);
+        env.insert("LARP_FRAME_GENERATION".into(), mult_s);
+        env.insert("LARP_FRAME_GENERATOR".into(), resolved_fg.engine_arg.into());
+        env.insert("LARP_FG_BACKEND".into(), resolved_fg.engine_arg.into());
+        env.insert(
+            "LARP_FG_HUDLESS".into(),
+            if cfg.hudless_fg { "1" } else { "0" }.into(),
+        );
+        if resolved_fg.engine_arg == "dlss" {
+            env.insert("VICTORY_FRAMEGEN".into(), "1".into());
+        } else if resolved_fg.engine_arg == "fsr" {
+            env.insert("VICTORY_FSR_FRAMEGEN".into(), "1".into());
         }
-        FrameGenChoice::DlssFg => {
-            if use_dlss && hw.supports_dlss_fg() {
-                env.insert("VICTORY_FRAMEGEN".into(), "1".into());
-                env.insert("VICTORY_FRAMEGEN_X".into(), "2".into());
-            }
-        }
-        FrameGenChoice::Fsr3 => {
-            if fx_dir.join("amd_fidelityfx_framegeneration_dx12.dll").is_file() {
-                env.insert(
-                    "VICTORY_FIDELITYFX_DIR".into(),
-                    fx_dir.to_string_lossy().into_owned(),
-                );
-                env.insert("VICTORY_FSR_FRAMEGEN".into(), "1".into());
-                env.insert("VICTORY_FRAMEGEN_X".into(), "2".into());
-            }
-        }
+        env.insert("VICTORY_FRAMEGEN_X".into(), resolved_fg.effective_mult.to_string());
+    } else {
+        env.insert("LARP_FRAME_GENERATION".into(), "off".into());
     }
 
-    let fg_active = env.contains_key("VICTORY_FRAMEGEN") || env.contains_key("VICTORY_FSR_FRAMEGEN");
+    let fg_active = resolved_fg.active;
     let room_pct = if cfg.preset == HardwarePreset::XboxSeriesS || hw.is_8gb_tier() {
         82
     } else if fg_active && hw.vram_mb <= 11_000 {
@@ -551,21 +666,25 @@ pub fn build_launch_env(
     };
     env.insert("VICTORY_TEXTURE_ROOM_PERCENT".into(), room_pct.to_string());
 
-    let keybinds_path = cfg.write_keybinds_file();
-    env.insert(
-        "VICTORY_KEYBINDS_FILE".into(),
-        keybinds_path.to_string_lossy().into_owned(),
-    );
-    let input_mode = match cfg.controls_mode {
-        ControlsMode::GamepadOnly => "gamepad",
+    let controls_ini = cfg.write_controls_ini();
+    let controls_str = controls_ini.to_string_lossy().into_owned();
+    env.insert("LARP_CONTROLS_INI".into(), controls_str.clone());
+    env.insert("VICTORY_KEYBINDS_FILE".into(), controls_str);
+    let (larp_ctrl, legacy_mode) = match cfg.controls_mode {
+        ControlsMode::GamepadOnly => ("pad", "gamepad"),
         ControlsMode::KeyboardMouse => {
-            if cfg.use_both_inputs { "both" } else { "kbm" }
+            if cfg.use_both_inputs { ("auto", "both") } else { ("mnk", "kbm") }
         }
-        ControlsMode::Auto => "both",
+        ControlsMode::Auto => ("auto", "both"),
     };
-    env.insert("VICTORY_INPUT_MODE".into(), input_mode.into());
+    env.insert("LARP_CONTROLS".into(), larp_ctrl.into());
+    env.insert("VICTORY_INPUT_MODE".into(), legacy_mode.into());
     env.insert(
         "VICTORY_MOUSE_SENS".into(),
+        format!("{:.3}", cfg.mouse_sensitivity),
+    );
+    env.insert(
+        "LARP_MOUSE_CAMERA_SENS".into(),
         format!("{:.3}", cfg.mouse_sensitivity),
     );
     env.insert(
@@ -576,13 +695,30 @@ pub fn build_launch_env(
         env.insert("VICTORY_ONE_PAD".into(), "0".into());
     }
 
-    if cfg.use_diag_build {
-        if cfg.dred {
-            env.insert("VICTORY_D3D12_DRED".into(), "1".into());
-        }
-        if cfg.gpu_timing {
-            env.insert("VICTORY_GPU_TIMING".into(), "1".into());
-        }
+    env.insert(
+        "LARP_FIRST_PERSON".into(),
+        if cfg.mod_first_person { "1" } else { "0" }.into(),
+    );
+    if cfg.mod_direct_mouse {
+        env.insert("LARP_MOUSE_CAMERA".into(), "direct".into());
+    }
+    env.insert(
+        "LARP_MAP_MOUSE".into(),
+        if cfg.mod_map_mouse { "1" } else { "0" }.into(),
+    );
+    env.insert("LARP_PROMPTS".into(), cfg.mod_prompts.clone());
+
+    let mm_flag = if cfg.enable_mod_menu { "1" } else { "0" };
+    env.insert("MIAMIVICE_MOD_MENU".into(), mm_flag.into());
+    env.insert("LARP_TRAINER".into(), mm_flag.into());
+
+    if cfg.dred {
+        env.insert("VICTORY_D3D12_DRED".into(), "1".into());
+        env.insert("LARP_D3D12_DRED".into(), "1".into());
+    }
+    if cfg.gpu_timing {
+        env.insert("VICTORY_GPU_TIMING".into(), "1".into());
+        env.insert("LARP_GPU_TIMING".into(), "1".into());
     }
     if cfg.timer_log {
         env.insert("VICTORY_TIMER_LOG".into(), "1".into());
@@ -653,10 +789,11 @@ pub fn spawn_preload(
             .stderr(Stdio::piped());
         hide_window(&mut cmd);
 
-        let known_pipelines = Path::new(&env.get("VICTORY_CACHE_DIR").map(String::as_str).unwrap_or(""))
-            .join("pipelines")
-            .join("known-pipelines.bin");
-        let has_warm = vendor == hw.vendor && known_pipelines.is_file();
+        let pipe_root = Path::new(&env.get("VICTORY_CACHE_DIR").map(String::as_str).unwrap_or(""))
+            .join("pipelines");
+        let has_warm = vendor == hw.vendor
+            && (pipe_root.join("created-pipelines.bin").is_file()
+                || pipe_root.join("known-pipelines.bin").is_file());
         stream_command(cmd, &worker, "Shader translation", if has_warm { (0.05, 0.72) } else { (0.05, 0.98) }, None);
 
         let stop = worker.lock().unwrap_or_else(|e| e.into_inner()).stop_mode;
@@ -762,7 +899,7 @@ pub fn spawn_preload(
     });
 }
 
-/// Compiles all game shaders to DXIL (`victory shaders <game_dir> --jobs N`) without warming GPU PSOs.
+/// Compiles all game shaders to DXIL without warming GPU PSOs.
 pub fn spawn_compile_shaders_only(
     cfg: LauncherConfig,
     hw: HardwareInfo,
@@ -770,16 +907,6 @@ pub fn spawn_compile_shaders_only(
     worker: Arc<Mutex<WorkerState>>,
 ) {
     spawn_compile_shaders_inner(cfg, hw, vendor, worker, false);
-}
-
-/// Compiles missing/changed DXIL shaders and immediately launches the game once finished.
-pub fn spawn_compile_and_launch(
-    cfg: LauncherConfig,
-    hw: HardwareInfo,
-    vendor: GpuVendor,
-    worker: Arc<Mutex<WorkerState>>,
-) {
-    spawn_compile_shaders_inner(cfg, hw, vendor, worker, true);
 }
 
 fn spawn_compile_shaders_inner(
@@ -1030,7 +1157,6 @@ pub fn spawn_export_diagnostics(
                  CPU: {} logical threads (AVX2={})\n\
                  RAM: {} MB\n\
                  Storage: {}\n\
-                 Matched Spec Tier: {}\n\
                  Game Exe: {}\n\
                  Runtime Dir: {}\n\
                  Cache Root: {}\n\
@@ -1045,7 +1171,6 @@ pub fn spawn_export_diagnostics(
                 hw.avx2_supported,
                 hw.total_ram_mb,
                 hw.game_drive_label,
-                hw.matched_spec_tier().label(),
                 cfg.game_exe,
                 cfg.runtime_dir,
                 cfg.cache_root,
@@ -1225,9 +1350,10 @@ pub fn spawn_game(cfg: LauncherConfig, hw: HardwareInfo, worker: Arc<Mutex<Worke
             return;
         }
         let env = build_launch_env(&cfg, &hw, None);
-        let console_arg = match cfg.resolution {
-            Resolution::R1440p => "series-x",
-            _ => "series-s",
+        let console_arg = if cfg.effective_console_series_x() {
+            "series-x"
+        } else {
+            "series-s"
         };
         let log_sink = open_session_log_file();
         if let Some((ref path, _)) = log_sink {
@@ -1266,8 +1392,11 @@ pub fn spawn_game(cfg: LauncherConfig, hw: HardwareInfo, worker: Arc<Mutex<Worke
             .arg(&cfg.game_exe)
             .arg("--console")
             .arg(console_arg)
-            .arg("--execute")
-            .envs(&env)
+            .arg("--execute");
+        if cfg.mod_skip_intro {
+            cmd.arg("--").arg("-skipToIIS");
+        }
+        cmd.envs(&env)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         hide_window(&mut cmd);

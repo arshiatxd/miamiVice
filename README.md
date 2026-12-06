@@ -41,14 +41,15 @@ Playable in the open world on Windows 10/11 (64-bit) with DirectX 12. Performanc
 
 ## Quick Start
 
-1. **Download the latest release** from the [Releases](https://github.com/arshiatxd/miamiVice/releases) page and extract it to a local folder.
-2. *(Optional)* Run `Get-NVIDIA-DLSS.cmd` or `Get-AMD-FSR.cmd` to download official NVIDIA Streamline / AMD FidelityFX binaries locally for DLSS or FSR support.
-3. Launch **`MiamiVice.exe`**.
-4. Open **Game & Paths** and select your local title executable.
-5. Open **Performance** and run **Compile All + Warm** to pre-build your shader and PSO cache (optional, reduces in-game stutter).
-6. Return to **Home**, open **Quick Settings** (gear icon) to pick a preset or click **Auto-Optimize**, and press **Play**.
+1. **Install or extract MiamiVice** from the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (run `MiamiVice-Setup-v1.0.5.exe` or extract `MiamiVice-v1.0.5-win64.zip` to a local folder, preferably on an SSD).
+2. **Launch `MiamiVice.exe`**: On your first launch, an interactive spotlight tour guides you through the main controls.
+3. **Select your game directory**: Open **Game & Paths** and click **Auto-Detect** (or **Browse**) to point to your local `game_scarlett_master.exe` folder. MiamiVice automatically detects your fastest SSD/NVMe drive and sets your Shader/PSO Cache and Save folders there unless you customize them.
+4. *(Optional)* **Install Upscaler SDKs**: Open **Performance** -> **Upscaler SDKs** and run **NVIDIA DLSS** (`Get-NVIDIA-DLSS.cmd`) or **AMD FSR** (`Get-AMD-FSR.cmd`) to fetch official binaries locally.
+5. **Compile Shaders & Warm PSOs**: In **Performance**, click **Compile Shaders Only** (or **Compile All + Warm** / **Warm Active PSOs**) to build your GPU shader and pipeline cache upfront and avoid multi-minute in-game compilation pauses.
+6. **Optimize Graphics & Display**: Open **Graphics & Display** and click **Auto-Optimize** (sets recommended resolution, compatible upscaler, frame generation multiplier, and console preset for your GPU/CPU/VRAM), or customize settings manually and click **Apply / Save** (or use the floating floppy-disc **Save All** button).
+7. **Press Play**: Use `F1` in-game for the runtime Settings menu, `F2` for the live Mod Menu (when enabled), and `F3` for the live Performance & VRAM HUD.
 
-CLI profiles (`scripts\run_sx.cmd` and `scripts\run_ss.cmd`) are also included if you prefer launching without the GUI (`set "VICTORY_GAME_DIR=X:\path\to\title"` first).
+CLI launch scripts (`scripts\run_sx.cmd` and `scripts\run_ss.cmd`) are also included if you prefer launching without the GUI.
 
 <details>
 <summary>Building from source (optional, for developers)</summary>
@@ -61,7 +62,7 @@ cargo build --profile dist --bin victory
 copy target\dist\victory.exe target\release\victory.exe
 
 # Desktop launcher (size-optimized release build)
-cargo build --release --manifest-path launcher\Cargo.toml
+cargo build --release --bin MiamiVice --manifest-path launcher\Cargo.toml
 copy launcher\target\release\MiamiVice.exe .\MiamiVice.exe
 ```
 
@@ -71,17 +72,15 @@ copy launcher\target\release\MiamiVice.exe .\MiamiVice.exe
 
 ## The Launcher
 
-`MiamiVice.exe` is a compact (`~5.6 MB`) native desktop launcher with Light and Dark themes, bidirectional `F1` menu sync, and built-in tooling:
+`MiamiVice.exe` is a compact native desktop launcher with Light and Dark themes, collapsible sidebar with header tab icons, interactive first-launch product tour, and bidirectional `F1` / `F2` / `F3` runtime integration:
 
-- **Home & Quick Settings:** One-click Play button, minimal quick-settings popover (Preset, Display Mode, Resolution, Upscaler, GPU Cache Route, Frame Lock slider, Auto-Optimize), theme toggle, and a subtle top-left GitHub update notifier (`Download Now` / `Later`).
-- **Graphics:** Resolution, display mode, upscalers (DLSS, FSR, Native), frame generation, ray tracing, mip/anisotropy controls, and **CPU Draw-Call Boost** to lower scene draw-call overhead on CPU-limited systems.
-- **Performance & Built-In Shader Compiler:**
-  - Compiles shaders to DXIL and warms D3D12 PSOs upfront while tracking shader counts, PSO health, and separate NVIDIA / AMD vendor caches.
-  - **Multi-Project Compatible:** The **Project Folder** and **Compiler Engine** selectors allow using the built-in compiler with other compatible projects too, with MiamiVice as the default and most compatible runtime.
-- **Game & Paths:** Path configuration with automatic GPU, VRAM, AVX2, and SSD/HDD drive detection.
-- **Controls:** Supports **Controller Only**, **Keyboard & Mouse Only**, and **Both (Controller + KB/M)** simultaneously, with mouse sensitivity, Y-axis invert, scroll-wheel weapon cycling, optional W/S vehicle triggers, and categorized keybind editing.
-- **Save Manager:** Lists detected save slots (`SARC*`) with mission name and completion progress, loads live values directly from the selected save, allows editing finances, relationship, criminal status/tier/flags, health, character meters, world clock, outfits, and character attributes, and automatically backs up the slot to `slot_backups/` before saving.
-- **Others:** Desktop shortcut installer (`miamivice.ico`), settings save, diagnostics export, expandable debug toggles, live hardware log, and repository link.
+- **Home & Quick Settings:** One-click Play button, quick-settings popover (Preset, Display Mode, Resolution, Upscaler, Frame Gen, GPU Cache Route, Frame Lock, Auto-Optimize), theme toggle, and GitHub update notifier.
+- **Graphics & Display:** Console-style settings UI with value-reactive explanations, resolution scaling (480p through 4K and display-supported modes), NVIDIA DLSS / AMD FSR / Title Native lockouts, Frame Generation (`2x`, `3x`, `4x`, `8x`) with compatibility notices, ray-tracing toggles, and CPU-bound controls (population density, CPU draw-call boost).
+- **Performance:** Merged Built-In Shader & Pipeline Compiler dashboard (shader count, warmed PSOs, PSO health, pause/resume and cancel controls with progress bar), NVIDIA & AMD vendor cache management, Upscaler SDK installers, and quick folder shortcuts.
+- **Game & Paths:** Automatic executable detection, hardware diagnostics (GPU, VRAM, AVX2, SSD/HDD), and automatic SSD routing for cache and save directories.
+- **Controls & Keybinds:** Supports Controller Only, Keyboard & Mouse Only, and Both simultaneously; DualSense (USB/Bluetooth HID) and Xbox live controller detection with click-to-map button binding; and 6-context Tap / Hold action keybind editing (`On Foot`, `In Vehicle`, `Aiming / Combat`, `Smartphone / Apps`, `Companion / NPC`, `Menus & Shortcuts`).
+- **Save Manager:** Lists detected save containers (`SARC*`), reads live finances, relationship and criminal icon meters, world clock, outfits, health, stamina, and attributes, and creates automatic slot backups before writing.
+- **Mod Manager & Others:** Toggles optional in-game QoL/Mod Manager features (`F2` Mod Menu, first-person toggle, trainer controls), desktop shortcut installer, resizable collapsible Runtime Log with `Open Logs Folder`, and persistent **Save All** indicator.
 
 ---
 
@@ -109,42 +108,49 @@ These requirements reflect **real measured behavior** rather than idealized targ
 
 ## Benchmarks
 
-Measured in-game at **1280x720 (DLSS Performance, Frame Generation OFF, raw FPS)** on a mid-range 6C/12T test system (**Ryzen 5 3600X, 16 GB RAM, RTX 3080 10 GB, HDD**):
+Measured in-game gameplay and loading behavior across user and community hardware configurations:
 
-| Metric | Before Optimization | After Optimization | Improvement |
-| :--- | :--- | :--- | :--- |
-| **Outdoor Raw FPS** | 10.0 - 11.6 fps | **13.9 - 14.7 fps** | **+26% to +39%** |
-| **Steady Interior Raw FPS** | -- | **10.3 - 10.9 fps** | -- |
-| **Median Frame Time (Outdoor)** | 79 - 89 ms | **68 - 73 ms** | **-14% to -23%** |
-| **CPU Submission Prep / Frame** | 81.5 ms | **48.5 - 53.9 ms** | **-40%** |
-| **Memory Copy Time (`copies`)** | 46.7 ms | **24.1 - 24.7 ms** | **-48%** |
-| **Command-List Translation (`thin`)** | 385.5 ms (all threads) | **240.5 - 258.0 ms** | **-38%** |
+<details open>
+<summary><strong>v1.0.5 Benchmarks (Rebased Runtime + Agility SDK 1.620.2.0)</strong></summary>
 
-Even on an RTX 3080, GPU wait time sits near `0 ms` (`~88%` busy) -- confirming that raw performance on older 6-core CPUs is strictly CPU-bound. Faster single-thread CPUs and NVMe storage scale directly from these reductions.
+| System Specs (CPU · GPU · RAM · Storage) | Preset | Resolution & Upscaler | Frame Gen | Measured FPS | Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Ryzen 5 3600X · RTX 3080 10 GB · 16 GB · HDD** | Xbox Series X | 1080p · DLSS | **2x Frame Gen** | **28 - 30+ fps** | Sustained playable open-world framerate; warm boot to Main Menu in ~64s (120s cold); HDD initial story load still exceeds 5 min without SSD + pre-warmed PSOs |
+| **Core i5-11400F · RTX 3060 12 GB · 16 GB · HDD** | Standard | 720p / 1080p · Upscaled | **OFF** | **~30 fps (cap)** | Near 30 fps frame-limited almost all the time; periodic streaming stutters and slow cutscene/world transitions caused by mechanical HDD reads |
 
-Similar results during 1080p DLSS Quality (Xbos Series X) Preset.
+</details>
 
+<details>
+<summary><strong>v1.0.4 Benchmarks Archive (6C/12T CPU-Bound Microbenchmark & HDD Baseline)</strong></summary>
+
+| System Specs (CPU · GPU · RAM · Storage) | Preset | Resolution & Upscaler | Frame Gen | Outdoor Raw FPS | Interior Raw FPS | CPU Prep / Frame | Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Ryzen 5 3600X · RTX 3080 10 GB · 16 GB · HDD** | Xbox Series S | 1280x720 · DLSS Performance | **OFF** | **13.9 - 14.7 fps** (+26% to +39% vs baseline) | **10.3 - 10.9 fps** | **48.5 - 53.9 ms** (-40%) | Pre-warmed PSO open-world HDD boot measured at ~6m 57s (417s); GPU wait near 0 ms (~88% busy) |
+| **Ryzen 5 3600X · RTX 3080 10 GB · 16 GB · HDD** | Xbox Series X | 1080p · DLSS Quality | **OFF** | Similar CPU-bound scaling | -- | -- | Memory copy time reduced 48% (46.7 ms -> 24.1 ms); `thin` translation down 38% (385.5 ms -> 240.5 ms) |
+
+</details>
+
+**Notes:**
+- Enabling **2x Frame Generation** raises **Ryzen 5 3600X + RTX 3080** gameplay from ~14 raw fps to **28 - 30+ fps** consistently.
+- On **Core i5-11400F + RTX 3060 12 GB + 16 GB RAM (HDD)**, gameplay reaches near **+/-30 fps** without Frame Generation thanks to higher single-thread IPC, with remaining hitches coming from mechanical HDD streaming during open-world traversal and cutscene loading.
+- DirectStorage sequential scan & bounded I/O (`LARP_DSTORAGE_HDD_MODE=1`) reduces HDD seek thrashing, but an **NVMe / SATA SSD** paired with upfront shader + PSO warm-up remains strongly recommended for fast (< 5 min) open-world loading and stutter-free cutscenes.
 
 ---
 
 ## What's Changed
 
-- **AVX2 Memory & CPU Hot Paths:** Replaced Zen 2-slow `rep movsb` in `safecopy.rs` with an AVX2 128-byte/32-byte burst copy keeping full fault-recovery semantics; added `thread_local!` buffer reuse in `texback.rs`; lowered multi-threaded refresh/fill dispatch thresholds; fixed helper thread priority so `thin` translation never starves submission prep; enabled `x86-64-v3` and fat-LTO `dist` builds.
-- **Selective Upstream Optimizations:** Integrated proven batching, split-submit, write-watch, and DirectStorage handle-I/O tuning (`VICTORY_JOIN_PARTS=24`, `VICTORY_JOIN_LISTS=128`, `VICTORY_CARD_BATCH=1`, `VICTORY_SUBMIT_SPLIT=1`, `VICTORY_ASK_FIRST=1`, `VICTORY_OFF_LINE=1`, `VICTORY_HOST_FLOAT=1`) while keeping MiamiVice's lock-free `land.rs` pool, overlay, and input systems.
-- **Full Keyboard & Mouse + Save Editor:** Added native KB/M + simultaneous `Both` input mode with `victory-keybinds.cfg`, plus pure-Rust LZ4 / signed-byte JOAAT / `JSAV` save inspection and editing in `victory save-tool` and the launcher.
-- **Lightweight Launcher (`MiamiVice.exe`):** Cut binary size in half (`11.29 MB -> 5.60 MB`) via `-Oz` fat LTO and asset optimization, added multi-project shader compilation, GitHub auto-update checking, and a clean Save Manager UI.
+- **Rebased Core Runtime (`v1.0.5`):** Updated runtime base with Agility SDK `1.620.2.0`, improved frame generation (`DLSS FG` / `FSR 3`) stability, live `F1` Settings menu, `F2` Mod Menu (`LARP_TRAINER`), and `F3` Corner Performance & VRAM HUD with adaptive DPI scaling.
+- **Modular Console-Style Launcher (`v1.0.5`):** Rebuilt `MiamiVice.exe` UI with console-style panels (`Graphics & Display`, `Performance`, `Controls`, `Mod Manager`), interactive spotlight first-launch tour, DualSense/Xbox live controller detection + click-to-map button binding, 6-context Tap/Hold keyboard & mouse mapping, glowing zero-box Save Editor status icons, automatic SSD Cache/Save routing, and Smart Auto-Optimize.
+- **AVX2 & Storage Optimizations:** AVX2 burst memory paths, `x86-64-v3` fat-LTO `dist` profile, DirectStorage HDD sequential scan mode, and isolated NVIDIA (`Wave32`) / AMD (`Wave64`) shader & pipeline caches.
 
 ---
 
 ## Credits
 
-MiamiVice builds on the work of the broader open-source compatibility-layer community:
+MiamiVice builds on the work of these open-source projects:
 
 - **[Marvisak/VIctory](https://github.com/Marvisak/VIctory)** -- original D3D12.X runtime, loader, HLE, and shader translator
-- **[readmet3xt-lab/foxhound](https://github.com/readmet3xt-lab/foxhound)** -- split-submit, card compare batching, off-line prep, and relay optimizations
-- **[trustno1-coder/VIctory-NVIDIA](https://github.com/trustno1-coder/VIctory-NVIDIA)** (Ethan Anderson) -- Streamline DLSS / frame-generation integration and GPU tuning
-- **[fxceless/victory-fork](https://github.com/fxceless/victory-fork)** (Yve) -- fast-core CPU sets, helper priority, and joined submission work
-- **[edsuuu/VI-BR-PORT](https://github.com/edsuuu/VI-BR-PORT)** (qlfu) & **[TaynanGT/Vice-Tay](https://github.com/TaynanGT/Vice-Tay)** (DoubleGhosty) -- community compatibility and shader/runtime enhancements
+- **[gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)** -- rebased compatibility layer runtime, shader replacements, frame generation, and overlay foundation
 
 ---
 

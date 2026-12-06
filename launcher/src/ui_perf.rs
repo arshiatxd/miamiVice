@@ -1,0 +1,639 @@
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use egui::{
+    Align, Color32, CornerRadius, Frame, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke,
+    TextureHandle, Ui, Vec2,
+};
+
+use crate::config::{LauncherConfig, VendorCacheMode};
+use crate::descriptions::describe_setting;
+use crate::gpu::{GpuVendor, HardwareInfo};
+use crate::runner::{
+    CacheStats, WorkerState, effective_compiler_exe, effective_compiler_target, open_folder,
+    spawn_preload, spawn_sdk_fetch, stop_worker_process,
+};
+use crate::theme::{
+    Palette, console_detail_pane, console_section_label, console_stepper_row, console_subtabs,
+    console_toggle_row, draw_task_action_icons, primary_btn, rounded_card, save_apply_btn,
+    soft_btn, stat_tile,
+};
+use crate::tour::TourAnchors;
+
+// --- Progress Bar Renderer ---
+/// Draws the Tommy scooter progress bar with moving sheen shown strictly while running.
+pub fn draw_tommy_progress(
+    ui: &Ui,
+    pal: &Palette,
+    tommy_tex: Option<&TextureHandle>,
+    frame_tick: u32,
+    area: Rect,
+    pct: f32,
+    status: &str,
+    active: bool,
+) -> f32 {
+    let clamped = pct.clamp(0.0, 1.0);
+    let pct_int = (clamped * 100.0).round() as u32;
+
+    ui.painter().text(
+        Pos2::new(area.left() + 2.0, area.top() + 8.0),
+        egui::Align2::LEFT_CENTER,
+        status,
+        egui::FontId::proportional(12.5),
+        pal.text,
+    );
+
+    let track_w = (area.width() - 48.0).max(120.0);
+    let track_h = 16.0;
+    let track = Rect::from_min_size(
+        Pos2::new(area.left(), area.bottom() - 18.0 - track_h),
+        Vec2::new(track_w, track_h),
+    );
+    ui.painter().rect(
+        track,
+        CornerRadius::same(8),
+        pal.card,
+        Stroke::new(1.0_f32, pal.purple),
+        egui::StrokeKind::Inside,
+    );
+
+    let aspect = tommy_tex.map_or(1.06, |t| t.size()[0] as f32 / (t.size()[1].max(1) as f32));
+    let rider_h = 42.0;
+    let rider_w = rider_h * aspect;
+    let rider_left = track.left() + 2.0 + clamped * (track.width() - rider_w - 4.0).max(0.0);
+    let fill_right = if clamped > 0.0 {
+        (rider_left + rider_w * 0.50).clamp(track.left() + 8.0, track.right() - 1.0)
+    } else {
+        track.left() + 1.0
+    };
+
+    let clip = ui.painter().with_clip_rect(track.shrink(1.0));
+    if fill_right > track.left() + 2.0 {
+        let fill_rect = Rect::from_min_max(
+            Pos2::new(track.left() + 1.0, track.top() + 1.0),
+            Pos2::new(fill_right, track.bottom() - 1.0),
+        );
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(fill_rect.left_top(), pal.magenta);
+        mesh.colored_vertex(fill_rect.right_top(), pal.pink);
+        mesh.colored_vertex(fill_rect.right_bottom(), pal.coral);
+        mesh.colored_vertex(fill_rect.left_bottom(), pal.magenta);
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        clip.add(egui::Shape::mesh(mesh));
+
+        // Render moving white sheen ONLY while an operation is actively progressing.
+        if active && clamped > 0.001 && clamped < 0.999 {
+            let pulse_x = ((frame_tick % 120) as f32 / 120.0) * fill_rect.width();
+            let sheen = Rect::from_center_size(
+                Pos2::new(fill_rect.left() + pulse_x, fill_rect.center().y),
+                Vec2::new(34.0, track_h),
+            );
+            clip.rect_filled(sheen, 0.0, Color32::from_rgba_unmultiplied(255, 255, 255, 36));
+        }
+    }
+
+    if let Some(tex) = tommy_tex {
+        let rider_rect = Rect::from_min_size(
+            Pos2::new(rider_left, track.center().y - rider_h * 0.5),
+            Vec2::new(rider_w, rider_h),
+        );
+        ui.painter().image(
+            tex.id(),
+            rider_rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    }
+
+    ui.painter().text(
+        Pos2::new(track.right() + 10.0, track.center().y),
+        egui::Align2::LEFT_CENTER,
+        format!("{pct_int}%"),
+        egui::FontId::proportional(13.5),
+        pal.peach,
+    );
+    track.center().y
+}
+
+// --- Performance Panel ---
+/// Renders the console-style Performance, Shader/PSO Compiler, Streaming, and SDK tabs.
+pub fn draw_performance_panel(
+    ui: &mut Ui,
+    pal: &Palette,
+    cfg: &mut LauncherConfig,
+    hw: &HardwareInfo,
+    nvidia_stats: &CacheStats,
+    amd_stats: &CacheStats,
+    worker: &Arc<Mutex<WorkerState>>,
+    tommy_tex: Option<&TextureHandle>,
+    frame_tick: u32,
+    demo_progress: Option<f32>,
+    ui_progress: &mut f32,
+    sub_tab: &mut usize,
+    focus_key: &mut String,
+    anchors: &mut TourAnchors,
+    on_save_apply: &mut bool,
+    on_start_task: &mut Option<(&'static str, GpuVendor)>,
+) {
+    rounded_card(ui, pal, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            console_subtabs(ui, pal, &["COMPILER & CACHES", "STREAMING & THREADS", "UPSCALER SDKS"], sub_tab);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(save_apply_btn(pal)).clicked() {
+                    *on_save_apply = true;
+                }
+            });
+        });
+
+        ui.add_space(10.0);
+        match *sub_tab {
+            0 => draw_compiler_subtab(
+                ui,
+                pal,
+                cfg,
+                hw,
+                nvidia_stats,
+                amd_stats,
+                worker,
+                tommy_tex,
+                frame_tick,
+                demo_progress,
+                ui_progress,
+                anchors,
+                on_start_task,
+            ),
+            1 => draw_streaming_subtab(ui, pal, cfg, hw, focus_key),
+            _ => draw_sdk_subtab(ui, pal, cfg, hw, worker),
+        }
+    });
+}
+
+/// Renders the merged shader compiler, PSO warmup actions, ETA progress bar, and vendor caches.
+fn draw_compiler_subtab(
+    ui: &mut Ui,
+    pal: &Palette,
+    cfg: &mut LauncherConfig,
+    hw: &HardwareInfo,
+    nvidia_stats: &CacheStats,
+    amd_stats: &CacheStats,
+    worker: &Arc<Mutex<WorkerState>>,
+    tommy_tex: Option<&TextureHandle>,
+    frame_tick: u32,
+    demo_progress: Option<f32>,
+    ui_progress: &mut f32,
+    anchors: &mut TourAnchors,
+    on_start_task: &mut Option<(&'static str, GpuVendor)>,
+) {
+    let busy = worker.lock().unwrap_or_else(|e| e.into_inner()).busy;
+    let active_vendor = cfg.effective_vendor(hw);
+    let active_stats = if active_vendor == GpuVendor::Amd { amd_stats } else { nvidia_stats };
+
+    let active_target = effective_compiler_target(cfg);
+    let active_compiler = effective_compiler_exe(cfg);
+    Frame::new()
+        .fill(pal.card_alt.gamma_multiply(0.55))
+        .stroke(Stroke::new(1.0_f32, pal.border.gamma_multiply(0.45)))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::same(10))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Project Folder:").size(12.0).color(pal.text_muted));
+                ui.label(RichText::new(active_target.display().to_string()).size(11.5).strong().color(pal.text));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if !cfg.compiler_target_dir.is_empty() && ui.add(soft_btn("Use Active", pal)).clicked() {
+                        cfg.compiler_target_dir.clear();
+                    }
+                    if ui.add(soft_btn("Browse Project...", pal)).clicked()
+                        && let Some(dir) = rfd::FileDialog::new().set_title("Select Target Project Folder").pick_folder()
+                    {
+                        cfg.compiler_target_dir = dir.to_string_lossy().into_owned();
+                    }
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Compiler Engine:").size(12.0).color(pal.text_muted));
+                let comp_label = if cfg.compiler_exe_override.trim().is_empty() {
+                    format!("MiamiVice Built-In ({})", active_compiler.file_name().unwrap_or_default().to_string_lossy())
+                } else {
+                    format!("Custom · {}", active_compiler.display())
+                };
+                ui.label(RichText::new(comp_label).size(11.5).color(pal.cyan));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if !cfg.compiler_exe_override.is_empty() && ui.add(soft_btn("Reset Default", pal)).clicked() {
+                        cfg.compiler_exe_override.clear();
+                    }
+                    if ui.add(soft_btn("Custom Engine...", pal)).clicked()
+                        && let Some(f) = rfd::FileDialog::new().set_title("Select Compiler Binary").add_filter("Executable", &["exe"]).pick_file()
+                    {
+                        cfg.compiler_exe_override = f.to_string_lossy().into_owned();
+                    }
+                });
+            });
+        });
+    ui.add_space(8.0);
+
+    let driver_status = if active_stats.warmed_psos == 0 {
+        ("Not warmed yet".to_owned(), pal.peach)
+    } else if active_stats.driver_hashes <= 1 {
+        ("Driver synced".to_owned(), pal.cyan)
+    } else {
+        (format!("{} driver revs", active_stats.driver_hashes), pal.peach)
+    };
+    ui.columns(4, |cols| {
+        stat_tile(
+            &mut cols[0],
+            pal,
+            "Compiled Shaders",
+            &format!("{}", active_stats.shader_files),
+            &format!("{:.0} MB · {} skipped", active_stats.shader_mb, active_stats.failed_shaders),
+            pal.cyan,
+        );
+        stat_tile(
+            &mut cols[1],
+            pal,
+            "Warmed PSOs",
+            &format!("{}", active_stats.warmed_psos),
+            &format!("Lib {:.0} MB · {} early", active_stats.pso_lib_mb, active_stats.early_psos),
+            pal.pink,
+        );
+        stat_tile(
+            &mut cols[2],
+            pal,
+            "PSO Health",
+            &format!("{} bad", active_stats.bad_psos),
+            &format!("{} slow · TOC {:.0} MB", active_stats.slow_psos, active_stats.dstorage_toc_mb),
+            if active_stats.bad_psos == 0 { pal.cyan } else { pal.coral },
+        );
+        stat_tile(
+            &mut cols[3],
+            pal,
+            "Driver Cache",
+            &driver_status.0,
+            &format!("{} route", active_vendor.label()),
+            driver_status.1,
+        );
+    });
+
+    ui.add_space(10.0);
+    ui.horizontal_wrapped(|ui| {
+        let full_lbl = format!("Compile All + Warm ({})", active_vendor.label());
+        let full_btn = primary_btn(&full_lbl, pal).min_size(Vec2::new(190.0, 30.0));
+        let full_resp = ui.add_enabled(!busy, full_btn);
+        anchors.perf_compile_btn = Some(full_resp.rect);
+        if full_resp.clicked() {
+            *on_start_task = Some(("preload", active_vendor));
+        }
+        if ui.add_enabled(!busy, soft_btn("Compile Shaders Only", pal)).clicked() {
+            *on_start_task = Some(("compile_only", active_vendor));
+        }
+        if ui.add_enabled(!busy, soft_btn("Warm Active PSOs", pal)).clicked() {
+            *on_start_task = Some(("warm_active", active_vendor));
+        }
+        if ui.add_enabled(!busy, soft_btn("Warm All PSOs", pal)).clicked() {
+            *on_start_task = Some(("warm_all", active_vendor));
+        }
+    });
+
+    ui.add_space(6.0);
+    let (st_busy, st_prog, st_status) = {
+        let st = worker.lock().unwrap_or_else(|e| e.into_inner());
+        (st.busy, st.progress, st.status.clone())
+    };
+    let target_pct = if st_busy { st_prog } else { demo_progress.unwrap_or(1.0) };
+    if st_busy || demo_progress.is_some() {
+        if (*ui_progress - target_pct).abs() > 0.002 {
+            *ui_progress += (target_pct - *ui_progress) * 0.18;
+            ui.ctx().request_repaint_after(Duration::from_millis(16));
+        } else {
+            *ui_progress = target_pct;
+        }
+    }
+    let show_pct = if st_busy || demo_progress.is_some() { *ui_progress } else { 1.0 };
+    let is_active = st_busy || demo_progress.is_some_and(|p| p > 0.0 && p < 0.999);
+    let show_msg = if st_busy {
+        st_status.as_str()
+    } else if demo_progress.is_some() {
+        "Compiling shaders & warming GPU PSO cache (ETA ~1m 40s)"
+    } else {
+        "Shader compiler idle · cache ready"
+    };
+
+    let bar_w = if is_active { (ui.available_width() - 68.0).max(160.0) } else { ui.available_width() };
+    let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, 72.0), Sense::hover());
+    let track_y = draw_tommy_progress(ui, pal, tommy_tex, frame_tick, bar_rect, show_pct, show_msg, is_active);
+    if is_active {
+        let (p_click, c_click) = draw_task_action_icons(
+            ui,
+            pal,
+            Pos2::new(bar_rect.right() + 24.0, track_y),
+            Pos2::new(bar_rect.right() + 54.0, track_y),
+            10.0,
+            false,
+            st_busy,
+        );
+        if p_click {
+            stop_worker_process(worker, true);
+        }
+        if c_click {
+            stop_worker_process(worker, false);
+        }
+    }
+
+    ui.add_space(10.0);
+    ui.columns(2, |cols| {
+        vendor_box(
+            &mut cols[0],
+            pal,
+            "NVIDIA Cache (Wave32)",
+            nvidia_stats,
+            busy,
+            pal.cyan,
+            || spawn_preload(cfg.clone(), hw.clone(), GpuVendor::Nvidia, Arc::clone(worker)),
+            || clear_vendor_cache(&Path::new(&cfg.cache_root).join("nvidia"), worker),
+        );
+        vendor_box(
+            &mut cols[1],
+            pal,
+            "AMD Cache (Wave64)",
+            amd_stats,
+            busy,
+            pal.peach,
+            || spawn_preload(cfg.clone(), hw.clone(), GpuVendor::Amd, Arc::clone(worker)),
+            || clear_vendor_cache(&Path::new(&cfg.cache_root).join("amd"), worker),
+        );
+    });
+}
+
+/// Renders the two-column console-style Storage & Threading subtab.
+fn draw_streaming_subtab(
+    ui: &mut Ui,
+    pal: &Palette,
+    cfg: &mut LauncherConfig,
+    hw: &HardwareInfo,
+    focus_key: &mut String,
+) {
+    let (sl_ok, fsr_ok) = cfg.sdk_presence();
+    if !focus_key.starts_with("dstorage")
+        && !matches!(
+            focus_key.as_str(),
+            "staging_mb" | "stage_budget" | "texture_catchup" | "pipeline_workers" | "vendor_cache" | "binary_cache" | "preload_launch"
+        )
+    {
+        *focus_key = "dstorage_hdd".into();
+    }
+
+    let avail_w = ui.available_width();
+    let left_w = (avail_w * 0.60).clamp(320.0, 480.0);
+    let right_w = (avail_w - left_w - 14.0).max(220.0);
+
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(
+            Vec2::new(left_w, 360.0),
+            Layout::top_down(Align::LEFT),
+            |ui| {
+                ui.set_min_width(left_w);
+                ui.set_max_width(left_w);
+            console_section_label(ui, pal, "Storage & DirectStorage Streaming");
+
+            let (_, f_hdd) = console_toggle_row(
+                ui,
+                pal,
+                focus_key == "dstorage_hdd",
+                false,
+                "HDD Sequential I/O Reader",
+                &mut cfg.dstorage_hdd_io,
+            );
+            if f_hdd {
+                *focus_key = "dstorage_hdd".into();
+            }
+
+            let stages = [64u32, 128, 256, 512];
+            let s_idx = stages.iter().position(|s| *s == cfg.dstorage_staging_mb).unwrap_or(2);
+            let (d_s, f_s) = console_stepper_row(
+                ui,
+                pal,
+                focus_key == "staging_mb",
+                false,
+                "DirectStorage Staging",
+                &format!("{} MB", stages[s_idx]),
+                s_idx,
+                stages.len(),
+            );
+            if f_s {
+                *focus_key = "staging_mb".into();
+            }
+            if d_s != 0 {
+                let next = (s_idx as i32 + d_s).rem_euclid(stages.len() as i32) as usize;
+                cfg.dstorage_staging_mb = stages[next];
+            }
+
+            let budgets = [16u32, 32, 48, 64, 96, 128];
+            let b_idx = budgets.iter().position(|b| *b == cfg.texture_stage_ms).unwrap_or(0);
+            let (d_b, f_b) = console_stepper_row(
+                ui,
+                pal,
+                focus_key == "stage_budget",
+                false,
+                "Texture Stage Budget",
+                &format!("{} ms", budgets[b_idx]),
+                b_idx,
+                budgets.len(),
+            );
+            if f_b {
+                *focus_key = "stage_budget".into();
+            }
+            if d_b != 0 {
+                let next = (b_idx as i32 + d_b).rem_euclid(budgets.len() as i32) as usize;
+                cfg.texture_stage_ms = budgets[next];
+            }
+
+            let (_, f_tc) = console_toggle_row(
+                ui,
+                pal,
+                focus_key == "texture_catchup",
+                false,
+                "Bounded Texture Catch-Up",
+                &mut cfg.texture_catchup,
+            );
+            if f_tc {
+                *focus_key = "texture_catchup".into();
+            }
+
+            console_section_label(ui, pal, "Shader Caches & Workers");
+            let w_counts = [2u32, 4, 6, 8];
+            let w_idx = w_counts.iter().position(|w| *w == cfg.pipeline_workers).unwrap_or(1);
+            let (d_w, f_w) = console_stepper_row(
+                ui,
+                pal,
+                focus_key == "pipeline_workers",
+                false,
+                "PSO Background Workers",
+                &format!("{} threads", w_counts[w_idx]),
+                w_idx,
+                w_counts.len(),
+            );
+            if f_w {
+                *focus_key = "pipeline_workers".into();
+            }
+            if d_w != 0 {
+                let next = (w_idx as i32 + d_w).rem_euclid(w_counts.len() as i32) as usize;
+                cfg.pipeline_workers = w_counts[next];
+            }
+
+            let routes = [VendorCacheMode::AutoDetect, VendorCacheMode::Nvidia, VendorCacheMode::Amd];
+            let r_idx = routes.iter().position(|r| *r == cfg.vendor_cache_mode).unwrap_or(0);
+            let (d_r, f_r) = console_stepper_row(
+                ui,
+                pal,
+                focus_key == "vendor_cache",
+                false,
+                "Active GPU Cache Route",
+                routes[r_idx].label(),
+                r_idx,
+                routes.len(),
+            );
+            if f_r {
+                *focus_key = "vendor_cache".into();
+            }
+            if d_r != 0 {
+                let next = (r_idx as i32 + d_r).rem_euclid(routes.len() as i32) as usize;
+                cfg.vendor_cache_mode = routes[next];
+            }
+
+            let (_, f_bc) = console_toggle_row(
+                ui,
+                pal,
+                focus_key == "binary_cache",
+                false,
+                "Pipeline Binary Library",
+                &mut cfg.pipeline_binary_cache,
+            );
+            if f_bc {
+                *focus_key = "binary_cache".into();
+            }
+
+            let (_, f_pl) = console_toggle_row(
+                ui,
+                pal,
+                focus_key == "preload_launch",
+                false,
+                "Verify Shaders Before Launch",
+                &mut cfg.preload_before_launch,
+            );
+            if f_pl {
+                *focus_key = "preload_launch".into();
+            }
+        },
+        );
+
+        ui.add_space(14.0);
+        ui.allocate_ui_with_layout(
+            Vec2::new(right_w, 360.0),
+            Layout::top_down(Align::LEFT),
+            |ui| {
+                ui.set_min_width(right_w);
+                ui.set_max_width(right_w);
+                let doc = describe_setting(focus_key, cfg, hw, sl_ok, fsr_ok);
+                console_detail_pane(ui, pal, &doc, cfg, hw);
+            },
+        );
+    });
+}
+
+/// Renders Upscaler SDK installers and cache folder shortcuts.
+fn draw_sdk_subtab(
+    ui: &mut Ui,
+    pal: &Palette,
+    cfg: &LauncherConfig,
+    hw: &HardwareInfo,
+    worker: &Arc<Mutex<WorkerState>>,
+) {
+    let busy = worker.lock().unwrap_or_else(|e| e.into_inner()).busy;
+    let (sl_ok, fsr_ok) = cfg.sdk_presence();
+
+    console_section_label(ui, pal, "Upscaler SDKs & Cache Shortcuts");
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(if sl_ok { "NVIDIA Streamline DLSS: Ready" } else { "NVIDIA Streamline DLSS: Missing" })
+                .color(if sl_ok { pal.cyan } else { pal.peach }),
+        );
+        ui.add_space(14.0);
+        if ui.add_enabled(!busy, soft_btn("Fetch NVIDIA DLSS SDK", pal)).clicked() {
+            spawn_sdk_fetch(cfg.runtime_dir.clone(), true, Arc::clone(worker));
+        }
+    });
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(if fsr_ok { "AMD FidelityFX FSR 3: Ready" } else { "AMD FidelityFX FSR 3: Not Installed" })
+                .color(if fsr_ok { pal.cyan } else { pal.text_muted }),
+        );
+        ui.add_space(14.0);
+        if ui.add_enabled(!busy, soft_btn("Fetch AMD FSR 3 SDK", pal)).clicked() {
+            spawn_sdk_fetch(cfg.runtime_dir.clone(), false, Arc::clone(worker));
+        }
+    });
+    ui.add_space(12.0);
+    ui.horizontal_wrapped(|ui| {
+        if ui.add(soft_btn("Open Active Cache Folder", pal)).clicked() {
+            open_folder(&cfg.effective_cache_dir(hw));
+        }
+        if ui.add(soft_btn("Open Cache Root", pal)).clicked() {
+            open_folder(Path::new(&cfg.cache_root));
+        }
+    });
+}
+
+/// Renders an individual NVIDIA or AMD vendor cache box.
+fn vendor_box(
+    ui: &mut Ui,
+    pal: &Palette,
+    title: &str,
+    stats: &CacheStats,
+    busy: bool,
+    accent: Color32,
+    on_preload: impl FnOnce(),
+    on_clear: impl FnOnce(),
+) {
+    Frame::new()
+        .fill(pal.card_alt.gamma_multiply(0.82))
+        .stroke(Stroke::new(1.0_f32, pal.border.gamma_multiply(0.7)))
+        .corner_radius(CornerRadius::same(7))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.label(RichText::new(title).strong().color(accent));
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(format!(
+                    "Shaders: {} ({:.0} MB)\nPSOs: {} ({:.0} MB)\nTextures: {} ({:.0} MB)",
+                    stats.shader_files, stats.shader_mb, stats.pipeline_files, stats.pipeline_mb, stats.texture_files, stats.texture_mb
+                ))
+                .size(12.0)
+                .color(pal.text_muted),
+            );
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let pre = primary_btn("Preload Cache", pal).stroke(Stroke::new(1.0_f32, accent));
+                if ui.add_enabled(!busy, pre).clicked() {
+                    on_preload();
+                }
+                if ui.add_enabled(!busy, soft_btn("Clear", pal)).clicked() {
+                    on_clear();
+                }
+            });
+        });
+}
+
+/// Clears vendor shader/pipeline/texture subdirectories cleanly.
+fn clear_vendor_cache(dir: &Path, worker: &Arc<Mutex<WorkerState>>) {
+    for sub in ["shaders", "pipelines", "textures"] {
+        let target = dir.join(sub);
+        if target.exists() {
+            let _ = std::fs::remove_dir_all(&target);
+            let _ = std::fs::create_dir_all(&target);
+        }
+    }
+    worker.lock().unwrap_or_else(|e| e.into_inner()).push_log(format!("Cleared cache in {}", dir.display()));
+}

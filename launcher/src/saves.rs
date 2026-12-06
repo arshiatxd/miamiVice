@@ -1,23 +1,4 @@
-//! Save Manager & ASAV Save Parser for MiamiVice Launcher.
-//!
-//! Reads real Xbox Series `XGameSave` containers (`<data_root>\7952987A\saves\<xuid>\<scid>\`)
-//! and parses the verified 368-byte (`0x170`) `ASAV` save header:
-//!   - `0x00..0x04`: Magic `b"ASAV"`
-//!   - `0x14..0x18`: Header size (`u32` LE, typically `0x170`)
-//!   - `0x18..0x1C`: Payload size (`u32` LE)
-//!   - `0x1C..0x20`: Uncompressed payload size (`u32` LE)
-//!   - `0x20..0x24`: Unix timestamp (`u32` LE)
-//!   - `0x28..0x128`: Mission / display title (UTF-16LE, NUL-terminated)
-//!   - `0x128..0x148`: Slot identifier (ASCII, NUL-terminated, e.g. `SARC0000`, `SARC0015`)
-//!   - `0x152`: Autosave flag (`u8`: `0` = manual, `1` = autosave)
-//!   - `0x158..0x15C`: Story completion percentage (`f32` LE)
-//!   - `0x170..`: Payload (`AES-256-ECB` encrypted `PSIN` block on retail/console saves)
-//!
-//! Safety & Asset Policy:
-//!   - Never embeds proprietary game encryption keys.
-//!   - Never corrupts encrypted `ASAV` payloads with blind writes.
-//!   - All backup / restore / delete operations preserve atomic safety snapshots.
-
+// --- ASAV Save Parsing & Backups ---
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -25,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const ASAV_MAGIC: &[u8; 4] = b"ASAV";
 const ASAV_HEADER_MIN: usize = 0x170;
 
+/// Represents one parsed story save slot (`SARC*`) container.
 #[derive(Debug, Clone)]
 pub struct SaveSlot {
     pub slot_id: String,
@@ -33,7 +15,6 @@ pub struct SaveSlot {
     pub is_autosave: bool,
     pub timestamp: u32,
     pub file_size: u64,
-    pub uncompressed_size: u32,
     pub version_num: u64,
     #[allow(dead_code)]
     pub is_encrypted: bool,
@@ -41,25 +22,23 @@ pub struct SaveSlot {
 }
 
 impl SaveSlot {
+    /// Formats Unix save timestamp into UTC date/time string.
     pub fn display_date(&self) -> String {
         format_unix_ts(self.timestamp)
     }
 
+    /// Returns save blob size in KiB.
     pub fn size_kb(&self) -> f64 {
         self.file_size as f64 / 1024.0
     }
-
-    pub fn uncompressed_kb(&self) -> f64 {
-        self.uncompressed_size as f64 / 1024.0
-    }
 }
 
+/// Represents one archived save directory snapshot on disk.
 #[derive(Debug, Clone)]
 pub struct SaveBackupEntry {
     pub name: String,
     pub path: PathBuf,
     pub slot_count: usize,
-    pub total_kb: f64,
     pub latest_mission: String,
     pub latest_pct: f32,
 }
@@ -73,8 +52,7 @@ pub struct SaveInventory {
     pub backups: Vec<SaveBackupEntry>,
 }
 
-/// Editable fields staged in the Save Editor UI for a selected save,
-/// populated live from `victory.exe save-tool inspect-stats`.
+/// Editable fields staged in the Save Editor UI for a selected save slot.
 #[derive(Debug, Clone)]
 pub struct SaveEditorDraft {
     pub loaded_for_dir: Option<PathBuf>,
@@ -146,71 +124,6 @@ impl Default for SaveEditorDraft {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RelationshipPreset {
-    Strained,
-    Neutral,
-    Trusted,
-    RideOrDie,
-}
-
-impl RelationshipPreset {
-    pub const ALL: [Self; 4] = [Self::Strained, Self::Neutral, Self::Trusted, Self::RideOrDie];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Strained => "Strained (25)",
-            Self::Neutral => "Neutral (50)",
-            Self::Trusted => "Trusted (75)",
-            Self::RideOrDie => "Ride or Die (100)",
-        }
-    }
-
-    pub fn value(self) -> i64 {
-        match self {
-            Self::Strained => 25,
-            Self::Neutral => 50,
-            Self::Trusted => 75,
-            Self::RideOrDie => 100,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CriminalPreset {
-    CleanSlate,
-    StreetHustler,
-    MostWanted,
-    ViceKingpin,
-}
-
-impl CriminalPreset {
-    pub const ALL: [Self; 4] = [
-        Self::CleanSlate,
-        Self::StreetHustler,
-        Self::MostWanted,
-        Self::ViceKingpin,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::CleanSlate => "Clean Slate (0)",
-            Self::StreetHustler => "Street Hustler (50)",
-            Self::MostWanted => "Most Wanted (100)",
-            Self::ViceKingpin => "Vice Kingpin (250)",
-        }
-    }
-
-    pub fn value(self) -> i64 {
-        match self {
-            Self::CleanSlate => 0,
-            Self::StreetHustler => 50,
-            Self::MostWanted => 100,
-            Self::ViceKingpin => 250,
-        }
-    }
-}
-
 /// Scans `<data_root>` for XGameSave containers and backup snapshots.
 pub fn scan_saves(data_root: &Path) -> SaveInventory {
     let mut inv = SaveInventory::default();
@@ -232,7 +145,6 @@ pub fn scan_saves(data_root: &Path) -> SaveInventory {
         inv.profile_containers = profiles;
     }
 
-    // Scan existing backup folders (`saves_backup_*`) next to `saves/`
     if let Ok(entries) = fs::read_dir(&troot) {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -242,7 +154,6 @@ pub fn scan_saves(data_root: &Path) -> SaveInventory {
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.starts_with("saves_backup_") || name.starts_with("backup_") {
                 let (bslots, _) = scan_save_tree(&path);
-                let total_bytes = dir_size_bytes(&path);
                 let (latest_mission, latest_pct) = bslots
                     .first()
                     .map(|s| (s.mission_name.clone(), s.progress_pct))
@@ -251,7 +162,6 @@ pub fn scan_saves(data_root: &Path) -> SaveInventory {
                     name,
                     path,
                     slot_count: bslots.len(),
-                    total_kb: total_bytes as f64 / 1024.0,
                     latest_mission,
                     latest_pct,
                 });
@@ -263,16 +173,13 @@ pub fn scan_saves(data_root: &Path) -> SaveInventory {
 }
 
 fn find_title_root(data_root: &Path) -> Option<PathBuf> {
-    // Prefer standard Scarlett title data folder `7952987A`
     let direct = data_root.join("7952987A");
     if direct.is_dir() {
         return Some(direct);
     }
-    // Or user pointed `data_root` directly at the title folder
     if data_root.join("saves").is_dir() {
         return Some(data_root.to_path_buf());
     }
-    // Fallback: first subdirectory containing a `saves/` folder
     if let Ok(entries) = fs::read_dir(data_root) {
         for entry in entries.flatten() {
             let p = entry.path();
@@ -288,7 +195,6 @@ fn scan_save_tree(saves_root: &Path) -> (Vec<SaveSlot>, usize) {
     let mut slots = Vec::new();
     let mut profile_containers = 0usize;
 
-    // XGameSave layout: <saves_root>/<xuid>/<scid>/<container~hash>/v<N>/0
     let mut container_dirs = Vec::new();
     collect_container_dirs(saves_root, 0, &mut container_dirs);
 
@@ -316,7 +222,6 @@ fn scan_save_tree(saves_root: &Path) -> (Vec<SaveSlot>, usize) {
         }
     }
 
-    // Sort newest timestamp first, then slot name
     slots.sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then_with(|| a.slot_id.cmp(&b.slot_id)));
     (slots, profile_containers)
 }
@@ -398,21 +303,17 @@ fn parse_asav_slot(
     if meta.len() < ASAV_HEADER_MIN as u64 {
         return None;
     }
-    // Read first 512 bytes (header + payload magic peek)
     let bytes = fs::read(blob0).ok()?;
     if bytes.len() < ASAV_HEADER_MIN || &bytes[0..4] != ASAV_MAGIC {
         return None;
     }
 
-    let uncompressed_size = u32::from_le_bytes(bytes[0x1C..0x20].try_into().ok()?);
     let timestamp = u32::from_le_bytes(bytes[0x20..0x24].try_into().ok()?);
     let mission_name = read_utf16le_z(&bytes[0x28..0x128]);
     let header_slot = read_ascii_z(&bytes[0x128..0x148]);
     let is_autosave = bytes[0x152] != 0;
     let progress_pct = f32::from_le_bytes(bytes[0x158..0x15C].try_into().ok()?);
 
-    // Filter strictly to story save slots (`SARC*`); `Player` and `SettingsProfileSettings`
-    // are counted as profile containers and preserved automatically during full backups.
     let slot_id = if !header_slot.is_empty() {
         header_slot
     } else {
@@ -429,7 +330,6 @@ fn parse_asav_slot(
         mission_name
     };
 
-    // Detect whether the payload at `0x170` is plaintext PSIN / zlib or encrypted ciphertext
     let payload_head = bytes.get(0x170..0x174).unwrap_or(&[]);
     let is_plaintext = payload_head == b"PSIN"
         || payload_head.starts_with(&[0x78, 0x9C])
@@ -446,7 +346,6 @@ fn parse_asav_slot(
         is_autosave,
         timestamp,
         file_size: meta.len(),
-        uncompressed_size,
         version_num,
         is_encrypted: !is_plaintext,
         container_dir: container_dir.to_path_buf(),
@@ -512,8 +411,6 @@ pub fn restore_backup(inv: &SaveInventory, backup: &SaveBackupEntry) -> Result<S
         .as_ref()
         .ok_or_else(|| "No save data folder detected.".to_owned())?;
     let active = title_root.join("saves");
-
-    // Safety-first: snapshot current active saves before overwriting
     let mut safety_note = String::new();
     if active.is_dir() {
         let safety = title_root.join(format!("saves_backup_pre_restore_{}", compact_now_stamp()));
@@ -551,27 +448,6 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
-}
-
-fn dir_size_bytes(root: &Path) -> u64 {
-    let mut total = 0u64;
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        if let Ok(entries) = fs::read_dir(&dir) {
-            for e in entries.flatten() {
-                if let Ok(ft) = e.file_type() {
-                    if ft.is_dir() {
-                        stack.push(e.path());
-                    } else if ft.is_file()
-                        && let Ok(m) = e.metadata()
-                    {
-                        total += m.len();
-                    }
-                }
-            }
-        }
-    }
-    total
 }
 
 fn compact_now_stamp() -> String {
@@ -829,9 +705,23 @@ pub fn apply_save_stats(
     if !game_exe.is_file() {
         return Err(format!("Missing title executable: {}", game_exe.display()));
     }
-    // Always snapshot the slot cleanly before writing
     let _backup_path = backup_single_slot(inv, slot)?;
-    let (blob0, blob1) = slot_blob_paths(slot)?;
+    let (old_ver, old_vdir) = latest_version_dir(&slot.container_dir)
+        .ok_or_else(|| format!("No version directory found in {}", slot.container_dir.display()))?;
+    let next_ver = old_ver.saturating_add(1);
+    let staging_vdir = slot.container_dir.join(format!("v{next_ver}.new"));
+    let final_vdir = slot.container_dir.join(format!("v{next_ver}"));
+    let _ = fs::remove_dir_all(&staging_vdir);
+    copy_dir_recursive(&old_vdir, &staging_vdir)
+        .map_err(|e| format!("Could not stage v{next_ver}: {e}"))?;
+
+    let blob0 = staging_vdir.join("0");
+    if !blob0.is_file() {
+        let _ = fs::remove_dir_all(&staging_vdir);
+        return Err(format!("Missing payload file {}", blob0.display()));
+    }
+    let b1_candidate = staging_vdir.join("1");
+    let blob1 = b1_candidate.is_file().then_some(b1_candidate);
 
     let a0_cents = (draft.account0_dollars.max(0.0) * 100.0).round() as i64;
     let a1_cents = (draft.account1_dollars.max(0.0) * 100.0).round() as i64;
@@ -887,15 +777,50 @@ pub fn apply_save_stats(
         cmd.args(["--jason-attrs", ja]);
     }
 
-    let out = run_hidden_command(cmd).map_err(|e| format!("Failed to invoke save-tool apply-stats: {e}"))?;
+    let out = run_hidden_command(cmd).map_err(|e| {
+        let _ = fs::remove_dir_all(&staging_vdir);
+        format!("Failed to invoke save-tool apply-stats: {e}")
+    })?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
+        let _ = fs::remove_dir_all(&staging_vdir);
         return Err(format!(
             "save-tool apply-stats failed: {}",
             stderr.trim().lines().last().unwrap_or("unknown error")
         ));
     }
 
-    // Re-verify & re-read live stats after writing
+    let mut vcmd = std::process::Command::new(victory_exe);
+    if let Some(dir) = victory_exe.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
+        vcmd.current_dir(dir);
+    }
+    vcmd.args(["save-tool", "verify", "--exe"])
+        .arg(game_exe)
+        .arg("--input")
+        .arg(&blob0);
+    let vout = run_hidden_command(vcmd).map_err(|e| {
+        let _ = fs::remove_dir_all(&staging_vdir);
+        format!("Failed to verify staged save: {e}")
+    })?;
+    if !vout.status.success() {
+        let stderr = String::from_utf8_lossy(&vout.stderr);
+        let _ = fs::remove_dir_all(&staging_vdir);
+        return Err(format!(
+            "Save verification failed (aborted commit cleanly): {}",
+            stderr.trim().lines().last().unwrap_or("unknown error")
+        ));
+    }
+
+    if final_vdir.exists() {
+        let _ = fs::remove_dir_all(&final_vdir);
+    }
+    fs::rename(&staging_vdir, &final_vdir).map_err(|e| {
+        let _ = fs::remove_dir_all(&staging_vdir);
+        format!("Failed to commit v{next_ver}: {e}")
+    })?;
+    if old_vdir != final_vdir {
+        let _ = fs::remove_dir_all(&old_vdir);
+    }
+
     inspect_save_slot(victory_exe, game_exe, slot)
 }

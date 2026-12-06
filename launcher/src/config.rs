@@ -1,14 +1,11 @@
-// Upstream attribution: Built for MiamiVice Launcher v1.0.4
-// (Marvisak/VIctory, trustno1-coder/VIctory-NVIDIA, fxceless/victory-fork,
-// edsuuu/VI-BR-PORT, TaynanGT/Vice-Tay, vitutu1/victory-perf; GPL-3.0).
-//! Persistent launcher settings, concise Xbox Series X/S hardware presets,
-//! smart Auto-Optimize engine, and bidirectional `victory-settings.txt` (`F1` menu) sync.
-
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::gpu::{GpuTier, GpuVendor, HardwareInfo};
+
+// --- Display & Preset Enums ---
 
 pub const FRAME_LOCK_VSYNC: u32 = 0;
 pub const FRAME_LOCK_MAX_CAP: u32 = 240;
@@ -28,14 +25,24 @@ pub fn frame_lock_label(val: u32) -> String {
 pub enum HardwarePreset {
     XboxSeriesX,
     XboxSeriesS,
+    #[serde(alias = "MaxFps")]
+    LowMaxFps,
     Custom,
 }
 
 impl HardwarePreset {
+    pub const ALL: [Self; 4] = [
+        Self::XboxSeriesX,
+        Self::XboxSeriesS,
+        Self::LowMaxFps,
+        Self::Custom,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::XboxSeriesX => "Xbox Series X",
             Self::XboxSeriesS => "Xbox Series S",
+            Self::LowMaxFps => "Low / Max FPS",
             Self::Custom => "Custom",
         }
     }
@@ -51,27 +58,91 @@ pub enum DisplayMode {
     Windowed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Resolution {
-    R720p,
-    R1080p,
-    R1440p,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DisplayResolution {
+    pub width: u32,
+    pub height: u32,
 }
 
-impl Resolution {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::R720p => "1280 × 720 (720p)",
-            Self::R1080p => "1920 × 1080 (1080p)",
-            Self::R1440p => "2560 × 1440 (1440p)",
-        }
+impl DisplayResolution {
+    pub const fn new(width: u32, height: u32) -> Self {
+        Self { width, height }
     }
 
-    pub fn dims(self) -> (u32, u32) {
-        match self {
-            Self::R720p => (1280, 720),
-            Self::R1080p => (1920, 1080),
-            Self::R1440p => (2560, 1440),
+    pub const fn dims(self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    pub fn env_str(self) -> String {
+        format!("{}x{}", self.width, self.height)
+    }
+
+    pub fn label(self) -> String {
+        let tag = match (self.width, self.height) {
+            (640, 480) => "480p 4:3",
+            (854, 480) => "480p",
+            (1280, 720) => "720p",
+            (1600, 900) => "900p",
+            (1920, 1080) => "1080p",
+            (2560, 1440) => "1440p",
+            (3840, 2160) => "4K UHD",
+            (w, h) => {
+                return format!("{w}x{h}");
+            }
+        };
+        format!("{}x{} ({tag})", self.width, self.height)
+    }
+}
+
+impl Default for DisplayResolution {
+    fn default() -> Self {
+        Self {
+            width: 1920,
+            height: 1080,
+        }
+    }
+}
+
+impl Serialize for DisplayResolution {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&format!("{}x{}", self.width, self.height))
+    }
+}
+
+impl<'de> Deserialize<'de> for DisplayResolution {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Str(String),
+            Pair { width: u32, height: u32 },
+        }
+        match Repr::deserialize(deserializer)? {
+            Repr::Pair { width, height } => Ok(Self {
+                width: width.max(640),
+                height: height.max(480),
+            }),
+            Repr::Str(s) => {
+                let t = s.trim();
+                let res = match t {
+                    "R480p" | "480p" => Self::new(854, 480),
+                    "R720p" | "720p" => Self::new(1280, 720),
+                    "R900p" | "900p" => Self::new(1600, 900),
+                    "R1080p" | "1080p" => Self::new(1920, 1080),
+                    "R1440p" | "1440p" => Self::new(2560, 1440),
+                    "R4k" | "4k" | "4K" => Self::new(3840, 2160),
+                    _ => {
+                        if let Some((w, h)) = t.split_once(['x', 'X'])
+                            && let (Ok(pw), Ok(ph)) = (w.trim().parse::<u32>(), h.trim().parse::<u32>())
+                        {
+                            Self::new(pw.max(640), ph.max(480))
+                        } else {
+                            Self::default()
+                        }
+                    }
+                };
+                Ok(res)
+            }
         }
     }
 }
@@ -85,6 +156,13 @@ pub enum UpscalerChoice {
 }
 
 impl UpscalerChoice {
+    pub const ALL: [Self; 4] = [
+        Self::Auto,
+        Self::NvidiaDlss,
+        Self::AmdFsr,
+        Self::Native,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Auto => "Auto (DLSS / FSR)",
@@ -104,6 +182,13 @@ pub enum UpscaleQuality {
 }
 
 impl UpscaleQuality {
+    pub const ALL: [Self; 4] = [
+        Self::Quality,
+        Self::Balanced,
+        Self::Performance,
+        Self::DlaaNative,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Quality => "Quality (67%)",
@@ -113,12 +198,23 @@ impl UpscaleQuality {
         }
     }
 
+    /// Returns the Streamline/FSR preset identifier string.
     pub fn dlss_arg(self) -> &'static str {
         match self {
             Self::Quality => "quality",
             Self::Balanced => "balanced",
             Self::Performance => "performance",
             Self::DlaaNative => "dlaa",
+        }
+    }
+
+    /// Returns the numeric internal resolution scale factor for the runtime.
+    pub fn scale_arg(self) -> &'static str {
+        match self {
+            Self::Quality => "0.67",
+            Self::Balanced => "0.58",
+            Self::Performance => "0.50",
+            Self::DlaaNative => "1.0",
         }
     }
 }
@@ -129,17 +225,37 @@ pub enum FrameGenChoice {
     Auto,
     DlssFg,
     Fsr3,
+    Mvfg,
 }
 
 impl FrameGenChoice {
+    pub const ALL: [Self; 5] = [
+        Self::Off,
+        Self::Auto,
+        Self::DlssFg,
+        Self::Fsr3,
+        Self::Mvfg,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Off => "Off",
-            Self::Auto => "Auto (DLSS FG / FSR 3)",
-            Self::DlssFg => "NVIDIA DLSS FG (RTX 40+)",
-            Self::Fsr3 => "AMD FSR 3 Frame Gen (2x)",
+            Self::Auto => "Auto (Smart Select)",
+            Self::DlssFg => "NVIDIA DLSS FG (max 4x)",
+            Self::Fsr3 => "AMD FSR 3 FG (2x)",
+            Self::Mvfg => "MiamiVice MVFG (2x-8x)",
         }
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedFrameGen {
+    pub active: bool,
+    pub engine_name: &'static str,
+    pub engine_arg: &'static str,
+    pub effective_mult: u32,
+    pub max_mult: u32,
+    pub conflict_warning: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,97 +303,290 @@ impl ControlsMode {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct KeybindConfig {
-    pub move_forward: String,
-    pub move_back: String,
-    pub move_left: String,
-    pub move_right: String,
-    pub sprint_confirm: String,
-    pub reload_cancel: String,
-    pub jump_handbrake: String,
-    pub enter_vehicle: String,
-    pub shoot_accel: String,
-    pub aim_brake: String,
-    pub weapon_wheel: String,
-    pub cover: String,
-    pub crouch_stealth: String,
-    pub look_behind: String,
-    pub special_ability: String,
-    pub camera: String,
-    pub pause: String,
-    pub dpad_up: String,
-    pub dpad_down: String,
-    pub dpad_left: String,
-    pub dpad_right: String,
-    pub scroll_weapons: bool,
-    pub drive_ws_triggers: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum BindTrigger {
+    #[default]
+    Press,
+    Hold,
+    Tap,
 }
 
-impl KeybindConfig {
-    pub fn gta_v_defaults() -> Self {
-        Self {
-            move_forward: "W".into(),
-            move_back: "S".into(),
-            move_left: "A".into(),
-            move_right: "D".into(),
-            sprint_confirm: "LShift,Enter".into(),
-            reload_cancel: "R,Backspace".into(),
-            jump_handbrake: "Space".into(),
-            enter_vehicle: "F".into(),
-            shoot_accel: "MouseLeft".into(),
-            aim_brake: "MouseRight".into(),
-            weapon_wheel: "Tab".into(),
-            cover: "Q".into(),
-            crouch_stealth: "LControl".into(),
-            look_behind: "C".into(),
-            special_ability: "CapsLock".into(),
-            camera: "V".into(),
-            pause: "Escape,P".into(),
-            dpad_up: "Up".into(),
-            dpad_down: "Down".into(),
-            dpad_left: "G,Left".into(),
-            dpad_right: "E,Right".into(),
-            scroll_weapons: true,
-            drive_ws_triggers: false,
+impl BindTrigger {
+    pub const ALL: [Self; 3] = [Self::Press, Self::Tap, Self::Hold];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Press => "Press",
+            Self::Tap => "Tap",
+            Self::Hold => "Hold",
+        }
+    }
+
+    pub fn format_token(self, token: &str) -> String {
+        let t = token.trim();
+        if t.is_empty() {
+            return String::new();
+        }
+        match self {
+            Self::Press => t.to_owned(),
+            Self::Tap => format!("tap:{t}"),
+            Self::Hold => format!("hold:{t}"),
         }
     }
 }
 
-impl Default for KeybindConfig {
-    fn default() -> Self {
-        Self::gta_v_defaults()
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ActionBind {
+    pub primary: String,
+    pub secondary: String,
+    pub trigger: BindTrigger,
+}
+
+impl ActionBind {
+    pub fn new(primary: &str, secondary: &str, trigger: BindTrigger) -> Self {
+        Self {
+            primary: primary.to_owned(),
+            secondary: secondary.to_owned(),
+            trigger,
+        }
+    }
+
+    pub fn to_ini_value(&self) -> String {
+        let mut parts = Vec::new();
+        let p = self.trigger.format_token(&self.primary);
+        if !p.is_empty() {
+            parts.push(p);
+        }
+        let s = self.trigger.format_token(&self.secondary);
+        if !s.is_empty() {
+            parts.push(s);
+        }
+        parts.join(",")
     }
 }
+
+// --- Multi-Context Controls ---
+/// Input context categories matching controller and KB/M schemes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BindContext {
+    OnFoot,
+    Aiming,
+    Melee,
+    LandWaterVehicles,
+    Aircraft,
+    CameraMenu,
+}
+
+impl BindContext {
+    pub const ALL: [Self; 6] = [
+        Self::OnFoot,
+        Self::Aiming,
+        Self::Melee,
+        Self::LandWaterVehicles,
+        Self::Aircraft,
+        Self::CameraMenu,
+    ];
+
+    /// Returns display title for this context tab.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OnFoot => "On Foot",
+            Self::Aiming => "Aiming",
+            Self::Melee => "Melee",
+            Self::LandWaterVehicles => "Land / Water Vehicles",
+            Self::Aircraft => "Aircraft",
+            Self::CameraMenu => "Camera & Menu",
+        }
+    }
+}
+
+/// Multi-context keyboard/mouse actions and custom controller button overrides.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ContextActionMap {
+    pub move_forward: ActionBind,
+    pub move_back: ActionBind,
+    pub move_left: ActionBind,
+    pub move_right: ActionBind,
+    pub sprint: ActionBind,
+    pub jump: ActionBind,
+    pub crouch_stealth: ActionBind,
+    pub enter_vehicle: ActionBind,
+    pub interact: ActionBind,
+    pub cover: ActionBind,
+    pub reload: ActionBind,
+    pub melee: ActionBind,
+    pub holster: ActionBind,
+    pub waink_app: ActionBind,
+    pub radio_menu: ActionBind,
+    pub quick_nav: ActionBind,
+    pub partner_menu: ActionBind,
+    pub rest: ActionBind,
+    pub detonate_explosives: ActionBind,
+    pub cellphone: ActionBind,
+    pub drive_accel: ActionBind,
+    pub drive_brake: ActionBind,
+    pub steer_left: ActionBind,
+    pub steer_right: ActionBind,
+    pub handbrake: ActionBind,
+    pub horn: ActionBind,
+    pub radio_wheel: ActionBind,
+    pub look_behind_veh: ActionBind,
+    pub veh_aim_npc: ActionBind,
+    pub veh_fire_driveby: ActionBind,
+    pub veh_duck: ActionBind,
+    pub veh_headlights: ActionBind,
+    pub fire: ActionBind,
+    pub aim: ActionBind,
+    pub weapon_wheel: ActionBind,
+    pub special_ability: ActionBind,
+    pub melee_strike: ActionBind,
+    pub melee_block: ActionBind,
+    pub melee_dodge: ActionBind,
+    pub melee_grapple: ActionBind,
+    pub air_throttle_up: ActionBind,
+    pub air_throttle_down: ActionBind,
+    pub air_yaw_left: ActionBind,
+    pub air_yaw_right: ActionBind,
+    pub air_landing_gear: ActionBind,
+    pub air_countermeasures: ActionBind,
+    pub camera_mode: ActionBind,
+    pub look_behind: ActionBind,
+    pub pause_menu: ActionBind,
+    pub map_shortcut: ActionBind,
+    pub phone: ActionBind,
+    pub accept: ActionBind,
+    pub back_cancel: ActionBind,
+    pub scroll_weapons: bool,
+    pub drive_ws_triggers: bool,
+    pub vehicle_auto_center: bool,
+    pub wheel_invert: bool,
+    pub control_scheme: u8,
+    pub controller_binds: BTreeMap<String, String>,
+}
+
+impl ContextActionMap {
+    /// Constructs default multi-context keyboard/mouse and controller scheme settings.
+    pub fn defaults() -> Self {
+        Self {
+            move_forward: ActionBind::new("W", "", BindTrigger::Press),
+            move_back: ActionBind::new("S", "", BindTrigger::Press),
+            move_left: ActionBind::new("A", "", BindTrigger::Press),
+            move_right: ActionBind::new("D", "", BindTrigger::Press),
+            sprint: ActionBind::new("LShift", "", BindTrigger::Hold),
+            jump: ActionBind::new("Space", "", BindTrigger::Tap),
+            crouch_stealth: ActionBind::new("LControl", "", BindTrigger::Press),
+            enter_vehicle: ActionBind::new("F", "", BindTrigger::Tap),
+            interact: ActionBind::new("E", "", BindTrigger::Press),
+            cover: ActionBind::new("Q", "", BindTrigger::Press),
+            reload: ActionBind::new("R", "", BindTrigger::Tap),
+            melee: ActionBind::new("R", "V", BindTrigger::Hold),
+            holster: ActionBind::new("Tab", "", BindTrigger::Tap),
+            waink_app: ActionBind::new("Up", "", BindTrigger::Hold),
+            radio_menu: ActionBind::new("Left", "", BindTrigger::Press),
+            quick_nav: ActionBind::new("Right", "", BindTrigger::Press),
+            partner_menu: ActionBind::new("Down", "", BindTrigger::Press),
+            rest: ActionBind::new("B", "", BindTrigger::Hold),
+            detonate_explosives: ActionBind::new("G", "", BindTrigger::Press),
+            cellphone: ActionBind::new("Up", "", BindTrigger::Tap),
+            drive_accel: ActionBind::new("W", "MouseLeft", BindTrigger::Press),
+            drive_brake: ActionBind::new("S", "Space", BindTrigger::Press),
+            steer_left: ActionBind::new("A", "", BindTrigger::Press),
+            steer_right: ActionBind::new("D", "", BindTrigger::Press),
+            handbrake: ActionBind::new("Space", "", BindTrigger::Press),
+            horn: ActionBind::new("E", "LShift", BindTrigger::Tap),
+            radio_wheel: ActionBind::new("Q", "G", BindTrigger::Hold),
+            look_behind_veh: ActionBind::new("C", "", BindTrigger::Press),
+            veh_aim_npc: ActionBind::new("MouseRight", "", BindTrigger::Hold),
+            veh_fire_driveby: ActionBind::new("MouseLeft", "", BindTrigger::Press),
+            veh_duck: ActionBind::new("X", "LControl", BindTrigger::Press),
+            veh_headlights: ActionBind::new("H", "", BindTrigger::Tap),
+            fire: ActionBind::new("MouseLeft", "", BindTrigger::Press),
+            aim: ActionBind::new("MouseRight", "", BindTrigger::Hold),
+            weapon_wheel: ActionBind::new("Tab", "", BindTrigger::Hold),
+            special_ability: ActionBind::new("CapsLock", "", BindTrigger::Press),
+            melee_strike: ActionBind::new("MouseLeft", "R", BindTrigger::Press),
+            melee_block: ActionBind::new("Space", "Q", BindTrigger::Hold),
+            melee_dodge: ActionBind::new("Space", "", BindTrigger::Tap),
+            melee_grapple: ActionBind::new("E", "", BindTrigger::Press),
+            air_throttle_up: ActionBind::new("W", "LShift", BindTrigger::Press),
+            air_throttle_down: ActionBind::new("S", "LControl", BindTrigger::Press),
+            air_yaw_left: ActionBind::new("Q", "", BindTrigger::Press),
+            air_yaw_right: ActionBind::new("E", "", BindTrigger::Press),
+            air_landing_gear: ActionBind::new("G", "", BindTrigger::Tap),
+            air_countermeasures: ActionBind::new("X", "", BindTrigger::Press),
+            camera_mode: ActionBind::new("V", "", BindTrigger::Tap),
+            look_behind: ActionBind::new("C", "", BindTrigger::Press),
+            pause_menu: ActionBind::new("Escape", "P", BindTrigger::Press),
+            map_shortcut: ActionBind::new("M", "", BindTrigger::Tap),
+            phone: ActionBind::new("Up", "", BindTrigger::Tap),
+            accept: ActionBind::new("Enter", "", BindTrigger::Press),
+            back_cancel: ActionBind::new("Backspace", "", BindTrigger::Press),
+            scroll_weapons: true,
+            drive_ws_triggers: true,
+            vehicle_auto_center: false,
+            wheel_invert: false,
+            control_scheme: 0,
+            controller_binds: BTreeMap::new(),
+        }
+    }
+}
+
+impl Default for ContextActionMap {
+    fn default() -> Self {
+        Self::defaults()
+    }
+}
+
+pub type KeybindConfig = ContextActionMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LauncherConfig {
+    /// Persistent launcher settings across display, graphics, controls, mods, and paths.
     pub dark_mode: bool,
     pub sidebar_open: bool,
-    pub advanced_ui: bool,
+    pub tour_dismissed: bool,
+    pub log_panel_height: f32,
+
     pub preset: HardwarePreset,
+    pub custom_console_series_x: bool,
     pub display_mode: DisplayMode,
-    pub resolution: Resolution,
+    pub resolution: DisplayResolution,
     #[serde(alias = "fps_limit")]
     pub frame_lock: u32,
     pub allow_tearing: bool,
+
     pub upscaler: UpscalerChoice,
     pub upscale_quality: UpscaleQuality,
+    pub sharpening: f32,
     pub frame_gen: FrameGenChoice,
+    pub frame_gen_multiplier: u32,
+    pub hudless_fg: bool,
+    pub reflex_mode: String,
+
     pub ray_tracing: bool,
     pub ambient_light: bool,
     pub ambient_specular: bool,
     pub early_depth: bool,
+    pub shader_replace_enabled: bool,
+    pub shadow_quality: u8,
+    pub reflection_quality: u8,
+    pub water_quality: u8,
+    pub motion_blur: bool,
     pub cpu_draw_boost: bool,
+    pub population_density: f32,
+    pub vehicle_density: f32,
+    pub lod_scale: f32,
+    pub grass_lod: f32,
+    pub small_cull_threshold: f32,
     pub texture_max_dim: u32,
     pub mip_lod_bias: f32,
     pub anisotropic: u32,
     pub levels_on_demand: String,
     pub skip_mips: u32,
-    pub lod_scale: f32,
-    pub grass_lod: f32,
+
     pub dstorage_hdd_io: bool,
     pub dstorage_staging_mb: u32,
     pub texture_stage_ms: u32,
@@ -288,6 +597,7 @@ pub struct LauncherConfig {
     pub pipeline_binary_cache: bool,
     pub disk_texture_store: bool,
     pub preload_before_launch: bool,
+
     pub controls_mode: ControlsMode,
     pub use_both_inputs: bool,
     pub keybinds: KeybindConfig,
@@ -295,12 +605,23 @@ pub struct LauncherConfig {
     pub invert_y: bool,
     pub gamepad_vibration: bool,
     pub gamepad_deadzone: f32,
+
     pub game_exe: String,
     pub runtime_dir: String,
     pub compiler_target_dir: String,
     pub compiler_exe_override: String,
     pub cache_root: String,
     pub data_root: String,
+    pub cache_root_custom: bool,
+    pub data_root_custom: bool,
+
+    pub enable_mod_menu: bool,
+    pub mod_first_person: bool,
+    pub mod_direct_mouse: bool,
+    pub mod_map_mouse: bool,
+    pub mod_skip_intro: bool,
+    pub mod_prompts: String,
+
     pub close_on_launch: bool,
     pub use_diag_build: bool,
     pub dred: bool,
@@ -311,7 +632,8 @@ pub struct LauncherConfig {
 }
 
 pub fn is_valid_runtime_dir(p: &Path) -> bool {
-    p.join("target").join("release").join("victory.exe").is_file()
+    p.join("victory.exe").is_file()
+        || p.join("target").join("release").join("victory.exe").is_file()
         || p.join("target").join("diag").join("victory.exe").is_file()
         || (p.join("Cargo.toml").is_file() && p.join("crates").is_dir())
 }
@@ -340,32 +662,52 @@ pub fn detect_runtime_dir() -> String {
     r"F:\ggs\MiamiVice".into()
 }
 
+fn ssd_root(hw: &HardwareInfo) -> char {
+    hw.fastest_ssd.unwrap_or('C')
+}
+
 impl Default for LauncherConfig {
     fn default() -> Self {
+        let hw = HardwareInfo::default();
+        let ssd = ssd_root(&hw);
         let mut cfg = Self {
             dark_mode: true,
             sidebar_open: true,
-            advanced_ui: false,
+            tour_dismissed: false,
+            log_panel_height: 210.0,
             preset: HardwarePreset::XboxSeriesX,
+            custom_console_series_x: true,
             display_mode: DisplayMode::Borderless,
-            resolution: Resolution::R1080p,
+            resolution: DisplayResolution::new(1920, 1080),
             frame_lock: FRAME_LOCK_UNLIMITED,
             allow_tearing: true,
             upscaler: UpscalerChoice::Auto,
             upscale_quality: UpscaleQuality::Quality,
-            frame_gen: FrameGenChoice::Off,
+            sharpening: 0.35,
+            frame_gen: FrameGenChoice::Auto,
+            frame_gen_multiplier: 2,
+            hudless_fg: true,
+            reflex_mode: "on".into(),
             ray_tracing: false,
             ambient_light: true,
             ambient_specular: true,
             early_depth: true,
+            shader_replace_enabled: true,
+            shadow_quality: 2,
+            reflection_quality: 2,
+            water_quality: 1,
+            motion_blur: true,
             cpu_draw_boost: false,
+            population_density: 1.0,
+            vehicle_density: 1.0,
+            lod_scale: 1.0,
+            grass_lod: 0.85,
+            small_cull_threshold: 1.0,
             texture_max_dim: 0,
             mip_lod_bias: 0.0,
             anisotropic: 16,
             levels_on_demand: "0".into(),
             skip_mips: 0,
-            lod_scale: 1.0,
-            grass_lod: 0.8,
             dstorage_hdd_io: true,
             dstorage_staging_mb: 256,
             texture_stage_ms: 16,
@@ -378,7 +720,7 @@ impl Default for LauncherConfig {
             preload_before_launch: false,
             controls_mode: ControlsMode::Auto,
             use_both_inputs: true,
-            keybinds: KeybindConfig::gta_v_defaults(),
+            keybinds: KeybindConfig::defaults(),
             mouse_sensitivity: 1.0,
             invert_y: false,
             gamepad_vibration: true,
@@ -387,8 +729,16 @@ impl Default for LauncherConfig {
             runtime_dir: detect_runtime_dir(),
             compiler_target_dir: String::new(),
             compiler_exe_override: String::new(),
-            cache_root: r"C:\miamivice-cache".into(),
-            data_root: r"C:\miamivice-data".into(),
+            cache_root: format!(r"{ssd}:\miamivice-cache"),
+            data_root: format!(r"{ssd}:\miamivice-data"),
+            cache_root_custom: false,
+            data_root_custom: false,
+            enable_mod_menu: true,
+            mod_first_person: false,
+            mod_direct_mouse: true,
+            mod_map_mouse: true,
+            mod_skip_intro: false,
+            mod_prompts: "auto".into(),
             close_on_launch: false,
             use_diag_build: false,
             dred: false,
@@ -397,69 +747,299 @@ impl Default for LauncherConfig {
             pending_shader_task: String::new(),
             last_shader_fingerprint: String::new(),
         };
-        cfg.apply_preset(HardwarePreset::XboxSeriesX, &HardwareInfo::default());
+        cfg.apply_preset(HardwarePreset::XboxSeriesX, &hw);
         cfg
     }
 }
 
 impl LauncherConfig {
+    /// Detects whether NVIDIA Streamline DLSS and AMD FidelityFX FSR DLLs are present.
+    pub fn sdk_presence(&self) -> (bool, bool) {
+        let rt = Path::new(&self.runtime_dir);
+        let sl_dir = rt.join("nvidia-sdk").join("Streamline").join("bin").join("x64");
+        let dlss_alt = rt.join("dlss");
+        let sl_ok = sl_dir.join("sl.interposer.dll").is_file()
+            || sl_dir.join("nvngx_dlss.dll").is_file()
+            || dlss_alt.join("nvngx_dlss.dll").is_file();
+        let fx_bin = rt.join("amd-sdk").join("FidelityFX").join("bin");
+        let fsr_alt = rt.join("fsr");
+        let fsr_ok = fx_bin.join("amd_fidelityfx_framegeneration_dx12.dll").is_file()
+            || fx_bin.join("amd_fidelityfx_upscaler_dx12.dll").is_file()
+            || fsr_alt.join("amd_fidelityfx_framegeneration_dx12.dll").is_file()
+            || fsr_alt.join("amd_fidelityfx_upscaler_dx12.dll").is_file();
+        (sl_ok, fsr_ok)
+    }
+
+    pub fn resolve_frame_gen(&self, hw: &HardwareInfo, sl_ok: bool, fsr_ok: bool) -> ResolvedFrameGen {
+        let requested_mult = match self.frame_gen_multiplier {
+            2 | 3 | 4 | 8 => self.frame_gen_multiplier,
+            _ => 2,
+        };
+
+        if self.frame_gen == FrameGenChoice::Off {
+            return ResolvedFrameGen {
+                active: false,
+                engine_name: "Off",
+                engine_arg: "none",
+                effective_mult: 2,
+                max_mult: 8,
+                conflict_warning: None,
+            };
+        }
+
+        if self.frame_lock == FRAME_LOCK_VSYNC {
+            return ResolvedFrameGen {
+                active: false,
+                engine_name: "Locked",
+                engine_arg: "none",
+                effective_mult: 2,
+                max_mult: 8,
+                conflict_warning: Some(
+                    "* Incompatible with V-Sync ON — change Frame Cap to Unlocked or a numeric FPS limit to unlock Frame Generation.".into(),
+                ),
+            };
+        }
+
+        if self.frame_gen == FrameGenChoice::DlssFg {
+            if self.upscaler == UpscalerChoice::Native {
+                return ResolvedFrameGen {
+                    active: false,
+                    engine_name: "Locked",
+                    engine_arg: "none",
+                    effective_mult: 2,
+                    max_mult: 4,
+                    conflict_warning: Some(
+                        "* NVIDIA DLSS FG cannot run with Title Native upscaler — change Upscaler to Auto / NVIDIA DLSS, or switch Frame Gen to AMD FSR 3 / MVFG.".into(),
+                    ),
+                };
+            }
+            if !hw.supports_dlss_fg() {
+                return ResolvedFrameGen {
+                    active: false,
+                    engine_name: "Locked",
+                    engine_arg: "none",
+                    effective_mult: 2,
+                    max_mult: 4,
+                    conflict_warning: Some(
+                        "* NVIDIA DLSS FG requires an RTX 40/50 GPU — switch Frame Generation to Auto, AMD FSR 3 FG, or MiamiVice MVFG.".into(),
+                    ),
+                };
+            }
+            if !sl_ok {
+                return ResolvedFrameGen {
+                    active: false,
+                    engine_name: "Locked",
+                    engine_arg: "none",
+                    effective_mult: 2,
+                    max_mult: 4,
+                    conflict_warning: Some(
+                        "* NVIDIA Streamline SDK missing — install it in Performance > Upscaler SDKs or switch Frame Gen to Auto / MVFG.".into(),
+                    ),
+                };
+            }
+            let mult = requested_mult.min(4);
+            return ResolvedFrameGen {
+                active: true,
+                engine_name: "NVIDIA DLSS FG",
+                engine_arg: "dlss",
+                effective_mult: mult,
+                max_mult: 4,
+                conflict_warning: None,
+            };
+        }
+
+        if self.frame_gen == FrameGenChoice::Fsr3 {
+            if !fsr_ok {
+                return ResolvedFrameGen {
+                    active: false,
+                    engine_name: "Locked",
+                    engine_arg: "none",
+                    effective_mult: 2,
+                    max_mult: 2,
+                    conflict_warning: Some(
+                        "* AMD FidelityFX SDK missing — install it in Performance > Upscaler SDKs or switch Frame Gen to Auto / MiamiVice MVFG.".into(),
+                    ),
+                };
+            }
+            return ResolvedFrameGen {
+                active: true,
+                engine_name: "AMD FSR 3 FG",
+                engine_arg: "fsr",
+                effective_mult: 2,
+                max_mult: 2,
+                conflict_warning: None,
+            };
+        }
+
+        if self.frame_gen == FrameGenChoice::Mvfg {
+            return ResolvedFrameGen {
+                active: true,
+                engine_name: "MiamiVice MVFG",
+                engine_arg: "mvfg",
+                effective_mult: requested_mult,
+                max_mult: 8,
+                conflict_warning: None,
+            };
+        }
+
+        if hw.supports_dlss_fg()
+            && sl_ok
+            && self.upscaler != UpscalerChoice::Native
+            && self.upscaler != UpscalerChoice::AmdFsr
+        {
+            return ResolvedFrameGen {
+                active: true,
+                engine_name: "NVIDIA DLSS FG",
+                engine_arg: "dlss",
+                effective_mult: requested_mult.min(4),
+                max_mult: 4,
+                conflict_warning: None,
+            };
+        }
+        if fsr_ok {
+            return ResolvedFrameGen {
+                active: true,
+                engine_name: "AMD FSR 3 FG",
+                engine_arg: "fsr",
+                effective_mult: 2,
+                max_mult: 2,
+                conflict_warning: None,
+            };
+        }
+        ResolvedFrameGen {
+            active: true,
+            engine_name: "MiamiVice MVFG",
+            engine_arg: "mvfg",
+            effective_mult: requested_mult,
+            max_mult: 8,
+            conflict_warning: None,
+        }
+    }
+
+    pub fn auto_assign_ssd_paths(&mut self, hw: &HardwareInfo) {
+        let ssd = ssd_root(hw);
+        if !self.cache_root_custom {
+            self.cache_root = format!(r"{ssd}:\miamivice-cache");
+        }
+        if !self.data_root_custom {
+            self.data_root = format!(r"{ssd}:\miamivice-data");
+        }
+    }
+
     pub fn apply_preset(&mut self, preset: HardwarePreset, hw: &HardwareInfo) {
         self.preset = preset;
         match preset {
-            HardwarePreset::XboxSeriesS => {
-                self.resolution = Resolution::R720p;
-                self.frame_lock = 30;
-                self.upscaler = if hw.vendor == GpuVendor::Nvidia && hw.dxr_supported {
-                    UpscalerChoice::NvidiaDlss
-                } else {
-                    UpscalerChoice::AmdFsr
-                };
-                self.upscale_quality = UpscaleQuality::Performance;
-                self.frame_gen = FrameGenChoice::Off;
-                self.ray_tracing = false;
-                self.ambient_light = true;
-                self.ambient_specular = false;
-                self.early_depth = true;
-                self.texture_max_dim = 1024;
-                self.mip_lod_bias = 1.0;
-                self.anisotropic = 8;
-                self.levels_on_demand = "0".into();
-                self.skip_mips = 0;
-                self.lod_scale = 0.50;
-                self.grass_lod = 0.25;
-                self.cpu_draw_boost = true;
-                self.dstorage_hdd_io = hw.game_is_hdd;
-                self.dstorage_staging_mb = 128;
-                self.texture_stage_ms = 16;
-                self.texture_catchup = false;
-                self.thin_threads = 0;
-                self.pipeline_workers = 2;
-            }
             HardwarePreset::XboxSeriesX => {
                 let constrained = hw.vram_mb <= 11_000 || hw.is_16gb_or_less();
-                self.resolution = Resolution::R1080p;
+                self.custom_console_series_x = true;
+                self.resolution = DisplayResolution::new(1920, 1080);
                 self.frame_lock = FRAME_LOCK_UNLIMITED;
                 self.upscaler = UpscalerChoice::Auto;
                 self.upscale_quality = UpscaleQuality::Quality;
+                self.sharpening = 0.35;
                 self.frame_gen = FrameGenChoice::Auto;
-                self.ray_tracing = false;
+                self.frame_gen_multiplier = 2;
+                self.hudless_fg = true;
+                self.ray_tracing = hw.dxr_supported;
                 self.ambient_light = true;
                 self.ambient_specular = true;
                 self.early_depth = true;
+                self.shader_replace_enabled = true;
+                self.shadow_quality = 3;
+                self.reflection_quality = 3;
+                self.water_quality = 1;
+                self.motion_blur = true;
+                self.cpu_draw_boost = false;
+                self.population_density = 1.0;
+                self.vehicle_density = 1.0;
+                self.lod_scale = 1.0;
+                self.grass_lod = 0.85;
+                self.small_cull_threshold = 1.0;
                 self.texture_max_dim = if constrained { 2048 } else { 0 };
                 self.mip_lod_bias = 0.0;
                 self.anisotropic = 16;
                 self.levels_on_demand = "0".into();
                 self.skip_mips = 0;
-                self.lod_scale = 1.0;
-                self.grass_lod = 0.8;
-                self.cpu_draw_boost = hw.logical_cpus <= 12;
                 self.dstorage_hdd_io = hw.game_is_hdd;
                 self.dstorage_staging_mb = if constrained { 256 } else { 512 };
                 self.texture_stage_ms = 16;
                 self.texture_catchup = false;
                 self.thin_threads = 0;
                 self.pipeline_workers = if hw.logical_cpus >= 16 { 6 } else if hw.logical_cpus >= 12 { 4 } else { 2 };
+            }
+            HardwarePreset::XboxSeriesS => {
+                self.custom_console_series_x = false;
+                self.resolution = DisplayResolution::new(1280, 720);
+                self.frame_lock = 30;
+                self.upscaler = UpscalerChoice::Auto;
+                self.upscale_quality = UpscaleQuality::Balanced;
+                self.sharpening = 0.35;
+                self.frame_gen = FrameGenChoice::Auto;
+                self.frame_gen_multiplier = 2;
+                self.hudless_fg = true;
+                self.ray_tracing = false;
+                self.ambient_light = true;
+                self.ambient_specular = true;
+                self.early_depth = true;
+                self.shader_replace_enabled = true;
+                self.shadow_quality = 2;
+                self.reflection_quality = 2;
+                self.water_quality = 1;
+                self.motion_blur = true;
+                self.cpu_draw_boost = false;
+                self.population_density = 0.75;
+                self.vehicle_density = 0.75;
+                self.lod_scale = 0.75;
+                self.grass_lod = 0.55;
+                self.small_cull_threshold = 1.25;
+                self.texture_max_dim = 2048;
+                self.mip_lod_bias = 0.0;
+                self.anisotropic = 8;
+                self.levels_on_demand = "0".into();
+                self.skip_mips = 0;
+                self.dstorage_hdd_io = hw.game_is_hdd;
+                self.dstorage_staging_mb = 128;
+                self.texture_stage_ms = 16;
+                self.texture_catchup = false;
+                self.thin_threads = 0;
+                self.pipeline_workers = if hw.logical_cpus >= 8 { 4 } else { 2 };
+            }
+            HardwarePreset::LowMaxFps => {
+                self.custom_console_series_x = false;
+                self.resolution = DisplayResolution::new(1280, 720);
+                self.frame_lock = FRAME_LOCK_UNLIMITED;
+                self.upscaler = UpscalerChoice::Auto;
+                self.upscale_quality = UpscaleQuality::Performance;
+                self.sharpening = 0.45;
+                self.frame_gen = FrameGenChoice::Auto;
+                self.frame_gen_multiplier = 2;
+                self.hudless_fg = true;
+                self.ray_tracing = false;
+                self.ambient_light = true;
+                self.ambient_specular = false;
+                self.early_depth = true;
+                self.shader_replace_enabled = true;
+                self.shadow_quality = 1;
+                self.reflection_quality = 1;
+                self.water_quality = 0;
+                self.motion_blur = false;
+                self.cpu_draw_boost = true;
+                self.population_density = 0.35;
+                self.vehicle_density = 0.35;
+                self.lod_scale = 0.45;
+                self.grass_lod = 0.15;
+                self.small_cull_threshold = 3.5;
+                self.texture_max_dim = 1024;
+                self.mip_lod_bias = 0.5;
+                self.anisotropic = 4;
+                self.levels_on_demand = "0".into();
+                self.skip_mips = 0;
+                self.dstorage_hdd_io = hw.game_is_hdd;
+                self.dstorage_staging_mb = 128;
+                self.texture_stage_ms = 16;
+                self.texture_catchup = false;
+                self.thin_threads = 0;
+                self.pipeline_workers = 2;
             }
             HardwarePreset::Custom => {}
         }
@@ -468,78 +1048,93 @@ impl LauncherConfig {
         }
     }
 
-    /// Intelligently configures resolution, upscaler, frame target, LODs, and streaming
-    /// from live detected GPU/VRAM, RAM, CPU threads, and game drive HDD vs SSD state.
-    pub fn apply_auto_optimize(&mut self, hw: &HardwareInfo) -> String {
+    pub fn apply_auto_optimize(&mut self, hw: &HardwareInfo, sl_ok: bool, fsr_ok: bool) -> String {
         self.vendor_cache_mode = VendorCacheMode::AutoDetect;
         self.display_mode = DisplayMode::Borderless;
         self.allow_tearing = true;
         self.early_depth = true;
+        self.shader_replace_enabled = true;
         self.pipeline_binary_cache = true;
         self.disk_texture_store = true;
         self.texture_catchup = false;
         self.ambient_light = true;
+        self.ambient_specular = true;
+        self.hudless_fg = true;
         self.dstorage_hdd_io = hw.game_is_hdd;
 
-        // Tier 1 — 720p30 Minimum (i5-9400 6T / R3 3100 8T, 16 GB RAM, 8 GB GPU like RTX 2060 / RX 5700 / Arc A580)
-        if hw.is_8gb_tier() || hw.gpu_tier == GpuTier::Entry || hw.logical_cpus <= 8 {
-            self.apply_preset(HardwarePreset::XboxSeriesS, hw);
-            self.upscale_quality = if hw.vram_mb <= 6_500 || hw.gpu_tier == GpuTier::Entry {
-                UpscaleQuality::Performance
+        let pick_res = |target_w: u32, target_h: u32| -> DisplayResolution {
+            let max_w = hw.native_resolution.0.max(1280);
+            let max_h = hw.native_resolution.1.max(720);
+            if target_w <= max_w && target_h <= max_h {
+                DisplayResolution::new(target_w, target_h)
             } else {
-                UpscaleQuality::Balanced
+                DisplayResolution::new(max_w, max_h)
+            }
+        };
+
+        if hw.is_8gb_tier() || hw.gpu_tier == GpuTier::Entry || hw.logical_cpus <= 6 {
+            self.apply_preset(HardwarePreset::XboxSeriesS, hw);
+            self.resolution = pick_res(1280, 720);
+            self.frame_lock = FRAME_LOCK_UNLIMITED;
+            self.upscaler = match hw.vendor {
+                GpuVendor::Nvidia if sl_ok => UpscalerChoice::NvidiaDlss,
+                _ if fsr_ok => UpscalerChoice::AmdFsr,
+                _ => UpscalerChoice::Auto,
             };
-            self.pipeline_workers = 2;
-            return format!(
-                "Auto-Optimized [720p30 Min]: {} ({} · {} GB RAM · {}T) -> 720p 30 FPS, {}, RT Off",
-                hw.gpu_name,
-                hw.game_drive_label,
-                (hw.total_ram_mb as f64 / 1024.0).round() as u64,
-                hw.logical_cpus,
-                self.upscaler.label()
-            );
+            self.upscale_quality = UpscaleQuality::Balanced;
+            self.frame_gen = FrameGenChoice::Auto;
+            self.frame_gen_multiplier = 2;
+            self.cpu_draw_boost = hw.logical_cpus <= 8;
+        } else {
+            self.apply_preset(HardwarePreset::XboxSeriesX, hw);
+            self.upscaler = match hw.vendor {
+                GpuVendor::Nvidia if sl_ok => UpscalerChoice::NvidiaDlss,
+                GpuVendor::Amd if fsr_ok => UpscalerChoice::AmdFsr,
+                _ => UpscalerChoice::Auto,
+            };
+            if hw.gpu_tier == GpuTier::High && !hw.is_16gb_or_less() && !hw.game_is_hdd {
+                self.resolution = if hw.vram_mb >= 14_000 {
+                    pick_res(2560, 1440)
+                } else {
+                    pick_res(1920, 1080)
+                };
+                self.upscale_quality = UpscaleQuality::Quality;
+                self.ray_tracing = hw.dxr_supported;
+                self.texture_max_dim = if hw.vram_mb <= 11_000 { 2048 } else { 0 };
+            } else {
+                let constrained = hw.vram_mb <= 11_000 || hw.is_16gb_or_less();
+                self.resolution = pick_res(1920, 1080);
+                self.upscale_quality = if constrained {
+                    UpscaleQuality::Balanced
+                } else {
+                    UpscaleQuality::Quality
+                };
+                self.ray_tracing = hw.dxr_supported && hw.gpu_tier == GpuTier::High;
+                self.cpu_draw_boost = hw.logical_cpus <= 12;
+                if self.cpu_draw_boost {
+                    self.population_density = 0.75;
+                    self.vehicle_density = 0.75;
+                }
+                self.texture_max_dim = if constrained { 2048 } else { 0 };
+            }
+            self.frame_lock = FRAME_LOCK_UNLIMITED;
+            self.frame_gen = FrameGenChoice::Auto;
+            self.frame_gen_multiplier = 2;
         }
 
-        // Tiers 2-4 — 10+ GB VRAM & 10+ logical threads (720p60 / 1080p30 / 1080p60 Recommended)
-        self.apply_preset(HardwarePreset::XboxSeriesX, hw);
-        self.upscaler = match hw.vendor {
-            GpuVendor::Nvidia => UpscalerChoice::NvidiaDlss,
-            GpuVendor::Amd => UpscalerChoice::AmdFsr,
-            _ => UpscalerChoice::Auto,
-        };
-        if hw.gpu_tier == GpuTier::High && !hw.is_16gb_or_less() && !hw.game_is_hdd {
-            // Tier 4 — 1080p60 Recommended (32 GB RAM, RTX 3080 / RX 6800 XT, NVMe SSD)
-            self.resolution = if hw.vram_mb >= 14_000 {
-                Resolution::R1440p
-            } else {
-                Resolution::R1080p
-            };
-            self.upscale_quality = UpscaleQuality::Quality;
-            self.frame_lock = FRAME_LOCK_UNLIMITED;
-            self.texture_max_dim = if hw.vram_mb <= 11_000 { 2048 } else { 0 };
-            self.mip_lod_bias = 0.0;
-            self.texture_stage_ms = 16;
-            self.dstorage_staging_mb = if hw.vram_mb <= 11_000 { 256 } else { 512 };
-            self.pipeline_workers = if hw.logical_cpus >= 16 { 6 } else { 4 };
+        let fg = self.resolve_frame_gen(hw, sl_ok, fsr_ok);
+        let fg_desc = if fg.active {
+            format!("{} {}x", fg.engine_name, fg.effective_mult)
         } else {
-            // Tiers 2-3 — 720p60 / 1080p30 (16 GB RAM or 10-12 GB VRAM or HDD: cap textures at 2048 px to prevent shared-VRAM spill)
-            let constrained = hw.vram_mb <= 11_000 || hw.is_16gb_or_less();
-            self.resolution = Resolution::R1080p;
-            self.upscale_quality = UpscaleQuality::Quality;
-            self.frame_lock = FRAME_LOCK_UNLIMITED;
-            self.texture_max_dim = if constrained { 2048 } else { 0 };
-            self.mip_lod_bias = 0.0;
-            self.levels_on_demand = "0".into();
-            self.texture_stage_ms = 16;
-            self.dstorage_staging_mb = if constrained { 256 } else { 512 };
-            self.pipeline_workers = if hw.logical_cpus >= 12 { 4 } else { 2 };
-        }
+            "Off".into()
+        };
         format!(
-            "Auto-Optimized: {} · {} -> {} ({})",
-            hw.gpu_name,
-            hw.game_drive_label,
+            "Auto-Optimized ({}): {} · {} · {} · FG: {}",
+            self.preset.label(),
             self.resolution.label(),
-            frame_lock_label(self.frame_lock)
+            self.upscaler.label(),
+            hw.game_drive_label,
+            fg_desc,
         )
     }
 
@@ -551,7 +1146,14 @@ impl LauncherConfig {
         Path::new(&self.cache_root).join(self.effective_vendor(hw).cache_subdir())
     }
 
-    /// Fast (<5ms) fingerprint of the game's executable & top-level archives to detect shader/title changes.
+    pub fn effective_console_series_x(&self) -> bool {
+        match self.preset {
+            HardwarePreset::XboxSeriesX => true,
+            HardwarePreset::XboxSeriesS | HardwarePreset::LowMaxFps => false,
+            HardwarePreset::Custom => self.custom_console_series_x,
+        }
+    }
+
     pub fn shader_source_fingerprint(&self, hw: &HardwareInfo) -> String {
         use std::time::UNIX_EPOCH;
         let exe_path = Path::new(&self.game_exe);
@@ -603,6 +1205,15 @@ impl LauncherConfig {
         Path::new(&self.runtime_dir).join("victory-settings.txt")
     }
 
+    pub fn controls_ini_path(&self) -> PathBuf {
+        Path::new(&self.runtime_dir).join("controls.ini")
+    }
+
+    pub fn save_json_only(&self) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        std::fs::write(self.config_file_path(), json).map_err(|e| e.to_string())
+    }
+
     pub fn load_or_default(hw: &HardwareInfo) -> Self {
         let mut cfg = Self::default();
         let candidates = [
@@ -621,14 +1232,17 @@ impl LauncherConfig {
             cfg.runtime_dir = detect_runtime_dir();
         }
         cfg.frame_lock = cfg.frame_lock.min(FRAME_LOCK_UNLIMITED);
+        if !matches!(cfg.frame_gen_multiplier, 2 | 3 | 4 | 8) {
+            cfg.frame_gen_multiplier = 2;
+        }
         if !hw.dxr_supported {
             cfg.ray_tracing = false;
         }
+        cfg.auto_assign_ssd_paths(hw);
         cfg.import_ingame_menu_overrides();
         cfg
     }
 
-    /// Reads overrides saved inside the in-game `F1` menu (`victory-settings.txt`).
     pub fn import_ingame_menu_overrides(&mut self) {
         let Ok(text) = std::fs::read_to_string(self.menu_file_path()) else {
             return;
@@ -654,9 +1268,12 @@ impl LauncherConfig {
                 },
                 "VICTORY_MENU_FRAMEGEN" => match v {
                     "0" => self.frame_gen = FrameGenChoice::Off,
-                    "2" | "3" | "4" | "5" | "6" => {
+                    "2" | "3" | "4" | "8" => {
                         if self.frame_gen == FrameGenChoice::Off {
                             self.frame_gen = FrameGenChoice::Auto;
+                        }
+                        if let Ok(m) = v.parse::<u32>() {
+                            self.frame_gen_multiplier = m;
                         }
                     }
                     _ => {}
@@ -664,6 +1281,7 @@ impl LauncherConfig {
                 "VICTORY_MENU_FG_TYPE" => match v {
                     "dlss" => self.frame_gen = FrameGenChoice::DlssFg,
                     "fsr" => self.frame_gen = FrameGenChoice::Fsr3,
+                    "mvfg" => self.frame_gen = FrameGenChoice::Mvfg,
                     _ => {}
                 },
                 "VICTORY_MENU_FPS" => {
@@ -682,27 +1300,15 @@ impl LauncherConfig {
                         DisplayMode::Windowed
                     };
                 }
-                "VICTORY_AMBIENT" => {
-                    self.ambient_light = !v.is_empty() && v != "0";
-                }
-                "VICTORY_AMBIENT_SPECULAR" => {
-                    self.ambient_specular = v == "1";
-                }
                 _ => {}
             }
         }
-    }
-
-    pub fn save_json_only(&self) -> Result<(), String> {
-        let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(self.config_file_path(), &json).map_err(|e| e.to_string())
     }
 
     pub fn save_all(&self, hw: &HardwareInfo) -> Result<(), String> {
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         std::fs::write(self.config_file_path(), &json).map_err(|e| e.to_string())?;
 
-        // Keep runtime miamivice.toml in sync for CLI `victory.exe` runs too.
         let cache_dir = self.effective_cache_dir(hw);
         let toml_text = format!(
             "[paths]\ngame_dir = '{}'\ncache_dir = '{}'\ndata_dir = '{}'\ntest_titles = []\n",
@@ -718,21 +1324,25 @@ impl LauncherConfig {
         );
         let _ = std::fs::write(Path::new(&self.runtime_dir).join("miamivice.toml"), toml_text);
 
-        // Keep F1 in-game menu overrides synced so changes bidirectional-persist.
-        self.write_ingame_menu_seed();
+        self.write_ingame_menu_seed(hw);
+        let _ = self.write_controls_ini();
         self.sync_game_xml();
         Ok(())
     }
 
-    fn write_ingame_menu_seed(&self) {
-        let fg_val = match self.frame_gen {
-            FrameGenChoice::Off => "0",
-            _ => "2",
+    fn write_ingame_menu_seed(&self, hw: &HardwareInfo) {
+        let (sl_ok, fsr_ok) = self.sdk_presence();
+        let fg = self.resolve_frame_gen(hw, sl_ok, fsr_ok);
+        let fg_val = if fg.active {
+            fg.effective_mult.to_string()
+        } else {
+            "0".into()
         };
         let fg_type = match self.frame_gen {
             FrameGenChoice::DlssFg => "dlss",
             FrameGenChoice::Fsr3 => "fsr",
-            _ => "auto",
+            FrameGenChoice::Mvfg => "mvfg",
+            _ => fg.engine_arg,
         };
         let fps_val = if self.frame_lock > FRAME_LOCK_MAX_CAP {
             "1000".to_owned()
@@ -752,7 +1362,7 @@ impl LauncherConfig {
             self.upscale_quality.dlss_arg()
         };
         let seed = format!(
-            "# Synced between MiamiVice v1.0.4 Launcher and the in-game F1 menu.\r\n\
+            "# Synced between MiamiVice v1.0.5 Launcher and the in-game F1/F2 menu.\r\n\
              VICTORY_MENU_DLSS={dlss_val}\r\n\
              VICTORY_MENU_FRAMEGEN={fg_val}\r\n\
              VICTORY_MENU_FG_TYPE={fg_type}\r\n\
@@ -762,74 +1372,207 @@ impl LauncherConfig {
         let _ = std::fs::write(self.menu_file_path(), seed);
     }
 
-    pub fn keybinds_file_path(&self) -> PathBuf {
-        Path::new(&self.runtime_dir).join("victory-keybinds.cfg")
-    }
-
-    pub fn write_keybinds_file(&self) -> PathBuf {
-        fn first_tok(s: &str) -> &str {
-            s.split(',').next().unwrap_or("").trim()
-        }
+    /// Writes multi-context controls (`controls.ini`) including tap/hold and controller overrides.
+    pub fn write_controls_ini(&self) -> PathBuf {
         let kb = &self.keybinds;
+        let mut remap_lines = String::new();
+        for (k, v) in &kb.controller_binds {
+            remap_lines.push_str(&format!("{k} = {v}\r\n"));
+        }
         let body = format!(
-            "# MiamiVice Keyboard & Mouse Keybinds\r\n\
-             mouse=1\r\n\
-             sensitivity={:.3}\r\n\
-             invert_y={}\r\n\
-             move_forward={}\r\n\
-             move_backward={}\r\n\
-             move_left={}\r\n\
-             move_right={}\r\n\
-             sprint={}\r\n\
-             reload={}\r\n\
-             jump={}\r\n\
-             enter_vehicle={}\r\n\
-             fire={}\r\n\
-             aim={}\r\n\
-             weapon_wheel={}\r\n\
-             cover={}\r\n\
-             stealth={}\r\n\
-             look_behind={}\r\n\
-             special={}\r\n\
-             camera_mode={}\r\n\
-             pause_menu={}\r\n\
-             phone={}\r\n\
-             interact={}\r\n\
-             drive_accel={}\r\n\
-             drive_brake={}\r\n\
-             handbrake={}\r\n\
-             radio_wheel={}\r\n\
-             scroll_weapons={}\r\n\
-             drive_ws_triggers={}\r\n",
+            "# MiamiVice Multi-Context Controls (controls.ini)\r\n\
+             [Controls]\r\n\
+             scheme = {}\r\n\
+             sensitivity = {:.3}\r\n\
+             invert_y = {}\r\n\
+             wheel_invert = {}\r\n\
+             keyboard_driving = {}\r\n\
+             vehicle_auto_center = {}\r\n\
+             move_up = {}\r\n\
+             move_down = {}\r\n\
+             move_left = {}\r\n\
+             move_right = {}\r\n\
+             a = {}\r\n\
+             b = {}\r\n\
+             x = {}\r\n\
+             y = {}\r\n\
+             interact = {}\r\n\
+             lb = {}\r\n\
+             rb = {}\r\n\
+             ls = {}\r\n\
+             rs = {}\r\n\
+             lt = {}\r\n\
+             rt = {}\r\n\
+             menu = {}\r\n\
+             view = {}\r\n\
+             confirm = {}\r\n\
+             cancel = {}\r\n\
+             dpad_up = {}\r\n\
+             dpad_down = {}\r\n\
+             dpad_left = {}\r\n\
+             dpad_right = {}\r\n\
+             \r\n\
+             [OnFoot]\r\n\
+             move_up = {}\r\n\
+             move_down = {}\r\n\
+             move_left = {}\r\n\
+             move_right = {}\r\n\
+             sprint = {}\r\n\
+             jump = {}\r\n\
+             crouch = {}\r\n\
+             enter_vehicle = {}\r\n\
+             interact = {}\r\n\
+             cover = {}\r\n\
+             reload = {}\r\n\
+             b = {}\r\n\
+             holster = {}\r\n\
+             waink_app = {}\r\n\
+             radio_menu = {}\r\n\
+             quick_nav = {}\r\n\
+             partner_menu = {}\r\n\
+             rest = {}\r\n\
+             detonate = {}\r\n\
+             cellphone = {}\r\n\
+             \r\n\
+             [InVehicle]\r\n\
+             move_up = {}\r\n\
+             move_down = {}\r\n\
+             move_left = {}\r\n\
+             move_right = {}\r\n\
+             rt = {}\r\n\
+             lt = {}\r\n\
+             x = {}\r\n\
+             y = {}\r\n\
+             interact = {}\r\n\
+             lb = {}\r\n\
+             rs = {}\r\n\
+             aim_npc = {}\r\n\
+             fire_driveby = {}\r\n\
+             duck = {}\r\n\
+             headlights = {}\r\n\
+             \r\n\
+             [Aiming]\r\n\
+             lt = {}\r\n\
+             rt = {}\r\n\
+             lb = {}\r\n\
+             rb = {}\r\n\
+             ls = {}\r\n\
+             reload = {}\r\n\
+             \r\n\
+             [Melee]\r\n\
+             strike = {}\r\n\
+             block = {}\r\n\
+             dodge = {}\r\n\
+             grapple = {}\r\n\
+             \r\n\
+             [Aircraft]\r\n\
+             throttle_up = {}\r\n\
+             throttle_down = {}\r\n\
+             yaw_left = {}\r\n\
+             yaw_right = {}\r\n\
+             landing_gear = {}\r\n\
+             countermeasures = {}\r\n\
+             \r\n\
+             [CameraMenu]\r\n\
+             view = {}\r\n\
+             rs = {}\r\n\
+             menu = {}\r\n\
+             map = {}\r\n\
+             dpad_up = {}\r\n\
+             confirm = {}\r\n\
+             cancel = {}\r\n\
+             \r\n\
+             [ControllerRemap]\r\n\
+             {remap_lines}",
+            kb.control_scheme,
             self.mouse_sensitivity,
             if self.invert_y { 1 } else { 0 },
-            first_tok(&kb.move_forward),
-            first_tok(&kb.move_back),
-            first_tok(&kb.move_left),
-            first_tok(&kb.move_right),
-            first_tok(&kb.sprint_confirm),
-            first_tok(&kb.reload_cancel),
-            first_tok(&kb.jump_handbrake),
-            first_tok(&kb.enter_vehicle),
-            first_tok(&kb.shoot_accel),
-            first_tok(&kb.aim_brake),
-            first_tok(&kb.weapon_wheel),
-            first_tok(&kb.cover),
-            first_tok(&kb.crouch_stealth),
-            first_tok(&kb.look_behind),
-            first_tok(&kb.special_ability),
-            first_tok(&kb.camera),
-            first_tok(&kb.pause),
-            first_tok(&kb.dpad_up),
-            first_tok(&kb.dpad_right),
-            first_tok(&kb.move_forward),
-            first_tok(&kb.move_back),
-            first_tok(&kb.jump_handbrake),
-            first_tok(&kb.dpad_left),
-            if kb.scroll_weapons { 1 } else { 0 },
+            if kb.wheel_invert { 1 } else { 0 },
             if kb.drive_ws_triggers { 1 } else { 0 },
+            if kb.vehicle_auto_center { 1 } else { 0 },
+            kb.move_forward.to_ini_value(),
+            kb.move_back.to_ini_value(),
+            kb.move_left.to_ini_value(),
+            kb.move_right.to_ini_value(),
+            kb.sprint.to_ini_value(),
+            kb.reload.to_ini_value(),
+            kb.jump.to_ini_value(),
+            kb.enter_vehicle.to_ini_value(),
+            kb.interact.to_ini_value(),
+            kb.weapon_wheel.to_ini_value(),
+            kb.cover.to_ini_value(),
+            kb.crouch_stealth.to_ini_value(),
+            kb.look_behind.to_ini_value(),
+            kb.aim.to_ini_value(),
+            kb.fire.to_ini_value(),
+            kb.pause_menu.to_ini_value(),
+            kb.camera_mode.to_ini_value(),
+            kb.accept.to_ini_value(),
+            kb.back_cancel.to_ini_value(),
+            kb.waink_app.to_ini_value(),
+            kb.partner_menu.to_ini_value(),
+            kb.radio_menu.to_ini_value(),
+            kb.quick_nav.to_ini_value(),
+            kb.move_forward.to_ini_value(),
+            kb.move_back.to_ini_value(),
+            kb.move_left.to_ini_value(),
+            kb.move_right.to_ini_value(),
+            kb.sprint.to_ini_value(),
+            kb.jump.to_ini_value(),
+            kb.crouch_stealth.to_ini_value(),
+            kb.enter_vehicle.to_ini_value(),
+            kb.interact.to_ini_value(),
+            kb.cover.to_ini_value(),
+            kb.reload.to_ini_value(),
+            kb.melee.to_ini_value(),
+            kb.holster.to_ini_value(),
+            kb.waink_app.to_ini_value(),
+            kb.radio_menu.to_ini_value(),
+            kb.quick_nav.to_ini_value(),
+            kb.partner_menu.to_ini_value(),
+            kb.rest.to_ini_value(),
+            kb.detonate_explosives.to_ini_value(),
+            kb.cellphone.to_ini_value(),
+            kb.move_forward.to_ini_value(),
+            kb.move_back.to_ini_value(),
+            kb.steer_left.to_ini_value(),
+            kb.steer_right.to_ini_value(),
+            kb.drive_accel.to_ini_value(),
+            kb.drive_brake.to_ini_value(),
+            kb.handbrake.to_ini_value(),
+            kb.enter_vehicle.to_ini_value(),
+            kb.horn.to_ini_value(),
+            kb.radio_wheel.to_ini_value(),
+            kb.look_behind_veh.to_ini_value(),
+            kb.veh_aim_npc.to_ini_value(),
+            kb.veh_fire_driveby.to_ini_value(),
+            kb.veh_duck.to_ini_value(),
+            kb.veh_headlights.to_ini_value(),
+            kb.aim.to_ini_value(),
+            kb.fire.to_ini_value(),
+            kb.weapon_wheel.to_ini_value(),
+            kb.cover.to_ini_value(),
+            kb.special_ability.to_ini_value(),
+            kb.reload.to_ini_value(),
+            kb.melee_strike.to_ini_value(),
+            kb.melee_block.to_ini_value(),
+            kb.melee_dodge.to_ini_value(),
+            kb.melee_grapple.to_ini_value(),
+            kb.air_throttle_up.to_ini_value(),
+            kb.air_throttle_down.to_ini_value(),
+            kb.air_yaw_left.to_ini_value(),
+            kb.air_yaw_right.to_ini_value(),
+            kb.air_landing_gear.to_ini_value(),
+            kb.air_countermeasures.to_ini_value(),
+            kb.camera_mode.to_ini_value(),
+            kb.look_behind.to_ini_value(),
+            kb.pause_menu.to_ini_value(),
+            kb.map_shortcut.to_ini_value(),
+            kb.phone.to_ini_value(),
+            kb.accept.to_ini_value(),
+            kb.back_cancel.to_ini_value(),
         );
-        let p = self.keybinds_file_path();
+        let p = self.controls_ini_path();
         let _ = std::fs::write(&p, body);
         p
     }
@@ -850,11 +1593,7 @@ impl LauncherConfig {
         };
         let vsync = if self.frame_lock == FRAME_LOCK_VSYNC { "1" } else { "0" };
         let rt_str = if self.ray_tracing { "true" } else { "false" };
-        let boost = self.cpu_draw_boost || self.preset == HardwarePreset::XboxSeriesS;
 
-        // Preserve texture LOD, FSR quality, and mip bias settings to avoid degrading textures.
-        // Force raster screen-space/height/long shadows on whenever DXR dynamic shadows are off,
-        // and apply RAGE CPU draw-call reduction when cpu_draw_boost is enabled.
         xml = replace_xml_val(&xml, "desiredFPS", &fps.to_string());
         xml = replace_xml_val(&xml, "frameRateLimit", &fps.to_string());
         xml = replace_xml_val(&xml, "vSync", vsync);
@@ -864,51 +1603,45 @@ impl LauncherConfig {
         let (res_w, res_h) = self.resolution.dims();
         xml = replace_nested_xml_dims(&xml, "uiResolution", res_w, res_h);
         xml = replace_nested_xml_dims(&xml, "resolutionFullscreen", res_w, res_h);
-        if boost {
-            let eff_lod = self.lod_scale.min(0.35);
-            let eff_grass = if self.cpu_draw_boost { 0.0 } else { self.grass_lod.min(0.20) };
-            xml = replace_xml_val(&xml, "lodScale", &format!("{eff_lod:.6}"));
-            xml = replace_xml_val(&xml, "grassLod", &format!("{eff_grass:.6}"));
-            xml = replace_xml_val(&xml, "smallCullThreshold", "5.000000");
-            xml = replace_xml_val(&xml, "asyncComputeEnabled", "false");
-            xml = replace_xml_val(&xml, "transferQueuesEnabled", "false");
-            xml = replace_xml_val(&xml, "directionalScreenSpaceShadowQuality", "0.000000");
-            xml = replace_xml_val(&xml, "worldHeightShadowQuality", "0.000000");
-            xml = replace_xml_val(&xml, "manualMipBias", "0.500000");
-            xml = replace_xml_val(&xml, "lowFrequencySoundUpdate", "true");
-            xml = replace_xml_val(&xml, "shadowLongShadows", "false");
-            xml = replace_xml_val(&xml, "shadowParticleShadows", "false");
-            xml = replace_xml_val(&xml, "waterReflectionSSR", "false");
-            xml = replace_xml_val(&xml, "waterReflectionResX", "256");
-            xml = replace_xml_val(&xml, "waterReflectionResY", "128");
-            xml = replace_xml_val(&xml, "ssroSampleCount", "0");
-            xml = replace_xml_val(&xml, "decorationResolutionShift", "2");
-            xml = replace_xml_val(&xml, "vehicleLodBias", "1.000000");
-            xml = replace_xml_val(&xml, "motionBlur", "false");
-            xml = replace_xml_val(&xml, "maxTexUpgradesPerFrame", "3");
-        } else {
-            xml = replace_xml_val(&xml, "lodScale", &format!("{:.6}", self.lod_scale));
-            xml = replace_xml_val(&xml, "grassLod", &format!("{:.6}", self.grass_lod));
-            xml = replace_xml_val(&xml, "smallCullThreshold", "1.000000");
-            xml = replace_xml_val(&xml, "asyncComputeEnabled", "true");
-            xml = replace_xml_val(&xml, "transferQueuesEnabled", "true");
-            xml = replace_xml_val(&xml, "manualMipBias", "-1.500000");
-            xml = replace_xml_val(&xml, "lowFrequencySoundUpdate", "false");
-            xml = replace_xml_val(&xml, "shadowParticleShadows", "true");
-            xml = replace_xml_val(&xml, "waterReflectionSSR", "true");
-            xml = replace_xml_val(&xml, "waterReflectionResX", "512");
-            xml = replace_xml_val(&xml, "waterReflectionResY", "256");
-            xml = replace_xml_val(&xml, "ssroSampleCount", "2");
-            xml = replace_xml_val(&xml, "decorationResolutionShift", "1");
-            xml = replace_xml_val(&xml, "vehicleLodBias", "0.000000");
-            xml = replace_xml_val(&xml, "motionBlur", "true");
-            xml = replace_xml_val(&xml, "maxTexUpgradesPerFrame", "5");
-            if !self.ray_tracing {
-                xml = replace_xml_val(&xml, "shadowLongShadows", "true");
-                xml = replace_xml_val(&xml, "directionalScreenSpaceShadowQuality", "1.000000");
-                xml = replace_xml_val(&xml, "worldHeightShadowQuality", "1.000000");
-            }
-        }
+        xml = replace_xml_val(&xml, "lowFrequencySoundUpdate", "false");
+
+        let is_low = self.preset == HardwarePreset::LowMaxFps || self.cpu_draw_boost;
+        xml = replace_xml_val(&xml, "lodScale", &format!("{:.6}", self.lod_scale));
+        xml = replace_xml_val(&xml, "grassLod", &format!("{:.6}", self.grass_lod));
+        xml = replace_xml_val(&xml, "smallCullThreshold", &format!("{:.6}", self.small_cull_threshold));
+        xml = replace_xml_val(&xml, "cityDensity", &format!("{:.6}", self.population_density));
+        xml = replace_xml_val(&xml, "pedVarietyMultiplier", &format!("{:.6}", self.population_density));
+        xml = replace_xml_val(&xml, "vehicleVarietyMultiplier", &format!("{:.6}", self.vehicle_density));
+        xml = replace_xml_val(&xml, "asyncComputeEnabled", if is_low { "false" } else { "true" });
+        xml = replace_xml_val(&xml, "transferQueuesEnabled", if is_low { "false" } else { "true" });
+        xml = replace_xml_val(&xml, "manualMipBias", if is_low { "0.250000" } else { "-1.000000" });
+
+        let (ss_q, wh_q, long_sh, part_sh) = match self.shadow_quality {
+            0 => ("0.000000", "0.000000", "false", "false"),
+            1 => ("0.500000", "0.500000", "false", "false"),
+            2 => ("1.000000", "1.000000", "true", "true"),
+            _ => ("1.000000", "1.000000", "true", "true"),
+        };
+        xml = replace_xml_val(&xml, "directionalScreenSpaceShadowQuality", ss_q);
+        xml = replace_xml_val(&xml, "worldHeightShadowQuality", wh_q);
+        xml = replace_xml_val(&xml, "shadowLongShadows", long_sh);
+        xml = replace_xml_val(&xml, "shadowParticleShadows", part_sh);
+
+        let (ssr, ssro, w_x, w_y) = match self.reflection_quality {
+            0 => ("false", "0", "256", "128"),
+            1 => ("true", "1", "256", "128"),
+            2 => ("true", "2", "512", "256"),
+            _ => ("true", "4", "512", "256"),
+        };
+        xml = replace_xml_val(&xml, "waterReflectionSSR", if self.water_quality > 0 { ssr } else { "false" });
+        xml = replace_xml_val(&xml, "waterReflectionResX", if self.water_quality > 0 { w_x } else { "256" });
+        xml = replace_xml_val(&xml, "waterReflectionResY", if self.water_quality > 0 { w_y } else { "128" });
+        xml = replace_xml_val(&xml, "ssroSampleCount", ssro);
+        xml = replace_xml_val(&xml, "decorationResolutionShift", if self.shadow_quality <= 1 { "2" } else { "1" });
+        xml = replace_xml_val(&xml, "vehicleLodBias", if is_low { "1.000000" } else { "0.000000" });
+        xml = replace_xml_val(&xml, "motionBlur", if self.motion_blur { "true" } else { "false" });
+        xml = replace_xml_val(&xml, "maxTexUpgradesPerFrame", if is_low { "3" } else { "5" });
+
         let _ = std::fs::write(&xml_path, xml);
     }
 }

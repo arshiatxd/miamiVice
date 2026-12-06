@@ -1,6 +1,4 @@
-//! Background GitHub Releases update checker and in-app downloader
-//! for the MiamiVice launcher (`https://github.com/arshiatxd/miamiVice`).
-
+// --- GitHub Release Updater ---
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

@@ -10,6 +10,7 @@
 # Build output
 /target/
 /launcher/target/
+/launcher/bundle/
 /tests/fixtures/*/target/
 
 # Local configuration (contains paths to YOUR files)
@@ -23,6 +24,7 @@
 /game/
 /games/
 /D3D12/
+/shader-replace/
 /data/
 /dump/
 /dumps/
@@ -51,7 +53,7 @@
 # Typical game data (non-exhaustive on purpose; the policy check is an allowlist)
 *.bin
 # The one exception (docs/asset-policy.md): the BCPack format's constant tables.
-!/crates/victory-formats/src/bcpack-tables.bin
+!/crates/larp-formats/src/bcpack-tables.bin
 *.dat
 *.pak
 *.rpf
