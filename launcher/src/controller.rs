@@ -167,33 +167,31 @@ pub fn detect_connected_controller() -> ControllerLayout {
 // --- Controller Button Metadata ---
 struct CalloutEntry {
     btn_id: &'static str,
-    badge_ps: &'static str,
-    badge_xbox: &'static str,
     default_action: &'static str,
 }
 
 const LEFT_CALLOUTS_ON_FOOT: [CalloutEntry; 9] = [
-    CalloutEntry { btn_id: "VIEW", badge_ps: "TP", badge_xbox: "VW", default_action: "MAP" },
-    CalloutEntry { btn_id: "LB", badge_ps: "L1", badge_xbox: "LB", default_action: "HOLSTER" },
-    CalloutEntry { btn_id: "LT", badge_ps: "L2", badge_xbox: "LT", default_action: "AIM / INTERACT" },
-    CalloutEntry { btn_id: "DP_UP", badge_ps: "DU", badge_xbox: "DU", default_action: "WAINK APP" },
-    CalloutEntry { btn_id: "DP_L", badge_ps: "DL", badge_xbox: "DL", default_action: "RADIO MENU" },
-    CalloutEntry { btn_id: "DP_R", badge_ps: "DR", badge_xbox: "DR", default_action: "QUICK NAVIGATION" },
-    CalloutEntry { btn_id: "DP_D", badge_ps: "DD", badge_xbox: "DD", default_action: "PARTNER MENU" },
-    CalloutEntry { btn_id: "L3", badge_ps: "L3", badge_xbox: "L3", default_action: "RUN" },
-    CalloutEntry { btn_id: "LS", badge_ps: "L", badge_xbox: "L", default_action: "MOVE" },
+    CalloutEntry { btn_id: "VIEW", default_action: "MAP" },
+    CalloutEntry { btn_id: "LB", default_action: "HOLSTER" },
+    CalloutEntry { btn_id: "LT", default_action: "AIM / INTERACT" },
+    CalloutEntry { btn_id: "DP_UP", default_action: "WAINK APP" },
+    CalloutEntry { btn_id: "DP_L", default_action: "RADIO MENU" },
+    CalloutEntry { btn_id: "DP_R", default_action: "QUICK NAVIGATION" },
+    CalloutEntry { btn_id: "DP_D", default_action: "PARTNER MENU" },
+    CalloutEntry { btn_id: "L3", default_action: "RUN" },
+    CalloutEntry { btn_id: "LS", default_action: "MOVE" },
 ];
 
 const RIGHT_CALLOUTS_ON_FOOT: [CalloutEntry; 9] = [
-    CalloutEntry { btn_id: "MENU", badge_ps: "OP", badge_xbox: "MN", default_action: "PAUSE" },
-    CalloutEntry { btn_id: "RB", badge_ps: "R1", badge_xbox: "RB", default_action: "COVER" },
-    CalloutEntry { btn_id: "RT", badge_ps: "R2", badge_xbox: "RT", default_action: "SHOOT" },
-    CalloutEntry { btn_id: "Y", badge_ps: "Y", badge_xbox: "Y", default_action: "INTERACT" },
-    CalloutEntry { btn_id: "X", badge_ps: "SQ", badge_xbox: "X", default_action: "MELEE" },
-    CalloutEntry { btn_id: "B", badge_ps: "O", badge_xbox: "B", default_action: "REST / CROUCH" },
-    CalloutEntry { btn_id: "A", badge_ps: "X", badge_xbox: "A", default_action: "JUMP / CLIMB" },
-    CalloutEntry { btn_id: "R3", badge_ps: "R3", badge_xbox: "R3", default_action: "LOOK BEHIND" },
-    CalloutEntry { btn_id: "RS", badge_ps: "R", badge_xbox: "R", default_action: "LOOK" },
+    CalloutEntry { btn_id: "MENU", default_action: "PAUSE" },
+    CalloutEntry { btn_id: "RB", default_action: "COVER" },
+    CalloutEntry { btn_id: "RT", default_action: "SHOOT" },
+    CalloutEntry { btn_id: "Y", default_action: "INTERACT" },
+    CalloutEntry { btn_id: "X", default_action: "MELEE" },
+    CalloutEntry { btn_id: "B", default_action: "REST / CROUCH" },
+    CalloutEntry { btn_id: "A", default_action: "JUMP / CLIMB" },
+    CalloutEntry { btn_id: "R3", default_action: "LOOK BEHIND" },
+    CalloutEntry { btn_id: "RS", default_action: "LOOK" },
 ];
 
 const AVAILABLE_ACTIONS: &[&str] = &[
@@ -496,8 +494,7 @@ pub fn draw_controller_stage(
                 if is_sel || resp.hovered() {
                     ui.painter().rect_filled(row_r, CornerRadius::same(4), pal.pink.gamma_multiply(if is_sel { 0.30 } else { 0.14 }));
                 }
-                let badge = if is_xbox { entry.badge_xbox } else { entry.badge_ps };
-                paint_mini_btn_badge(ui.painter(), Pos2::new(left_text_x + 6.0, y), badge, is_sel || resp.hovered(), pal);
+                paint_mini_btn_badge(ui.painter(), Pos2::new(left_text_x + 6.0, y), entry.btn_id, is_xbox, is_sel || resp.hovered(), pal);
                 ui.painter().text(
                     Pos2::new(left_text_x - 8.0, y),
                     egui::Align2::RIGHT_CENTER,
@@ -526,8 +523,7 @@ pub fn draw_controller_stage(
                 if is_sel || resp.hovered() {
                     ui.painter().rect_filled(row_r, CornerRadius::same(4), pal.pink.gamma_multiply(if is_sel { 0.30 } else { 0.14 }));
                 }
-                let badge = if is_xbox { entry.badge_xbox } else { entry.badge_ps };
-                paint_mini_btn_badge(ui.painter(), Pos2::new(right_text_x - 6.0, y), badge, is_sel || resp.hovered(), pal);
+                paint_mini_btn_badge(ui.painter(), Pos2::new(right_text_x - 6.0, y), entry.btn_id, is_xbox, is_sel || resp.hovered(), pal);
                 ui.painter().text(
                     Pos2::new(right_text_x + 8.0, y),
                     egui::Align2::LEFT_CENTER,
@@ -602,13 +598,109 @@ pub fn draw_controller_stage(
     });
 }
 
-/// Paints a compact circular button badge next to a callout label.
-fn paint_mini_btn_badge(painter: &egui::Painter, c: Pos2, txt: &str, active: bool, pal: &Palette) {
-    let fill = if active { pal.pink } else { Color32::from_rgb(36, 20, 58) };
-    let rim = if active { pal.cyan } else { pal.border };
-    painter.circle_filled(c, 9.5, fill);
-    painter.circle_stroke(c, 9.5, Stroke::new(1.0_f32, rim));
-    painter.text(c, egui::Align2::CENTER_CENTER, txt, FontId::proportional(8.5), Color32::WHITE);
+/// Paints a hardware button icon badge (PS/Xbox glyphs, View, Menu, D-Pad, sticks, triggers).
+fn paint_mini_btn_badge(
+    painter: &egui::Painter,
+    c: Pos2,
+    btn_id: &str,
+    is_xbox: bool,
+    active: bool,
+    pal: &Palette,
+) {
+    let fill = if active { pal.pink } else { Color32::from_rgb(32, 18, 52) };
+    let rim = if active { pal.cyan } else { pal.border.gamma_multiply(0.85) };
+    painter.circle_filled(c, 10.0, fill);
+    painter.circle_stroke(c, 10.0, Stroke::new(1.0_f32, rim));
+    let fg = Color32::WHITE;
+    match btn_id {
+        "VIEW" if is_xbox => {
+            let back = Rect::from_min_size(c + Vec2::new(-5.0, -4.5), Vec2::splat(6.0));
+            let front = Rect::from_min_size(c + Vec2::new(-1.0, -1.0), Vec2::splat(6.0));
+            painter.rect_stroke(back, CornerRadius::same(1), Stroke::new(1.2_f32, fg), egui::StrokeKind::Inside);
+            painter.rect_filled(front, CornerRadius::same(1), fill);
+            painter.rect_stroke(front, CornerRadius::same(1), Stroke::new(1.2_f32, fg), egui::StrokeKind::Inside);
+        }
+        "VIEW" => {
+            let tp = Rect::from_center_size(c, Vec2::new(12.5, 8.5));
+            painter.rect_filled(tp, CornerRadius::same(2), Color32::from_rgb(48, 36, 70));
+            painter.rect_stroke(tp, CornerRadius::same(2), Stroke::new(1.1_f32, fg), egui::StrokeKind::Inside);
+            painter.line_segment(
+                [Pos2::new(tp.left() + 2.0, tp.top() + 2.5), Pos2::new(tp.right() - 2.0, tp.top() + 2.5)],
+                Stroke::new(1.2_f32, pal.cyan),
+            );
+        }
+        "MENU" => {
+            let st = Stroke::new(1.4_f32, fg);
+            for dy in [-3.2_f32, 0.0, 3.2] {
+                painter.line_segment([c + Vec2::new(-4.5, dy), c + Vec2::new(4.5, dy)], st);
+            }
+        }
+        "DP_UP" | "DP_D" | "DP_L" | "DP_R" => {
+            let arm_dim = Color32::from_rgba_unmultiplied(150, 140, 175, 110);
+            let arm_hi = if active { Color32::WHITE } else { pal.cyan };
+            let up_r = Rect::from_min_max(c + Vec2::new(-1.8, -6.2), c + Vec2::new(1.8, -1.6));
+            let dn_r = Rect::from_min_max(c + Vec2::new(-1.8, 1.6), c + Vec2::new(1.8, 6.2));
+            let lf_r = Rect::from_min_max(c + Vec2::new(-6.2, -1.8), c + Vec2::new(-1.6, 1.8));
+            let rt_r = Rect::from_min_max(c + Vec2::new(1.6, -1.8), c + Vec2::new(6.2, 1.8));
+            let mid_r = Rect::from_center_size(c, Vec2::splat(3.4));
+            painter.rect_filled(mid_r, CornerRadius::ZERO, arm_dim);
+            painter.rect_filled(up_r, CornerRadius::same(1), if btn_id == "DP_UP" { arm_hi } else { arm_dim });
+            painter.rect_filled(dn_r, CornerRadius::same(1), if btn_id == "DP_D" { arm_hi } else { arm_dim });
+            painter.rect_filled(lf_r, CornerRadius::same(1), if btn_id == "DP_L" { arm_hi } else { arm_dim });
+            painter.rect_filled(rt_r, CornerRadius::same(1), if btn_id == "DP_R" { arm_hi } else { arm_dim });
+        }
+        "Y" if !is_xbox => {
+            let col = Color32::from_rgb(76, 224, 176);
+            let pts = [c + Vec2::new(0.0, -4.8), c + Vec2::new(4.4, 3.6), c + Vec2::new(-4.4, 3.6)];
+            painter.line_segment([pts[0], pts[1]], Stroke::new(1.4_f32, col));
+            painter.line_segment([pts[1], pts[2]], Stroke::new(1.4_f32, col));
+            painter.line_segment([pts[2], pts[0]], Stroke::new(1.4_f32, col));
+        }
+        "B" if !is_xbox => {
+            painter.circle_stroke(c, 4.4, Stroke::new(1.4_f32, Color32::from_rgb(245, 110, 110)));
+        }
+        "X" if !is_xbox => {
+            let r = Rect::from_center_size(c, Vec2::splat(8.0));
+            painter.rect_stroke(r, CornerRadius::same(1), Stroke::new(1.4_f32, Color32::from_rgb(225, 145, 230)), egui::StrokeKind::Inside);
+        }
+        "A" if !is_xbox => {
+            let st = Stroke::new(1.4_f32, Color32::from_rgb(132, 168, 250));
+            painter.line_segment([c + Vec2::new(-3.8, -3.8), c + Vec2::new(3.8, 3.8)], st);
+            painter.line_segment([c + Vec2::new(3.8, -3.8), c + Vec2::new(-3.8, 3.8)], st);
+        }
+        "Y" => { painter.text(c, egui::Align2::CENTER_CENTER, "Y", FontId::proportional(10.0), Color32::from_rgb(248, 214, 52)); }
+        "B" => { painter.text(c, egui::Align2::CENTER_CENTER, "B", FontId::proportional(10.0), Color32::from_rgb(242, 78, 78)); }
+        "X" => { painter.text(c, egui::Align2::CENTER_CENTER, "X", FontId::proportional(10.0), Color32::from_rgb(76, 174, 252)); }
+        "A" => { painter.text(c, egui::Align2::CENTER_CENTER, "A", FontId::proportional(10.0), Color32::from_rgb(116, 218, 82)); }
+        "LS" | "RS" | "L3" | "R3" => {
+            let is_click = matches!(btn_id, "L3" | "R3");
+            let tag = if matches!(btn_id, "LS" | "L3") { "L" } else { "R" };
+            painter.circle_filled(c, 6.8, Color32::from_rgb(20, 16, 30));
+            painter.circle_stroke(c, 6.8, Stroke::new(1.0_f32, if is_click { pal.cyan } else { Color32::from_rgb(140, 136, 160) }));
+            painter.circle_filled(c, 4.6, Color32::from_rgb(56, 52, 72));
+            painter.text(c, egui::Align2::CENTER_CENTER, tag, FontId::proportional(7.5), Color32::WHITE);
+            if is_click {
+                painter.line_segment([c + Vec2::new(-2.2, 5.2), c + Vec2::new(0.0, 7.2)], Stroke::new(1.2_f32, pal.cyan));
+                painter.line_segment([c + Vec2::new(2.2, 5.2), c + Vec2::new(0.0, 7.2)], Stroke::new(1.2_f32, pal.cyan));
+            }
+        }
+        "LB" | "RB" | "LT" | "RT" => {
+            let txt = match (btn_id, is_xbox) {
+                ("LB", true) => "LB",
+                ("RB", true) => "RB",
+                ("LT", true) => "LT",
+                ("RT", true) => "RT",
+                ("LB", false) => "L1",
+                ("RB", false) => "R1",
+                ("LT", false) => "L2",
+                _ => "R2",
+            };
+            painter.text(c, egui::Align2::CENTER_CENTER, txt, FontId::proportional(8.5), fg);
+        }
+        _ => {
+            painter.text(c, egui::Align2::CENTER_CENTER, btn_id, FontId::proportional(8.0), fg);
+        }
+    }
 }
 
 /// Renders the Drift-Lift controller photograph with clickable normalized button hotspots.
@@ -649,8 +741,8 @@ fn paint_controller_image(
         ("DP_D", 0.175, 0.61, 7.5),
         ("DP_L", 0.125, 0.53, 7.5),
         ("DP_R", 0.225, 0.53, 7.5),
-        ("LS", 0.335, 0.72, 14.0),
-        ("RS", 0.665, 0.72, 14.0),
+        ("LS", 0.337, 0.711, 14.0),
+        ("RS", 0.663, 0.711, 14.0),
         ("Y", 0.825, 0.41, 8.5),
         ("A", 0.825, 0.63, 8.5),
         ("X", 0.745, 0.52, 8.5),
@@ -667,8 +759,8 @@ fn paint_controller_image(
         ("DP_D", 0.20, 0.59, 7.5),
         ("DP_L", 0.145, 0.505, 7.5),
         ("DP_R", 0.255, 0.505, 7.5),
-        ("LS", 0.35, 0.71, 14.0),
-        ("RS", 0.65, 0.71, 14.0),
+        ("LS", 0.357, 0.692, 14.0),
+        ("RS", 0.642, 0.692, 14.0),
         ("Y", 0.80, 0.39, 8.5),
         ("A", 0.80, 0.62, 8.5),
         ("X", 0.725, 0.505, 8.5),
@@ -679,7 +771,7 @@ fn paint_controller_image(
         ("LB", 0.20, 0.14, 9.5),
         ("RT", 0.79, 0.06, 9.0),
         ("RB", 0.79, 0.14, 9.5),
-        ("LS", 0.23, 0.43, 14.0),
+        ("LS", 0.230, 0.438, 14.0),
         ("VIEW", 0.425, 0.44, 8.0),
         ("MENU", 0.575, 0.44, 8.0),
         ("DP_UP", 0.36, 0.61, 7.5),
@@ -690,14 +782,14 @@ fn paint_controller_image(
         ("A", 0.77, 0.54, 8.5),
         ("X", 0.695, 0.43, 8.5),
         ("B", 0.84, 0.43, 8.5),
-        ("RS", 0.64, 0.67, 14.0),
+        ("RS", 0.636, 0.678, 14.0),
     ];
     const XB360_SPOTS: [(&str, f32, f32, f32); 16] = [
         ("LT", 0.22, 0.07, 9.0),
         ("LB", 0.24, 0.16, 9.5),
         ("RT", 0.80, 0.07, 9.0),
         ("RB", 0.775, 0.16, 9.5),
-        ("LS", 0.19, 0.49, 14.0),
+        ("LS", 0.205, 0.500, 14.0),
         ("VIEW", 0.39, 0.515, 8.0),
         ("MENU", 0.61, 0.515, 8.0),
         ("DP_UP", 0.345, 0.67, 7.5),
@@ -708,7 +800,7 @@ fn paint_controller_image(
         ("A", 0.815, 0.61, 8.5),
         ("X", 0.73, 0.50, 8.5),
         ("B", 0.895, 0.50, 8.5),
-        ("RS", 0.625, 0.72, 14.0),
+        ("RS", 0.648, 0.735, 14.0),
     ];
 
     let spots = match layout {
