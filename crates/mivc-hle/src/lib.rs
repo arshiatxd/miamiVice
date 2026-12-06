@@ -49,6 +49,7 @@ pub use mivc_gpu::dlssfg;
 pub use mivc_gpu::ffx;
 pub use mivc_gpu::fsr;
 pub use mivc_gpu::sharpen;
+pub use mivc_gpu::slfg;
 pub use mivc_gpu::console;
 pub use mivc_gpu::copyback;
 pub use mivc_gpu::descriptor::translate_as_host;

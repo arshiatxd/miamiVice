@@ -819,7 +819,10 @@ fn tally_structured(program: &ir::Program, s: &structure::Structured, t: &mut Ta
 
 pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
     let cfg = mivc_core::Config::load()?;
-    mivc_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
+    mivc_hle::modules::d3d12x::use_shader_cache(
+        cfg.cache_subdir("shaders")?,
+        cfg.cache_subdir("pipelines")?,
+    );
     let paths = crate::default_paths(paths)?;
     let threads =
         jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));

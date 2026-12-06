@@ -83,7 +83,10 @@ All runtime variables accept `MIVC_*` (primary), `MIAMIVICE_*`, `LARP_*`, and `V
 | Variable | Values | Effect |
 | :--- | :--- | :--- |
 | `MIVC_HOLD_PIPELINES` | `1` (default) / `0` | `0` lets you enter the main menu immediately without waiting for queued host pipelines (`Skip Startup Pipeline Hold`). |
+| `MIVC_AUDIO_LOCK` | `1` (launcher default) / `0` | Locks the APU audio heap in RAM to prevent Windows paging crackles/stutters. |
 | `MIVC_DSTORAGE_HDD_MODE` | `1` / `0` | Forces elevator-sorted sequential DirectStorage reads for mechanical HDDs. |
+| `MIVC_PIPELINE_CACHE_DIR` / `MIVC_PIPELINE_BLOBS` | `<path>` / `0` | Relocates pipeline cache directory or disables disk pipeline blobs (`0`). |
+| `MIVC_MEMORY_ORPHANS` / `MIVC_OWNERLESS_VIEWS` | `1` / `<cap>` | Releases orphaned numbered copies and caps ownerless placed descriptor views. |
 | `MIVC_FRAME_GENERATION` | `1` / `0` & `MIVC_FRAME_GENERATOR` (`dlss`/`fsr3`/`mvfg`) | Enables HUD-isolated Frame Generation and multiplier (`2`–`8`). |
 | `MIVC_UPSCALER` / `MIVC_UPSCALER_SCALE` | `dlss`/`fsr`/`none`, `0.50`–`1.0` | Selects host super-resolution backend and internal scale. |
 | `MIVC_TRAINER` / `MIVC_MOD_MENU` | `1` / `0` | Enables the `F2` in-game Mod Menu overlay. |
@@ -133,7 +136,7 @@ All runtime variables accept `MIVC_*` (primary), `MIAMIVICE_*`, `LARP_*`, and `V
 
 ## What's Changed (v1.0.5)
 
-- **Rebased Core Runtime & `mivc-*` Workspace:** Integrated upstream compatibility updates, unified all 10 runtime crates and apps under `crates/mivc-*` and `apps/mivc` with `.mivc-root` marker and `MIVC_*`/`LARP_*`/`VICTORY_*` env fallbacks, Agility SDK `1.620.2.0`, `MIVC_HOLD_PIPELINES=0`, `Americas | MiamiVice` window branding, and improved DirectStorage HDD I/O.
+- **Rebased Core Runtime & `mivc-*` Workspace:** Integrated upstream compatibility updates (decoupled XMA audio decoding + `MIVC_AUDIO_LOCK` anti-crackle heap lock, targeted RT UAV barriers & async 5s sweep hitch fix, placed-view & orphan memory leak fixes, RX 9070 XT low-4 GiB startup cushion, hybrid-GPU laptop adapter selection, DLSS FG GPU-bound pacer fixes, 240Hz DSC borderless / `5120x1440` display fixes, DualSense trigger release, and RAM-scaled pipeline workers), unified under `crates/mivc-*` and `apps/mivc` with `.mivc-root`, `MIVC_*`/`LARP_*`/`VICTORY_*` env fallbacks, Agility SDK `1.620.2.0`, `MIVC_HOLD_PIPELINES=0`, `Americas | MiamiVice` window branding, and fast direct-archive shader scanning.
 - **Overhauled `MiamiVice.exe` Launcher:** Interactive product tour, auto-detected Drift-Lift PS5/PS4/Xbox/360/KB&M mapper with analog thumbsticks & hardware icons, Primary/Secondary `Press`/`Tap`/`Hold` keybinds, reactive VRAM/CPU/GPU budget meters, true process Pause/Play Resume, auto-preload in `Compile All + Warm`, hardware-aware Auto-Optimize, and Save Editor icons.
 
 ---

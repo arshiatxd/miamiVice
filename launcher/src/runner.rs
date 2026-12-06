@@ -959,6 +959,8 @@ pub fn build_launch_env(
     env.insert("LARP_HOLD_PIPELINES".into(), hold_flag.into());
     env.insert("MIVC_SKIP_HOLD".into(), skip_hold.into());
     env.insert("LARP_SKIP_HOLD".into(), skip_hold.into());
+    env.insert("MIVC_AUDIO_LOCK".into(), "1".into());
+    env.insert("LARP_AUDIO_LOCK".into(), "1".into());
 
     if cfg.dred {
         env.insert("VICTORY_D3D12_DRED".into(), "1".into());
