@@ -282,7 +282,7 @@ fn draw_compiler_subtab(
         let full_btn = primary_btn(&full_lbl, pal).min_size(Vec2::new(190.0, 30.0));
         let full_resp = ui
             .add_enabled(!busy, full_btn)
-            .on_hover_text("Translates all shaders, then briefly opens the game in preload mode to load/warm GPU PSOs (auto-closes when done).");
+            .on_hover_text("Fetches missing Upscaler SDKs (DLSS / FSR), translates all shaders, and briefly opens the game in preload mode to load/warm GPU PSOs (auto-closes when done).");
         anchors.perf_compile_btn = Some(full_resp.rect);
         if full_resp.clicked() {
             *on_start_task = Some(("preload", active_vendor));

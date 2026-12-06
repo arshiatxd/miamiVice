@@ -462,6 +462,66 @@ fn mark_worker_failed(worker: &Arc<Mutex<WorkerState>>, status: &str, toast: &st
     st.toast_pending = Some(toast.to_owned());
 }
 
+/// Finalizes worker state if the user paused or cancelled via `StopMode` and returns `true` when stopped.
+fn handle_worker_stop(cfg: &LauncherConfig, worker: &Arc<Mutex<WorkerState>>) -> bool {
+    let stop = worker.lock().unwrap_or_else(|e| e.into_inner()).stop_mode;
+    if stop == StopMode::None {
+        return false;
+    }
+    if stop == StopMode::Cancel {
+        let mut cleared = cfg.clone();
+        cleared.pending_shader_task.clear();
+        let _ = cleared.save_json_only();
+    }
+    let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
+    st.busy = false;
+    st.paused = false;
+    st.pre_pause_status.clear();
+    st.active_task = ActiveTask::Idle;
+    st.launch_after_compile = false;
+    st.stats_dirty = true;
+    if stop == StopMode::Pause {
+        st.status = "Paused — progress saved (click Resume to continue).".into();
+        st.toast_pending = Some("Paused — progress saved.".into());
+    } else {
+        st.clear_pending_shader_task = true;
+        st.progress = 0.0;
+        st.status = "Cancelled.".into();
+        st.toast_pending = Some("Task cancelled.".into());
+    }
+    st.stop_mode = StopMode::None;
+    true
+}
+
+/// Executes the PowerShell Upscaler SDK installer script (`get-nvidia-sdks.ps1` or `get-amd-fsr.ps1`).
+fn run_sdk_script(
+    runtime_dir: &str,
+    is_nvidia: bool,
+    worker: &Arc<Mutex<WorkerState>>,
+    range: (f32, f32),
+) -> bool {
+    let script = if is_nvidia {
+        Path::new(runtime_dir).join("scripts").join("get-nvidia-sdks.ps1")
+    } else {
+        Path::new(runtime_dir).join("scripts").join("get-amd-fsr.ps1")
+    };
+    if !script.is_file() {
+        worker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_log(format!("[SDK] Script not found ({}); skipping.", script.display()));
+        return false;
+    }
+    let mut cmd = Command::new("powershell.exe");
+    cmd.current_dir(runtime_dir)
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&script)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    hide_window(&mut cmd);
+    stream_command(cmd, worker, "SDK", range, None).is_some_and(|s| s.success())
+}
+
 pub fn build_launch_env(
     cfg: &LauncherConfig,
     hw: &HardwareInfo,
@@ -964,6 +1024,46 @@ pub fn spawn_preload(
             return;
         }
 
+        let launch_after_this = worker.lock().unwrap_or_else(|e| e.into_inner()).launch_after_compile;
+        let auto_preload = vendor == hw.vendor && !launch_after_this;
+
+        if !launch_after_this {
+            let (sl_ok, fsr_ok) = cfg.sdk_presence();
+            let need_nv = !sl_ok && cfg.effective_vendor(&hw) == GpuVendor::Nvidia;
+            let need_amd = !fsr_ok;
+            if need_nv || need_amd {
+                {
+                    let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
+                    st.active_task = ActiveTask::InstallingSdk;
+                    st.progress = 0.03;
+                    st.status = "Fetching missing Upscaler SDKs (DLSS / FSR)...".into();
+                    st.push_log("=== Fetching missing Upscaler SDKs ===");
+                }
+                if need_nv {
+                    let ok = run_sdk_script(&cfg.runtime_dir, true, &worker, (0.03, 0.06));
+                    if handle_worker_stop(&cfg, &worker) {
+                        return;
+                    }
+                    if !ok {
+                        worker.lock().unwrap_or_else(|e| e.into_inner()).push_log("[SDK] NVIDIA DLSS fetch failed or skipped — continuing.");
+                    }
+                }
+                if need_amd {
+                    let ok = run_sdk_script(&cfg.runtime_dir, false, &worker, (0.06, 0.09));
+                    if handle_worker_stop(&cfg, &worker) {
+                        return;
+                    }
+                    if !ok {
+                        worker.lock().unwrap_or_else(|e| e.into_inner()).push_log("[SDK] AMD FSR 3 fetch failed or skipped — continuing.");
+                    }
+                }
+                let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
+                st.active_task = ActiveTask::CompilingShaders;
+                st.progress = 0.10;
+                st.status = format!("Scanning & translating {} shaders...", vendor.label());
+            }
+        }
+
         let mut env = build_launch_env(&cfg, &hw, Some(vendor));
         let game_dir = effective_compiler_target(&cfg);
         env.insert(
@@ -995,40 +1095,15 @@ pub fn spawn_preload(
             .stderr(Stdio::piped());
         hide_window(&mut cmd);
 
-        let launch_after_this = worker.lock().unwrap_or_else(|e| e.into_inner()).launch_after_compile;
-        let auto_preload = vendor == hw.vendor && !launch_after_this;
         let shader_status = stream_command(
             cmd,
             &worker,
             "Shader translation",
-            if auto_preload { (0.04, 0.58) } else { (0.04, 0.98) },
+            if auto_preload { (0.10, 0.58) } else { (0.10, 0.98) },
             None,
         );
 
-        let stop = worker.lock().unwrap_or_else(|e| e.into_inner()).stop_mode;
-        if stop != StopMode::None {
-            if stop == StopMode::Cancel {
-                let mut cleared = cfg.clone();
-                cleared.pending_shader_task.clear();
-                let _ = cleared.save_json_only();
-            }
-            let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
-            st.busy = false;
-            st.paused = false;
-            st.pre_pause_status.clear();
-            st.active_task = ActiveTask::Idle;
-            st.launch_after_compile = false;
-            st.stats_dirty = true;
-            if stop == StopMode::Pause {
-                st.status = "Paused — progress saved (click Resume to continue).".into();
-                st.toast_pending = Some("Paused — progress saved.".into());
-            } else {
-                st.clear_pending_shader_task = true;
-                st.progress = 0.0;
-                st.status = "Cancelled.".into();
-                st.toast_pending = Some("Task cancelled.".into());
-            }
-            st.stop_mode = StopMode::None;
+        if handle_worker_stop(&cfg, &worker) {
             return;
         }
         if !shader_status.is_some_and(|s| s.success()) {
@@ -1071,30 +1146,7 @@ pub fn spawn_preload(
             hide_window(&mut warm);
             let warm_status = stream_command(warm, &worker, "Auto-Preload PSOs", (0.60, 0.99), None);
 
-            let stop = worker.lock().unwrap_or_else(|e| e.into_inner()).stop_mode;
-            if stop != StopMode::None {
-                if stop == StopMode::Cancel {
-                    let mut cleared = cfg.clone();
-                    cleared.pending_shader_task.clear();
-                    let _ = cleared.save_json_only();
-                }
-                let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
-                st.busy = false;
-                st.paused = false;
-                st.pre_pause_status.clear();
-                st.active_task = ActiveTask::Idle;
-                st.launch_after_compile = false;
-                st.stats_dirty = true;
-                if stop == StopMode::Pause {
-                    st.status = "Paused — progress saved (click Resume to continue).".into();
-                    st.toast_pending = Some("Paused — progress saved.".into());
-                } else {
-                    st.clear_pending_shader_task = true;
-                    st.progress = 0.0;
-                    st.status = "Cancelled.".into();
-                    st.toast_pending = Some("Task cancelled.".into());
-                }
-                st.stop_mode = StopMode::None;
+            if handle_worker_stop(&cfg, &worker) {
                 return;
             }
             if !warm_status.is_some_and(|s| s.success()) {
@@ -1712,21 +1764,10 @@ pub fn spawn_sdk_fetch(runtime_dir: String, is_nvidia: bool, worker: Arc<Mutex<W
         .into();
     }
     std::thread::spawn(move || {
-        let script = if is_nvidia {
-            Path::new(&runtime_dir).join("scripts").join("get-nvidia-sdks.ps1")
-        } else {
-            Path::new(&runtime_dir).join("scripts").join("get-amd-fsr.ps1")
-        };
-        let mut cmd = Command::new("powershell.exe");
-        cmd.current_dir(&runtime_dir)
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-            .arg(&script)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        hide_window(&mut cmd);
-        stream_command(cmd, &worker, "SDK", (0.3, 0.98), None);
+        let _ = run_sdk_script(&runtime_dir, is_nvidia, &worker, (0.3, 0.98));
         let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
         st.busy = false;
+        st.paused = false;
         st.active_task = ActiveTask::Idle;
         st.progress = 1.0;
         st.status = "SDK check finished.".into();
