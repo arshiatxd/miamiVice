@@ -460,7 +460,7 @@ mod tests {
 
     #[test]
     fn setup_update_targets_runtime_install_dir_and_sanitizes_trailing_slash() {
-        let setup = Path::new(r"C:\Temp\MiamiVice-Setup-v1.0.6.exe");
+        let setup = Path::new(r"C:\Temp\MiamiVice-Setup-v1.0.7.exe");
         let cache = Path::new(r"C:\Temp\MiamiViceUpdate");
         let exe = Path::new(r"F:\MiamiVice\MiamiVice.exe");
         let dir = Path::new(r"F:\MiamiVice\");

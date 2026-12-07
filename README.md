@@ -40,7 +40,7 @@ Playable in the open world on Windows 10/11 (64-bit) with DirectX 12. Performanc
 
 ## Quick Start
 
-1. **Install or extract MiamiVice** from the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (`MiamiVice-Setup-v1.0.6.exe` or `MiamiVice-v1.0.6-win64.zip`) into a local folder, preferably on an SSD. Both packages include `MiamiViceUninstall.exe` in the install folder (and Windows Installed Apps) with checkboxes to selectively keep or delete caches and saves when uninstalling.
+1. **Install or extract MiamiVice** from the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (`MiamiVice-Setup-v1.0.7.exe` or `MiamiVice-v1.0.7-win64.zip`) into a local folder, preferably on an SSD. Both packages include `MiamiViceUninstall.exe` in the install folder (and Windows Installed Apps) with checkboxes to selectively keep or delete caches and saves when uninstalling.
 2. **Launch `MiamiVice.exe`**: On first launch, an interactive product tour highlights where every essential setting lives.
 3. **Select your game folder**: Open **Game & Paths** -> **Auto-Detect** (or **Browse**) and pick your local `game_scarlett_master.exe` folder. Cache and Save folders automatically route to your fastest SSD unless customized.
 4. *(Optional)* **Install Upscaler SDKs**: In **Performance** -> **Upscaler SDKs**, click **NVIDIA DLSS** or **AMD FSR** to download official binaries locally (`Get-NVIDIA-DLSS.cmd` / `Get-AMD-FSR.cmd`).
@@ -117,7 +117,7 @@ All runtime variables accept `MIVC_*` (primary), `MIAMIVICE_*`, `LARP_*`, and `V
 
 ### Storage Streaming & Loading Times
 
-| Load Stage | Pre-Fix HDD Baseline (`v1.0.4`/`v1.0.5`) | `v1.0.6` Tuned Mechanical HDD (`F:`) | SSD Cache / NVMe Notes |
+| Load Stage | Pre-Fix HDD Baseline (`v1.0.4`/`v1.0.5`) | `v1.0.7` Tuned Mechanical HDD (`F:`) | SSD Cache / NVMe Notes |
 | :--- | :--- | :--- | :--- |
 | **Boot to Main Menu** | `64s` warm / `~120s` cold | **~32s warm** | `MIVC_HOLD_PIPELINES=0` enters menu quickly while background-warming used & bake pipelines |
 | **Boot to 3D Entry (Warm / Cold HDD)** | **8m 36s (`515.9s`)** (`~6m 57s` warmed) | **63.4s – 95.4s warm** / **191.2s cold** | Driven by `MIVC_DSTORAGE_HDD_CONCURRENCY=4`, status-safe elevator sorting, urgent mip priority, small-read cache prioritization, and pre-entry DirectStorage prefetch |
@@ -136,18 +136,17 @@ All runtime variables accept `MIVC_*` (primary), `MIAMIVICE_*`, `LARP_*`, and `V
 
 ---
 
-## What's Changed (v1.0.6)
+## What's Changed (v1.0.7)
 
-- **Zero Dropped One-Shot Character/Face Bakes & Non-Black Fast Entry (`mivc-gpu`):** Separated true one-shot `BAKE_PIXEL_SHADERS` character/skin/decoration/LUT passes from repeating compute dispatches so compute work can never exhaust `LASTING_BANK` or permanently drop a face/skin bake. Updated `MIVC_HOLD_PIPELINES=0` to wait on one-shot bakes and on-disk cached graphics blobs while background-warming `drawn-pipelines.txt`, `dispatched-pipelines.txt`, and `BAKE_PIXEL_SHADERS`, eliminating black cutscene entry frames and blank/black NPC skins.
-- **Smooth 8–12 GB VRAM Stream Budgeting & Reduced Mip Thrashing (`mivc-gpu`):** Replaced the hard `< 10 GiB -> budget / 3` cliff in `auto_stream_budget()` with a headroom-proportional curve (`4,606 MB` on 10 GB GPUs, uncapped `>= 11.5 GiB`) and raised `kept_limit()` to `target / 14` (`192–768 MiB`).
 - **Sub-2-Minute Warm Mechanical HDD Boot-to-3D (`mivc-hle` DirectStorage & `mivc-gpu`):** Added status-barrier-safe `(source, offset)` elevator sorting, urgent priority queueing (`HDD_URGENT_STREAK_MAX = 6`), parallel SATA NCQ depth (`MIVC_DSTORAGE_HDD_CONCURRENCY=4`), durable SSD decode store prioritizing small hot-seek reads (`MIVC_DSTORAGE_HDD_CACHE_MB=2048`), and boot-time DirectStorage prefetching, cutting warm HDD boot-to-3D times from `8m 36s` down to `63.4s – 95.4s` (`191.2s` cold).
 - **Launcher-Matched In-Game Settings & MangoHud Performance Overlays (`F1`/`F10`, `F3`/`F9`):** Redesigned the `F1`/`F10` settings menu with zero-overlap HUD placement, launcher palette/pills/toggles, and `F3`/`F9` MangoHud-style compact & detailed telemetry cards with live CPU %, GPU °C, VRAM, RAM, and green frametime line graph while keeping `0` per-frame overhead when hidden.
-- **`MiamiVice.exe` Launcher, In-App Updater & `MiamiViceUninstall.exe` (`v1.0.6`):** Synced `MIVC_DSTORAGE_HDD_CONCURRENCY=4` and `MIVC_DSTORAGE_HDD_CACHE_MB=2048` into `build_launch_env()`, raised the forced `MIVC_KEPT_MIPS_MB=256` cap threshold to `<= 8,500 MB` VRAM, tuned `Auto-Optimize` for `Xbox Series S` on `<= 10.5 GB` VRAM + `16 GB` RAM / HDD configs, ensured in-app `.zip`/`Setup.exe` updates always target the active install directory without double-nesting `\MiamiVice`, and added GUI `MiamiViceUninstall.exe` beside `MiamiVice.exe` with optional checkboxes to preserve or remove shader/PSO caches, DirectStorage cache, logs, and save data.
+- **GUI Uninstaller (`MiamiViceUninstall.exe`) & In-App Updater Fixes (`v1.0.7`):** Added a standalone GUI uninstaller in the install folder (and Windows Installed Apps) with optional checkboxes to preserve or delete shader/PSO caches, DirectStorage caches, logs, and save games, and ensured `.zip`/`Setup.exe` updates plus folder browsing always target the active install directory without double-nesting `\MiamiVice`.
 
 <details>
-<summary>Previous Release: v1.0.51 Summary</summary>
+<summary>Previous Releases: v1.0.6 & v1.0.51 Summary</summary>
 
-- Integrated `#939` placed-view SRV/UAV rebuild, `#1256`/`#889` memory reaping, `#1162` RAM floor, `#1122` budget scaling, Ada/Blackwell MFG unlocker, AVX2 shadow diffing, and `F8` auto-center toggle; fixed launcher env mappings (`LARP_FRAME_RATE=1000`, `LARP_TEXTURE_DETAIL`, `blobs*` PSO scanning, PlayStation control labels).
+- **v1.0.6:** Separated true one-shot `BAKE_PIXEL_SHADERS` passes (`0` dropped face/skin bakes, non-black fast entry with `MIVC_HOLD_PIPELINES=0`), smoothed `auto_stream_budget()` for 8–12 GB GPUs (`4,606 MB` on 10 GB), raised `kept_limit()` to `target / 14`, tuned launcher `Auto-Optimize` and `build_launch_env()` defaults, and upgraded registry-backed `--dir` updater support.
+- **v1.0.51:** Integrated `#939` placed-view SRV/UAV rebuild, `#1256`/`#889` memory reaping, `#1162` RAM floor, `#1122` budget scaling, Ada/Blackwell MFG unlocker, AVX2 shadow diffing, and `F8` auto-center toggle; fixed launcher env mappings (`LARP_FRAME_RATE=1000`, `LARP_TEXTURE_DETAIL`, `blobs*` PSO scanning, PlayStation control labels).
 
 </details>
 
