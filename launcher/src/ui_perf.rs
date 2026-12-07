@@ -9,7 +9,7 @@ use egui::{
 
 use crate::config::{LauncherConfig, VendorCacheMode};
 use crate::descriptions::describe_setting;
-use crate::gpu::{GpuVendor, HardwareInfo};
+use crate::gpu::{GpuVendor, HardwareInfo, detect_storage_type};
 use crate::runner::{
     CacheStats, WorkerState, effective_compiler_exe, effective_compiler_target, open_folder,
     spawn_preload, spawn_sdk_fetch, stop_worker_process,
@@ -122,7 +122,7 @@ pub fn draw_performance_panel(
     ui: &mut Ui,
     pal: &Palette,
     cfg: &mut LauncherConfig,
-    hw: &HardwareInfo,
+    hw: &mut HardwareInfo,
     nvidia_stats: &CacheStats,
     amd_stats: &CacheStats,
     worker: &Arc<Mutex<WorkerState>>,
@@ -135,6 +135,7 @@ pub fn draw_performance_panel(
     anchors: &mut TourAnchors,
     on_save_apply: &mut bool,
     on_start_task: &mut Option<(&'static str, GpuVendor)>,
+    toast_out: &mut Option<String>,
 ) {
     rounded_card(ui, pal, |ui| {
         ui.horizontal_wrapped(|ui| {
@@ -142,6 +143,15 @@ pub fn draw_performance_panel(
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add(save_apply_btn(pal)).clicked() {
                     *on_save_apply = true;
+                }
+                if *sub_tab == 1
+                    && ui
+                        .add(primary_btn("Auto-Optimize", pal))
+                        .on_hover_text("Tunes DirectStorage HDD/NVMe I/O, staging memory, texture budget, and PSO workers for your active Game and Cache folders.")
+                        .clicked()
+                {
+                    hw.refresh_drive(&cfg.game_exe);
+                    *toast_out = Some(cfg.apply_streaming_auto_optimize(hw));
                 }
             });
         });
@@ -386,6 +396,44 @@ fn draw_compiler_subtab(
     });
 }
 
+/// Caches detected folder drive labels so Win32 storage queries only run when paths change.
+static STREAMING_DRIVE_CACHE: Mutex<Option<(String, String, String, String, String, String)>> = Mutex::new(None);
+
+fn cached_folder_drives(cfg: &LauncherConfig, hw: &HardwareInfo) -> (String, String, String) {
+    let mut guard = STREAMING_DRIVE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((ref g_p, ref c_p, ref d_p, ref g_l, ref c_l, ref d_l)) = *guard
+        && *g_p == cfg.game_exe
+        && *c_p == cfg.cache_root
+        && *d_p == cfg.data_root
+    {
+        return (g_l.clone(), c_l.clone(), d_l.clone());
+    }
+    let game_lbl = if cfg.game_exe.trim().is_empty() {
+        hw.game_drive_label.clone()
+    } else {
+        detect_storage_type(&cfg.game_exe).1
+    };
+    let cache_lbl = if cfg.cache_root.trim().is_empty() {
+        "Not Set".to_owned()
+    } else {
+        detect_storage_type(&cfg.cache_root).1
+    };
+    let data_lbl = if cfg.data_root.trim().is_empty() {
+        "Not Set".to_owned()
+    } else {
+        detect_storage_type(&cfg.data_root).1
+    };
+    *guard = Some((
+        cfg.game_exe.clone(),
+        cfg.cache_root.clone(),
+        cfg.data_root.clone(),
+        game_lbl.clone(),
+        cache_lbl.clone(),
+        data_lbl.clone(),
+    ));
+    (game_lbl, cache_lbl, data_lbl)
+}
+
 /// Renders the two-column console-style Storage & Threading subtab.
 fn draw_streaming_subtab(
     ui: &mut Ui,
@@ -403,6 +451,24 @@ fn draw_streaming_subtab(
     {
         *focus_key = "dstorage_hdd".into();
     }
+
+    let (game_drv, cache_drv, data_drv) = cached_folder_drives(cfg, hw);
+    Frame::new()
+        .fill(pal.card_alt.gamma_multiply(0.55))
+        .stroke(Stroke::new(1.0_f32, pal.border.gamma_multiply(0.45)))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(10, 7))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Detected Folder Storage:").size(11.5).color(pal.text_muted));
+                ui.label(RichText::new(format!("Game: {game_drv}")).size(11.5).strong().color(pal.cyan));
+                ui.label(RichText::new("·").color(pal.text_muted));
+                ui.label(RichText::new(format!("Cache: {cache_drv}")).size(11.5).strong().color(pal.peach));
+                ui.label(RichText::new("·").color(pal.text_muted));
+                ui.label(RichText::new(format!("Data: {data_drv}")).size(11.5).strong().color(pal.text));
+            });
+        });
+    ui.add_space(8.0);
 
     let avail_w = ui.available_width();
     let left_w = (avail_w * 0.60).clamp(320.0, 480.0);

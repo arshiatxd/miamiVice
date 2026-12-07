@@ -1226,20 +1226,7 @@ impl LauncherConfig {
             0
         };
         self.mip_lod_bias = -1.5;
-        self.dstorage_staging_mb = if hw.is_8gb_tier() {
-            128
-        } else if hw.is_16gb_or_less() || hw.game_is_hdd {
-            256
-        } else {
-            512
-        };
-        self.texture_stage_ms = if hw.game_is_hdd || hw.logical_cpus <= 6 {
-            12
-        } else if !hw.game_is_hdd && hw.logical_cpus >= 16 && hw.vram_mb >= 12_000 {
-            24
-        } else {
-            16
-        };
+        let _ = self.apply_streaming_auto_optimize(hw);
 
         self.upscaler = match hw.vendor {
             GpuVendor::Nvidia if sl_ok => UpscalerChoice::NvidiaDlss,
@@ -1274,6 +1261,83 @@ impl LauncherConfig {
             self.upscale_quality.label(),
             hw.game_drive_label,
             fg_desc,
+        )
+    }
+
+    /// Tunes Streaming & Threads settings from the active Game, Cache, CPU, and RAM profile.
+    pub fn apply_streaming_auto_optimize(&mut self, hw: &HardwareInfo) -> String {
+        let (game_is_hdd, game_drive) = if self.game_exe.trim().is_empty() {
+            (hw.game_is_hdd, hw.game_drive_label.clone())
+        } else {
+            crate::gpu::detect_storage_type(&self.game_exe)
+        };
+        let (cache_is_hdd, cache_drive) = if self.cache_root.trim().is_empty() {
+            (false, "Auto SSD".to_owned())
+        } else {
+            crate::gpu::detect_storage_type(&self.cache_root)
+        };
+        let cache_free_gb = crate::gpu::drive_space_gb(&self.cache_root).map(|(f, _)| f);
+        self.apply_streaming_auto_optimize_with(
+            hw,
+            game_is_hdd,
+            &game_drive,
+            cache_is_hdd,
+            &cache_drive,
+            cache_free_gb,
+        )
+    }
+
+    /// Deterministic core for Streaming & Threads optimization given inspected drive characteristics.
+    pub fn apply_streaming_auto_optimize_with(
+        &mut self,
+        hw: &HardwareInfo,
+        game_is_hdd: bool,
+        game_drive: &str,
+        cache_is_hdd: bool,
+        cache_drive: &str,
+        cache_free_gb: Option<f64>,
+    ) -> String {
+        self.dstorage_hdd_io = game_is_hdd;
+        self.dstorage_staging_mb = if hw.is_8gb_tier() || hw.total_ram_mb <= 10_000 {
+            128
+        } else if game_is_hdd || hw.total_ram_mb < 28_000 {
+            256
+        } else {
+            512
+        };
+        self.texture_stage_ms = if !game_is_hdd && !cache_is_hdd && hw.logical_cpus >= 16 && hw.vram_mb >= 12_000 {
+            32
+        } else {
+            16
+        };
+        self.texture_catchup = game_is_hdd && cache_is_hdd;
+        self.disk_texture_store = !(cache_is_hdd && cache_free_gb.is_some_and(|g| g < 15.0));
+        self.pipeline_binary_cache = true;
+        self.vendor_cache_mode = VendorCacheMode::AutoDetect;
+        self.pipeline_workers = if hw.logical_cpus <= 6 || hw.total_ram_mb <= 10_000 {
+            2
+        } else if hw.logical_cpus <= 12 || hw.is_16gb_or_less() || cache_is_hdd {
+            4
+        } else if hw.logical_cpus <= 16 {
+            6
+        } else {
+            8
+        };
+        self.thin_threads = 0;
+        self.preload_before_launch = false;
+        self.skip_startup_pipeline_hold = false;
+
+        let tip = if cache_is_hdd {
+            " — tip: move Cache Folder to an SSD"
+        } else {
+            ""
+        };
+        format!(
+            "Streaming Auto-Optimized (Game: {game_drive} · Cache: {cache_drive}): HDD Reader {}, {} MB staging, {} ms budget, {} PSO workers{tip}",
+            if self.dstorage_hdd_io { "On" } else { "Off" },
+            self.dstorage_staging_mb,
+            self.texture_stage_ms,
+            self.pipeline_workers,
         )
     }
 
@@ -2268,5 +2332,84 @@ mod tests {
             r"D:\Games\Title\game_scarlett_master.exe",
             false
         ));
+    }
+
+    #[test]
+    fn streaming_auto_optimize_tunes_by_selected_game_and_cache_storage() {
+        let mut hw = HardwareInfo::default();
+        hw.logical_cpus = 12;
+        hw.total_ram_mb = 24_576;
+        hw.vram_mb = 6_141;
+
+        let mut cfg = LauncherConfig::default();
+        cfg.skip_startup_pipeline_hold = true;
+        cfg.vendor_cache_mode = VendorCacheMode::Amd;
+        let msg_nvme = cfg.apply_streaming_auto_optimize_with(
+            &hw,
+            false,
+            "F: SSD/NVMe",
+            false,
+            "C: SSD/NVMe",
+            Some(120.0),
+        );
+        assert!(!cfg.dstorage_hdd_io);
+        assert_eq!(cfg.dstorage_staging_mb, 256);
+        assert_eq!(cfg.texture_stage_ms, 16);
+        assert!(!cfg.texture_catchup);
+        assert!(cfg.disk_texture_store);
+        assert!(cfg.pipeline_binary_cache);
+        assert_eq!(cfg.vendor_cache_mode, VendorCacheMode::AutoDetect);
+        assert_eq!(cfg.pipeline_workers, 4);
+        assert!(!cfg.skip_startup_pipeline_hold);
+        assert!(!msg_nvme.contains("move Cache Folder to an SSD"), "{msg_nvme}");
+
+        // HDD game + SSD cache keeps HDD reader on and catch-up off.
+        hw.total_ram_mb = 16_384;
+        hw.vram_mb = 10_051;
+        let _ = cfg.apply_streaming_auto_optimize_with(
+            &hw,
+            true,
+            "F: HDD",
+            false,
+            "C: SSD/NVMe",
+            Some(80.0),
+        );
+        assert!(cfg.dstorage_hdd_io);
+        assert_eq!(cfg.dstorage_staging_mb, 256);
+        assert!(!cfg.texture_catchup);
+        assert_eq!(cfg.pipeline_workers, 4);
+
+        // HDD game + HDD cache enables catch-up and emits SSD tip.
+        let msg_hdd_cache = cfg.apply_streaming_auto_optimize_with(
+            &hw,
+            true,
+            "F: HDD",
+            true,
+            "D: HDD",
+            Some(10.0),
+        );
+        assert!(cfg.dstorage_hdd_io);
+        assert!(cfg.texture_catchup);
+        assert!(!cfg.disk_texture_store);
+        assert_eq!(cfg.pipeline_workers, 4);
+        assert!(msg_hdd_cache.contains("move Cache Folder to an SSD"), "{msg_hdd_cache}");
+
+        // High-end NVMe + NVMe system (32 GB RAM, 20T, 16 GB VRAM) unlocks 512 MB / 32 ms / 8 workers.
+        hw.logical_cpus = 20;
+        hw.total_ram_mb = 32_768;
+        hw.vram_mb = 16_384;
+        let _ = cfg.apply_streaming_auto_optimize_with(
+            &hw,
+            false,
+            "D: SSD/NVMe",
+            false,
+            "C: SSD/NVMe",
+            Some(200.0),
+        );
+        assert!(!cfg.dstorage_hdd_io);
+        assert_eq!(cfg.dstorage_staging_mb, 512);
+        assert_eq!(cfg.texture_stage_ms, 32);
+        assert!(!cfg.texture_catchup);
+        assert_eq!(cfg.pipeline_workers, 8);
     }
 }

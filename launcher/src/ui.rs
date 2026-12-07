@@ -21,7 +21,7 @@ use crate::runner::{
     terminate_worker_on_exit, runtime_exe_path,
 };
 use crate::saves::{SaveEditorDraft, SaveInventory, apply_save_stats, inspect_save_slot, scan_saves};
-use crate::theme::{Palette, apply_vice_theme};
+use crate::theme::{Palette, apply_vice_theme, primary_btn, soft_btn};
 use crate::tour::{TourAction, TourAnchors, draw_interactive_tour};
 use crate::ui_controls::draw_controls_panel;
 use crate::ui_game::draw_game_panel;
@@ -31,7 +31,10 @@ use crate::ui_mods::draw_mods_panel;
 use crate::ui_others::draw_others_panel;
 use crate::ui_perf::draw_performance_panel;
 use crate::ui_saves::draw_saves_panel;
-use crate::updater::{GITHUB_REPO_URL, UpdateState, open_url, spawn_update_check};
+use crate::updater::{
+    CURRENT_VERSION, GITHUB_REPO_URL, UpdateState, UpdateStatus, launch_apply_target, open_url,
+    spawn_update_check, spawn_update_download,
+};
 
 // --- Navigation Tabs ---
 /// Identifies top-level sections in the sidebar and collapsed header strip.
@@ -310,7 +313,7 @@ impl MiamiViceApp {
                 }
             }
         } else {
-            spawn_update_check(Arc::clone(&updater));
+            spawn_update_check(Arc::clone(&updater), Some(cc.egui_ctx.clone()), false);
         }
 
         let pal = if cfg.dark_mode { Palette::dark() } else { Palette::light() };
@@ -1043,7 +1046,7 @@ impl eframe::App for MiamiViceApp {
                                         ui,
                                         &pal,
                                         &mut self.cfg,
-                                        &self.hw,
+                                        &mut self.hw,
                                         &self.nvidia_stats,
                                         &self.amd_stats,
                                         &self.worker,
@@ -1056,6 +1059,7 @@ impl eframe::App for MiamiViceApp {
                                         &mut self.tour_anchors,
                                         &mut do_save,
                                         &mut start_task,
+                                        &mut toast_msg,
                                     );
                                     if let Some((tid, ven)) = start_task {
                                         self.start_shader_task(tid, ven);
@@ -1199,6 +1203,10 @@ impl eframe::App for MiamiViceApp {
                 }
             });
 
+        if !self.tour_open {
+            self.draw_update_modal(ctx, &pal);
+        }
+
         if self.tour_open {
             match draw_interactive_tour(
                 ctx,
@@ -1242,6 +1250,221 @@ impl eframe::App for MiamiViceApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         terminate_worker_on_exit(&self.worker);
+    }
+}
+
+impl MiamiViceApp {
+    /// Renders the Update Available / Downloading / ReadyToApply modal dialog when triggered.
+    fn draw_update_modal(&mut self, ctx: &egui::Context, pal: &Palette) {
+        let (upd_status, popup_open, dismissed) = match self.updater.lock() {
+            Ok(g) => (g.status.clone(), g.popup_open, g.dismissed),
+            Err(_) => return,
+        };
+        if !popup_open
+            || dismissed
+            || !matches!(
+                upd_status,
+                UpdateStatus::Available(_)
+                    | UpdateStatus::Downloading { .. }
+                    | UpdateStatus::ReadyToApply { .. }
+                    | UpdateStatus::Failed(_)
+            )
+        {
+            return;
+        }
+
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("update_modal_backdrop"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+                ui.painter()
+                    .rect_filled(rect, 0.0, Color32::from_black_alpha(150));
+                let _ = resp;
+            });
+
+        egui::Window::new("update_available_modal")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .fixed_size(Vec2::new(440.0, 290.0))
+            .frame(
+                Frame::new()
+                    .fill(pal.card)
+                    .stroke(Stroke::new(1.5_f32, pal.pink))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::same(18)),
+            )
+            .show(ctx, |ui| match upd_status {
+                UpdateStatus::Available(release) => {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Update Available")
+                                .size(17.5)
+                                .strong()
+                                .color(pal.pink),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(format!("v{CURRENT_VERSION} -> v{}", release.version))
+                                    .size(12.5)
+                                    .strong()
+                                    .color(pal.cyan),
+                            );
+                        });
+                    });
+                    ui.add_space(6.0);
+                    let asset_line = match (&release.asset_name, release.asset_size) {
+                        (Some(name), sz) if sz > 0 => {
+                            format!("Package: {name} ({:.1} MB)", sz as f64 / (1024.0 * 1024.0))
+                        }
+                        (Some(name), _) => format!("Package: {name}"),
+                        (None, _) => "GitHub release page ready to open in browser.".into(),
+                    };
+                    ui.label(RichText::new(asset_line).size(12.0).color(pal.text_muted));
+                    ui.add_space(8.0);
+
+                    let notes = release.notes.trim();
+                    let body = if notes.is_empty() {
+                        "A new MiamiVice release is available on GitHub."
+                    } else {
+                        notes
+                    };
+                    Frame::new()
+                        .fill(pal.bg_sidebar)
+                        .stroke(Stroke::new(1.0_f32, pal.border.gamma_multiply(0.55)))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ScrollArea::vertical()
+                                .id_salt("update_notes_scroll")
+                                .max_height(150.0)
+                                .show(ui, |ui| {
+                                    ui.label(RichText::new(body).size(12.0).color(pal.text));
+                                });
+                        });
+
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        let dl_lbl = if release.download_url.is_some() {
+                            "Download Update"
+                        } else {
+                            "Download on GitHub"
+                        };
+                        if ui.add(primary_btn(dl_lbl, pal)).clicked() {
+                            spawn_update_download(
+                                Arc::clone(&self.updater),
+                                release.clone(),
+                                self.cfg.runtime_dir.clone(),
+                                Some(ctx.clone()),
+                            );
+                        }
+                        if ui.add(soft_btn("View on GitHub", pal)).clicked() {
+                            open_url(&release.html_url);
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.add(soft_btn("Later", pal)).clicked()
+                                && let Ok(mut st) = self.updater.lock()
+                            {
+                                st.dismissed = true;
+                                st.popup_open = false;
+                            }
+                        });
+                    });
+                }
+                UpdateStatus::Downloading {
+                    version,
+                    progress,
+                    status,
+                } => {
+                    ctx.request_repaint_after(Duration::from_millis(80));
+                    ui.label(
+                        RichText::new(format!("Downloading Update v{version}"))
+                            .size(17.0)
+                            .strong()
+                            .color(pal.pink),
+                    );
+                    ui.add_space(10.0);
+                    ui.label(RichText::new(status).size(12.5).color(pal.text_muted));
+                    ui.add_space(8.0);
+                    ui.add(egui::ProgressBar::new(progress).show_percentage());
+                    ui.add_space(14.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add(soft_btn("Hide", pal)).clicked()
+                            && let Ok(mut st) = self.updater.lock()
+                        {
+                            st.popup_open = false;
+                        }
+                    });
+                }
+                UpdateStatus::ReadyToApply {
+                    version,
+                    apply_target,
+                    is_exe_script,
+                } => {
+                    ui.label(
+                        RichText::new(format!("Update v{version} Ready"))
+                            .size(17.0)
+                            .strong()
+                            .color(pal.cyan),
+                    );
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new("The update has been downloaded and prepared. Click below to install it and relaunch MiamiVice.")
+                            .size(12.5)
+                            .color(pal.text),
+                    );
+                    ui.add_space(16.0);
+                    ui.horizontal(|ui| {
+                        let btn_lbl = if is_exe_script {
+                            "Restart & Apply"
+                        } else {
+                            "Open Update"
+                        };
+                        if ui.add(primary_btn(btn_lbl, pal)).clicked()
+                            && launch_apply_target(&apply_target, is_exe_script)
+                        {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.add(soft_btn("Later", pal)).clicked()
+                                && let Ok(mut st) = self.updater.lock()
+                            {
+                                st.dismissed = true;
+                                st.popup_open = false;
+                            }
+                        });
+                    });
+                }
+                UpdateStatus::Failed(err) => {
+                    ui.label(
+                        RichText::new("Update Error")
+                            .size(17.0)
+                            .strong()
+                            .color(pal.coral),
+                    );
+                    ui.add_space(10.0);
+                    ui.label(RichText::new(err).size(12.5).color(pal.text));
+                    ui.add_space(16.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(soft_btn("Open Releases Page", pal)).clicked() {
+                            open_url(&format!("{GITHUB_REPO_URL}/releases/latest"));
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.add(soft_btn("Close", pal)).clicked()
+                                && let Ok(mut st) = self.updater.lock()
+                            {
+                                st.popup_open = false;
+                            }
+                        });
+                    });
+                }
+                UpdateStatus::Idle | UpdateStatus::Checking | UpdateStatus::UpToDate => {}
+            });
     }
 }
 

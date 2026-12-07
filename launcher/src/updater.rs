@@ -22,6 +22,7 @@ pub struct UpdateRelease {
     pub download_url: Option<String>,
     pub asset_name: Option<String>,
     pub asset_size: u64,
+    pub notes: String,
 }
 
 /// Lifecycle states for background release checks, downloads, and staging.
@@ -29,6 +30,7 @@ pub struct UpdateRelease {
 pub enum UpdateStatus {
     #[default]
     Idle,
+    Checking,
     UpToDate,
     Available(UpdateRelease),
     Downloading {
@@ -49,6 +51,7 @@ pub enum UpdateStatus {
 pub struct UpdateState {
     pub status: UpdateStatus,
     pub dismissed: bool,
+    pub popup_open: bool,
 }
 
 /// Deserialized GitHub latest release API payload.
@@ -57,6 +60,8 @@ struct GhRelease {
     tag_name: String,
     #[serde(default)]
     html_url: String,
+    #[serde(default)]
+    body: String,
     #[serde(default)]
     assets: Vec<GhAsset>,
 }
@@ -103,8 +108,31 @@ pub fn open_url(url: &str) {
 
 // --- Background Release Fetch & Apply ---
 /// Queries the GitHub Releases API asynchronously for newer MiamiVice builds.
-pub fn spawn_update_check(state: Arc<Mutex<UpdateState>>) {
+pub fn spawn_update_check(
+    state: Arc<Mutex<UpdateState>>,
+    ctx: Option<egui::Context>,
+    manual: bool,
+) {
+    {
+        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(st.status, UpdateStatus::Checking | UpdateStatus::Downloading { .. }) {
+            return;
+        }
+        if manual {
+            st.dismissed = false;
+        }
+        st.status = UpdateStatus::Checking;
+    }
+    if let Some(ref c) = ctx {
+        c.request_repaint();
+    }
+
     std::thread::spawn(move || {
+        let wake = |ctx: &Option<egui::Context>| {
+            if let Some(c) = ctx {
+                c.request_repaint();
+            }
+        };
         let output = Command::new("curl.exe")
             .args([
                 "-sSL",
@@ -121,12 +149,39 @@ pub fn spawn_update_check(state: Arc<Mutex<UpdateState>>) {
             .output();
 
         let Ok(out) = output else {
+            let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            st.popup_open = false;
+            st.status = if manual {
+                UpdateStatus::Failed("Could not check GitHub for updates — check your connection.".into())
+            } else {
+                UpdateStatus::Idle
+            };
+            drop(st);
+            wake(&ctx);
             return;
         };
         if !out.status.success() {
+            let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            st.popup_open = false;
+            st.status = if manual {
+                UpdateStatus::Failed("Could not check GitHub for updates — check your connection.".into())
+            } else {
+                UpdateStatus::Idle
+            };
+            drop(st);
+            wake(&ctx);
             return;
         }
         let Ok(rel) = serde_json::from_slice::<GhRelease>(&out.stdout) else {
+            let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            st.popup_open = false;
+            st.status = if manual {
+                UpdateStatus::Failed("Could not parse GitHub release metadata.".into())
+            } else {
+                UpdateStatus::Idle
+            };
+            drop(st);
+            wake(&ctx);
             return;
         };
 
@@ -159,16 +214,21 @@ pub fn spawn_update_check(state: Arc<Mutex<UpdateState>>) {
             } else {
                 rel.html_url
             };
+            st.popup_open = manual || !st.dismissed;
             st.status = UpdateStatus::Available(UpdateRelease {
                 version: rel.tag_name.trim_start_matches(['v', 'V']).to_string(),
                 html_url,
                 download_url: best_asset.map(|a| a.browser_download_url.clone()),
                 asset_name: best_asset.map(|a| a.name.clone()),
                 asset_size: best_asset.map_or(0, |a| a.size),
+                notes: rel.body,
             });
         } else {
+            st.popup_open = false;
             st.status = UpdateStatus::UpToDate;
         }
+        drop(st);
+        wake(&ctx);
     });
 }
 
@@ -289,6 +349,7 @@ pub fn spawn_update_download(
     state: Arc<Mutex<UpdateState>>,
     release: UpdateRelease,
     runtime_dir: String,
+    ctx: Option<egui::Context>,
 ) {
     let Some(url) = release.download_url.clone() else {
         open_url(&release.html_url);
@@ -301,14 +362,24 @@ pub fn spawn_update_download(
 
     {
         let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+        st.dismissed = false;
+        st.popup_open = true;
         st.status = UpdateStatus::Downloading {
             version: release.version.clone(),
             progress: 0.02,
             status: format!("Downloading update v{}...", release.version),
         };
     }
+    if let Some(ref c) = ctx {
+        c.request_repaint();
+    }
 
     std::thread::spawn(move || {
+        let wake = |ctx: &Option<egui::Context>| {
+            if let Some(c) = ctx {
+                c.request_repaint();
+            }
+        };
         let cache_dir = std::env::temp_dir().join("MiamiViceUpdate");
         let _ = std::fs::remove_dir_all(&cache_dir);
         let _ = std::fs::create_dir_all(&cache_dir);
@@ -336,6 +407,8 @@ pub fn spawn_update_download(
             Err(e) => {
                 let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
                 st.status = UpdateStatus::Failed(format!("Download failed: {e}"));
+                drop(st);
+                wake(&ctx);
                 return;
             }
         };
@@ -350,6 +423,8 @@ pub fn spawn_update_download(
                         st.status = UpdateStatus::Failed(
                             "Download failed — check connection or GitHub release.".into(),
                         );
+                        drop(st);
+                        wake(&ctx);
                         return;
                     }
                     break;
@@ -372,11 +447,15 @@ pub fn spawn_update_download(
                             got as f64 / (1024.0 * 1024.0)
                         ),
                     };
+                    drop(st);
+                    wake(&ctx);
                     std::thread::sleep(Duration::from_millis(120));
                 }
                 Err(e) => {
                     let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
                     st.status = UpdateStatus::Failed(format!("Download monitor error: {e}"));
+                    drop(st);
+                    wake(&ctx);
                     return;
                 }
             }
@@ -398,11 +477,14 @@ pub fn spawn_update_download(
             );
             if std::fs::write(&script, cmd_body).is_ok() {
                 let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+                st.popup_open = true;
                 st.status = UpdateStatus::ReadyToApply {
                     version: release.version,
                     apply_target: script,
                     is_exe_script: true,
                 };
+                drop(st);
+                wake(&ctx);
                 return;
             }
         } else if lower.ends_with(".zip") {
@@ -421,21 +503,27 @@ pub fn spawn_update_download(
             let cmd_body = build_zip_update_script(&extract_dir, &cache_dir, &install_dir);
             if std::fs::write(&script, cmd_body).is_ok() {
                 let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+                st.popup_open = true;
                 st.status = UpdateStatus::ReadyToApply {
                     version: release.version,
                     apply_target: script,
                     is_exe_script: true,
                 };
+                drop(st);
+                wake(&ctx);
                 return;
             }
         }
 
         let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+        st.popup_open = true;
         st.status = UpdateStatus::ReadyToApply {
             version: release.version,
             apply_target: dest,
             is_exe_script: false,
         };
+        drop(st);
+        wake(&ctx);
     });
 }
 
@@ -503,5 +591,29 @@ mod tests {
         assert_eq!(resolved, rt_dir);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn gh_release_deserializes_body_notes_and_state_defaults() {
+        let raw = br###"{
+            "tag_name": "v1.0.10",
+            "html_url": "https://github.com/arshiatxd/miamiVice/releases/tag/v1.0.10",
+            "body": "## What's New\n- Faster streaming",
+            "assets": [
+                {
+                    "name": "MiamiVice-Setup-v1.0.10.exe",
+                    "browser_download_url": "https://example.invalid/setup.exe",
+                    "size": 32672768
+                }
+            ]
+        }"###;
+        let rel: GhRelease = serde_json::from_slice(raw).unwrap();
+        assert_eq!(rel.tag_name, "v1.0.10");
+        assert!(rel.body.contains("Faster streaming"));
+        assert_eq!(rel.assets.len(), 1);
+
+        let st = UpdateState::default();
+        assert!(!st.popup_open);
+        assert!(!st.dismissed);
     }
 }

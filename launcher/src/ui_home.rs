@@ -117,7 +117,7 @@ pub fn draw_home_panel(
                     .corner_radius(CornerRadius::same(5))
                     .min_size(Vec2::new(92.0, 23.0));
                 if b_ui.add(dl).clicked() {
-                    spawn_update_download(Arc::clone(updater), release, cfg.runtime_dir.clone());
+                    spawn_update_download(Arc::clone(updater), release, cfg.runtime_dir.clone(), Some(ctx.clone()));
                 }
                 let later = egui::Button::new(RichText::new("Later").size(11.5).color(faded))
                     .fill(Color32::TRANSPARENT)
@@ -125,7 +125,9 @@ pub fn draw_home_panel(
                     .corner_radius(CornerRadius::same(5))
                     .min_size(Vec2::new(50.0, 23.0));
                 if b_ui.add(later).clicked() {
-                    updater.lock().unwrap_or_else(|e| e.into_inner()).dismissed = true;
+                    let mut st = updater.lock().unwrap_or_else(|e| e.into_inner());
+                    st.dismissed = true;
+                    st.popup_open = false;
                 }
             }
             UpdateStatus::Downloading { version, progress, status } => {
@@ -149,7 +151,7 @@ pub fn draw_home_panel(
                 let mut b_ui = ui.new_child(egui::UiBuilder::new().max_rect(banner_rect).layout(Layout::left_to_right(Align::Center)));
                 b_ui.label(RichText::new(err).size(12.0).color(faded));
             }
-            UpdateStatus::Idle | UpdateStatus::UpToDate => {}
+            UpdateStatus::Idle | UpdateStatus::Checking | UpdateStatus::UpToDate => {}
         }
     }
 

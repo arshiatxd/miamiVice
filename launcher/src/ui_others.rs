@@ -45,6 +45,8 @@ pub fn draw_others_panel(
 
         ui.add_space(8.0);
         let shortcut_res = worker.lock().unwrap_or_else(|e| e.into_inner()).shortcut_result.clone();
+        let upd_status = updater.lock().map(|g| g.status.clone()).unwrap_or(UpdateStatus::Idle);
+        let is_checking = matches!(upd_status, UpdateStatus::Checking);
         ui.horizontal_wrapped(|ui| {
             if ui.add(soft_btn("Create Desktop Shortcut", pal)).clicked() {
                 *toast_out = Some("Creating Desktop shortcut...".into());
@@ -64,13 +66,9 @@ pub fn draw_others_panel(
                     ui.ctx().clone(),
                 );
             }
-            if ui.add(soft_btn("Check for Updates", pal)).clicked() {
-                if let Ok(mut st) = updater.lock() {
-                    st.dismissed = false;
-                    st.status = UpdateStatus::Idle;
-                }
+            if ui.add_enabled(!is_checking, soft_btn("Check for Updates", pal)).clicked() {
                 *toast_out = Some("Checking GitHub for updates...".into());
-                spawn_update_check(Arc::clone(updater));
+                spawn_update_check(Arc::clone(updater), Some(ui.ctx().clone()), true);
             }
             if let Some(Ok(_)) = &shortcut_res {
                 ui.label(RichText::new("Shortcut saved on Desktop").size(12.0).color(pal.cyan));
@@ -79,8 +77,11 @@ pub fn draw_others_panel(
             }
         });
 
-        let upd_status = updater.lock().map(|g| g.status.clone()).unwrap_or(UpdateStatus::Idle);
         match upd_status {
+            UpdateStatus::Checking => {
+                ui.add_space(6.0);
+                ui.label(RichText::new("Checking GitHub for updates...").size(12.0).color(pal.text_muted));
+            }
             UpdateStatus::UpToDate => {
                 ui.add_space(6.0);
                 ui.label(RichText::new(format!("You are on the latest version (v{}).", env!("CARGO_PKG_VERSION"))).size(12.0).color(pal.cyan));
@@ -89,8 +90,14 @@ pub fn draw_others_panel(
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(format!("Update v{} available!", release.version)).size(12.0).color(pal.peach));
+                    if ui.add(soft_btn("Details", pal)).clicked()
+                        && let Ok(mut st) = updater.lock()
+                    {
+                        st.dismissed = false;
+                        st.popup_open = true;
+                    }
                     if ui.add(soft_btn("Download Now", pal)).clicked() {
-                        spawn_update_download(Arc::clone(updater), release, cfg.runtime_dir.clone());
+                        spawn_update_download(Arc::clone(updater), release, cfg.runtime_dir.clone(), Some(ui.ctx().clone()));
                     }
                 });
             }

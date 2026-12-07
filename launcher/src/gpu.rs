@@ -282,7 +282,7 @@ fn classify_gpu(name: &str, vram_mb: u64) -> GpuTier {
 }
 
 /// Queries Win32 storage seek penalty to distinguish HDD from SSD/NVMe drives.
-fn detect_storage_type(path: &str) -> (bool, String) {
+pub fn detect_storage_type(path: &str) -> (bool, String) {
     if path.trim().is_empty() {
         return (false, "Not Selected".into());
     }
