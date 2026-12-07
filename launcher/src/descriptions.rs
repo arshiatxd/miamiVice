@@ -406,15 +406,27 @@ pub fn describe_setting(
             preview_kind: "none",
         },
         "mip_lod_bias" => SettingDoc {
-            title: "Far Mip LOD Bias".into(),
-            summary: "Offsets texture mip selection slightly coarser to ease memory bandwidth and shimmering.".into(),
-            value_name: format!("{:.2}", cfg.mip_lod_bias),
-            value_detail: if cfg.mip_lod_bias < 0.1 {
-                "0.00 default bias renders highest mip detail everywhere.".into()
+            title: "Texture Mip LOD Bias".into(),
+            summary: "Offsets texture mip selection relative to the title's native -1.5 upscaling bias.".into(),
+            value_name: if (cfg.mip_lod_bias + 1.5).abs() < 0.05 {
+                "Native (-1.5)".into()
             } else {
-                format!("+{:.2} bias trims distant texture memory bandwidth cleanly.", cfg.mip_lod_bias)
+                format!("{:+.1}", cfg.mip_lod_bias)
             },
-            warning: None,
+            value_detail: if (cfg.mip_lod_bias + 1.5).abs() < 0.05 {
+                "Native -1.5 keeps textures sharp at all distances under DLSS/FSR.".into()
+            } else if cfg.mip_lod_bias < -1.5 {
+                format!("{:+.1} sharpens mips further at higher shimmer/bandwidth cost.", cfg.mip_lod_bias)
+            } else if cfg.mip_lod_bias < -0.05 {
+                format!("{:+.1} mildly softens fine detail while reducing aliasing.", cfg.mip_lod_bias)
+            } else {
+                format!("{:+.1} shifts mips coarser and makes textures look soft/painterly.", cfg.mip_lod_bias)
+            },
+            warning: if cfg.mip_lod_bias >= -0.05 {
+                Some("0.0+ is 1.5+ mip levels blurrier than native (-1.5) and causes soft textures.".into())
+            } else {
+                None
+            },
             preview_kind: "none",
         },
         "reflex" => SettingDoc {

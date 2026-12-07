@@ -700,21 +700,36 @@ fn draw_cpu_textures_tab(
         cfg.preset = HardwarePreset::Custom;
     }
 
-    let bias_str = format!("{:.2}", cfg.mip_lod_bias);
-    let (c_bias, f_bias) = console_slider_row(
+    let mip_vals: [(f32, &str); 7] = [
+        (-2.0, "-2.0 (Ultra Sharp)"),
+        (-1.5, "Native (-1.5)"),
+        (-1.0, "-1.0 (Sharp)"),
+        (-0.5, "-0.5 (Soft)"),
+        (0.0, "0.0 (Softer)"),
+        (0.5, "+0.5 (Blurry)"),
+        (1.0, "+1.0 (Lowest)"),
+    ];
+    let mip_idx = mip_vals
+        .iter()
+        .enumerate()
+        .min_by(|(_, (a, _)), (_, (b, _))| (a - cfg.mip_lod_bias).abs().total_cmp(&(b - cfg.mip_lod_bias).abs()))
+        .map_or(1, |(i, _)| i);
+    let (d_bias, f_bias) = console_stepper_row(
         ui,
         pal,
         focus_key == "mip_lod_bias",
         false,
-        "Far Mip LOD Bias",
-        &mut cfg.mip_lod_bias,
-        0.0..=1.5,
-        &bias_str,
+        "Texture Mip LOD Bias",
+        mip_vals[mip_idx].1,
+        mip_idx,
+        mip_vals.len(),
     );
     if f_bias {
         *focus_key = "mip_lod_bias".into();
     }
-    if c_bias {
+    if d_bias != 0 {
+        let next = (mip_idx as i32 + d_bias).rem_euclid(mip_vals.len() as i32) as usize;
+        cfg.mip_lod_bias = mip_vals[next].0;
         cfg.preset = HardwarePreset::Custom;
     }
 

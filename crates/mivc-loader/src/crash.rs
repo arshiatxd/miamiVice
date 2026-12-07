@@ -488,7 +488,7 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
     // lines before it), and kept for the file.
     let mut text = String::new();
     let mut line = |l: String| {
-        eprintln!("{l}");
+        mivc_core::safe_eprintln!("{l}");
         text.push_str(&l);
         text.push('\n');
     };

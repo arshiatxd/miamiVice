@@ -581,7 +581,7 @@ pub fn load(path: PathBuf) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let text = file::default_text();
             match save(&path, &text) {
-                Ok(()) => println!(
+                Ok(()) => mivc_core::safe_println!(
                     "settings       {} written with its defaults",
                     path.display()
                 ),
@@ -672,7 +672,7 @@ pub fn load(path: PathBuf) {
                 .map(|(t, _)| format!("{}={t} ({})", o.def.key, o.def.env.unwrap_or_default()))
         })
         .collect();
-    println!(
+    mivc_core::safe_println!(
         "settings       {}: {}{}",
         path.display(),
         if set.is_empty() {
@@ -701,7 +701,7 @@ pub fn load(path: PathBuf) {
             (None, Some(i)) => format!("{} from {}", o.def.choices[i].text, path.display()),
             (None, None) => "the title's own, its saved setting".to_owned(),
         };
-        println!("resolution     the title's output size this run: {given}");
+        mivc_core::safe_println!("resolution     the title's output size this run: {given}");
     }
     *state() = Some(State {
         path,
@@ -989,7 +989,7 @@ pub unsafe fn applying(block: *mut u8) {
                     ));
                 }
                 if o.def.env == Some("LARP_FRAME_RATE") && o.env.is_some() && was != v {
-                    println!(
+                    mivc_core::safe_println!(
                         "frame rate     the title's settings held a cap of {was} frames a second: made {v} (LARP_FRAME_RATE)"
                     );
                 }
@@ -997,7 +997,7 @@ pub unsafe fn applying(block: *mut u8) {
         }
     }
     if first {
-        println!(
+        mivc_core::safe_println!(
             "settings       the title's first settings apply: {}",
             if ours.is_empty() {
                 "nothing of ours in it".to_owned()
@@ -1097,7 +1097,7 @@ pub unsafe fn asking(manager: usize) {
     };
     #[cfg(feature = "diagnostics")]
     count::given(changed & 1 != 0);
-    println!(
+    mivc_core::safe_println!(
         "settings       given at once to the title's settings manager ({}): {}{}",
         thread(),
         given.join(", "),

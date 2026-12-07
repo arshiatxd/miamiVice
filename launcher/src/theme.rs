@@ -704,7 +704,7 @@ pub fn estimate_system_budgets(cfg: &LauncherConfig, hw: &HardwareInfo) -> (u64,
         4096 => 2250.0,
         2048 => 1320.0,
         _ => 720.0,
-    } - (cfg.mip_lod_bias * 220.0);
+    } - ((cfg.mip_lod_bias + 1.5).max(0.0) * 140.0);
     let shadow_mb = match cfg.shadow_quality.min(3) {
         0 => 180.0,
         1 => 350.0,

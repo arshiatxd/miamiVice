@@ -239,10 +239,56 @@ fn is_stale_dev_game_path_with(path: &str, file_exists: bool) -> bool {
     !file_exists && path.trim().eq_ignore_ascii_case(r"F:\ggs\videogame2\game_scarlett_master.exe")
 }
 
-/// Migrates existing launcher JSON on update (enables startup pipeline hold for pre-v1 configs
-/// and clears any non-existent hardcoded dev `game_exe` path).
+/// Migrates existing launcher JSON on update (enables startup pipeline hold for pre-v1 configs,
+/// restores native `-1.5` mip bias for pre-v2 configs, and clears non-existent dev `game_exe` paths).
 fn migrate_existing_launcher_config(install_dir: &Path) -> bool {
     migrate_existing_launcher_config_with(install_dir, |p| Path::new(p).is_file())
+}
+
+fn migrate_legacy_engine_settings_ini(data_root: &Path) {
+    let ini_path = data_root.join("7952987A").join("settings.ini");
+    let Ok(existing) = std::fs::read_to_string(&ini_path) else {
+        return;
+    };
+    let line_ending = if existing.contains("\r\n") { "\r\n" } else { "\n" };
+    let had_bom = existing.starts_with('\u{FEFF}');
+    let mut changed = false;
+    let lines: Vec<String> = existing
+        .trim_start_matches('\u{FEFF}')
+        .lines()
+        .map(|line| {
+            let trimmed = line.trim();
+            if matches!(
+                trimmed,
+                "manual_mip_bias = 0"
+                    | "manual_mip_bias = 0.5"
+                    | "manual_mip_bias = 0.25"
+            ) {
+                changed = true;
+                "manual_mip_bias = default".to_owned()
+            } else if trimmed == "decoration_resolution_shift = 1" {
+                changed = true;
+                "decoration_resolution_shift = default".to_owned()
+            } else if trimmed == "max_tex_upgrades_per_frame = 2" {
+                changed = true;
+                "max_tex_upgrades_per_frame = default".to_owned()
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect();
+    if !changed {
+        return;
+    }
+    let mut out = String::with_capacity(existing.len() + 64);
+    if had_bom {
+        out.push('\u{FEFF}');
+    }
+    out.push_str(&lines.join(line_ending));
+    if existing.ends_with('\n') {
+        out.push_str(line_ending);
+    }
+    let _ = std::fs::write(&ini_path, out);
 }
 
 fn migrate_existing_launcher_config_with(
@@ -266,7 +312,24 @@ fn migrate_existing_launcher_config_with(
         .unwrap_or(0);
     if rev < 1 {
         obj.insert("skip_startup_pipeline_hold".into(), serde_json::Value::Bool(false));
-        obj.insert("config_revision".into(), serde_json::Value::from(1u64));
+        changed = true;
+    }
+    if rev < 2 {
+        let reset_mip = obj
+            .get("mip_lod_bias")
+            .and_then(|v| v.as_f64())
+            .is_none_or(|bias| bias >= -0.05);
+        if reset_mip {
+            obj.insert("mip_lod_bias".into(), serde_json::Value::from(-1.5));
+        }
+        obj.insert("config_revision".into(), serde_json::Value::from(2u64));
+        let data_root = obj
+            .get("data_root")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\miamivice-data"));
+        migrate_legacy_engine_settings_ini(&data_root);
         changed = true;
     }
     if let Some(g) = obj.get("game_exe").and_then(|v| v.as_str())
@@ -903,30 +966,54 @@ mod tests {
     }
 
     #[test]
-    fn migrate_existing_launcher_config_resets_legacy_hold_and_preserves_v1() {
+    fn migrate_existing_launcher_config_resets_legacy_hold_and_mip_bias() {
         let tmp = std::env::temp_dir().join(format!("mivc_inst_mig_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&tmp);
+        let data_dir = tmp.join("data");
+        let title_dir = data_dir.join("7952987A");
+        let _ = std::fs::create_dir_all(&title_dir);
         let cfg_path = tmp.join("miamivice_launcher.json");
-        std::fs::write(&cfg_path, r#"{"skip_startup_pipeline_hold": true, "preset": "Custom"}"#)
-            .unwrap();
+        let ini_path = title_dir.join("settings.ini");
+        std::fs::write(
+            &ini_path,
+            "[untested]\nmanual_mip_bias = 0.5\ndecoration_resolution_shift = 1\nmax_tex_upgrades_per_frame = 2\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &cfg_path,
+            serde_json::json!({
+                "skip_startup_pipeline_hold": true,
+                "mip_lod_bias": 0.59538245,
+                "data_root": data_dir.to_string_lossy(),
+                "preset": "Custom"
+            })
+            .to_string(),
+        )
+        .unwrap();
 
         assert!(migrate_existing_launcher_config(&tmp));
         let v1: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
         assert_eq!(v1["skip_startup_pipeline_hold"], false);
-        assert_eq!(v1["config_revision"], 1);
+        assert_eq!(v1["mip_lod_bias"], -1.5);
+        assert_eq!(v1["config_revision"], 2);
         assert_eq!(v1["preset"], "Custom");
 
-        // Second pass leaves a user override on revision 1+ untouched.
+        let ini_after = std::fs::read_to_string(&ini_path).unwrap();
+        assert!(ini_after.contains("manual_mip_bias = default"), "{ini_after}");
+        assert!(ini_after.contains("decoration_resolution_shift = default"), "{ini_after}");
+        assert!(ini_after.contains("max_tex_upgrades_per_frame = default"), "{ini_after}");
+
+        // Second pass leaves a user override on revision 2+ untouched.
         std::fs::write(
             &cfg_path,
-            r#"{"skip_startup_pipeline_hold": true, "config_revision": 1}"#,
+            r#"{"skip_startup_pipeline_hold": true, "mip_lod_bias": 0.5, "config_revision": 2}"#,
         )
         .unwrap();
         assert!(!migrate_existing_launcher_config(&tmp));
         let v2: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
         assert_eq!(v2["skip_startup_pipeline_hold"], true);
+        assert_eq!(v2["mip_lod_bias"], 0.5);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -952,7 +1039,7 @@ mod tests {
         let cfg_path = tmp.join("miamivice_launcher.json");
         std::fs::write(
             &cfg_path,
-            r#"{"config_revision": 1, "game_exe": "F:\\ggs\\videogame2\\game_scarlett_master.exe"}"#,
+            r#"{"config_revision": 2, "game_exe": "F:\\ggs\\videogame2\\game_scarlett_master.exe"}"#,
         )
         .unwrap();
 

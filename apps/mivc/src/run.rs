@@ -76,8 +76,8 @@ pub fn run(
     let hash = prepared.original_hash.to_hex();
     let build = mivc_game::identify(&hash);
     match build {
-        Some(build) => println!("build          {} ({hash})", build.label),
-        None => println!("build          unknown ({hash})"),
+        Some(build) => mivc_core::safe_println!("build          {} ({hash})", build.label),
+        None => mivc_core::safe_println!("build          unknown ({hash})"),
     }
 
     let title_dir = exe.parent().unwrap_or(Path::new("."));
@@ -115,7 +115,7 @@ pub fn run(
     mivc_hle::runtime::set_main_image(image.base());
     mivc_hle::runtime::set_image_path(image.base(), exe);
     mivc_hle::modules::kernel::set_title_args(exe, title_args);
-    println!(
+    mivc_core::safe_println!(
         "mapped at      {:#x} (preferred {:#x})",
         image.base(),
         image.info().image_base
@@ -127,7 +127,7 @@ pub fn run(
     });
     let wanted = |dll: &str| title_dll(&resolver.host, dll);
     let storage = cfg.data_subdir(&format!("{:08X}/storage", title.id))?;
-    println!(
+    mivc_core::safe_println!(
         "title          {:08X}, storage {} ({} MB)",
         title.id,
         storage.display(),
@@ -147,11 +147,11 @@ pub fn run(
         Console::SeriesX => mivc_hle::console::Console::SeriesX,
         Console::SeriesS => mivc_hle::console::Console::SeriesS,
     });
-    println!("console        {}", mivc_hle::console::current().name());
+    mivc_core::safe_println!("console        {}", mivc_hle::console::current().name());
     mivc_hle::cardmem::ask(card_budget.map(|mb| mb << 20));
     let dlls = mivc_loader::load_title_dlls(image.info(), title_dir, &images, &wanted)?;
     for (name, dll) in &dlls {
-        println!("title dll      {name} at {:#x}", dll.base());
+        mivc_core::safe_println!("title dll      {name} at {:#x}", dll.base());
         mivc_hle::runtime::set_image_path(dll.base(), &title_dir.join(name));
     }
 
@@ -167,7 +167,7 @@ pub fn run(
     // LARP_SKIP_BINK / LARP_SKIP_INTRO ask for it (bound as before otherwise).
     let with_dlls = mivc_hle::modules::bink::SkipMovies { inner: &with_dlls };
     let show = |name: &str, report: BindReport| {
-        println!(
+        mivc_core::safe_println!(
             "bound          {name}: {} hle, {} host, {} title, {} missing",
             report.hle,
             report.host,
@@ -175,7 +175,7 @@ pub fn run(
             report.missing.len()
         );
         for m in &report.missing {
-            println!("  missing      {}!{}", m.dll, m.symbol);
+            mivc_core::safe_println!("  missing      {}!{}", m.dll, m.symbol);
         }
     };
     for (name, dll) in &dlls {
@@ -184,7 +184,7 @@ pub fn run(
     let exe_name = exe.file_name().unwrap_or_default().to_string_lossy();
     show(&exe_name, image.bind_imports(&with_dlls, policy)?);
     if !execute {
-        println!("not executing (pass --execute to start the title)");
+        mivc_core::safe_println!("not executing (pass --execute to start the title)");
         return Ok(());
     }
     #[cfg(windows)]
@@ -224,8 +224,8 @@ pub fn run(
             
             if let Some(b) = build {
                 match unsafe { mivc_game::prompts::hook::install(&image, b.key_prompts, style) } {
-                    Ok(()) => println!("prompts        {label}: hook placed"),
-                    Err(refused) => println!("prompts        {label}: {refused}"),
+                    Ok(()) => mivc_core::safe_println!("prompts        {label}: hook placed"),
+                    Err(refused) => mivc_core::safe_println!("prompts        {label}: {refused}"),
                 }
             }
         }
@@ -252,7 +252,7 @@ pub fn run(
             // SAFETY: the mapped image is live and no title thread has started.
             unsafe { crate::hooks::ultrawide_output(&hash, image.base(), series_s, res, legacy)? };
             let _ = mivc_core::NATIVE_OUTPUT.set(res);
-            println!("resolution     native SDR display mode {}x{}", res.0, res.1);
+            mivc_core::safe_println!("resolution     native SDR display mode {}x{}", res.0, res.1);
         } else {
             crate::hooks::ui_pool_for_resolution(&hash, image.base(), series_s, res);
         }
@@ -332,7 +332,7 @@ pub fn run(
     if mivc_hle::modules::gameinput::stop_playstation_rumble() {
         std::thread::sleep(std::time::Duration::from_millis(40));
     }
-    println!("title exited with {code}");
+    mivc_core::safe_println!("title exited with {code}");
     Ok(())
 }
 
@@ -353,7 +353,7 @@ fn pipelines_dir(cfg: &mivc_core::Config, settings: &Path) -> Result<std::path::
         match cache_dir_at(&dir) {
             Ok(dir) => {
                 let fixed = from == PipelinesFrom::Env && pipelines_override(None, setting.as_deref()).is_some();
-                println!(
+                mivc_core::safe_println!(
                     "pipelines      kept in {} (from {by}){}",
                     dir.display(),
                     if fixed { "; fixed by the environment: pipeline_cache_dir (LARP_PIPELINE_CACHE_DIR)" } else { "" }
@@ -447,14 +447,14 @@ fn dlss(hash: &str, image: &mivc_loader::LoadedImage) -> Result<()> {
         return Ok(());
     }
     let not_used = |why: &str| {
-        println!("dlss           not used: {why}");
+        mivc_core::safe_println!("dlss           not used: {why}");
         dlss::not_used(why);
         if let Some(mode) = mode {
             crate::hooks::upscaler_mode_pick_only(image.base(), &mode);
         }
     };
     let Some(mode) = mode else {
-        println!("dlss           not used: no hooks for this build (the upscaler's pick)");
+        mivc_core::safe_println!("dlss           not used: no hooks for this build (the upscaler's pick)");
         dlss::not_used("no hooks for this build (the upscaler's pick)");
         return Ok(());
     };
@@ -478,11 +478,11 @@ fn dlss(hash: &str, image: &mivc_loader::LoadedImage) -> Result<()> {
     ] {
         match prepared {
             Ok(line) => {
-                println!("dlss           {name}: {line}");
+                mivc_core::safe_println!("dlss           {name}: {line}");
                 ready = true;
             }
             Err(why) => {
-                println!("dlss           {name} not there: {why}");
+                mivc_core::safe_println!("dlss           {name} not there: {why}");
                 dlss::missing(upscaler, &why);
             }
         }
@@ -504,7 +504,7 @@ fn dlss(hash: &str, image: &mivc_loader::LoadedImage) -> Result<()> {
         // Each generator's answer: NGX's where DLSS's prepare made it
         // ready, AMD's where its runtime loads (`mivc_hle::ffx::prepare`).
         for line in mivc_hle::dlssfg::prepare() {
-            println!("dlss           {line}");
+            mivc_core::safe_println!("dlss           {line}");
         }
     }
     Ok(())
@@ -572,7 +572,7 @@ impl LateDlls {
                 // As at startup: Bink imports of DLLs loaded later too.
                 let resolver = mivc_hle::modules::bink::SkipMovies { inner: &resolver };
                 for (name, dll) in &new {
-                    println!(
+                    mivc_core::safe_println!(
                         "title dll      {name} at {:#x} (loaded by the title)",
                         dll.base()
                     );
@@ -780,7 +780,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             // SAFETY: at the start, before any thread of ours reads the environment.
             unsafe { std::env::set_var(var, to) };
             mivc_hle::settings::set_by_menu(var);
-            println!("settings       menu: {var}={to}");
+            mivc_core::safe_println!("settings       menu: {var}={to}");
         }
     }
     let budget = |key: &str| value(key).and_then(|v| crate::parse_budget_mb(&v).ok());
@@ -800,10 +800,10 @@ fn quiet_title_watchdog(base: usize, hash: &blake3::Hash) {
         return;
     }
     let Some(flag) = mivc_loader::watchdog_quit_flag(base, hash) else {
-        eprintln!("LARP_TITLE_WATCHDOG=0: the title's watchdog is not where it is in 1.0.2.1; left alone");
+        mivc_core::safe_eprintln!("LARP_TITLE_WATCHDOG=0: the title's watchdog is not where it is in 1.0.2.1; left alone");
         return;
     };
-    eprintln!("LARP_TITLE_WATCHDOG=0: the title's 30 s watchdog is told to quit");
+    mivc_core::safe_eprintln!("LARP_TITLE_WATCHDOG=0: the title's 30 s watchdog is told to quit");
     let started = std::thread::Builder::new().name("mivc-watchdog-off".to_owned()).spawn(move || loop {
         // SAFETY: a byte of the image's writable data (the flag the
         // watchdog reads), found by `watchdog_quit_flag`.
@@ -812,6 +812,6 @@ fn quiet_title_watchdog(base: usize, hash: &blake3::Hash) {
         std::thread::sleep(std::time::Duration::from_millis(500));
     });
     if let Err(error) = started {
-        eprintln!("LARP_TITLE_WATCHDOG=0: the title's watchdog could not be told to quit: {error}");
+        mivc_core::safe_eprintln!("LARP_TITLE_WATCHDOG=0: the title's watchdog could not be told to quit: {error}");
     }
 }

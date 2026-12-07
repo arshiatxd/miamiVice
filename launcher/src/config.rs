@@ -10,7 +10,7 @@ use crate::gpu::{GpuTier, GpuVendor, HardwareInfo};
 pub const FRAME_LOCK_VSYNC: u32 = 0;
 pub const FRAME_LOCK_MAX_CAP: u32 = 240;
 pub const FRAME_LOCK_UNLIMITED: u32 = 241;
-pub const CURRENT_CONFIG_REVISION: u32 = 1;
+pub const CURRENT_CONFIG_REVISION: u32 = 2;
 
 fn default_legacy_config_revision() -> u32 {
     0
@@ -740,7 +740,7 @@ impl Default for LauncherConfig {
             grass_lod: 0.85,
             small_cull_threshold: 1.0,
             texture_max_dim: 0,
-            mip_lod_bias: 0.0,
+            mip_lod_bias: -1.5,
             anisotropic: 16,
             levels_on_demand: "0".into(),
             skip_mips: 0,
@@ -994,7 +994,7 @@ impl LauncherConfig {
                 self.grass_lod = 0.85;
                 self.small_cull_threshold = 1.0;
                 self.texture_max_dim = if hw.vram_mb >= 10_000 { 0 } else if constrained { 2048 } else { 0 };
-                self.mip_lod_bias = 0.0;
+                self.mip_lod_bias = -1.5;
                 self.anisotropic = 16;
                 self.levels_on_demand = "0".into();
                 self.skip_mips = 0;
@@ -1031,7 +1031,7 @@ impl LauncherConfig {
                 self.grass_lod = 0.55;
                 self.small_cull_threshold = 1.25;
                 self.texture_max_dim = 2048;
-                self.mip_lod_bias = 0.0;
+                self.mip_lod_bias = -1.5;
                 self.anisotropic = 8;
                 self.levels_on_demand = "0".into();
                 self.skip_mips = 0;
@@ -1068,7 +1068,7 @@ impl LauncherConfig {
                 self.grass_lod = 0.15;
                 self.small_cull_threshold = 3.5;
                 self.texture_max_dim = 1024;
-                self.mip_lod_bias = 0.5;
+                self.mip_lod_bias = -1.0;
                 self.anisotropic = 4;
                 self.levels_on_demand = "0".into();
                 self.skip_mips = 0;
@@ -1225,13 +1225,7 @@ impl LauncherConfig {
         } else {
             0
         };
-        self.mip_lod_bias = if hw.vram_mb <= 7500 {
-            0.5
-        } else if hw.vram_mb <= 8500 {
-            0.25
-        } else {
-            0.0
-        };
+        self.mip_lod_bias = -1.5;
         self.dstorage_staging_mb = if hw.is_8gb_tier() {
             128
         } else if hw.is_16gb_or_less() || hw.game_is_hdd {
@@ -1405,12 +1399,22 @@ impl LauncherConfig {
 
     /// Migrates legacy saved settings once when upgrading from an older revision.
     pub fn apply_migrations(&mut self) -> bool {
+        let mut changed = false;
         if self.config_revision < 1 {
             self.skip_startup_pipeline_hold = false;
-            self.config_revision = CURRENT_CONFIG_REVISION;
-            return true;
+            changed = true;
         }
-        false
+        if self.config_revision < 2 {
+            if self.mip_lod_bias >= -0.05 {
+                self.mip_lod_bias = -1.5;
+            }
+            changed = true;
+        }
+        if self.config_revision < CURRENT_CONFIG_REVISION {
+            self.config_revision = CURRENT_CONFIG_REVISION;
+            changed = true;
+        }
+        changed
     }
 
     pub fn import_ingame_menu_overrides(&mut self) {
@@ -1830,10 +1834,10 @@ impl LauncherConfig {
         xml = replace_xml_val(&xml, "waterReflectionResX", if self.water_quality > 0 { w_x } else { "256" });
         xml = replace_xml_val(&xml, "waterReflectionResY", if self.water_quality > 0 { w_y } else { "128" });
         xml = replace_xml_val(&xml, "ssroSampleCount", ssro);
-        xml = replace_xml_val(&xml, "decorationResolutionShift", if self.shadow_quality <= 1 { "2" } else { "1" });
+        xml = replace_xml_val(&xml, "decorationResolutionShift", if self.shadow_quality <= 1 { "1" } else { "0" });
         xml = replace_xml_val(&xml, "vehicleLodBias", if is_low { "1.000000" } else { "0.000000" });
         xml = replace_xml_val(&xml, "motionBlur", if self.motion_blur { "true" } else { "false" });
-        xml = replace_xml_val(&xml, "maxTexUpgradesPerFrame", if is_low { "3" } else { "5" });
+        xml = replace_xml_val(&xml, "maxTexUpgradesPerFrame", if self.preset == HardwarePreset::LowMaxFps { "3" } else { "5" });
 
         let _ = std::fs::write(&xml_path, xml);
         self.sync_engine_settings_ini();
@@ -1905,10 +1909,14 @@ impl LauncherConfig {
             self.small_cull_threshold,
             &[(0.0, "0"), (0.5, "0.5"), (1.0, "1"), (2.0, "2"), (4.0, "4")],
         );
-        let mip_s = nearest_choice(
-            self.mip_lod_bias,
-            &[(-2.0, "-2"), (-1.0, "-1"), (-0.5, "-0.5"), (0.0, "0"), (0.5, "0.5"), (1.0, "1")],
-        );
+        let mip_s = if (self.mip_lod_bias + 1.5).abs() < 0.05 {
+            "default"
+        } else {
+            nearest_choice(
+                self.mip_lod_bias,
+                &[(-2.0, "-2"), (-1.0, "-1"), (-0.5, "-0.5"), (0.0, "0"), (0.5, "0.5"), (1.0, "1")],
+            )
+        };
 
         upsert_ini_key(&mut lines, "picture", "motion_blur", if self.motion_blur { "on" } else { "off" });
 
@@ -1929,7 +1937,7 @@ impl LauncherConfig {
             ("shadow_long_shadows", sh_toggle),
             ("shadow_particle_shadows", sh_toggle),
             ("shadow_alpha_tinted_shadows", sh_toggle),
-            ("decoration_resolution_shift", if self.shadow_quality <= 1 { "2" } else { "1" }),
+            ("decoration_resolution_shift", if self.shadow_quality <= 1 { "1" } else { "default" }),
             ("rt_directional_shadows", rt_qual),
             ("rt_local_shadows", rt_qual),
             ("bvh_quality", rt_qual),
@@ -1966,7 +1974,7 @@ impl LauncherConfig {
             ("decal_quality", if is_low { "low" } else { "default" }),
             ("fur_display_quality", if is_low { "low" } else { "default" }),
             ("deepsurface_quality", if is_low { "low" } else { "default" }),
-            ("max_tex_upgrades_per_frame", if is_low { "2" } else { "default" }),
+            ("max_tex_upgrades_per_frame", if is_strict_low { "2" } else { "default" }),
         ];
         for (k, v) in low_extra {
             upsert_ini_key(&mut lines, "untested", k, v);
@@ -2176,40 +2184,58 @@ mod tests {
         assert!(text.contains("vehicle_hd_count = 0"), "{text}");
         assert!(text.contains("async_compute_enabled = off"), "{text}");
         assert!(text.contains("tree_quality = low"), "{text}");
-        // CPU draw-call boost must not downgrade GI/lighting quality on non-LowMaxFps presets.
+        // CPU draw-call boost must not downgrade GI/lighting quality or mip upgrade rate on non-LowMaxFps presets.
         assert!(text.contains("global_illumination_quality = default"), "{text}");
         assert!(text.contains("lighting_quality = default"), "{text}");
+        assert!(text.contains("max_tex_upgrades_per_frame = default"), "{text}");
+        assert!(text.contains("decoration_resolution_shift = 1"), "{text}");
 
         cfg.cpu_draw_boost = false;
+        cfg.shadow_quality = 3;
+        cfg.mip_lod_bias = -1.5;
         cfg.sync_engine_settings_ini();
         let text2 = std::fs::read_to_string(&ini_path).unwrap();
         assert!(text2.contains("async_compute_enabled = default"), "{text2}");
         assert!(text2.contains("tree_quality = default"), "{text2}");
+        assert!(text2.contains("manual_mip_bias = default"), "{text2}");
+        assert!(text2.contains("decoration_resolution_shift = default"), "{text2}");
 
         cfg.preset = HardwarePreset::LowMaxFps;
         cfg.sync_engine_settings_ini();
         let text3 = std::fs::read_to_string(&ini_path).unwrap();
         assert!(text3.contains("global_illumination_quality = low"), "{text3}");
         assert!(text3.contains("lighting_quality = low"), "{text3}");
+        assert!(text3.contains("max_tex_upgrades_per_frame = 2"), "{text3}");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
-    fn legacy_config_migration_disables_skip_startup_pipeline_hold_once() {
+    fn legacy_config_migration_disables_skip_startup_pipeline_hold_and_fixes_mip_bias() {
         let mut cfg: LauncherConfig =
-            serde_json::from_str(r#"{"skip_startup_pipeline_hold": true}"#).unwrap();
+            serde_json::from_str(r#"{"skip_startup_pipeline_hold": true, "mip_lod_bias": 0.59538245}"#).unwrap();
         assert_eq!(cfg.config_revision, 0);
         assert!(cfg.skip_startup_pipeline_hold);
 
         assert!(cfg.apply_migrations());
         assert!(!cfg.skip_startup_pipeline_hold);
+        assert!((cfg.mip_lod_bias - (-1.5)).abs() < 0.001);
         assert_eq!(cfg.config_revision, CURRENT_CONFIG_REVISION);
 
-        // Once migrated to revision 1, a user re-enabling it keeps their choice.
+        // Revision 1 with legacy positive/zero mip_lod_bias migrates once to -1.5.
+        let mut cfg_v1: LauncherConfig =
+            serde_json::from_str(r#"{"config_revision": 1, "skip_startup_pipeline_hold": true, "mip_lod_bias": 0.0}"#).unwrap();
+        assert!(cfg_v1.apply_migrations());
+        assert!(cfg_v1.skip_startup_pipeline_hold);
+        assert!((cfg_v1.mip_lod_bias - (-1.5)).abs() < 0.001);
+        assert_eq!(cfg_v1.config_revision, CURRENT_CONFIG_REVISION);
+
+        // Once migrated to revision 2, a user setting explicit values keeps them.
         cfg.skip_startup_pipeline_hold = true;
+        cfg.mip_lod_bias = 0.5;
         assert!(!cfg.apply_migrations());
         assert!(cfg.skip_startup_pipeline_hold);
+        assert!((cfg.mip_lod_bias - 0.5).abs() < 0.001);
     }
 
     #[test]

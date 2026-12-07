@@ -217,17 +217,17 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
         Store::Menu => menu::set_value(s, o.key, (to != 0 && !value.is_empty()).then_some(value)),
         Store::Controls => {
             if let Err(e) = set_controls_value(o.key, value) {
-                println!("settings       menu: controls.ini not written ({e})");
+                mivc_core::safe_println!("settings       menu: controls.ini not written ({e})");
             }
         }
     }
     if o.key == "display_mode" {
         // Also at once, as Alt+Enter does.
         let now = mivc_gpu::set_borderless(value == "borderless");
-        println!("settings       menu: display_mode -> {}{}", name(o.values[to].1), if now { "" } else { " at the next start" });
+        mivc_core::safe_println!("settings       menu: display_mode -> {}{}", name(o.values[to].1), if now { "" } else { " at the next start" });
         return;
     }
-    println!("settings       menu: {} at the next start -> {}", o.key, name(o.values[to].1));
+    mivc_core::safe_println!("settings       menu: {} at the next start -> {}", o.key, name(o.values[to].1));
 }
 
 const PERFORMANCE_SETTINGS: &[(&str, &str)] = &[
@@ -331,11 +331,11 @@ pub(super) fn restart() -> bool {
     }
     match cmd.spawn() {
         Ok(_) => {
-            println!("settings       menu: restarting");
+            mivc_core::safe_println!("settings       menu: restarting");
             std::process::exit(0);
         }
         Err(e) => {
-            println!("settings       menu: restart not started ({e})");
+            mivc_core::safe_println!("settings       menu: restart not started ({e})");
             false
         }
     }
@@ -398,7 +398,7 @@ pub(super) fn set_heap(mb: u32) -> bool {
     if started {
         *ASKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(mb);
     }
-    println!("settings       menu: shader heap {mb} MiB {}", if started { "asked as Administrator" } else { "not asked (refused)" });
+    mivc_core::safe_println!("settings       menu: shader heap {mb} MiB {}", if started { "asked as Administrator" } else { "not asked (refused)" });
     started
 }
 

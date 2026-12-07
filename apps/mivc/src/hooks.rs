@@ -278,7 +278,7 @@ pub fn ui_pool_for_resolution(blake3_hex: &str, base: usize, series_s: bool, (w,
                 pool_mb = pool >> 20,
                 "hook: UI memory pool patched for custom resolution"
             );
-            println!(
+            mivc_core::safe_println!(
                 "resolution     UI memory pool adjusted to {} MiB for {w}x{h}",
                 pool >> 20
             );
@@ -1810,7 +1810,7 @@ pub fn upscaler_mode(base: usize, mode: &mivc_game::hooks::UpscalerMode) -> bool
             f.rva
         ),
         Err(e) => {
-            println!("dlss           not used: frame_upscaler_fsr_render_size at title+{:#x} not placed: {e}", f.rva);
+            mivc_core::safe_println!("dlss           not used: frame_upscaler_fsr_render_size at title+{:#x} not placed: {e}", f.rva);
             mivc_hle::dlss::not_used("a hook of the title's upscaler was not placed");
             return false;
         }
@@ -1848,7 +1848,7 @@ pub fn upscaler_mode(base: usize, mode: &mivc_game::hooks::UpscalerMode) -> bool
             true
         }
         Err(e) => {
-            println!("dlss           not used: frame_upscaler_pick_mode at title+{:#x} not placed: {e}", f.rva);
+            mivc_core::safe_println!("dlss           not used: frame_upscaler_pick_mode at title+{:#x} not placed: {e}", f.rva);
             mivc_hle::dlss::not_used("a hook of the title's upscaler was not placed");
             false
         }

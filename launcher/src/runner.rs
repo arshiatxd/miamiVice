@@ -1,13 +1,15 @@
 // --- Process & Cache Utilities ---
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
+use std::fs::OpenOptions;
+use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -1440,8 +1442,9 @@ pub fn spawn_game(cfg: LauncherConfig, hw: HardwareInfo, worker: Arc<Mutex<Worke
         } else {
             "series-s"
         };
-        let log_sink = open_session_log_file();
-        if let Some((ref path, _)) = log_sink {
+        let mut log_sink = open_session_log_file();
+        let log_path = log_sink.as_ref().map(|(p, _)| p.clone());
+        if let Some(ref path) = log_path {
             worker
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1468,6 +1471,11 @@ pub fn spawn_game(cfg: LauncherConfig, hw: HardwareInfo, worker: Arc<Mutex<Worke
                 log_sink.as_ref().map(|(_, f)| Arc::clone(f)),
             );
         }
+        if let Some((_, file_arc)) = log_sink.take()
+            && let Ok(mut fh) = file_arc.lock()
+        {
+            let _ = fh.flush();
+        }
 
         cfg.sync_game_xml();
 
@@ -1481,9 +1489,7 @@ pub fn spawn_game(cfg: LauncherConfig, hw: HardwareInfo, worker: Arc<Mutex<Worke
         if cfg.mod_skip_intro {
             cmd.arg("--").arg("-skipToIIS");
         }
-        cmd.envs(&env)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        cmd.envs(&env);
         hide_window(&mut cmd);
 
         {
@@ -1491,13 +1497,7 @@ pub fn spawn_game(cfg: LauncherConfig, hw: HardwareInfo, worker: Arc<Mutex<Worke
             st.progress = 1.0;
             st.status = format!("Running · {} · {}", cfg.preset.short_label(), cfg.resolution.label());
         }
-        stream_command(
-            cmd,
-            &worker,
-            "Game",
-            (0.0, 1.0),
-            log_sink.as_ref().map(|(_, f)| Arc::clone(f)),
-        );
+        run_game_with_log_tail(cmd, &worker, log_path.as_deref());
 
         let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
         st.busy = false;
@@ -1684,6 +1684,121 @@ pub fn terminate_worker_on_exit(worker: &Arc<Mutex<WorkerState>>) {
     }
 }
 
+/// Reads lines lossily so invalid UTF-8 bytes never truncate piped child output.
+fn read_lines_lossy<R: std::io::Read>(reader: R, mut on_line: impl FnMut(&str)) {
+    let mut br = BufReader::new(reader);
+    let mut buf = Vec::with_capacity(256);
+    loop {
+        buf.clear();
+        match br.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                let line = String::from_utf8_lossy(&buf);
+                on_line(line.trim_end_matches(['\r', '\n']));
+            }
+        }
+    }
+}
+
+/// Runs the game with stdout/stderr redirected directly to the session log file so closing
+/// the launcher never closes the runtime's stdio handles, while tailing new lines for the UI.
+fn run_game_with_log_tail(
+    mut cmd: Command,
+    worker: &Arc<Mutex<WorkerState>>,
+    log_path: Option<&Path>,
+) -> Option<std::process::ExitStatus> {
+    let initial_offset = log_path
+        .and_then(|p| std::fs::metadata(p).ok())
+        .map_or(0, |m| m.len());
+    let redirected = log_path.and_then(|p| {
+        let out = OpenOptions::new().create(true).append(true).open(p).ok()?;
+        let err = out.try_clone().ok()?;
+        Some((out, err))
+    });
+    if let Some((out, err)) = redirected {
+        cmd.stdout(Stdio::from(out)).stderr(Stdio::from(err));
+    } else {
+        cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    }
+
+    let spawn_res = cmd.spawn();
+    drop(cmd);
+
+    match spawn_res {
+        Ok(mut child) => {
+            if let Ok(mut st) = worker.lock() {
+                st.active_pid = Some(child.id());
+            }
+            let done = Arc::new(AtomicBool::new(false));
+            let tail_handle = log_path.map(|p| {
+                let path = p.to_path_buf();
+                let w = Arc::clone(worker);
+                let stop = Arc::clone(&done);
+                std::thread::spawn(move || {
+                    let mut offset = initial_offset;
+                    let mut buf = Vec::with_capacity(512);
+                    loop {
+                        let finished = stop.load(Ordering::Acquire);
+                        if let Ok(file) = OpenOptions::new().read(true).open(&path) {
+                            let mut br = BufReader::new(file);
+                            if br.seek(SeekFrom::Start(offset)).is_ok() {
+                                loop {
+                                    buf.clear();
+                                    match br.read_until(b'\n', &mut buf) {
+                                        Ok(0) | Err(_) => break,
+                                        Ok(n) => {
+                                            if !buf.ends_with(b"\n") && !finished {
+                                                break;
+                                            }
+                                            offset += n as u64;
+                                            let line = String::from_utf8_lossy(&buf);
+                                            let trimmed = line.trim_end_matches(['\r', '\n']);
+                                            w.lock()
+                                                .unwrap_or_else(|e| e.into_inner())
+                                                .push_log(format!("[Game] {trimmed}"));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if finished {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(150));
+                    }
+                })
+            });
+
+            let wait_res = child.wait();
+            done.store(true, Ordering::Release);
+            if let Some(h) = tail_handle {
+                let _ = h.join();
+            }
+            match wait_res {
+                Ok(status) => {
+                    let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
+                    st.active_pid = None;
+                    st.push_log(format!("[Game] exited with {status}"));
+                    Some(status)
+                }
+                Err(err) => {
+                    let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
+                    st.active_pid = None;
+                    st.push_log(format!("[Game] wait error: {err}"));
+                    None
+                }
+            }
+        }
+        Err(err) => {
+            worker
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push_log(format!("[Game] failed to launch: {err}"));
+            None
+        }
+    }
+}
+
 /// Spawns `cmd`, streams stdout/stderr logs and progress, joins reader threads, and returns exit status.
 fn stream_command(
     mut cmd: Command,
@@ -1702,7 +1817,7 @@ fn stream_command(
                 let t = tag.to_string();
                 let sink = file_sink.clone();
                 std::thread::spawn(move || {
-                    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    read_lines_lossy(stdout, |line| {
                         if let Some(ref f) = sink
                             && let Ok(mut fh) = f.lock()
                         {
@@ -1711,13 +1826,13 @@ fn stream_command(
                         let mut st = w.lock().unwrap_or_else(|e| e.into_inner());
                         if !st.paused
                             && st.active_task != ActiveTask::GameRunning
-                            && let Some((frac, status)) = parse_progress_fraction(&line)
+                            && let Some((frac, status)) = parse_progress_fraction(line)
                         {
                             st.progress = range.0 + frac * (range.1 - range.0);
                             st.status = status;
                         }
                         st.push_log(format!("[{t}] {line}"));
-                    }
+                    });
                 })
             });
             let err_handle = child.stderr.take().map(|stderr| {
@@ -1725,7 +1840,7 @@ fn stream_command(
                 let t = tag.to_string();
                 let sink = file_sink.clone();
                 std::thread::spawn(move || {
-                    for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    read_lines_lossy(stderr, |line| {
                         if let Some(ref f) = sink
                             && let Ok(mut fh) = f.lock()
                         {
@@ -1734,13 +1849,13 @@ fn stream_command(
                         let mut st = w.lock().unwrap_or_else(|e| e.into_inner());
                         if !st.paused
                             && st.active_task != ActiveTask::GameRunning
-                            && let Some((frac, status)) = parse_progress_fraction(&line)
+                            && let Some((frac, status)) = parse_progress_fraction(line)
                         {
                             st.progress = range.0 + frac * (range.1 - range.0);
                             st.status = status;
                         }
                         st.push_log(format!("[{t}!] {line}"));
-                    }
+                    });
                 })
             });
             let wait_res = child.wait();
@@ -1986,5 +2101,41 @@ mod tests {
         assert_eq!(env_off.get("MIVC_FIRST_PERSON_MOD").map(String::as_str), Some("0"));
         assert_eq!(env_off.get("LARP_FIRST_PERSON_MOD").map(String::as_str), Some("0"));
         assert!(!env_off.contains_key("LARP_FIRST_PERSON"));
+    }
+
+    #[test]
+    fn read_lines_lossy_handles_invalid_utf8_without_stopping() {
+        let data: &[u8] = b"first line\r\nbad \xff\xfe bytes\nthird line\n";
+        let mut lines = Vec::new();
+        read_lines_lossy(data, |line| lines.push(line.to_owned()));
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0], "first line");
+        assert!(lines[1].starts_with("bad "));
+        assert_eq!(lines[2], "third line");
+    }
+
+    #[test]
+    fn run_game_with_log_tail_writes_to_file_and_worker_logs() {
+        let dir = std::env::temp_dir().join(format!("mivc_tail_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let log_path = dir.join("session.log");
+        let worker = Arc::new(Mutex::new(WorkerState::default()));
+
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "echo line_one & echo line_two 1>&2"]);
+        hide_window(&mut cmd);
+
+        let status = run_game_with_log_tail(cmd, &worker, Some(&log_path));
+        assert!(status.is_some_and(|s| s.success()));
+
+        let file_text = std::fs::read_to_string(&log_path).unwrap();
+        assert!(file_text.contains("line_one"), "{file_text}");
+        assert!(file_text.contains("line_two"), "{file_text}");
+
+        let logs = worker.lock().unwrap().logs.clone();
+        assert!(logs.iter().any(|l| l.contains("line_one")), "{logs:?}");
+        assert!(logs.iter().any(|l| l.contains("line_two")), "{logs:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

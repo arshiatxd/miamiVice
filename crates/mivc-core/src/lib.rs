@@ -49,3 +49,40 @@ pub fn env_os(name: &str) -> Option<std::ffi::OsString> {
     }
     std::env::var_os(name)
 }
+
+/// Writes a line to stdout without panicking if the pipe is closed (e.g. `os error 232`).
+#[macro_export]
+macro_rules! safe_println {
+    () => {{
+        let mut out = std::io::stdout().lock();
+        let _ = std::io::Write::write_all(&mut out, b"\n");
+    }};
+    ($($arg:tt)*) => {{
+        let mut out = std::io::stdout().lock();
+        let _ = std::io::Write::write_fmt(&mut out, format_args!("{}\n", format_args!($($arg)*)));
+    }};
+}
+
+/// Writes a line to stderr without panicking if the pipe is closed (e.g. `os error 232`).
+#[macro_export]
+macro_rules! safe_eprintln {
+    () => {{
+        let mut err = std::io::stderr().lock();
+        let _ = std::io::Write::write_all(&mut err, b"\n");
+    }};
+    ($($arg:tt)*) => {{
+        let mut err = std::io::stderr().lock();
+        let _ = std::io::Write::write_fmt(&mut err, format_args!("{}\n", format_args!($($arg)*)));
+    }};
+}
+
+#[cfg(test)]
+mod safe_print_tests {
+    #[test]
+    fn safe_print_macros_handle_empty_and_formatted_args() {
+        crate::safe_println!();
+        crate::safe_println!("test safe_println {}", 42);
+        crate::safe_eprintln!();
+        crate::safe_eprintln!("test safe_eprintln {}", "ok");
+    }
+}

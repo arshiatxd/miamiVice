@@ -20,14 +20,14 @@ pub fn check() {
         .unwrap_or_else(|| "MiamiViceRuntime.exe".to_owned());
     if let Some(heap_mb) = crate::nvprofile::query_heap_mb(&own) {
         if heap_mb.is_none_or(|mb| mb < 1024) {
-            eprintln!("{}", mivc_core::i18n::text("advisor.nv_heap_warn"));
-            eprintln!("{}", mivc_core::i18n::text("advisor.nv_heap_fix"));
+            mivc_core::safe_eprintln!("{}", mivc_core::i18n::text("advisor.nv_heap_warn"));
+            mivc_core::safe_eprintln!("{}", mivc_core::i18n::text("advisor.nv_heap_fix"));
         }
     }
 
     // 2. SMBIOS Type 17 RAM speed vs rated speed check (XMP/EXPO off detection)
     if let Some((configured, rated)) = check_ram_below_rated() {
-        eprintln!("{}", mivc_core::i18n::format("advisor.ram_below_rated", &[&configured, &rated]));
+        mivc_core::safe_eprintln!("{}", mivc_core::i18n::format("advisor.ram_below_rated", &[&configured, &rated]));
     }
 }
 
