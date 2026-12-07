@@ -213,6 +213,7 @@ fn build_zip_update_script(extract_dir: &Path, cache_dir: &Path, install_dir: &P
     let clean_dir = sanitize_cli_dir(install_dir);
     let target_exe = clean_dir.join("MiamiVice.exe");
     let legacy_cmd = clean_dir.join("uninstall.cmd");
+    let legacy_rt = clean_dir.join("victory.exe");
     format!(
         "@echo off\r\n\
          for /L %%i in (1,1,15) do (\r\n\
@@ -222,12 +223,14 @@ fn build_zip_update_script(extract_dir: &Path, cache_dir: &Path, install_dir: &P
          :mv_zip_ready\r\n\
          xcopy /E /Y /I /Q \"{}\\*\" \"{}\" >nul\r\n\
          del /F /Q \"{}\" >nul 2>&1\r\n\
+         del /F /Q \"{}\" >nul 2>&1\r\n\
          rmdir /S /Q \"{}\" >nul 2>&1\r\n\
          start \"\" \"{}\"\r\n\
          del \"%~f0\" >nul 2>&1\r\n",
         extract_dir.display(),
         clean_dir.display(),
         legacy_cmd.display(),
+        legacy_rt.display(),
         cache_dir.display(),
         target_exe.display(),
     )
@@ -479,6 +482,7 @@ mod tests {
         let script = build_zip_update_script(extract, cache, dir);
         assert!(script.contains("xcopy /E /Y /I /Q \"C:\\Temp\\MiamiViceUpdate\\extracted\\*\" \"D:\\Portable\\MiamiVice\""));
         assert!(script.contains("del /F /Q \"D:\\Portable\\MiamiVice\\uninstall.cmd\""));
+        assert!(script.contains("del /F /Q \"D:\\Portable\\MiamiVice\\victory.exe\""));
         assert!(script.contains("start \"\" \"D:\\Portable\\MiamiVice\\MiamiVice.exe\""));
     }
 

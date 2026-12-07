@@ -996,6 +996,10 @@ impl eframe::App for MiamiViceApp {
                     if let Some(msg) = act.toast {
                         self.set_toast(msg);
                     }
+                    if act.refresh_game {
+                        self.hw.refresh_drive(&self.cfg.game_exe);
+                        self.game_val = validate_game_path(&self.cfg.game_exe);
+                    }
                     if act.resume_pending {
                         self.resume_pending_shader_task();
                     }

@@ -500,14 +500,16 @@ pub fn describe_setting(
         },
         "skip_pipeline_hold" => SettingDoc {
             title: "Skip Startup Pipeline Hold".into(),
-            summary: "Enters the menu immediately while host pipelines compile in the background.".into(),
+            summary: "Enters the menu immediately instead of waiting for queued host pipelines to finish.".into(),
             value_name: if cfg.skip_startup_pipeline_hold { "On" } else { "Off" }.into(),
             value_detail: if cfg.skip_startup_pipeline_hold {
-                "Sets MIVC_HOLD_PIPELINES=0 to enter the title screen right away; background pipeline compilation may still pause briefly before the world loads.".into()
+                "Sets MIVC_HOLD_PIPELINES=0 to skip startup pipeline hold. Entering the world before queued PSOs finish can drop draws (black scene or 1-2 FPS) while PSOs compile on a single steady thread.".into()
             } else {
-                "Waits for queued host pipelines before completing boot to minimize mid-load pauses.".into()
+                "Waits for queued host pipelines before entering 3D so draws are not dropped at world load (recommended).".into()
             },
-            warning: None,
+            warning: cfg.skip_startup_pipeline_hold.then(|| {
+                "May cause black screen or 1-2 FPS right after loading while PSOs finish compiling; keeping Off is recommended.".into()
+            }),
             preview_kind: "workload",
         },
         "vendor_cache" => SettingDoc {

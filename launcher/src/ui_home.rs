@@ -26,6 +26,7 @@ pub struct HomeFrameActions {
     pub resume_pending: bool,
     pub toast: Option<String>,
     pub save_requested: bool,
+    pub refresh_game: bool,
 }
 
 // --- Home Screen Renderer ---
@@ -293,35 +294,57 @@ pub fn draw_home_panel(
             actions.resume_pending = true;
             actions.toast = Some("Resuming shader caching...".into());
         } else {
-            let active_vendor = if hw.vendor == GpuVendor::Amd { GpuVendor::Amd } else { GpuVendor::Nvidia };
-            if cfg.cache_root.trim().is_empty() {
-                if let Some(folder) = rfd::FileDialog::new().set_title("Select Shader Cache Folder").pick_folder() {
-                    cfg.cache_root = folder.to_string_lossy().into_owned();
-                    actions.save_requested = true;
-                    worker.lock().unwrap_or_else(|e| e.into_inner()).launch_after_compile = true;
-                    actions.start_shader_task = Some(("preload", active_vendor));
-                }
-            } else {
-                let stats = scan_cache_stats(&cfg.effective_cache_dir(hw));
-                let cur_fp = cfg.shader_source_fingerprint(hw);
-                let shaders_missing = stats.shader_files < 25_000;
-                let shaders_changed = !cfg.last_shader_fingerprint.is_empty() && cfg.last_shader_fingerprint != cur_fp;
-                if shaders_missing || shaders_changed {
-                    worker.lock().unwrap_or_else(|e| e.into_inner()).launch_after_compile = true;
-                    actions.toast = Some(if shaders_missing {
-                        "Shader cache incomplete — compiling before launch...".into()
+            let mut game_ready = !cfg.game_exe.trim().is_empty()
+                && std::path::Path::new(&cfg.game_exe).is_file();
+            if !game_ready {
+                if let Some(dir) = rfd::FileDialog::new()
+                    .set_title("Select Game Folder (containing game_scarlett_master.exe)")
+                    .pick_folder()
+                {
+                    if let Some(found) = crate::gpu::locate_game_exe_in_dir(&dir) {
+                        cfg.game_exe = found.to_string_lossy().into_owned();
+                        actions.refresh_game = true;
+                        actions.save_requested = true;
+                        game_ready = true;
                     } else {
-                        "Shader changes detected — recompiling before launch...".into()
-                    });
-                    actions.start_shader_task = Some(("preload", active_vendor));
-                } else {
-                    if cfg.last_shader_fingerprint.is_empty() {
-                        cfg.last_shader_fingerprint = cur_fp;
+                        actions.toast = Some(
+                            "game_scarlett_master.exe was not found in the selected folder."
+                                .into(),
+                        );
                     }
-                    actions.save_requested = true;
-                    spawn_game(cfg.clone(), hw.clone(), Arc::clone(worker));
-                    if cfg.close_on_launch {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            if game_ready {
+                let active_vendor = if hw.vendor == GpuVendor::Amd { GpuVendor::Amd } else { GpuVendor::Nvidia };
+                if cfg.cache_root.trim().is_empty() {
+                    if let Some(folder) = rfd::FileDialog::new().set_title("Select Shader Cache Folder").pick_folder() {
+                        cfg.cache_root = folder.to_string_lossy().into_owned();
+                        actions.save_requested = true;
+                        worker.lock().unwrap_or_else(|e| e.into_inner()).launch_after_compile = true;
+                        actions.start_shader_task = Some(("preload", active_vendor));
+                    }
+                } else {
+                    let stats = scan_cache_stats(&cfg.effective_cache_dir(hw));
+                    let cur_fp = cfg.shader_source_fingerprint(hw);
+                    let shaders_missing = stats.shader_files < 25_000;
+                    let shaders_changed = !cfg.last_shader_fingerprint.is_empty() && cfg.last_shader_fingerprint != cur_fp;
+                    if shaders_missing || shaders_changed {
+                        worker.lock().unwrap_or_else(|e| e.into_inner()).launch_after_compile = true;
+                        actions.toast = Some(if shaders_missing {
+                            "Shader cache incomplete — compiling before launch...".into()
+                        } else {
+                            "Shader changes detected — recompiling before launch...".into()
+                        });
+                        actions.start_shader_task = Some(("preload", active_vendor));
+                    } else {
+                        if cfg.last_shader_fingerprint.is_empty() {
+                            cfg.last_shader_fingerprint = cur_fp;
+                        }
+                        actions.save_requested = true;
+                        spawn_game(cfg.clone(), hw.clone(), Arc::clone(worker));
+                        if cfg.close_on_launch {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
                     }
                 }
             }

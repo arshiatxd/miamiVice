@@ -166,7 +166,10 @@ impl HardwareInfo {
             }
         }
 
-        let (game_is_hdd, game_drive_label) = detect_storage_type(game_path_hint.unwrap_or(r"F:\ggs\videogame2"));
+        let (game_is_hdd, game_drive_label) = match game_path_hint.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(hint) => detect_storage_type(hint),
+            None => (false, "Not Selected".into()),
+        };
         let avx2_supported = detect_avx2();
         let (available_resolutions, native_resolution) = enumerate_display_resolutions();
         let fastest_ssd = detect_fastest_ssd();
@@ -280,6 +283,9 @@ fn classify_gpu(name: &str, vram_mb: u64) -> GpuTier {
 
 /// Queries Win32 storage seek penalty to distinguish HDD from SSD/NVMe drives.
 fn detect_storage_type(path: &str) -> (bool, String) {
+    if path.trim().is_empty() {
+        return (false, "Not Selected".into());
+    }
     let drive_letter = Path::new(path)
         .to_string_lossy()
         .chars()
@@ -377,6 +383,13 @@ pub fn drive_space_gb(path: &str) -> Option<(f64, f64)> {
 
 /// Validates a game folder or executable and counts RPF archives.
 pub fn validate_game_path(exe_or_dir: &str) -> GameValidation {
+    if exe_or_dir.trim().is_empty() {
+        return GameValidation {
+            exe_found: false,
+            shaders_rpf_found: false,
+            rpf_count: 0,
+        };
+    }
     let p = Path::new(exe_or_dir);
     let (dir, resolved_exe) = if p.is_file() {
         let d = p.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();

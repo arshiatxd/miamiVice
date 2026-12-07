@@ -400,33 +400,49 @@ fn refresh_drawn_commit_guard() {
     }
 }
 
-fn drawn_before(key: &str) -> bool {
+fn drawn_set() -> &'static std::collections::HashSet<String> {
     static DRAWN: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
-    DRAWN
-        .get_or_init(|| {
-            refresh_drawn_commit_guard();
-            let drawn = super::created::drawn();
-            tracing::info!(
-                count = drawn.len(),
-                "pipelines: graphics pipelines draws asked for in earlier runs are kept resident (LARP_KEEP_DRAWN_PIPELINES=0 to disable)"
-            );
-            drawn
-        })
-        .contains(key)
+    DRAWN.get_or_init(|| {
+        refresh_drawn_commit_guard();
+        let drawn = super::created::drawn();
+        tracing::info!(
+            count = drawn.len(),
+            "pipelines: graphics pipelines draws asked for in earlier runs are kept resident (LARP_KEEP_DRAWN_PIPELINES=0 to disable)"
+        );
+        drawn
+    })
+}
+
+fn drawn_before(key: &str) -> bool {
+    drawn_set().contains(key)
+}
+
+fn dispatched_set() -> &'static std::collections::HashSet<String> {
+    static DISPATCHED: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
+    DISPATCHED.get_or_init(|| {
+        let dispatched = super::created::dispatched();
+        tracing::info!(
+            count = dispatched.len(),
+            "pipelines: compute pipelines dispatches asked for in earlier runs are pre-queued"
+        );
+        dispatched
+    })
 }
 
 fn dispatched_before(key: &str) -> bool {
-    static DISPATCHED: OnceLock<std::collections::HashSet<String>> = OnceLock::new();
-    DISPATCHED
-        .get_or_init(|| {
-            let dispatched = super::created::dispatched();
-            tracing::info!(
-                count = dispatched.len(),
-                "pipelines: compute pipelines dispatches asked for in earlier runs are pre-queued"
-            );
-            dispatched
-        })
-        .contains(key)
+    dispatched_set().contains(key)
+}
+
+fn preload_all_enabled() -> bool {
+    mivc_core::env_os("MIVC_PRELOAD").is_some_and(|v| v != "0")
+}
+
+fn has_used_history() -> bool {
+    !drawn_set().is_empty() || !dispatched_set().is_empty()
+}
+
+fn should_queue_only_used_in_hold(preload_all: bool, has_history: bool) -> bool {
+    !preload_all && has_history
 }
 
 /// Whether a quad mask variant is kept resident once made: yes, unless the
@@ -1215,7 +1231,9 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
     LISTED.call_once(listed);
     CREATED[usize::from(p.computes())].fetch_add(1, Ordering::Relaxed);
     let p = shared(p);
-    if hold_pipelines_enabled()
+    let queue_all_created =
+        hold_pipelines_enabled() && !should_queue_only_used_in_hold(preload_all_enabled(), has_used_history());
+    if queue_all_created
         || keep_drawn_pipeline(&p.key)
         || p.is_one_shot_bake()
         || (p.computes() && dispatched_before(&p.key))
@@ -1344,8 +1362,8 @@ fn queue_listed(only_used: bool) {
             ms = began.elapsed().as_millis() as u64,
             "pipelines: those of the title's creations in earlier runs are queued"
         );
-        LISTED_QUEUED.store(true, Ordering::Relaxed);
     }
+    LISTED_QUEUED.store(true, Ordering::Relaxed);
 }
 
 fn listed() {
@@ -1364,9 +1382,10 @@ fn listed() {
         }
         return;
     }
+    let only_used = should_queue_only_used_in_hold(preload_all_enabled(), has_used_history());
     let spawned = std::thread::Builder::new()
         .name("mivc-pipelines-listed".into())
-        .spawn(|| queue_listed(false));
+        .spawn(move || queue_listed(only_used));
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "pipelines: no thread to queue the listed ones");
         LISTED_QUEUED.store(true, Ordering::Relaxed);
@@ -1600,18 +1619,9 @@ fn run_with_frame_budget(
     crate::copystat::add(crate::copystat::C::PipelineWaitUs, whole.as_micros() as u64);
 }
 
-/// Cap on cold uncached pipeline waits when `MIVC_HOLD_PIPELINES=0`.
-const NO_HOLD_COLD_WAIT: Duration = Duration::from_millis(12);
-
-/// Allows inline driver compile on a title render thread only for graphics pipelines
-/// when startup holds are enabled or an on-disk cached blob already exists.
-fn may_make_here_in_wait(is_compute: bool, has_blob: bool, hold_enabled: bool) -> bool {
-    !is_compute && (hold_enabled || has_blob)
-}
-
-/// Keeps steady background compiler threads minimal after 3D entry when `MIVC_HOLD_PIPELINES=0`.
+/// Keeps steady background compiler threads scaled to CPU threads after 3D entry when `MIVC_HOLD_PIPELINES=0`.
 fn steady_no_hold_worker_cap(logical: usize) -> usize {
-    if logical <= 12 { 1 } else { (logical / 6).clamp(1, 2) }
+    (logical / 4).clamp(2, 4)
 }
 
 fn wait(p: &Pending, frame: u64) {
@@ -1619,17 +1629,8 @@ fn wait(p: &Pending, frame: u64) {
     // The frame the budget belongs to, and what was waited of it (or is
     // taken by a thread waiting now).
     static SPENT: Mutex<(u64, Duration)> = Mutex::new((u64::MAX, Duration::ZERO));
-    let has_blob = !p.computes() && super::blobs::has_on_disk(&p.key);
-    let hold_on = hold_pipelines_enabled();
-    let budget = if !hold_on && !has_blob && !p.lasting() {
-        NO_HOLD_COLD_WAIT
-    } else {
-        WAIT_BUDGET
-    };
-    run_with_frame_budget(&SPENT, budget, frame, |left| {
-        // (A graphics pipeline takes a driver well under the budget mostly;
-        // cold uncached compiles in no-hold mode stay on workers so render threads do not stall.)
-        if may_make_here_in_wait(p.computes(), has_blob, hold_on) && claim(p) {
+    run_with_frame_budget(&SPENT, WAIT_BUDGET, frame, |left| {
+        if !p.computes() && claim(p) {
             make_here(p);
         } else {
             until_made(p, left);
@@ -1779,7 +1780,7 @@ fn worker_count() -> (usize, usize) {
     let ram_gib = total_ram_gib();
     let env_val = mivc_core::env("MIVC_PRELOAD_THREADS")
         .or_else(|_| mivc_core::env("MIVC_PRELOAD_CPU"))
-        .or_else(|_| mivc_core::env("VICTORY_PIPELINE_WORKERS"))
+        .or_else(|_| mivc_core::env("MIVC_PIPELINE_WORKERS"))
         .ok();
     let asked = match env_val.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
         Some("low") => Some((logical / 4).max(1)),
@@ -2330,19 +2331,23 @@ mod tests {
     }
 
     #[test]
-    fn no_hold_avoids_inline_cold_compile_and_limits_steady_workers() {
-        assert!(!may_make_here_in_wait(false, false, false));
-        assert!(may_make_here_in_wait(false, true, false));
-        assert!(may_make_here_in_wait(false, false, true));
-        assert!(!may_make_here_in_wait(true, true, true));
+    fn no_hold_scales_steady_workers_and_keeps_burst() {
+        assert_eq!(steady_no_hold_worker_cap(8), 2);
+        assert_eq!(steady_no_hold_worker_cap(12), 3);
+        assert_eq!(steady_no_hold_worker_cap(16), 4);
 
-        assert_eq!(steady_no_hold_worker_cap(12), 1);
-        assert_eq!(steady_no_hold_worker_cap(8), 1);
-        assert_eq!(steady_no_hold_worker_cap(16), 2);
-
-        // 12-thread / 15-16 GiB with hold disabled bursts to hold_workers_for (4) before 3D, then 1 steady.
-        assert_eq!(resolve_worker_counts(12, Some(15), Some(2), false), (1, 4));
-        assert_eq!(resolve_worker_counts(12, Some(15), None, false), (1, 4));
+        // 12-thread / 15-16 GiB with hold disabled caps steady workers at 3 and bursts to 4 before 3D.
+        assert_eq!(resolve_worker_counts(12, Some(15), Some(4), false), (3, 4));
+        assert_eq!(resolve_worker_counts(12, Some(15), Some(2), false), (2, 4));
+        assert_eq!(resolve_worker_counts(12, Some(15), None, false), (3, 4));
         assert_eq!(resolve_worker_counts(12, Some(15), Some(1), false), (1, 1));
+    }
+
+    #[test]
+    fn hold_mode_queues_only_used_when_history_exists_unless_preload_all() {
+        assert!(should_queue_only_used_in_hold(false, true));
+        assert!(!should_queue_only_used_in_hold(false, false));
+        assert!(!should_queue_only_used_in_hold(true, true));
+        assert!(!should_queue_only_used_in_hold(true, false));
     }
 }

@@ -10,6 +10,11 @@ use crate::gpu::{GpuTier, GpuVendor, HardwareInfo};
 pub const FRAME_LOCK_VSYNC: u32 = 0;
 pub const FRAME_LOCK_MAX_CAP: u32 = 240;
 pub const FRAME_LOCK_UNLIMITED: u32 = 241;
+pub const CURRENT_CONFIG_REVISION: u32 = 1;
+
+fn default_legacy_config_revision() -> u32 {
+    0
+}
 
 pub fn frame_lock_label(val: u32) -> String {
     if val == FRAME_LOCK_VSYNC {
@@ -635,6 +640,8 @@ pub struct LauncherConfig {
     pub timer_log: bool,
     pub pending_shader_task: String,
     pub last_shader_fingerprint: String,
+    #[serde(default = "default_legacy_config_revision")]
+    pub config_revision: u32,
 }
 
 pub fn is_valid_runtime_dir(p: &Path) -> bool {
@@ -650,26 +657,45 @@ pub fn is_valid_runtime_dir(p: &Path) -> bool {
 
 pub fn detect_runtime_dir() -> String {
     let mut candidates = Vec::new();
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd);
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        candidates.push(dir.to_path_buf());
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    if let Some(ref dir) = exe_dir {
+        candidates.push(dir.clone());
         if let Some(parent) = dir.parent() {
             candidates.push(parent.to_path_buf());
             candidates.push(parent.join("MiamiVice"));
         }
     }
-    candidates.push(PathBuf::from(r"F:\ggs\MiamiVice"));
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd);
+    }
 
     for c in candidates {
         if is_valid_runtime_dir(&c) {
             return c.to_string_lossy().into_owned();
         }
     }
-    r"F:\ggs\MiamiVice".into()
+    if let Some(dir) = exe_dir {
+        return dir.to_string_lossy().into_owned();
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        return PathBuf::from(local)
+            .join("MiamiVice")
+            .to_string_lossy()
+            .into_owned();
+    }
+    r"C:\MiamiVice".into()
+}
+
+/// Returns true when a saved `game_exe` matches a leftover developer machine path that is missing locally.
+pub fn is_stale_dev_game_path(path: &str) -> bool {
+    let trimmed = path.trim();
+    is_stale_dev_game_path_with(trimmed, Path::new(trimmed).is_file())
+}
+
+fn is_stale_dev_game_path_with(path: &str, file_exists: bool) -> bool {
+    !file_exists && path.eq_ignore_ascii_case(r"F:\ggs\videogame2\game_scarlett_master.exe")
 }
 
 fn ssd_root(hw: &HardwareInfo) -> char {
@@ -736,7 +762,7 @@ impl Default for LauncherConfig {
             invert_y: false,
             gamepad_vibration: true,
             gamepad_deadzone: 0.08,
-            game_exe: r"F:\ggs\videogame2\game_scarlett_master.exe".into(),
+            game_exe: String::new(),
             runtime_dir: detect_runtime_dir(),
             compiler_target_dir: String::new(),
             compiler_exe_override: String::new(),
@@ -757,6 +783,7 @@ impl Default for LauncherConfig {
             timer_log: false,
             pending_shader_task: String::new(),
             last_shader_fingerprint: String::new(),
+            config_revision: CURRENT_CONFIG_REVISION,
         };
         cfg.apply_preset(HardwarePreset::XboxSeriesX, &hw);
         cfg
@@ -1069,7 +1096,7 @@ impl LauncherConfig {
         self.pipeline_binary_cache = true;
         self.disk_texture_store = true;
         self.texture_catchup = false;
-        self.skip_startup_pipeline_hold = true;
+        self.skip_startup_pipeline_hold = false;
         self.ambient_light = true;
         self.hudless_fg = true;
         self.dstorage_hdd_io = hw.game_is_hdd;
@@ -1334,6 +1361,7 @@ impl LauncherConfig {
 
     pub fn load_or_default(hw: &HardwareInfo) -> Self {
         let mut cfg = Self::default();
+        let mut loaded_from_disk = false;
         let candidates = [
             cfg.config_file_path(),
             PathBuf::from("miamivice_launcher.json"),
@@ -1343,11 +1371,22 @@ impl LauncherConfig {
                 && let Ok(parsed) = serde_json::from_str::<Self>(&text)
             {
                 cfg = parsed;
+                loaded_from_disk = true;
                 break;
+            }
+        }
+        let mut migrated = loaded_from_disk && cfg.apply_migrations();
+        if is_stale_dev_game_path(&cfg.game_exe) {
+            cfg.game_exe.clear();
+            if loaded_from_disk {
+                migrated = true;
             }
         }
         if !is_valid_runtime_dir(Path::new(&cfg.runtime_dir)) {
             cfg.runtime_dir = detect_runtime_dir();
+            if loaded_from_disk {
+                migrated = true;
+            }
         }
         cfg.frame_lock = cfg.frame_lock.min(FRAME_LOCK_UNLIMITED);
         if !matches!(cfg.frame_gen_multiplier, 2 | 3 | 4 | 8) {
@@ -1358,7 +1397,20 @@ impl LauncherConfig {
         }
         cfg.auto_assign_ssd_paths(hw);
         cfg.import_ingame_menu_overrides();
+        if migrated {
+            let _ = cfg.save_json_only();
+        }
         cfg
+    }
+
+    /// Migrates legacy saved settings once when upgrading from an older revision.
+    pub fn apply_migrations(&mut self) -> bool {
+        if self.config_revision < 1 {
+            self.skip_startup_pipeline_hold = false;
+            self.config_revision = CURRENT_CONFIG_REVISION;
+            return true;
+        }
+        false
     }
 
     pub fn import_ingame_menu_overrides(&mut self) {
@@ -2026,6 +2078,7 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("mivc_cfg_test_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&tmp);
         cfg.data_root = tmp.to_string_lossy().into_owned();
+        cfg.runtime_dir = tmp.to_string_lossy().into_owned();
 
         assert_eq!(cfg.keybinds.enter_vehicle.primary, "E");
         assert_eq!(cfg.keybinds.interact.primary, "G");
@@ -2140,5 +2193,54 @@ mod tests {
         assert!(text3.contains("lighting_quality = low"), "{text3}");
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn legacy_config_migration_disables_skip_startup_pipeline_hold_once() {
+        let mut cfg: LauncherConfig =
+            serde_json::from_str(r#"{"skip_startup_pipeline_hold": true}"#).unwrap();
+        assert_eq!(cfg.config_revision, 0);
+        assert!(cfg.skip_startup_pipeline_hold);
+
+        assert!(cfg.apply_migrations());
+        assert!(!cfg.skip_startup_pipeline_hold);
+        assert_eq!(cfg.config_revision, CURRENT_CONFIG_REVISION);
+
+        // Once migrated to revision 1, a user re-enabling it keeps their choice.
+        cfg.skip_startup_pipeline_hold = true;
+        assert!(!cfg.apply_migrations());
+        assert!(cfg.skip_startup_pipeline_hold);
+    }
+
+    #[test]
+    fn auto_optimize_keeps_startup_pipeline_hold_enabled() {
+        let mut cfg = LauncherConfig::default();
+        cfg.skip_startup_pipeline_hold = true;
+        let hw = HardwareInfo::default();
+        let _ = cfg.apply_auto_optimize(&hw, true, true);
+        assert!(!cfg.skip_startup_pipeline_hold);
+    }
+
+    #[test]
+    fn default_config_has_no_hardcoded_dev_paths() {
+        let cfg = LauncherConfig::default();
+        assert!(cfg.game_exe.is_empty());
+        assert!(!detect_runtime_dir().to_ascii_lowercase().contains(r"\ggs\miamivice"));
+    }
+
+    #[test]
+    fn stale_dev_game_path_clears_only_when_missing() {
+        assert!(is_stale_dev_game_path_with(
+            r"F:\ggs\videogame2\game_scarlett_master.exe",
+            false
+        ));
+        assert!(!is_stale_dev_game_path_with(
+            r"F:\ggs\videogame2\game_scarlett_master.exe",
+            true
+        ));
+        assert!(!is_stale_dev_game_path_with(
+            r"D:\Games\Title\game_scarlett_master.exe",
+            false
+        ));
     }
 }

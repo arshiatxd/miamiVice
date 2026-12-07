@@ -225,6 +225,97 @@ fn wait_exe_unlocked(dir: &Path) {
     }
 }
 
+/// Removes legacy `victory.exe` once `MiamiViceRuntime.exe` is present in the folder.
+fn cleanup_legacy_runtime(install_dir: &Path) {
+    if install_dir.join("MiamiViceRuntime.exe").is_file() {
+        let legacy = install_dir.join("victory.exe");
+        if legacy.is_file() {
+            let _ = std::fs::remove_file(legacy);
+        }
+    }
+}
+
+fn is_stale_dev_game_path_with(path: &str, file_exists: bool) -> bool {
+    !file_exists && path.trim().eq_ignore_ascii_case(r"F:\ggs\videogame2\game_scarlett_master.exe")
+}
+
+/// Migrates existing launcher JSON on update (enables startup pipeline hold for pre-v1 configs
+/// and clears any non-existent hardcoded dev `game_exe` path).
+fn migrate_existing_launcher_config(install_dir: &Path) -> bool {
+    migrate_existing_launcher_config_with(install_dir, |p| Path::new(p).is_file())
+}
+
+fn migrate_existing_launcher_config_with(
+    install_dir: &Path,
+    file_exists: impl Fn(&str) -> bool,
+) -> bool {
+    let cfg_path = install_dir.join("miamivice_launcher.json");
+    let Ok(text) = std::fs::read_to_string(&cfg_path) else {
+        return false;
+    };
+    let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    let Some(obj) = val.as_object_mut() else {
+        return false;
+    };
+    let mut changed = false;
+    let rev = obj
+        .get("config_revision")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    if rev < 1 {
+        obj.insert("skip_startup_pipeline_hold".into(), serde_json::Value::Bool(false));
+        obj.insert("config_revision".into(), serde_json::Value::from(1u64));
+        changed = true;
+    }
+    if let Some(g) = obj.get("game_exe").and_then(|v| v.as_str())
+        && is_stale_dev_game_path_with(g, file_exists(g))
+    {
+        obj.insert("game_exe".into(), serde_json::Value::String(String::new()));
+        changed = true;
+    }
+    if !changed {
+        return false;
+    }
+    let Ok(pretty) = serde_json::to_string_pretty(&val) else {
+        return false;
+    };
+    std::fs::write(&cfg_path, pretty).is_ok()
+}
+
+/// Checks whether `MiamiViceRuntime.exe` needs the 2048 MiB NVIDIA shader heap profile and attempts to apply it.
+fn ensure_nvidia_shader_heap(install_dir: &Path) -> Option<String> {
+    let runtime = install_dir.join("MiamiViceRuntime.exe");
+    if !runtime.is_file() {
+        return None;
+    }
+    let mut check = Command::new(&runtime);
+    check.arg("nv-profile");
+    hide_window(&mut check);
+    let out = check.output().ok()?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let needs_profile = stdout.lines().any(|line| {
+        line.contains("MiamiViceRuntime.exe")
+            && (line.contains("in no profile") || line.contains("shader heap not set"))
+    });
+    if !needs_profile {
+        return None;
+    }
+    let mut apply = Command::new(&runtime);
+    apply.args(["nv-profile", "--mb", "2048"]);
+    hide_window(&mut apply);
+    match apply.output() {
+        Ok(res) if res.status.success() => {
+            Some("NVIDIA shader heap profile set to 2048 MiB for MiamiViceRuntime.exe.".into())
+        }
+        _ => Some(
+            "Note: run MiamiViceRuntime.exe nv-profile --mb 2048 from Administrator PowerShell to raise NVIDIA shader heap to 2048 MiB."
+                .into(),
+        ),
+    }
+}
+
 /// Normalizes a folder picked via Browse so existing MiamiVice folders are not nested twice.
 fn choose_browse_install_dir(folder: &Path) -> PathBuf {
     let already_named = folder
@@ -321,6 +412,14 @@ fn run_install(
         if scripts_src.is_dir() {
             copy_dir_recursive(&scripts_src, &install_dir.join("scripts"))?;
         }
+    }
+
+    cleanup_legacy_runtime(&install_dir);
+    if migrate_existing_launcher_config(&install_dir) {
+        push(0.55, "Updated existing launcher config to keep startup pipeline hold active.");
+    }
+    if let Some(msg) = ensure_nvidia_shader_heap(&install_dir) {
+        push(0.60, &msg);
     }
 
     let exe_path = install_dir.join("MiamiVice.exe");
@@ -801,5 +900,74 @@ mod tests {
             choose_browse_install_dir(Path::new(r"F:\MiamiVice")),
             PathBuf::from(r"F:\MiamiVice")
         );
+    }
+
+    #[test]
+    fn migrate_existing_launcher_config_resets_legacy_hold_and_preserves_v1() {
+        let tmp = std::env::temp_dir().join(format!("mivc_inst_mig_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let cfg_path = tmp.join("miamivice_launcher.json");
+        std::fs::write(&cfg_path, r#"{"skip_startup_pipeline_hold": true, "preset": "Custom"}"#)
+            .unwrap();
+
+        assert!(migrate_existing_launcher_config(&tmp));
+        let v1: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        assert_eq!(v1["skip_startup_pipeline_hold"], false);
+        assert_eq!(v1["config_revision"], 1);
+        assert_eq!(v1["preset"], "Custom");
+
+        // Second pass leaves a user override on revision 1+ untouched.
+        std::fs::write(
+            &cfg_path,
+            r#"{"skip_startup_pipeline_hold": true, "config_revision": 1}"#,
+        )
+        .unwrap();
+        assert!(!migrate_existing_launcher_config(&tmp));
+        let v2: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        assert_eq!(v2["skip_startup_pipeline_hold"], true);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cleanup_legacy_runtime_removes_stale_victory_exe_when_runtime_present() {
+        let tmp = std::env::temp_dir().join(format!("mivc_inst_clean_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        std::fs::write(tmp.join("MiamiViceRuntime.exe"), b"new").unwrap();
+        std::fs::write(tmp.join("victory.exe"), b"old").unwrap();
+
+        cleanup_legacy_runtime(&tmp);
+        assert!(tmp.join("MiamiViceRuntime.exe").is_file());
+        assert!(!tmp.join("victory.exe").exists());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn migrate_existing_launcher_config_clears_missing_dev_game_exe_only() {
+        let tmp = std::env::temp_dir().join(format!("mivc_inst_path_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let cfg_path = tmp.join("miamivice_launcher.json");
+        std::fs::write(
+            &cfg_path,
+            r#"{"config_revision": 1, "game_exe": "F:\\ggs\\videogame2\\game_scarlett_master.exe"}"#,
+        )
+        .unwrap();
+
+        // Preserved if the file actually exists on disk (e.g. developer machine).
+        assert!(!migrate_existing_launcher_config_with(&tmp, |_| true));
+        let kept: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        assert_eq!(kept["game_exe"], r"F:\ggs\videogame2\game_scarlett_master.exe");
+
+        // Cleared on client PCs where that path does not exist.
+        assert!(migrate_existing_launcher_config_with(&tmp, |_| false));
+        let cleared: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        assert_eq!(cleared["game_exe"], "");
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

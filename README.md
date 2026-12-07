@@ -31,7 +31,7 @@ Playable in the open world on Windows 10/11 (64-bit) with DirectX 12. Performanc
 | Area | Current State |
 | :--- | :--- |
 | **Frame Rate** | **26.5 - 28.2 raw fps** (**~56 fps** shown with FSR 3 FG 2x) at 1080p DLSS Quality in open-world free roam on 6C/12T Zen 2 (RTX 3080 10 GB); higher-IPC CPUs (Alder Lake / Zen 3+) reach **30+ fps** raw |
-| **Shaders & PSOs** | Built-in DXIL shader compiler + D3D12 PSO warm-up with isolated NVIDIA (`Wave32`) and AMD (`Wave64`) caches; `MIVC_HOLD_PIPELINES=0` skips startup hold while background-warming used & one-shot bake pipelines with zero dropped character/skin bakes |
+| **Shaders & PSOs** | Built-in DXIL shader compiler + D3D12 PSO warm-up with isolated NVIDIA (`Wave32`) and AMD (`Wave64`) caches; default startup hold (`MIVC_HOLD_PIPELINES=1`) pre-warms only previously used & bake pipelines when history exists, while `MIVC_HOLD_PIPELINES=0` skips startup hold with inline graphics loading |
 | **Upscaling & FG** | NVIDIA DLSS Super Resolution, AMD FSR, and DLSS / FSR 3 / MVFG Frame Generation (`2x` to `8x`) via official local SDK installers |
 | **Controls** | Auto-detects DualSense (PS5), DualShock 4 (PS4), Xbox Series, Xbox 360, or Keyboard & Mouse; dual Primary/Secondary Press, Tap & Hold keybinds |
 | **Save Editor** | Live `ASAV` / `JSAV` inspection and editing (cash, Criminal Status, Love Meter, outfits, clock, player stats) with automatic slot backups |
@@ -40,13 +40,20 @@ Playable in the open world on Windows 10/11 (64-bit) with DirectX 12. Performanc
 
 ## Quick Start
 
-1. **Install or extract MiamiVice** from the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (`MiamiVice-Setup-v1.0.7.exe` or `MiamiVice-v1.0.7-win64.zip`) into a local folder, preferably on an SSD. Both packages include `MiamiViceUninstall.exe` in the install folder (and Windows Installed Apps) with checkboxes to selectively keep or delete caches and saves when uninstalling.
+1. **Install or extract MiamiVice** from the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (`MiamiVice-Setup-v1.0.8.exe` or `MiamiVice-v1.0.8-win64.zip`) into a local folder, preferably on an SSD. Both packages include `MiamiViceUninstall.exe` in the install folder (and Windows Installed Apps) with checkboxes to selectively keep or delete caches and saves when uninstalling.
 2. **Launch `MiamiVice.exe`**: On first launch, an interactive product tour highlights where every essential setting lives.
-3. **Select your game folder**: Open **Game & Paths** -> **Auto-Detect** (or **Browse**) and pick your local `game_scarlett_master.exe` folder. Cache and Save folders automatically route to your fastest SSD unless customized.
+3. **Select your game folder**: Click **Play** (which opens a folder picker automatically if no game path is set yet) or open **Game & Paths** -> **Select Game Folder (Auto-Detect)** and pick your local `game_scarlett_master.exe` folder. Cache and Save folders automatically route to your fastest SSD unless customized.
 4. *(Optional)* **Install Upscaler SDKs**: In **Performance** -> **Upscaler SDKs**, click **NVIDIA DLSS** or **AMD FSR** to download official binaries locally (`Get-NVIDIA-DLSS.cmd` / `Get-AMD-FSR.cmd`).
-5. **Compile & Preload Shaders/PSOs**: In **Performance**, run **Compile Shaders Only** (offline DXIL translation only) or **Compile All + Warm** (translates shaders and auto-preloads D3D12 PSOs by briefly opening and auto-closing the game window). Active tasks support true process **Pause / Play Resume / Cancel** at any point.
-6. **Optimize Graphics & Display**: Open **Graphics & Display** and click **Auto-Optimize** -- MiamiVice inspects your GPU tier, VRAM, CPU thread count/AVX2 support, display modes, and drive type to tune resolution, upscaler, Frame Gen, shadows, population density, CPU draw-call boost, and DirectStorage I/O while updating live **Video Memory**, **CPU Load**, and **GPU Load** meters.
-7. **Play & In-Game Overlays**: Click **Play** (or **Save & Apply** / sidebar floppy-disc **Save All** first). In-game hotkeys: `F1`/`F10` launcher-styled Settings menu (`Display`, `Upscaling & FG`, `Frames`, `Controls`, `HUD`, `Memory`, `Mods`), `F2` Mod Menu (toggle in **Others**), `F3`/`F9` MangoHud-style compact & detailed resource monitor with green frametime graph, `F7` First-Person camera, and `F8` Vehicle Camera Auto-Center. The game window displays `Americas | MiamiVice` with live FPS and frame time telemetry.
+5. *(Recommended on NVIDIA GPUs)* **Raise the NVIDIA Shader Heap to `2048 MiB`**: NVIDIA drivers default each executable's shader heap to `512 MiB`, which can cause `0x887A0005` Device Lost crashes or sluggish PSO loading (especially on fresh installs or after upgrading from `victory.exe` to `MiamiViceRuntime.exe` without Administrator privileges). Apply it once in either of two ways:
+   - **Administrator PowerShell (fastest):** Open PowerShell as Administrator, `cd` to your install folder (by default `%LOCALAPPDATA%\MiamiVice`), and run:
+     ```powershell
+     .\MiamiViceRuntime.exe nv-profile --mb 2048
+     ```
+     Verify with `.\MiamiViceRuntime.exe nv-profile` (it should report `shader heap 2048 MiB`).
+   - **In-game menu (`F1` / `F10`):** Open **Memory & Driver Heap** and select `2048 MiB` (triggers the Windows UAC admin prompt automatically), then restart the game once.
+6. **Compile & Preload Shaders/PSOs**: In **Performance**, run **Compile Shaders Only** (offline DXIL translation only) or **Compile All + Warm** (translates shaders and auto-preloads D3D12 PSOs by briefly opening and auto-closing the game window). Active tasks support true process **Pause / Play Resume / Cancel** at any point.
+7. **Optimize Graphics & Display**: Open **Graphics & Display** and click **Auto-Optimize** -- MiamiVice inspects your GPU tier, VRAM, CPU thread count/AVX2 support, display modes, and drive type to tune resolution, upscaler, Frame Gen, shadows, population density, CPU draw-call boost, and DirectStorage I/O while updating live **Video Memory**, **CPU Load**, and **GPU Load** meters.
+8. **Play & In-Game Overlays**: Click **Play** (or **Save & Apply** / sidebar floppy-disc **Save All** first). In-game hotkeys: `F1`/`F10` launcher-styled Settings menu (`Display`, `Upscaling & FG`, `Frames`, `Controls`, `HUD`, `Memory`, `Mods`), `F2` Mod Menu (toggle in **Others**), `F3`/`F9` MangoHud-style compact & detailed resource monitor with green frametime graph, `F7` First-Person camera, and `F8` Vehicle Camera Auto-Center. The game window displays `Americas | MiamiVice` with live FPS and frame time telemetry.
 
 <details>
 <summary>Building from source (Rust / MSVC)</summary>
@@ -83,7 +90,7 @@ All runtime variables accept `MIVC_*` (primary), `MIAMIVICE_*`, `LARP_*`, and `V
 
 | Variable | Values | Effect |
 | :--- | :--- | :--- |
-| `MIVC_HOLD_PIPELINES` | `1` (default) / `0` | `0` skips startup pipeline holding while background-warming previously used and one-shot bake pipelines and still waiting on cached on-disk blobs. |
+| `MIVC_HOLD_PIPELINES` | `1` (default) / `0` | `1` holds startup until previously drawn, dispatched, and bake pipelines finish (recommended; prevents dropped draws at world load); `0` skips startup hold while background-warming used & bake pipelines. |
 | `MIVC_AUDIO_LOCK` | `1` (launcher default) / `0` | Locks the APU audio heap in RAM to prevent Windows paging crackles/stutters. |
 | `MIVC_DSTORAGE_HDD_MODE` | `1` / `0` | Enables status-safe elevator-sorted sequential DirectStorage reads and urgent texture/mip prioritization for mechanical HDDs. |
 | `MIVC_DSTORAGE_HDD_CONCURRENCY` | `1`–`8` (default `4`) | Controls parallel DirectStorage reads on HDD so SATA NCQ overlaps seeks without thrashing. |
