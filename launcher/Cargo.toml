@@ -1,6 +1,6 @@
 [package]
 name = "miamivice-launcher"
-version = "1.0.8"
+version = "1.0.9"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Unified embedded MiamiVice launcher with animated Vice City UI, Series X/S & Auto-Optimize tuning, and separate NVIDIA/AMD shader & texture cache management."

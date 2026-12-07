@@ -40,7 +40,7 @@ Playable in the open world on Windows 10/11 (64-bit) with DirectX 12. Performanc
 
 ## Quick Start
 
-1. **Install or extract MiamiVice** from the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (`MiamiVice-Setup-v1.0.8.exe` or `MiamiVice-v1.0.8-win64.zip`) into a local folder, preferably on an SSD. Both packages include `MiamiViceUninstall.exe` in the install folder (and Windows Installed Apps) with checkboxes to selectively keep or delete caches and saves when uninstalling.
+1. **Install or extract MiamiVice** from the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (`MiamiVice-Setup-v1.0.9.exe` or `MiamiVice-v1.0.9-win64.zip`) into a local folder, preferably on an SSD. Both packages include `MiamiViceUninstall.exe` in the install folder (and Windows Installed Apps) with checkboxes to selectively keep or delete caches and saves when uninstalling.
 2. **Launch `MiamiVice.exe`**: On first launch, an interactive product tour highlights where every essential setting lives.
 3. **Select your game folder**: Click **Play** (which opens a folder picker automatically if no game path is set yet) or open **Game & Paths** -> **Select Game Folder (Auto-Detect)** and pick your local `game_scarlett_master.exe` folder. Cache and Save folders automatically route to your fastest SSD unless customized.
 4. *(Optional)* **Install Upscaler SDKs**: In **Performance** -> **Upscaler SDKs**, click **NVIDIA DLSS** or **AMD FSR** to download official binaries locally (`Get-NVIDIA-DLSS.cmd` / `Get-AMD-FSR.cmd`).
@@ -156,15 +156,15 @@ Achieves **30+ raw fps**, **55–68 fps** in open-world free roam with 2x Frame 
 
 ---
 
-## What's Changed (v1.0.8)
+## What's Changed (v1.0.9)
 
-- **`MiamiViceRuntime.exe` Rename & Surface Flicker Fixes:** Renamed the runtime binary from `victory.exe` to `MiamiViceRuntime.exe` across launcher, installer, uninstaller, scripts, and locales (keeping legacy `VICTORY_*`/`LARP_*` env fallbacks); fixed repeating surface light-to-dark flicker by restoring native TAA behavior, keeping `cpu_draw_boost` from downgrading GI/lighting quality on non-LowMaxFps presets, and bundling updated shader replacements (`191ecaed66eea3b1`, `1aa247ed3653b616`).
-- **Startup Pipeline Hold & No-Hold Reliability (`mivc-gpu`):** Normal startup hold (`MIVC_HOLD_PIPELINES=1`, now kept on by default and in Auto-Optimize) queues only previously drawn, dispatched, and bake pipelines when history exists instead of the full listed catalog, preventing both multi-minute holds and black-screen / 1–2 FPS dropped draws after loading. Also fixed a blob-key mismatch in `MIVC_HOLD_PIPELINES=0` and raised steady background workers so no-hold launches do not throttle to `1` thread.
-- **Per-Volume HDD Auto-Detection & Upstream Performance Ports (`mivc-hle`, `mivc-gpu`):** Tracked rotational seek-penalty classification per volume / opened file so SSD/NVMe archives keep full NVMe concurrency even on mixed-drive systems; ported `mimalloc`, `xmem` placeholder joins, `ownedslab` sub-allocation, detour protection checks, and SDL touchpad-to-VIEW mapping.
-- **Client Path Auto-Selection & Upgrade Migrations (`launcher`):** Removed hardcoded local developer paths, automatically clears stale non-existent dev `game_exe` entries and legacy `skip_startup_pipeline_hold: true` configs on load/update, opens a folder picker on **Play** when no game path is set yet, removes leftover `victory.exe`, and checks/applies the `2048 MiB` NVIDIA shader heap profile on install/update.
+- **Sharp Native Textures (`manual_mip_bias` & Streaming Fix):** Restored the title's native `-1.5` texture mip LOD bias (`manual_mip_bias = default`) across all launcher presets and Auto-Optimize, replaced the `0.0..=1.5` slider with a `-2.0` to `+1.0` **Texture Mip LOD Bias** stepper (`Native (-1.5)` default), stopped forcing `decoration_resolution_shift = 1` on Medium/High shadows and `max_tex_upgrades_per_frame = 2` on non-LowMaxFps presets, and added a one-time `config_revision = 2` migration in the launcher and updater to clean up legacy blurred mip bias configs.
+- **Closed-Pipe Crash Fix (`os error 232` / `0xc0000409`) & Full-Session Logging:** Replaced panicking runtime `println!` / `eprintln!` calls across gameplay and in-game settings hooks with non-panicking `mivc_core::safe_println!` / `safe_eprintln!`, redirected `MiamiViceRuntime.exe` stdout/stderr directly to `miamivice-<ts>.log` with UI tailing so closing `MiamiVice.exe` never breaks the game's stdio pipe or cuts off logs, and added lossy UTF-8 line reading for preload/SDK child processes.
 
 <details>
-<summary>Previous Releases: v1.0.7, v1.0.6 & v1.0.51 Summary</summary>
+<summary>Previous Releases: v1.0.8, v1.0.7, v1.0.6 & v1.0.51 Summary</summary>
+
+- **v1.0.8:** Renamed runtime binary from `victory.exe` to `MiamiViceRuntime.exe` across the stack; fixed repeating surface light-to-dark flicker (native TAA restoration, GI/lighting protection on `cpu_draw_boost`, updated shader replacements `191ecaed66eea3b1` / `1aa247ed3653b616`); fixed startup pipeline hold queue filtering and no-hold worker starvation (`mivc-gpu`); added per-volume rotational seek-penalty detection (`mivc-hle`), upstream perf ports (`mimalloc`, `xmem`, `ownedslab`, SDL touchpad-to-VIEW), client path auto-selection, and `2048 MiB` NVIDIA shader heap checks/migration.
 
 - **v1.0.7:** Sub-2-minute warm mechanical HDD boot-to-3D (`63.4s – 95.4s` warm / `191.2s` cold), launcher-matched `F1`/`F10` Settings & `F3`/`F9` MangoHud telemetry overlays, standalone GUI uninstaller (`MiamiViceUninstall.exe`), and in-place `.zip`/`Setup.exe` updater targeting.
 - **v1.0.6:** Separated true one-shot `BAKE_PIXEL_SHADERS` passes (`0` dropped face/skin bakes, non-black fast entry with `MIVC_HOLD_PIPELINES=0`), smoothed `auto_stream_budget()` for 8–12 GB GPUs (`4,606 MB` on 10 GB), raised `kept_limit()` to `target / 14`, tuned launcher `Auto-Optimize` and `build_launch_env()` defaults, and upgraded registry-backed `--dir` updater support.
