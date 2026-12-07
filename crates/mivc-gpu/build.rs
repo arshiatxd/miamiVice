@@ -13,5 +13,5 @@ fn main() {
         .file("d3d12ma/D3D12MemAlloc.cpp")
         .file("d3d12ma/shim.cpp")
         .warnings(false)
-        .compile("larp_d3d12ma");
+        .compile("mivc_d3d12ma");
 }

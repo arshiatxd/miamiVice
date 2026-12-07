@@ -638,7 +638,11 @@ pub struct LauncherConfig {
 }
 
 pub fn is_valid_runtime_dir(p: &Path) -> bool {
-    p.join("victory.exe").is_file()
+    p.join("MiamiViceRuntime.exe").is_file()
+        || p.join("target").join("dist").join("MiamiViceRuntime.exe").is_file()
+        || p.join("target").join("release").join("MiamiViceRuntime.exe").is_file()
+        || p.join("target").join("diag").join("MiamiViceRuntime.exe").is_file()
+        || p.join("victory.exe").is_file()
         || p.join("target").join("release").join("victory.exe").is_file()
         || p.join("target").join("diag").join("victory.exe").is_file()
         || (p.join("Cargo.toml").is_file() && p.join("crates").is_dir())
@@ -1316,7 +1320,7 @@ impl LauncherConfig {
     }
 
     pub fn menu_file_path(&self) -> PathBuf {
-        Path::new(&self.runtime_dir).join("victory-settings.txt")
+        Path::new(&self.runtime_dir).join("miamivice-settings.txt")
     }
 
     pub fn controls_ini_path(&self) -> PathBuf {
@@ -1358,7 +1362,9 @@ impl LauncherConfig {
     }
 
     pub fn import_ingame_menu_overrides(&mut self) {
-        let Ok(text) = std::fs::read_to_string(self.menu_file_path()) else {
+        let primary = self.menu_file_path();
+        let legacy = Path::new(&self.runtime_dir).join("victory-settings.txt");
+        let Ok(text) = std::fs::read_to_string(&primary).or_else(|_| std::fs::read_to_string(&legacy)) else {
             return;
         };
         for line in text.lines() {
@@ -1372,7 +1378,7 @@ impl LauncherConfig {
             let k = k.trim();
             let v = v.trim();
             match k {
-                "VICTORY_MENU_DLSS" => match v {
+                "MIAMIVICE_MENU_DLSS" | "VICTORY_MENU_DLSS" => match v {
                     "quality" => self.upscale_quality = UpscaleQuality::Quality,
                     "balanced" => self.upscale_quality = UpscaleQuality::Balanced,
                     "performance" => self.upscale_quality = UpscaleQuality::Performance,
@@ -1380,7 +1386,7 @@ impl LauncherConfig {
                     "off" => self.upscaler = UpscalerChoice::Native,
                     _ => {}
                 },
-                "VICTORY_MENU_FRAMEGEN" => match v {
+                "MIAMIVICE_MENU_FRAMEGEN" | "VICTORY_MENU_FRAMEGEN" => match v {
                     "0" => self.frame_gen = FrameGenChoice::Off,
                     "2" | "3" | "4" | "8" => {
                         if self.frame_gen == FrameGenChoice::Off {
@@ -1392,13 +1398,13 @@ impl LauncherConfig {
                     }
                     _ => {}
                 },
-                "VICTORY_MENU_FG_TYPE" => match v {
+                "MIAMIVICE_MENU_FG_TYPE" | "VICTORY_MENU_FG_TYPE" => match v {
                     "dlss" => self.frame_gen = FrameGenChoice::DlssFg,
                     "fsr" => self.frame_gen = FrameGenChoice::Fsr3,
                     "mvfg" => self.frame_gen = FrameGenChoice::Mvfg,
                     _ => {}
                 },
-                "VICTORY_MENU_FPS" => {
+                "MIAMIVICE_MENU_FPS" | "VICTORY_MENU_FPS" => {
                     if let Ok(n) = v.parse::<u32>() {
                         self.frame_lock = if n >= 999 {
                             FRAME_LOCK_UNLIMITED
@@ -1407,7 +1413,7 @@ impl LauncherConfig {
                         };
                     }
                 }
-                "VICTORY_FULLSCREEN" => {
+                "MIAMIVICE_FULLSCREEN" | "VICTORY_FULLSCREEN" => {
                     self.display_mode = if v == "1" {
                         DisplayMode::Borderless
                     } else {
@@ -1478,11 +1484,11 @@ impl LauncherConfig {
         let pkg_ver = env!("CARGO_PKG_VERSION");
         let seed = format!(
             "# Synced between MiamiVice v{pkg_ver} Launcher and the in-game F1/F2 menu.\r\n\
-             VICTORY_MENU_DLSS={dlss_val}\r\n\
-             VICTORY_MENU_FRAMEGEN={fg_val}\r\n\
-             VICTORY_MENU_FG_TYPE={fg_type}\r\n\
-             VICTORY_MENU_FPS={fps_val}\r\n\
-             VICTORY_FULLSCREEN={fs_val}\r\n"
+             MIAMIVICE_MENU_DLSS={dlss_val}\r\n\
+             MIAMIVICE_MENU_FRAMEGEN={fg_val}\r\n\
+             MIAMIVICE_MENU_FG_TYPE={fg_type}\r\n\
+             MIAMIVICE_MENU_FPS={fps_val}\r\n\
+             MIAMIVICE_FULLSCREEN={fs_val}\r\n"
         );
         let _ = std::fs::write(self.menu_file_path(), seed);
     }
@@ -1778,7 +1784,196 @@ impl LauncherConfig {
         xml = replace_xml_val(&xml, "maxTexUpgradesPerFrame", if is_low { "3" } else { "5" });
 
         let _ = std::fs::write(&xml_path, xml);
+        self.sync_engine_settings_ini();
     }
+
+    /// Synchronizes launcher quality, ray tracing, and CPU draw-call sliders into
+    /// `7952987A/settings.ini` using exact choice tokens accepted by `mivc-hle::settings`,
+    /// preserving all unrelated user keys, comments, and `[layer]` overrides.
+    pub fn sync_engine_settings_ini(&self) {
+        let dir = Path::new(&self.data_root).join("7952987A");
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let ini_path = dir.join("settings.ini");
+        let existing = std::fs::read_to_string(&ini_path).unwrap_or_default();
+        let line_ending = if existing.contains("\r\n") { "\r\n" } else { "\n" };
+        let had_bom = existing.starts_with('\u{FEFF}');
+        let mut lines: Vec<String> = existing
+            .trim_start_matches('\u{FEFF}')
+            .lines()
+            .map(str::to_owned)
+            .collect();
+
+        let is_strict_low = self.preset == HardwarePreset::LowMaxFps;
+        let is_low = is_strict_low || self.cpu_draw_boost;
+        let quality_3 = |q: u8| match q {
+            0 | 1 => "low",
+            2 => "medium",
+            _ => "high",
+        };
+        let ss_q = match self.shadow_quality {
+            0 | 1 => "0",
+            2 => "1",
+            _ => "2",
+        };
+        let sh_toggle = if self.shadow_quality <= 1 { "off" } else { "on" };
+        let sh_qual = quality_3(self.shadow_quality);
+        let refl_qual = quality_3(self.reflection_quality);
+        let ssro = match self.reflection_quality {
+            0 | 1 => "1",
+            2 => "2",
+            _ => "4",
+        };
+        let water_qual = match self.water_quality {
+            0 => "low",
+            1 => "medium",
+            _ => "high",
+        };
+        let water_ssr = if self.water_quality == 0 || self.reflection_quality == 0 {
+            "off"
+        } else {
+            "on"
+        };
+        let (water_rx, water_ry) = if self.water_quality == 0 || self.reflection_quality <= 1 {
+            ("256", "128")
+        } else {
+            ("512", "256")
+        };
+
+        let lod_s = nearest_choice(
+            self.lod_scale,
+            &[(0.25, "0.25"), (0.5, "0.5"), (0.75, "0.75"), (1.0, "1"), (1.5, "1.5"), (2.0, "2"), (4.0, "4")],
+        );
+        let grass_s = nearest_choice(
+            self.grass_lod,
+            &[(0.25, "0.25"), (0.5, "0.5"), (0.75, "0.75"), (1.0, "1"), (1.5, "1.5"), (2.0, "2"), (4.0, "4")],
+        );
+        let cull_s = nearest_choice(
+            self.small_cull_threshold,
+            &[(0.0, "0"), (0.5, "0.5"), (1.0, "1"), (2.0, "2"), (4.0, "4")],
+        );
+        let mip_s = nearest_choice(
+            self.mip_lod_bias,
+            &[(-2.0, "-2"), (-1.0, "-1"), (-0.5, "-0.5"), (0.0, "0"), (0.5, "0.5"), (1.0, "1")],
+        );
+
+        upsert_ini_key(&mut lines, "picture", "motion_blur", if self.motion_blur { "on" } else { "off" });
+
+        let rt_qual = if self.ray_tracing { "default" } else { "low" };
+        let rt_sw = if self.ray_tracing { "on" } else { "off" };
+        let pairs: [(&str, &str); 38] = [
+            ("lod_scale", lod_s),
+            ("grass_lod", grass_s),
+            ("small_cull_threshold", cull_s),
+            ("manual_mip_bias", mip_s),
+            ("directional_shadow_quality", sh_qual),
+            ("local_shadow_quality", sh_qual),
+            ("shadow_soft_shadows", sh_qual),
+            ("shadow_alpha_shadow_quality", sh_qual),
+            ("shadow_grass_shadows", sh_qual),
+            ("directional_screen_space_shadow_quality", ss_q),
+            ("world_height_shadow_quality", ss_q),
+            ("shadow_long_shadows", sh_toggle),
+            ("shadow_particle_shadows", sh_toggle),
+            ("shadow_alpha_tinted_shadows", sh_toggle),
+            ("decoration_resolution_shift", if self.shadow_quality <= 1 { "2" } else { "1" }),
+            ("rt_directional_shadows", rt_qual),
+            ("rt_local_shadows", rt_qual),
+            ("bvh_quality", rt_qual),
+            ("rt_lod_light_shadows", rt_sw),
+            ("rt_dynamic_shadows", rt_sw),
+            ("reflection_quality", refl_qual),
+            ("mirror_quality", refl_qual),
+            ("ssro_sample_count", ssro),
+            ("water_quality", water_qual),
+            ("water_lighting_quality", water_qual),
+            ("water_simulation_quality", water_qual),
+            ("water_surface_wave_sim_quality", water_qual),
+            ("water_tessellation_quality", water_qual),
+            ("water_reflection_ssr", water_ssr),
+            ("water_reflection_res_x", water_rx),
+            ("water_reflection_res_y", water_ry),
+            ("async_compute_enabled", if is_low { "off" } else { "default" }),
+            ("transfer_queues_enabled", if is_low { "off" } else { "default" }),
+            ("vehicle_lod_bias", if is_low { "1" } else { "default" }),
+            ("vehicle_hd_count", if is_low { "0" } else { "default" }),
+            ("tree_quality", if is_low { "low" } else { "default" }),
+            ("tree_tessellation_enabled", if is_low { "off" } else { "default" }),
+            ("hair_simulation_quality", if is_low { "low" } else { "default" }),
+        ];
+        for (k, v) in pairs {
+            upsert_ini_key(&mut lines, "untested", k, v);
+        }
+        let low_extra: [(&str, &str); 9] = [
+            ("particle_quality", if is_low { "low" } else { "default" }),
+            ("volumetrics_quality", if is_low { "low" } else { "default" }),
+            ("volumetrics_lighting_quality", if is_low { "low" } else { "default" }),
+            ("global_illumination_quality", if is_strict_low { "low" } else { "default" }),
+            ("lighting_quality", if is_strict_low { "low" } else { "default" }),
+            ("decal_quality", if is_low { "low" } else { "default" }),
+            ("fur_display_quality", if is_low { "low" } else { "default" }),
+            ("deepsurface_quality", if is_low { "low" } else { "default" }),
+            ("max_tex_upgrades_per_frame", if is_low { "2" } else { "default" }),
+        ];
+        for (k, v) in low_extra {
+            upsert_ini_key(&mut lines, "untested", k, v);
+        }
+
+        let mut out = String::with_capacity(existing.len() + 1024);
+        if had_bom {
+            out.push('\u{FEFF}');
+        }
+        out.push_str(&lines.join(line_ending));
+        out.push_str(line_ending);
+        let _ = std::fs::write(&ini_path, out);
+    }
+}
+
+fn nearest_choice<'a>(val: f32, choices: &[(f32, &'a str)]) -> &'a str {
+    choices
+        .iter()
+        .min_by(|a, b| (a.0 - val).abs().total_cmp(&(b.0 - val).abs()))
+        .map_or("default", |c| c.1)
+}
+
+fn ini_line_key(line: &str) -> Option<&str> {
+    let t = line.trim();
+    if t.is_empty() || t.starts_with([';', '#', '[']) {
+        return None;
+    }
+    t.split_once('=').map(|(k, _)| k.trim())
+}
+
+fn upsert_ini_key(lines: &mut Vec<String>, section: &str, key: &str, value: &str) {
+    let formatted = format!("{key} = {value}");
+    if let Some(pos) = lines
+        .iter()
+        .rposition(|l| ini_line_key(l).is_some_and(|k| k == key))
+    {
+        lines[pos] = formatted;
+        return;
+    }
+    let header = format!("[{section}]");
+    if let Some(sec_idx) = lines
+        .iter()
+        .position(|l| l.trim().eq_ignore_ascii_case(&header))
+    {
+        let mut insert_at = sec_idx + 1;
+        while insert_at < lines.len() && !lines[insert_at].trim().starts_with('[') {
+            insert_at += 1;
+        }
+        while insert_at > sec_idx + 1 && lines[insert_at - 1].trim().is_empty() {
+            insert_at -= 1;
+        }
+        lines.insert(insert_at, formatted);
+        return;
+    }
+    if !lines.is_empty() && !lines.last().is_some_and(|l| l.trim().is_empty()) {
+        lines.push(String::new());
+    }
+    lines.push(header);
+    lines.push(formatted);
 }
 
 fn replace_nested_xml_dims(xml: &str, parent: &str, w: u32, h: u32) -> String {
@@ -1881,6 +2076,68 @@ mod tests {
         assert!(out.contains("<sharpenEnabled value=\"false\" />"), "{out}");
         assert!(out.contains("<sharpenIntensity value=\"0.000000\" />"), "{out}");
         assert!(out.contains("<fsrSharpen value=\"0.000000\" />"), "{out}");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn sync_engine_settings_ini_writes_valid_choices_and_preserves_existing_keys() {
+        let mut cfg = LauncherConfig::default();
+        let tmp = std::env::temp_dir().join(format!("mivc_ini_sync_{}", std::process::id()));
+        let title_dir = tmp.join("7952987A");
+        std::fs::create_dir_all(&title_dir).unwrap();
+        let ini_path = title_dir.join("settings.ini");
+        std::fs::write(
+            &ini_path,
+            "; keep comment\n[picture]\nlanguage = default\ngamma = 25\n[untested]\nlod_scale = default\n[layer]\nnvapi_cvv = on\n",
+        )
+        .unwrap();
+
+        cfg.data_root = tmp.to_string_lossy().into_owned();
+        cfg.motion_blur = false;
+        cfg.ray_tracing = false;
+        cfg.shadow_quality = 1;
+        cfg.reflection_quality = 1;
+        cfg.water_quality = 0;
+        cfg.lod_scale = 0.70373136;
+        cfg.grass_lod = 0.5597015;
+        cfg.small_cull_threshold = 3.5;
+        cfg.mip_lod_bias = 1.0858209;
+        cfg.cpu_draw_boost = true;
+        cfg.sync_engine_settings_ini();
+
+        let text = std::fs::read_to_string(&ini_path).unwrap();
+        assert!(text.contains("; keep comment"), "{text}");
+        assert!(text.contains("gamma = 25"), "{text}");
+        assert!(text.contains("nvapi_cvv = on"), "{text}");
+        assert!(text.contains("motion_blur = off"), "{text}");
+        assert!(text.contains("lod_scale = 0.75"), "{text}");
+        assert!(text.contains("grass_lod = 0.5"), "{text}");
+        assert!(text.contains("small_cull_threshold = 4"), "{text}");
+        assert!(text.contains("manual_mip_bias = 1"), "{text}");
+        assert!(text.contains("rt_directional_shadows = low"), "{text}");
+        assert!(text.contains("rt_dynamic_shadows = off"), "{text}");
+        assert!(text.contains("directional_shadow_quality = low"), "{text}");
+        assert!(text.contains("directional_screen_space_shadow_quality = 0"), "{text}");
+        assert!(text.contains("world_height_shadow_quality = 0"), "{text}");
+        assert!(text.contains("vehicle_hd_count = 0"), "{text}");
+        assert!(text.contains("async_compute_enabled = off"), "{text}");
+        assert!(text.contains("tree_quality = low"), "{text}");
+        // CPU draw-call boost must not downgrade GI/lighting quality on non-LowMaxFps presets.
+        assert!(text.contains("global_illumination_quality = default"), "{text}");
+        assert!(text.contains("lighting_quality = default"), "{text}");
+
+        cfg.cpu_draw_boost = false;
+        cfg.sync_engine_settings_ini();
+        let text2 = std::fs::read_to_string(&ini_path).unwrap();
+        assert!(text2.contains("async_compute_enabled = default"), "{text2}");
+        assert!(text2.contains("tree_quality = default"), "{text2}");
+
+        cfg.preset = HardwarePreset::LowMaxFps;
+        cfg.sync_engine_settings_ini();
+        let text3 = std::fs::read_to_string(&ini_path).unwrap();
+        assert!(text3.contains("global_illumination_quality = low"), "{text3}");
+        assert!(text3.contains("lighting_quality = low"), "{text3}");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

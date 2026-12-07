@@ -4,6 +4,56 @@ use anyhow::{Context, Result};
 
 use crate::{Console, Unimplemented};
 
+#[cfg(windows)]
+struct TimerResolutionGuard {
+    end_period: Option<unsafe extern "system" fn(u32) -> u32>,
+}
+
+#[cfg(windows)]
+impl TimerResolutionGuard {
+    /// Requests a 1 ms OS timer period via `winmm.dll` without statically linking it before `mods` init.
+    fn enable() -> Self {
+        use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+        let mut dll: Vec<u16> = "winmm.dll\0".encode_utf16().collect();
+        // SAFETY: NUL-terminated ASCII module and symbol names; signatures match Windows `timeBeginPeriod`/`timeEndPeriod`.
+        unsafe {
+            let mut module = GetModuleHandleW(dll.as_ptr());
+            if module.is_null() {
+                module = LoadLibraryW(dll.as_mut_ptr());
+            }
+            if module.is_null() {
+                return Self { end_period: None };
+            }
+            let (Some(begin_raw), Some(end_raw)) = (
+                GetProcAddress(module, c"timeBeginPeriod".as_ptr().cast()),
+                GetProcAddress(module, c"timeEndPeriod".as_ptr().cast()),
+            ) else {
+                return Self { end_period: None };
+            };
+            let begin_fn: unsafe extern "system" fn(u32) -> u32 = std::mem::transmute(begin_raw);
+            let end_fn: unsafe extern "system" fn(u32) -> u32 = std::mem::transmute(end_raw);
+            if begin_fn(1) == 0 {
+                tracing::info!("timer resolution: requested 1 ms Windows timer period (timeBeginPeriod(1))");
+                Self { end_period: Some(end_fn) }
+            } else {
+                Self { end_period: None }
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for TimerResolutionGuard {
+    fn drop(&mut self) {
+        if let Some(end_fn) = self.end_period.take() {
+            // SAFETY: pairs cleanly with the successful `timeBeginPeriod(1)` call in `enable()`.
+            unsafe {
+                let _ = end_fn(1);
+            }
+        }
+    }
+}
+
 pub fn run(
     exe: &Path,
     unimplemented: Unimplemented,
@@ -137,6 +187,8 @@ pub fn run(
         println!("not executing (pass --execute to start the title)");
         return Ok(());
     }
+    #[cfg(windows)]
+    let _timer_guard = TimerResolutionGuard::enable();
     // Native PlayStation button prompts (Cross / Circle / Square / Triangle / L1-R2 / Touchpad)
     // and PC Keyboard key-cap prompts:
     //   LARP_PROMPTS=auto (default), chosen once at start:
@@ -690,7 +742,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
         let own = std::env::current_exe()
             .ok()
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-            .unwrap_or_else(|| "victory.exe".to_owned());
+            .unwrap_or_else(|| "MiamiViceRuntime.exe".to_owned());
         mivc_hle::settings::shader_heap_is(crate::nvprofile::query_heap_mb(&own));
     }
     let Ok(cfg) = mivc_core::Config::load() else { return (stream, card) };
@@ -752,7 +804,7 @@ fn quiet_title_watchdog(base: usize, hash: &blake3::Hash) {
         return;
     };
     eprintln!("LARP_TITLE_WATCHDOG=0: the title's 30 s watchdog is told to quit");
-    let started = std::thread::Builder::new().name("larp-watchdog-off".to_owned()).spawn(move || loop {
+    let started = std::thread::Builder::new().name("mivc-watchdog-off".to_owned()).spawn(move || loop {
         // SAFETY: a byte of the image's writable data (the flag the
         // watchdog reads), found by `watchdog_quit_flag`.
         let byte = unsafe { &*(flag as *const std::sync::atomic::AtomicU8) };

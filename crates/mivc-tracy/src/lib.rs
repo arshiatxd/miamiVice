@@ -45,18 +45,22 @@ pub fn connected() -> bool {
     }
 }
 
-/// With `LARP_TRACY_WAIT=<seconds>`, waits until a profiler connects or
+/// With `MIVC_TRACY_WAIT=<seconds>`, waits until a profiler connects or
 /// that long has passed: nothing is gathered before a connection, so a
 /// short program (the offline translator) or the start of a run is
 /// recorded only if the profiler is there first. Says so on stderr.
 pub fn wait_for_profiler() {
     #[cfg(feature = "tracy")]
     {
-        let Some(seconds) = std::env::var("LARP_TRACY_WAIT").ok().and_then(|v| v.parse::<f64>().ok()) else {
+        let Some(seconds) = std::env::var("MIVC_TRACY_WAIT")
+            .or_else(|_| std::env::var("LARP_TRACY_WAIT"))
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+        else {
             return;
         };
         let started = std::time::Instant::now();
-        eprintln!("tracy: waiting up to {seconds} s for a profiler on 127.0.0.1 (LARP_TRACY_WAIT)");
+        eprintln!("tracy: waiting up to {seconds} s for a profiler on 127.0.0.1 (MIVC_TRACY_WAIT)");
         while !connected() && started.elapsed().as_secs_f64() < seconds {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
@@ -69,7 +73,7 @@ pub fn wait_for_profiler() {
 }
 
 /// Whether the zones in the hottest paths are recorded
-/// (`LARP_TRACY_FINE=1`, read once).
+/// (`MIVC_TRACY_FINE=1`, read once).
 #[inline(always)]
 pub fn fine() -> bool {
     #[cfg(feature = "tracy")]
@@ -79,7 +83,9 @@ pub fn fine() -> bool {
         static FINE: AtomicU8 = AtomicU8::new(0);
         match FINE.load(Relaxed) {
             0 => {
-                let on = std::env::var_os("LARP_TRACY_FINE").is_some_and(|v| v == "1");
+                let on = std::env::var_os("MIVC_TRACY_FINE")
+                    .or_else(|| std::env::var_os("LARP_TRACY_FINE"))
+                    .is_some_and(|v| v == "1");
                 FINE.store(if on { 2 } else { 1 }, Relaxed);
                 on
             }

@@ -66,8 +66,9 @@ fn rename_main_module(_name: &str) -> Option<()> {
 
 /// Keeps the main module under `LARP_HOST_NAME` until dropped (see `apply`).
 pub struct Guard {
+    /// Held for its drop, which restores the main module's name.
     #[cfg(windows)]
-    renamed: Option<imp::Renamed>,
+    _renamed: Option<imp::Renamed>,
     name: Option<String>,
 }
 
@@ -88,7 +89,7 @@ pub fn apply() -> Guard {
     let Some(name) = configured() else {
         return Guard {
             #[cfg(windows)]
-            renamed: None,
+            _renamed: None,
             name: None,
         };
     };
@@ -101,7 +102,7 @@ pub fn apply() -> Guard {
     Guard {
         name: renamed.is_some().then_some(name),
         #[cfg(windows)]
-        renamed,
+        _renamed: renamed,
     }
 }
 
@@ -277,10 +278,10 @@ mod tests {
 
     #[test]
     fn keeps_the_folder() {
-        let full: Vec<u16> = "C:\\games\\larp\\bin\\larp.exe".encode_utf16().collect();
+        let full: Vec<u16> = "C:\\games\\mivc\\bin\\MiamiViceRuntime.exe".encode_utf16().collect();
         let out = String::from_utf16(&with_file_name(&full, "host.exe")).unwrap();
-        assert_eq!(out, "C:\\games\\larp\\bin\\host.exe");
-        let bare: Vec<u16> = "larp.exe".encode_utf16().collect();
+        assert_eq!(out, "C:\\games\\mivc\\bin\\host.exe");
+        let bare: Vec<u16> = "MiamiViceRuntime.exe".encode_utf16().collect();
         assert_eq!(
             String::from_utf16(&with_file_name(&bare, "host.exe")).unwrap(),
             "host.exe"
@@ -304,8 +305,8 @@ mod tests {
         let before = module_file_name();
         let folder = &before[..before.rfind('\\').map_or(0, |i| i + 1)];
         {
-            let _renamed = rename_main_module("larp-host-test.exe").expect("main module entry");
-            assert_eq!(module_file_name(), format!("{folder}larp-host-test.exe"));
+            let _renamed = rename_main_module("mivc-host-test.exe").expect("main module entry");
+            assert_eq!(module_file_name(), format!("{folder}mivc-host-test.exe"));
         }
         assert_eq!(module_file_name(), before);
     }

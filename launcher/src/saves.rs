@@ -640,19 +640,19 @@ pub fn parse_inspect_output(stdout: &str, slot: &SaveSlot) -> SaveEditorDraft {
 }
 
 pub fn inspect_save_slot(
-    victory_exe: &Path,
+    runtime_exe: &Path,
     game_exe: &Path,
     slot: &SaveSlot,
 ) -> Result<SaveEditorDraft, String> {
-    if !victory_exe.is_file() {
-        return Err(format!("Missing runtime binary: {}", victory_exe.display()));
+    if !runtime_exe.is_file() {
+        return Err(format!("Missing runtime binary: {}", runtime_exe.display()));
     }
     if !game_exe.is_file() {
         return Err(format!("Missing title executable: {}", game_exe.display()));
     }
     let (blob0, _) = slot_blob_paths(slot)?;
-    let mut cmd = std::process::Command::new(victory_exe);
-    if let Some(dir) = victory_exe.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
+    let mut cmd = std::process::Command::new(runtime_exe);
+    if let Some(dir) = runtime_exe.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
         cmd.current_dir(dir);
     }
     cmd.args(["save-tool", "inspect-stats", "--exe"])
@@ -693,14 +693,14 @@ pub fn max_attr_list(csv: &str) -> Option<String> {
 }
 
 pub fn apply_save_stats(
-    victory_exe: &Path,
+    runtime_exe: &Path,
     game_exe: &Path,
     inv: &SaveInventory,
     slot: &SaveSlot,
     draft: &SaveEditorDraft,
 ) -> Result<SaveEditorDraft, String> {
-    if !victory_exe.is_file() {
-        return Err(format!("Missing runtime binary: {}", victory_exe.display()));
+    if !runtime_exe.is_file() {
+        return Err(format!("Missing runtime binary: {}", runtime_exe.display()));
     }
     if !game_exe.is_file() {
         return Err(format!("Missing title executable: {}", game_exe.display()));
@@ -726,8 +726,8 @@ pub fn apply_save_stats(
     let a0_cents = (draft.account0_dollars.max(0.0) * 100.0).round() as i64;
     let a1_cents = (draft.account1_dollars.max(0.0) * 100.0).round() as i64;
 
-    let mut cmd = std::process::Command::new(victory_exe);
-    if let Some(dir) = victory_exe.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
+    let mut cmd = std::process::Command::new(runtime_exe);
+    if let Some(dir) = runtime_exe.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
         cmd.current_dir(dir);
     }
     cmd.args(["save-tool", "apply-stats", "--exe"])
@@ -790,8 +790,8 @@ pub fn apply_save_stats(
         ));
     }
 
-    let mut vcmd = std::process::Command::new(victory_exe);
-    if let Some(dir) = victory_exe.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
+    let mut vcmd = std::process::Command::new(runtime_exe);
+    if let Some(dir) = runtime_exe.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
         vcmd.current_dir(dir);
     }
     vcmd.args(["save-tool", "verify", "--exe"])
@@ -822,5 +822,5 @@ pub fn apply_save_stats(
         let _ = fs::remove_dir_all(&old_vdir);
     }
 
-    inspect_save_slot(victory_exe, game_exe, slot)
+    inspect_save_slot(runtime_exe, game_exe, slot)
 }

@@ -5,7 +5,7 @@
     "pl-PL"
   ],
   "messages": {
-    "advisor.nv_heap_fix": "[advisor] Napraw raz w PowerShell administratora: victory.exe nv-profile --mb 2048",
+    "advisor.nv_heap_fix": "[advisor] Napraw raz w PowerShell administratora: MiamiViceRuntime.exe nv-profile --mb 2048",
     "advisor.nv_heap_warn": "[advisor] Sterta shaderów NVIDIA ma domyślne 512 MiB (może powodować błędy 0x887A0005 Device Lost).",
     "advisor.ram_below_rated": "[advisor] Pamięć RAM działa z prędkością {0} MT/s (znamionowa {1} MT/s — XMP/EXPO w BIOS jest wyłączone).",
     "controls.about.keyboard_driving": "Po włączeniu W/S sterują gazem i hamulcem w samochodach, łodziach i motocyklach. Wymaga ponownego uruchomienia gry.",
@@ -91,7 +91,7 @@
     "look.start.display_mode.label": "Tryb okna",
     "look.start.ds_triggers.about": "Przesyła efekty i wibracje spustów gry do DualSense.",
     "look.start.ds_triggers.label": "Adaptacyjne spusty DualSense",
-    "look.start.fg_backend.about": "Kto wyświetla i taktuje klatki generowane przez DLSS: własny pacer larp albo NVIDIA Streamline (bardziej równe czasy klatek). Streamline potrzebuje swoich bibliotek DLL (sl.interposer.dll i jego wtyczek) w folderze streamline obok victory.exe lub tam, gdzie wskazuje MIVC_STREAMLINE_DIR. Działa od następnego uruchomienia.",
+    "look.start.fg_backend.about": "Kto wyświetla i taktuje klatki generowane przez DLSS: własny pacer larp albo NVIDIA Streamline (bardziej równe czasy klatek). Streamline potrzebuje swoich bibliotek DLL (sl.interposer.dll i jego wtyczek) w folderze streamline obok MiamiViceRuntime.exe lub tam, gdzie wskazuje MIVC_STREAMLINE_DIR. Działa od następnego uruchomienia.",
     "look.start.fg_backend.label": "Rytm generowania klatek",
     "look.start.fixed": "Ustawione przez środowisko lub wiersz poleceń: nie zmienia się tutaj.",
     "look.start.fixed_by": "Ustawione przez {0}: wybór z menu nie jest używany.",

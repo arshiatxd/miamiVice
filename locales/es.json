@@ -7,7 +7,7 @@
     "es-419"
   ],
   "messages": {
-    "advisor.nv_heap_fix": "[asesor] Arréglalo una vez desde un PowerShell de administrador: victory.exe nv-profile --mb 2048",
+    "advisor.nv_heap_fix": "[asesor] Arréglalo una vez desde un PowerShell de administrador: MiamiViceRuntime.exe nv-profile --mb 2048",
     "advisor.nv_heap_warn": "[asesor] La memoria de shaders de NVIDIA está en 512 MiB por defecto (puede causar cierres 0x887A0005 Device Lost).",
     "advisor.ram_below_rated": "[asesor] La RAM funciona a {0} MT/s (su valor es {1} MT/s; XMP/EXPO parece desactivado en la BIOS).",
     "controls.about.keyboard_driving": "Al activarla, W/S controlan el acelerador y el freno en coches, barcos y motos. Requiere reiniciar el juego.",
@@ -93,7 +93,7 @@
     "look.start.display_mode.label": "Modo de ventana",
     "look.start.ds_triggers.about": "Envía al DualSense los efectos y la vibración de gatillos del juego.",
     "look.start.ds_triggers.label": "Gatillos adaptativos del DualSense",
-    "look.start.fg_backend.about": "Quién presenta y reparte los fotogramas generados por DLSS: el reparto propio de larp o NVIDIA Streamline (tiempos de fotograma más estables). Streamline necesita sus DLL (sl.interposer.dll y sus complementos) en una carpeta streamline junto a victory.exe o donde diga MIVC_STREAMLINE_DIR. Se aplica en el próximo inicio.",
+    "look.start.fg_backend.about": "Quién presenta y reparte los fotogramas generados por DLSS: el reparto propio de larp o NVIDIA Streamline (tiempos de fotograma más estables). Streamline necesita sus DLL (sl.interposer.dll y sus complementos) en una carpeta streamline junto a MiamiViceRuntime.exe o donde diga MIVC_STREAMLINE_DIR. Se aplica en el próximo inicio.",
     "look.start.fg_backend.label": "Reparto de la generación de fotogramas",
     "look.start.fixed": "Fijado por el entorno o la línea de órdenes: aquí no se cambia.",
     "look.start.fixed_by": "Fijado por {0}: no se usa la elección del menú.",

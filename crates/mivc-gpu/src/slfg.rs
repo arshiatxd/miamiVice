@@ -56,7 +56,7 @@ use windows::core::Interface;
 const INTERPOSER: &str = "sl.interposer.dll";
 /// The project id NGX is given (engine "custom", no NVIDIA application id).
 const PROJECT_ID: &CStr = c"4e1b7a3c-52d9-4f60-8c2e-91a7d3b5f04c";
-const ENGINE_VERSION: &CStr = c"larp 0.1";
+const ENGINE_VERSION: &CStr = c"mivc 0.1";
 /// Frame generation wants viewport 0.
 const VIEWPORT_FG: u32 = 0;
 /// `D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE`: the state of rest of

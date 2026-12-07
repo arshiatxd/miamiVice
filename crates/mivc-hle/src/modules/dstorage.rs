@@ -26,6 +26,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::{CStr, c_char, c_void};
+use std::fs::OpenOptions;
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
@@ -131,15 +132,235 @@ const FILE_FLAG_SEQUENTIAL_SCAN: u32 = 0x0800_0000;
 const FILE_FLAG_RANDOM_ACCESS: u32 = 0x1000_0000;
 const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
 const HDD_MERGE_MAX_SPAN: u64 = 8 << 20;
+const HDD_STAGING: u64 = 64 << 20;
+
+static ROTATIONAL_VOLUME_SEEN: AtomicBool = AtomicBool::new(false);
+
+fn parse_hdd_override(raw: Option<&str>) -> Option<bool> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        return None;
+    }
+    if matches!(trimmed.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on") {
+        return Some(true);
+    }
+    if matches!(trimmed.to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off") {
+        return Some(false);
+    }
+    None
+}
+
+fn hdd_override() -> Option<bool> {
+    static OVERRIDE: OnceLock<Option<bool>> = OnceLock::new();
+    *OVERRIDE.get_or_init(|| {
+        [
+            "MIVC_DSTORAGE_HDD_MODE",
+            "MIAMIVICE_DSTORAGE_HDD_MODE",
+            "MIVC_DSTORAGE_HDD",
+            "LARP_DSTORAGE_HDD_MODE",
+            "LARP_DSTORAGE_HDD",
+            "LARP_DSTORAGE_HDD_ELEVATOR",
+        ]
+        .into_iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .find_map(|v| parse_hdd_override(Some(&v)))
+    })
+}
 
 pub(crate) fn hdd_mode() -> bool {
-    static HDD: OnceLock<bool> = OnceLock::new();
-    *HDD.get_or_init(|| {
-        ["MIVC_DSTORAGE_HDD_MODE", "MIAMIVICE_DSTORAGE_HDD_MODE", "LARP_DSTORAGE_HDD_MODE", "LARP_DSTORAGE_HDD_ELEVATOR"]
-            .into_iter()
-            .filter_map(|k| std::env::var(k).ok())
-            .any(|v| v.trim() == "1")
-    })
+    hdd_override().unwrap_or_else(|| ROTATIONAL_VOLUME_SEEN.load(Ordering::Relaxed))
+}
+
+fn request_is_rotational(request: &Request) -> bool {
+    if request.options & (MEMORY_SOURCE | PAGE_DESTINATION) != 0 || request.source.is_null() {
+        return false;
+    }
+    // SAFETY: a file object we created; the title keeps it open until completion.
+    unsafe { &*request.source.cast::<Instance<File>>() }
+        .state
+        .rotational
+}
+
+fn volume_device_path_from_file_path(path: &str) -> Option<String> {
+    let stripped = path.strip_prefix(r"\\?\").unwrap_or(path);
+    let bytes = stripped.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        Some(format!(r"\\.\{}:", (bytes[0] as char).to_ascii_uppercase()))
+    } else {
+        None
+    }
+}
+
+#[cfg(windows)]
+fn final_path_from_handle(file: &std::fs::File) -> Option<String> {
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+    let handle = file.as_raw_handle();
+    // SAFETY: `handle` is an open handle owned by `file`.
+    let needed = unsafe { GetFinalPathNameByHandleW(handle, std::ptr::null_mut(), 0, 0) };
+    if needed == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; needed as usize];
+    // SAFETY: `buf` holds `needed` UTF-16 code units as queried above.
+    let written = unsafe { GetFinalPathNameByHandleW(handle, buf.as_mut_ptr(), needed, 0) };
+    if written == 0 || written as usize >= buf.len() {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&buf[..written as usize]))
+}
+
+#[cfg(not(windows))]
+fn final_path_from_handle(_file: &std::fs::File) -> Option<String> {
+    None
+}
+
+#[cfg(windows)]
+fn query_volume_seek_penalty(volume_device: &str) -> Option<bool> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    use windows_sys::Win32::System::Ioctl::{
+        DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
+        STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty,
+    };
+
+    let wide: Vec<u16> = volume_device.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: `wide` is NUL-terminated; access `0` opens a metadata-only device handle.
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let query = STORAGE_PROPERTY_QUERY {
+        PropertyId: StorageDeviceSeekPenaltyProperty,
+        QueryType: PropertyStandardQuery,
+        AdditionalParameters: [0],
+    };
+    let mut desc = DEVICE_SEEK_PENALTY_DESCRIPTOR {
+        Version: 0,
+        Size: 0,
+        IncursSeekPenalty: false,
+    };
+    let mut returned = 0u32;
+    // SAFETY: `handle` is open and both query and output structs are stack-pinned and sized.
+    let ok = unsafe {
+        DeviceIoControl(
+            handle,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            std::ptr::from_ref(&query).cast(),
+            size_of_val(&query) as u32,
+            std::ptr::from_mut(&mut desc).cast(),
+            size_of_val(&desc) as u32,
+            &mut returned,
+            std::ptr::null_mut(),
+        )
+    };
+    // SAFETY: `handle` was returned by `CreateFileW` above.
+    unsafe {
+        CloseHandle(handle);
+    }
+    (ok != 0 && returned as usize >= size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>())
+        .then_some(desc.IncursSeekPenalty)
+}
+
+#[cfg(not(windows))]
+fn query_volume_seek_penalty(_volume_device: &str) -> Option<bool> {
+    None
+}
+
+fn volume_incurs_seek_penalty(volume_device: &str) -> Option<bool> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<bool>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(&cached) = cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(volume_device)
+    {
+        return cached;
+    }
+    let result = query_volume_seek_penalty(volume_device);
+    if result == Some(true) {
+        tracing::info!(
+            volume = volume_device,
+            "dstorage: rotational volume detected, enabling per-file HDD scheduling"
+        );
+    }
+    cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(volume_device.to_string(), result);
+    result
+}
+
+fn classify_path_rotational(
+    final_path: Option<&str>,
+    override_flag: Option<bool>,
+    probe: impl FnOnce(&str) -> Option<bool>,
+) -> bool {
+    if let Some(forced) = override_flag {
+        return forced;
+    }
+    final_path
+        .and_then(volume_device_path_from_file_path)
+        .and_then(|vol| probe(&vol))
+        .unwrap_or(false)
+}
+
+fn open_overlapped_file(path: &str) -> Option<std::fs::File> {
+    if hdd_overlapped_qd() == 0 {
+        return None;
+    }
+    OpenOptions::new()
+        .read(true)
+        .share_mode(1 | 2 | 4)
+        .custom_flags(FILE_FLAG_OVERLAPPED | hdd_open_flags())
+        .open(path)
+        .ok()
+}
+
+fn configure_hdd_on_open(
+    file: &std::fs::File,
+    host_path: &str,
+    name: &str,
+) -> (bool, Option<std::fs::File>) {
+    let override_flag = hdd_override();
+    if override_flag == Some(false) {
+        return (false, None);
+    }
+    let final_path =
+        final_path_from_handle(file).or_else(|| (!host_path.is_empty()).then(|| host_path.to_owned()));
+    let rotational = classify_path_rotational(
+        final_path.as_deref(),
+        override_flag,
+        volume_incurs_seek_penalty,
+    );
+    if !rotational {
+        return (false, None);
+    }
+    ROTATIONAL_VOLUME_SEEN.store(true, Ordering::Relaxed);
+    let ov_target = if !host_path.is_empty() {
+        Some(host_path)
+    } else {
+        final_path.as_deref()
+    };
+    let overlapped = ov_target.and_then(open_overlapped_file);
+    tracing::debug!(
+        file = name,
+        overlapped = overlapped.is_some(),
+        "dstorage: rotational file configured"
+    );
+    (true, overlapped)
 }
 
 fn hdd_concurrency() -> usize {
@@ -203,7 +424,11 @@ pub(crate) fn hdd_io_active() -> bool {
 pub(crate) struct HddIoPermit;
 impl HddIoPermit {
     pub(crate) fn acquire() -> Option<Self> {
-        if !hdd_mode() {
+        Self::acquire_rotational(hdd_mode())
+    }
+
+    pub(crate) fn acquire_rotational(rotational: bool) -> Option<Self> {
+        if !rotational {
             return None;
         }
         let limit = hdd_concurrency();
@@ -236,7 +461,11 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
     if path.is_null() {
         return E_INVALIDARG;
     }
-    let flags = if hdd_mode() { hdd_open_flags() } else { 0 };
+    let flags = if hdd_override() == Some(true) {
+        hdd_open_flags()
+    } else {
+        0
+    };
     // Goes through `files`, so paths on our virtual drives work too.
     let handle = super::files::CreateFileW(
         path,
@@ -259,18 +488,9 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
     }
     tracing::debug!(path = name, iid = iid_text(iid), "dstorage: file opened");
     let host_path = super::files::host_path_for_wide(path);
-    let overlapped = (hdd_mode() && hdd_overlapped_qd() > 0 && !host_path.is_empty())
-        .then(|| {
-            std::fs::OpenOptions::new()
-                .read(true)
-                .share_mode(1 | 2 | 4)
-                .custom_flags(FILE_FLAG_OVERLAPPED | flags)
-                .open(&host_path)
-                .ok()
-        })
-        .flatten();
     // SAFETY: a handle we just opened and nobody else owns.
     let file = unsafe { std::fs::File::from_raw_handle(handle) };
+    let (rotational, overlapped) = configure_hdd_on_open(&file, &host_path, &name);
     let id = store::FileId::of(&name, &file);
     let trace_path_id = if super::io_trace::enabled() {
         let tid = super::io_trace::lookup_handle(handle as usize);
@@ -282,6 +502,7 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
         Object::new("dstorage file", &FILE_VTABLE),
         File {
             file,
+            rotational,
             overlapped,
             host_path,
             id,
@@ -413,6 +634,10 @@ static FACTORY_VTABLE: Methods<16> = Methods([
 
 struct File {
     file: std::fs::File,
+    /// Whether this file's backing volume incurs rotational seek penalties
+    /// (per-volume classification; non-rotational files stay on the default
+    /// SSD/NVMe path even when another open archive resides on an HDD).
+    rotational: bool,
     overlapped: Option<std::fs::File>,
     host_path: String,
     /// What the decoded-result store knows it by (`None`: its size and
@@ -591,6 +816,15 @@ struct Lanes {
     hdd_urgent_streak: u8,
 }
 
+struct QueuedRead {
+    seq: u64,
+    request: Request,
+    queued: Stamp,
+    into: Option<Destination>,
+    merged: Option<Arc<MergedRead>>,
+    rotational: bool,
+}
+
 /// A queue's requests in the scheduler.
 struct Lane {
     class: usize,
@@ -603,7 +837,7 @@ struct Lane {
     /// were submitted, their destination: [`Command::Read`], and any
     /// merged HDD read batch), status entries not written, reads
     /// running, and failures not yet reported.
-    reads: VecDeque<(u64, Request, Stamp, Option<Destination>, Option<Arc<MergedRead>>)>,
+    reads: VecDeque<QueuedRead>,
     statuses: VecDeque<(u64, Status)>,
     /// Reads running, each with its destination range if it names an
     /// address ([`Request::address_destination`]).
@@ -678,7 +912,7 @@ fn scheduler() -> Option<&'static Scheduler> {
                     next_id: 0,
                     next_seq: 0,
                     staged: 0,
-                    staging: staging_override().unwrap_or_else(|| if hdd_mode() { 64 << 20 } else { STAGING }),
+                    staging: staging_override().unwrap_or(STAGING),
                     starved: false,
                     blocked: None,
                     clock: [0; 3],
@@ -724,10 +958,14 @@ impl Scheduler {
 /// Keeps BCPack requests' decoded bytes in `dir` (a folder of the cache)
 /// across runs ([`store`]).
 pub fn use_cache(dir: std::path::PathBuf) {
-    if hdd_mode()
-        && let Some(gd) = super::files::game_dir()
-    {
-        super::files::warm_archive_sequential(&gd.join("shaders.rpf"));
+    if let Some(gd) = super::files::game_dir() {
+        let on_hdd = hdd_override().unwrap_or_else(|| {
+            classify_path_rotational(gd.to_str(), None, volume_incurs_seek_penalty)
+        });
+        if on_hdd {
+            ROTATIONAL_VOLUME_SEEN.store(true, Ordering::Relaxed);
+            super::files::warm_archive_sequential(&gd.join("shaders.rpf"));
+        }
     }
     prefetch::start(&dir);
     store::open(dir);
@@ -795,21 +1033,25 @@ fn work(scheduler: &'static Scheduler) {
 
 const HDD_URGENT_STREAK_MAX: u8 = 6;
 
-fn lane_has_urgent_read(lane: &Lane) -> bool {
-    lane.class == 2 || matches!(lane.reads.front(), Some((_, _, _, Some(Destination::Buffer(_)), _)))
+fn lane_has_urgent_hdd_read(lane: &Lane) -> bool {
+    lane.reads.front().is_some_and(|r| r.rotational)
+        && (lane.class == 2
+            || matches!(
+                lane.reads.front(),
+                Some(r) if matches!(r.into, Some(Destination::Buffer(_)))
+            ))
 }
 
 fn pick_lane_id(
     lanes: &HashMap<u64, Lane>,
     clock: &[u64; 3],
-    hdd: bool,
     streak: &mut u8,
 ) -> Option<u64> {
     let busy = || lanes.iter().filter(|(_, l)| !l.reads.is_empty());
-    if hdd && *streak < HDD_URGENT_STREAK_MAX {
+    if *streak < HDD_URGENT_STREAK_MAX {
         if let Some((_, _, id)) = busy()
-            .filter(|(_, l)| lane_has_urgent_read(l))
-            .filter_map(|(&id, l)| Some((l.clock, l.reads.front()?.0, id)))
+            .filter(|(_, l)| lane_has_urgent_hdd_read(l))
+            .filter_map(|(&id, l)| Some((l.clock, l.reads.front()?.seq, id)))
             .min()
         {
             *streak += 1;
@@ -820,123 +1062,150 @@ fn pick_lane_id(
     let (_, class) = busy().map(|(_, l)| (clock[l.class], l.class)).min()?;
     let (_, _, id) = busy()
         .filter(|(_, l)| l.class == class)
-        .filter_map(|(&id, l)| Some((l.clock, l.reads.front()?.0, id)))
+        .filter_map(|(&id, l)| Some((l.clock, l.reads.front()?.seq, id)))
         .min()?;
     Some(id)
 }
 
-/// Sorts contiguous non-overlapping file-read spans within each status barrier by `(source, offset)`,
-/// then links consecutive runs on the same file within `gap_bytes` (capped at `HDD_MERGE_MAX_SPAN`)
-/// via a shared [`MergedRead`].
-fn sort_and_merge_hdd_batches(commands: &mut [Command], gap_bytes: u64) {
-    let mut start = 0;
-    while start < commands.len() {
-        while start < commands.len() && matches!(commands[start], Command::Status(_)) {
-            start += 1;
-        }
-        let mut end = start;
-        while end < commands.len() && matches!(commands[end], Command::Read(..)) {
-            end += 1;
-        }
-        let span = &mut commands[start..end];
-        let mut sorted = false;
-        if span.len() > 1 {
-            let mut ranges = Vec::with_capacity(span.len());
-            let mut sortable = true;
-            for cmd in span.iter() {
-                let Command::Read(req, _, _) = cmd else {
-                    sortable = false;
-                    break;
-                };
-                if req.options & MEMORY_SOURCE != 0 {
-                    sortable = false;
+fn has_destination_overlap(segment: &[Option<QueuedRead>]) -> bool {
+    let mut ranges: Vec<(usize, usize)> = segment
+        .iter()
+        .flatten()
+        .filter_map(|r| r.request.address_destination())
+        .filter(|&(_, len)| len > 0)
+        .filter_map(|(start, len)| start.checked_add(len).map(|end| (start, end)))
+        .collect();
+    if ranges.len() < 2 {
+        return false;
+    }
+    ranges.sort_unstable_by_key(|r| r.0);
+    ranges.windows(2).any(|w| w[0].1 > w[1].0)
+}
+
+fn is_coalesceable_file_read(req: &Request) -> bool {
+    (req.options & (MEMORY_SOURCE | PAGE_DESTINATION) == 0)
+        && !req.source.is_null()
+        && req.source_size > 0
+}
+
+fn sort_and_merge_hdd_segment(segment: &mut [Option<QueuedRead>], gap_bytes: u64) {
+    if segment.len() < 2 || has_destination_overlap(segment) {
+        return;
+    }
+    let first_unmerged = segment
+        .iter()
+        .rposition(|r| r.as_ref().is_some_and(|r| r.merged.is_some()))
+        .map_or(0, |idx| idx + 1);
+    let tail = &mut segment[first_unmerged..];
+    // Only rotational file reads participate in C-SCAN sorting and coalescing;
+    // SSD/NVMe and memory reads keep their exact slot order with `merged = None`.
+    let rot_indices: Vec<usize> = tail
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, slot)| {
+            let r = slot.as_ref()?;
+            (r.rotational
+                && r.request.options & (MEMORY_SOURCE | PAGE_DESTINATION) == 0
+                && !r.request.source.is_null())
+            .then_some(idx)
+        })
+        .collect();
+    if rot_indices.len() < 2 {
+        return;
+    }
+
+    let mut rot_reads: Vec<QueuedRead> = rot_indices
+        .iter()
+        .filter_map(|&idx| tail[idx].take())
+        .collect();
+    rot_reads.sort_by_key(|r| (r.request.source as usize, r.request.offset, r.seq));
+
+    if gap_bytes > 0 {
+        let mut i = 0;
+        while i < rot_reads.len() {
+            let req_i = &rot_reads[i].request;
+            if !is_coalesceable_file_read(req_i) {
+                i += 1;
+                continue;
+            }
+            let source = req_i.source as usize;
+            let run_start = req_i.offset;
+            let mut run_end = run_start.saturating_add(u64::from(req_i.source_size));
+            let mut j = i + 1;
+            while j < rot_reads.len() {
+                let req_j = &rot_reads[j].request;
+                if !is_coalesceable_file_read(req_j) || req_j.source as usize != source {
                     break;
                 }
-                let Some((addr, len)) = req.address_destination() else {
-                    sortable = false;
+                let next_end = req_j.offset.saturating_add(u64::from(req_j.source_size));
+                if req_j.offset > run_end.saturating_add(gap_bytes) {
                     break;
-                };
-                let Some(stop) = addr.checked_add(len) else {
-                    sortable = false;
+                }
+                let cand_end = run_end.max(next_end);
+                if cand_end.saturating_sub(run_start) > HDD_MERGE_MAX_SPAN {
                     break;
-                };
-                ranges.push((addr, stop));
+                }
+                run_end = cand_end;
+                j += 1;
             }
-            if sortable {
-                ranges.sort_unstable_by_key(|r| r.0);
-                if ranges.windows(2).all(|w| w[0].1 <= w[1].0) {
-                    span.sort_by_key(|cmd| match cmd {
-                        Command::Read(req, _, _) => (req.source as usize, req.offset),
-                        Command::Status(_) => (usize::MAX, u64::MAX),
+            if j - i >= 2 {
+                let total_len = run_end.saturating_sub(run_start);
+                if let Ok(length) = u32::try_from(total_len) {
+                    let shared = Arc::new(MergedRead {
+                        source,
+                        offset: run_start,
+                        length,
+                        state: Mutex::new(MergedState::Pending),
+                        ready: Condvar::new(),
                     });
-                    sorted = true;
+                    for slot in &mut rot_reads[i..j] {
+                        slot.merged = Some(Arc::clone(&shared));
+                    }
                 }
             }
+            i = j;
         }
-        if sorted && gap_bytes > 0 && span.len() > 1 {
-            let mut i = 0;
-            while i < span.len() {
-                let Command::Read(first_req, _, _) = &span[i] else {
-                    i += 1;
-                    continue;
-                };
-                if (first_req.options & MEMORY_SOURCE != 0)
-                    || first_req.source.is_null()
-                    || first_req.source_size == 0
-                {
-                    i += 1;
-                    continue;
-                }
-                let source = first_req.source as usize;
-                let run_start = first_req.offset;
-                let mut run_end = run_start.saturating_add(u64::from(first_req.source_size));
-                let mut j = i + 1;
-                while j < span.len() {
-                    let Command::Read(next_req, _, _) = &span[j] else {
-                        break;
-                    };
-                    if (next_req.options & MEMORY_SOURCE != 0)
-                        || next_req.source as usize != source
-                        || next_req.source_size == 0
-                    {
-                        break;
-                    }
-                    let next_end = next_req.offset.saturating_add(u64::from(next_req.source_size));
-                    if next_req.offset > run_end.saturating_add(gap_bytes) {
-                        break;
-                    }
-                    let cand_end = run_end.max(next_end);
-                    if cand_end.saturating_sub(run_start) > HDD_MERGE_MAX_SPAN {
-                        break;
-                    }
-                    run_end = cand_end;
-                    j += 1;
-                }
-                if j - i >= 2 {
-                    let total_len = run_end.saturating_sub(run_start);
-                    if let Ok(length) = u32::try_from(total_len) {
-                        let shared = Arc::new(MergedRead {
-                            source,
-                            offset: run_start,
-                            length,
-                            state: Mutex::new(MergedState::Pending),
-                            ready: Condvar::new(),
-                        });
-                        for cmd in &mut span[i..j] {
-                            if let Command::Read(_, _, merged) = cmd {
-                                *merged = Some(Arc::clone(&shared));
-                            }
-                        }
-                    }
-                }
-                i = j;
-            }
-        }
-        start = end;
+    }
+
+    for (idx, item) in rot_indices.into_iter().zip(rot_reads) {
+        tail[idx] = Some(item);
     }
 }
 
+/// Sorts submitted rotational file reads by `(source, offset)` within each status-barrier
+/// segment and links close-by rotational runs within `gap_bytes` (capped at `HDD_MERGE_MAX_SPAN`)
+/// via a shared [`MergedRead`]. Non-rotational (SSD/NVMe) reads keep strict FIFO order.
+fn sort_and_merge_hdd_batches(lane: &mut Lane, gap_bytes: u64) {
+    if lane.reads.len() < 2 || !lane.reads.iter().any(|r| r.rotational) {
+        return;
+    }
+    let mut items: Vec<Option<QueuedRead>> = lane.reads.drain(..).map(Some).collect();
+    let fence_seqs: Vec<u64> = lane.statuses.iter().map(|(seq, _)| *seq).collect();
+    let mut start = 0usize;
+    for fence_seq in fence_seqs.into_iter().chain(std::iter::once(u64::MAX)) {
+        let end = start
+            + items[start..]
+                .partition_point(|slot| slot.as_ref().is_some_and(|r| r.seq < fence_seq));
+        if end - start >= 2 {
+            sort_and_merge_hdd_segment(&mut items[start..end], gap_bytes);
+        }
+        start = end;
+        if start >= items.len() {
+            break;
+        }
+    }
+    lane.reads.extend(items.into_iter().flatten());
+}
+
 impl Lanes {
+    fn effective_staging_limit(&self, rotational: bool) -> u64 {
+        if rotational && staging_override().is_none() {
+            self.staging.max(HDD_STAGING)
+        } else {
+            self.staging
+        }
+    }
+
     /// Starts the next read of the class with the least virtual time, from
     /// its lane that has started the fewest bytes, if the staging buffer
     /// has room for it (or nothing else holds any). If the winning lane's
@@ -950,7 +1219,7 @@ impl Lanes {
                 .lanes
                 .get(&blocked.lane)
                 .and_then(|l| l.reads.front())
-                .is_some_and(|(seq, ..)| *seq == blocked.seq);
+                .is_some_and(|r| r.seq == blocked.seq);
             if !still_front {
                 self.blocked = None;
             }
@@ -958,15 +1227,21 @@ impl Lanes {
 
         let clock = self.clock;
         let staged = self.staged;
-        let staging = self.staging;
-        let fits = |bytes: u64| staged == 0 || staged.saturating_add(bytes) <= staging;
+        let ssd_staging = self.effective_staging_limit(false);
+        let hdd_staging = self.effective_staging_limit(true);
+        let fits = |bytes: u64, rotational: bool| {
+            let limit = if rotational { hdd_staging } else { ssd_staging };
+            staged == 0 || staged.saturating_add(bytes) <= limit
+        };
 
         let mut next_streak = self.hdd_urgent_streak;
-        let winner_id = pick_lane_id(&self.lanes, &clock, hdd_mode(), &mut next_streak)?;
-        let &(winner_seq, ref winner_req, ..) = self.lanes.get(&winner_id)?.reads.front()?;
-        let winner_staging = staging_bytes(winner_req);
+        let winner_id = pick_lane_id(&self.lanes, &clock, &mut next_streak)?;
+        let winner = self.lanes.get(&winner_id)?.reads.front()?;
+        let winner_seq = winner.seq;
+        let winner_staging = staging_bytes(&winner.request);
+        let winner_rotational = winner.rotational;
 
-        let id = if fits(winner_staging) {
+        let id = if fits(winner_staging, winner_rotational) {
             if self.blocked.is_some_and(|b| b.seq == winner_seq) {
                 self.blocked = None;
             }
@@ -992,8 +1267,9 @@ impl Lanes {
                 .lanes
                 .iter()
                 .filter_map(|(&id, l)| {
-                    let (seq, req, ..) = l.reads.front()?;
-                    fits(staging_bytes(req)).then_some(((clock[l.class], l.class, l.clock, *seq), id))
+                    let r = l.reads.front()?;
+                    fits(staging_bytes(&r.request), r.rotational)
+                        .then_some(((clock[l.class], l.class, l.clock, r.seq), id))
                 })
                 .min_by_key(|&(k, _)| k)
                 .map(|(_, id)| id)
@@ -1005,7 +1281,7 @@ impl Lanes {
             if let Some(blocked) = &mut self.blocked {
                 blocked.bypasses += 1;
             }
-            if hdd_mode() && self.lanes.get(&bypass_id).is_some_and(lane_has_urgent_read) {
+            if self.lanes.get(&bypass_id).is_some_and(lane_has_urgent_hdd_read) {
                 self.hdd_urgent_streak = self.hdd_urgent_streak.saturating_add(1);
             } else {
                 self.hdd_urgent_streak = 0;
@@ -1014,7 +1290,14 @@ impl Lanes {
         };
         let lane = self.lanes.get_mut(&id)?;
         let class = lane.class;
-        let (seq, request, queued, into, merged) = lane.reads.pop_front()?;
+        let QueuedRead {
+            seq,
+            request,
+            queued,
+            into,
+            merged,
+            ..
+        } = lane.reads.pop_front()?;
         let staging = staging_bytes(&request);
         lane.running.insert(seq, request.address_destination());
         self.staged += staging;
@@ -1070,21 +1353,33 @@ impl Lanes {
         if lane.reads.is_empty() {
             lane.clock = lane.clock.max(self.lane_now[class]);
         }
-        let mut unsubmitted = std::mem::take(&mut lane.unsubmitted);
-        if hdd_mode() {
-            sort_and_merge_hdd_batches(&mut unsubmitted, hdd_merge_gap_bytes());
-        }
+        let unsubmitted = std::mem::take(&mut lane.unsubmitted);
         let now = Stamp::now();
+        let mut saw_rotational = false;
         for command in unsubmitted {
             let seq = self.next_seq;
             self.next_seq += 1;
             match command {
-                Command::Read(request, into, merged) => lane.reads.push_back((seq, request, now, into, merged)),
+                Command::Read(request, into, merged) => {
+                    let rotational = request_is_rotational(&request);
+                    saw_rotational |= rotational;
+                    lane.reads.push_back(QueuedRead {
+                        seq,
+                        request,
+                        queued: now,
+                        into,
+                        merged,
+                        rotational,
+                    });
+                }
                 Command::Status(mut status) => {
                     status.submitted = now;
                     lane.statuses.push_back((seq, status));
                 }
             }
+        }
+        if saw_rotational {
+            sort_and_merge_hdd_batches(lane, hdd_merge_gap_bytes());
         }
         lane.flush();
         stats::depth(self.lanes.values().map(|l| l.reads.len()).sum());
@@ -1114,7 +1409,7 @@ impl Lane {
     /// Writes the status entries whose earlier reads have all finished.
     fn flush(&mut self) {
         while let Some(&(seq, _)) = self.statuses.front() {
-            let waiting = self.reads.front().map(|r| r.0);
+            let waiting = self.reads.front().map(|r| r.seq);
             if waiting.into_iter().chain(self.running.first_key_value().map(|r| *r.0)).any(|s| s < seq) {
                 return;
             }
@@ -1143,12 +1438,22 @@ fn staging_bytes(request: &Request) -> u64 {
         + u64::from(two_stages) * u64::from(request.intermediate_size)
 }
 
+/// Notifies `mivc_gpu::mips` that an unrun read's transient mip buffer failed
+/// so its buffer and open mip-change counter are released. Must be called
+/// without holding the scheduler lock.
+fn drop_unrun(command: Command) {
+    if let Command::Read(_, Some(into), _) = command {
+        mivc_gpu::mips::landed(into, false);
+    }
+}
+
 /// Ends a queue: what was not started is dropped, and this waits for the
 /// reads already running (they write title memory).
 fn close_lane(id: u64) {
     let Some(scheduler) = scheduler() else {
         return;
     };
+    let mut dropped = Vec::new();
     let mut lanes = scheduler.lock();
     let Lanes { lanes: queues, destinations, .. } = &mut *lanes;
     let Some(lane) = queues.get_mut(&id) else {
@@ -1156,9 +1461,19 @@ fn close_lane(id: u64) {
     };
     lane.closed = true;
     for command in lane.unsubmitted.drain(..) {
-        if let Command::Read(r, _, _) = command { destinations.remove(r.address_destination()); }
+        if let Command::Read(r, into, _) = command {
+            destinations.remove(r.address_destination());
+            if let Some(into) = into {
+                dropped.push(into);
+            }
+        }
     }
-    for (_, r, ..) in lane.reads.drain(..) { destinations.remove(r.address_destination()); }
+    for read in lane.reads.drain(..) {
+        destinations.remove(read.request.address_destination());
+        if let Some(into) = read.into {
+            dropped.push(into);
+        }
+    }
     lane.statuses.clear(); // releases their arrays
     while lanes.lanes.get(&id).is_some_and(|l| !l.running.is_empty()) {
         lanes = scheduler
@@ -1168,6 +1483,10 @@ fn close_lane(id: u64) {
     }
     lanes.lanes.remove(&id);
     scheduler.finished.notify_all();
+    drop(lanes);
+    for into in dropped {
+        mivc_gpu::mips::landed(into, false);
+    }
 }
 
 /// A read request as the title builds it, 0x48 bytes.
@@ -1320,12 +1639,15 @@ fn queue(this: QueueRef, command: Command) {
     // SAFETY: a queue we created and the title still holds.
     let id = unsafe { &*this }.state.id;
     let Some(scheduler) = scheduler() else {
+        drop_unrun(command);
         return;
     };
     let mut lanes = scheduler.lock();
     loop {
         let Some(lane) = lanes.lanes.get(&id).filter(|l| !l.closed) else {
-            return; // closed: dropped (a status releases its array)
+            drop(lanes);
+            drop_unrun(command);
+            return; // closed: dropped (a status releases its array; mip reads land failed)
         };
         // One slot stays free, as the console's count of empty slots says.
         if lane.entries() + 1 < lane.capacity.max(2) {
@@ -1345,6 +1667,8 @@ fn queue(this: QueueRef, command: Command) {
     }
     let Lanes { lanes: queues, destinations, .. } = &mut *lanes;
     let Some(lane) = queues.get_mut(&id) else {
+        drop(lanes);
+        drop_unrun(command);
         return;
     };
     if let Command::Read(r, _, _) = &command { destinations.add(r.address_destination()); }
@@ -1738,13 +2062,13 @@ fn read_into(
 }
 
 fn read_raw_range(file: &File, offset: u64, out: &mut [u8], urgent: bool) -> Result<(), HRESULT> {
-    let res = if hdd_mode()
+    let res = if file.rotational
         && hdd_overlapped_qd() > 0
         && let Some(ov_file) = file.overlapped.as_ref()
     {
         ncq_read(ov_file.as_raw_handle() as usize, offset, out, urgent)
     } else {
-        let _hdd_permit = HddIoPermit::acquire();
+        let _hdd_permit = HddIoPermit::acquire_rotational(file.rotational);
         let mut done = 0;
         loop {
             if done == out.len() {
@@ -2209,6 +2533,23 @@ mod queue_tests {
         release(b);
     }
 
+    fn queued_read(
+        seq: u64,
+        request: Request,
+        queued: Stamp,
+        into: Option<Destination>,
+        rotational: bool,
+    ) -> QueuedRead {
+        QueuedRead {
+            seq,
+            request,
+            queued,
+            into,
+            merged: None,
+            rotational,
+        }
+    }
+
     #[test]
     fn hdd_elevator_sort_orders_reads_per_status_segment_and_skips_overlaps() {
         let mut buf = [0u8; 256];
@@ -2231,36 +2572,24 @@ mod queue_tests {
         let mut status_raw = std::ptr::null_mut();
         assert_eq!(create_status_array(std::ptr::null(), 1, std::ptr::null(), std::ptr::null(), &mut status_raw), S_OK);
         let status_array: Array = status_raw.cast();
-        let mut cmds = vec![
-            Command::Read(req(300, 0, src_b), Some(Destination::Title), None),
-            Command::Read(req(200, 16, src_a), Some(Destination::Title), None),
-            Command::Read(req(100, 32, src_a), Some(Destination::Title), None),
-            Command::Status(Status { array: status_array, index: 0, submitted: Stamp::now() }),
-            Command::Read(req(900, 48, src_a), Some(Destination::Title), None),
-            Command::Read(req(400, 64, src_a), Some(Destination::Title), None),
-        ];
-        sort_and_merge_hdd_batches(&mut cmds, 256 << 10);
-        let offsets: Vec<Option<u64>> = cmds
-            .iter()
-            .map(|c| match c {
-                Command::Read(r, _, _) => Some(r.offset),
-                Command::Status(_) => None,
-            })
-            .collect();
-        assert_eq!(offsets, [Some(100), Some(200), Some(300), None, Some(400), Some(900)]);
+        let stamp = Stamp::now();
 
-        let mut overlap = vec![
-            Command::Read(req(500, 0, src_a), Some(Destination::Title), None),
-            Command::Read(req(100, 8, src_a), Some(Destination::Title), None),
-        ];
+        let mut lane = Lane::new(0, 32);
+        lane.reads.push_back(queued_read(1, req(300, 0, src_b), stamp, Some(Destination::Title), true));
+        lane.reads.push_back(queued_read(2, req(200, 16, src_a), stamp, Some(Destination::Title), true));
+        lane.reads.push_back(queued_read(3, req(100, 32, src_a), stamp, Some(Destination::Title), true));
+        lane.statuses.push_back((10, Status { array: status_array, index: 0, submitted: stamp }));
+        lane.reads.push_back(queued_read(11, req(900, 48, src_a), stamp, Some(Destination::Title), true));
+        lane.reads.push_back(queued_read(12, req(400, 64, src_a), stamp, Some(Destination::Title), true));
+        sort_and_merge_hdd_batches(&mut lane, 256 << 10);
+        let offsets: Vec<u64> = lane.reads.iter().map(|r| r.request.offset).collect();
+        assert_eq!(offsets, [100, 200, 300, 400, 900]);
+
+        let mut overlap = Lane::new(0, 16);
+        overlap.reads.push_back(queued_read(1, req(500, 0, src_a), stamp, Some(Destination::Title), true));
+        overlap.reads.push_back(queued_read(2, req(100, 8, src_a), stamp, Some(Destination::Title), true));
         sort_and_merge_hdd_batches(&mut overlap, 256 << 10);
-        let overlap_offsets: Vec<u64> = overlap
-            .iter()
-            .filter_map(|c| match c {
-                Command::Read(r, _, _) => Some(r.offset),
-                _ => None,
-            })
-            .collect();
+        let overlap_offsets: Vec<u64> = overlap.reads.iter().map(|r| r.request.offset).collect();
         assert_eq!(overlap_offsets, [500, 100]);
     }
 
@@ -2271,8 +2600,10 @@ mod queue_tests {
         let src_b = 0x2000usize as *const c_void;
         let mut dst = vec![0u8; 4096];
         let base = dst.as_mut_ptr();
-        let make_cmd = |off: u64, src_len: u32, dst_off: usize, src: *const c_void| {
-            Command::Read(
+        let stamp = Stamp::now();
+        let make_read = |seq: u64, off: u64, src_len: u32, dst_off: usize, src: *const c_void| {
+            queued_read(
+                seq,
                 Request {
                     options: 0,
                     // SAFETY: dst_off + 32 <= 4096 for all test entries.
@@ -2286,30 +2617,32 @@ mod queue_tests {
                     tag: 0,
                     name: std::ptr::null(),
                 },
+                stamp,
                 Some(Destination::Title),
-                None,
+                true,
             )
         };
 
         // (a) Exact gap == 256 KiB merges, (b) overlapping source offsets merge,
         // (c) gap > 256 KiB splits, (d) span > 8 MiB splits.
-        let mut cmds = vec![
-            make_cmd(0, 64, 0, src_a),
-            // Exact boundary: 64 + 256 KiB
-            make_cmd(64 + gap_limit, 64, 32, src_a),
-            // Source overlap with previous range
-            make_cmd(64 + gap_limit + 32, 128, 64, src_a),
-            // Exceeds 256 KiB gap -> new run
-            make_cmd(64 + gap_limit + 160 + gap_limit + 1, 64, 96, src_a),
-            // Exceeds 8 MiB max span when combined with previous (starts at ~1 MiB, ends past 9 MiB)
-            make_cmd(10 << 20, 4 << 20, 128, src_b),
-            make_cmd((14 << 20) + 1024, (4 << 20) + 1024, 160, src_b),
-        ];
-        sort_and_merge_hdd_batches(&mut cmds, gap_limit);
+        let mut lane = Lane::new(0, 32);
+        lane.reads.push_back(make_read(0, 0, 64, 0, src_a));
+        // Exact boundary: 64 + 256 KiB
+        lane.reads.push_back(make_read(1, 64 + gap_limit, 64, 32, src_a));
+        // Source overlap with previous range
+        lane.reads.push_back(make_read(2, 64 + gap_limit + 32, 128, 64, src_a));
+        // Exceeds 256 KiB gap -> new run
+        lane.reads.push_back(make_read(3, 64 + gap_limit + 160 + gap_limit + 1, 64, 96, src_a));
+        // Exceeds 8 MiB max span when combined with previous (starts at 10 MiB, ends past 18 MiB)
+        lane.reads.push_back(make_read(4, 10 << 20, 4 << 20, 128, src_b));
+        lane.reads.push_back(make_read(5, (14 << 20) + 1024, (4 << 20) + 1024, 160, src_b));
+        sort_and_merge_hdd_batches(&mut lane, gap_limit);
 
-        let merged_ptr = |i: usize| match &cmds[i] {
-            Command::Read(_, _, Some(m)) => Some((Arc::as_ptr(m) as usize, m.offset, m.length)),
-            _ => None,
+        let merged_ptr = |i: usize| {
+            lane.reads[i]
+                .merged
+                .as_ref()
+                .map(|m| (Arc::as_ptr(m) as usize, m.offset, m.length))
         };
         let m0 = merged_ptr(0).expect("exact boundary merges");
         assert_eq!(m0, merged_ptr(1).unwrap());
@@ -2330,6 +2663,7 @@ mod queue_tests {
         std::fs::write(&path, &payload).unwrap();
         let file = File {
             file: std::fs::File::open(&path).unwrap(),
+            rotational: true,
             overlapped: None,
             host_path: String::new(),
             id: None,
@@ -2369,19 +2703,173 @@ mod queue_tests {
             tag: 0,
             name: std::ptr::null(),
         };
-        bg.reads.push_back((1, req, Stamp::now(), Some(Destination::Title), None));
-        urgent.reads.push_back((2, req, Stamp::now(), Some(Destination::Title), None));
+        bg.reads.push_back(queued_read(1, req, Stamp::now(), Some(Destination::Title), true));
+        urgent.reads.push_back(queued_read(2, req, Stamp::now(), Some(Destination::Title), true));
         lanes.insert(10, bg);
         lanes.insert(20, urgent);
         let mut clock = [0u64; 3];
         clock[2] = 1_000_000;
         let mut streak = 0;
         for expected_streak in 1..=HDD_URGENT_STREAK_MAX {
-            assert_eq!(pick_lane_id(&lanes, &clock, true, &mut streak), Some(20));
+            assert_eq!(pick_lane_id(&lanes, &clock, &mut streak), Some(20));
             assert_eq!(streak, expected_streak);
         }
-        assert_eq!(pick_lane_id(&lanes, &clock, true, &mut streak), Some(10));
+        assert_eq!(pick_lane_id(&lanes, &clock, &mut streak), Some(10));
         assert_eq!(streak, 0);
+    }
+
+    #[test]
+    fn mixed_volume_isolation_preserves_ssd_policy_in_both_open_orders() {
+        let dir = std::env::temp_dir().join(format!(
+            "mivc_dstorage_mixed_vol_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let ssd_path = dir.join("ssd_archive.bin");
+        let hdd_path = dir.join("hdd_archive.bin");
+        std::fs::write(&ssd_path, [1u8; 4096]).unwrap();
+        std::fs::write(&hdd_path, [2u8; 4096]).unwrap();
+
+        let probe_volume = |vol: &str| match vol {
+            r"\\.\C:" => Some(false),
+            r"\\.\F:" => Some(true),
+            _ => None,
+        };
+
+        let open_classified = |real_path: &std::path::Path, virtual_final_path: &str| {
+            let file = std::fs::File::open(real_path).unwrap();
+            let rotational = classify_path_rotational(Some(virtual_final_path), None, probe_volume);
+            let overlapped = rotational
+                .then(|| open_overlapped_file(real_path.to_str().unwrap()))
+                .flatten();
+            Instance::create(
+                Object::new("dstorage file", &FILE_VTABLE),
+                File {
+                    file,
+                    rotational,
+                    overlapped,
+                    host_path: String::new(),
+                    id: None,
+                    trace_path_id: 0,
+                },
+            )
+        };
+
+        let file_req_with_dest = |source_ptr: usize, off: u64, size: u32, dest_ptr: *mut u8| Request {
+            options: 0,
+            destination: dest_ptr.cast(),
+            _page_offset: 0,
+            destination_size: size,
+            source: source_ptr as *const c_void,
+            offset: off,
+            source_size: size,
+            intermediate_size: 0,
+            tag: 0,
+            name: std::ptr::null(),
+        };
+
+        for hdd_first in [false, true] {
+            let (ssd_obj, hdd_obj) = if hdd_first {
+                let h = open_classified(&hdd_path, r"\\?\F:\data\hdd_archive.bin");
+                let s = open_classified(&ssd_path, r"\\?\C:\data\ssd_archive.bin");
+                (s, h)
+            } else {
+                let s = open_classified(&ssd_path, r"\\?\C:\data\ssd_archive.bin");
+                let h = open_classified(&hdd_path, r"\\?\F:\data\hdd_archive.bin");
+                (s, h)
+            };
+
+            // SAFETY: both instances were created above and stay alive until released below.
+            unsafe {
+                let ssd_state = &(*ssd_obj.cast::<Instance<File>>()).state;
+                let hdd_state = &(*hdd_obj.cast::<Instance<File>>()).state;
+                assert!(!ssd_state.rotational, "SSD file must stay non-rotational (hdd_first={hdd_first})");
+                assert!(ssd_state.overlapped.is_none(), "SSD file must not open an overlapped handle");
+                assert!(hdd_state.rotational, "HDD file must be classified rotational (hdd_first={hdd_first})");
+                if hdd_overlapped_qd() > 0 {
+                    assert!(hdd_state.overlapped.is_some(), "HDD file must open an overlapped handle");
+                }
+            }
+
+            // 1. Mixed queue batch: SSD reads keep exact FIFO order and `merged = None`,
+            //    while HDD reads are C-SCAN sorted and coalesced.
+            let mut lanes = test_lanes(STAGING);
+            lanes.lanes.insert(1, Lane::new(0, 32));
+            {
+                let lane = lanes.lanes.get_mut(&1).unwrap();
+                lane.unsubmitted.push(Command::Read(
+                    file_req_with_dest(ssd_obj as usize, 900, 64, 0x10_0000 as *mut u8),
+                    None,
+                    None,
+                ));
+                lane.unsubmitted.push(Command::Read(
+                    file_req_with_dest(hdd_obj as usize, 800, 64, 0x10_1000 as *mut u8),
+                    None,
+                    None,
+                ));
+                lane.unsubmitted.push(Command::Read(
+                    file_req_with_dest(ssd_obj as usize, 100, 64, 0x10_2000 as *mut u8),
+                    None,
+                    None,
+                ));
+                lane.unsubmitted.push(Command::Read(
+                    file_req_with_dest(hdd_obj as usize, 200, 64, 0x10_3000 as *mut u8),
+                    None,
+                    None,
+                ));
+            }
+            lanes.submit(1);
+            let lane = &lanes.lanes[&1];
+            let seqs: Vec<u64> = lane.reads.iter().map(|r| r.seq).collect();
+            // SSD reads stay at indices 0 (seq 0, off 900) and 2 (seq 2, off 100);
+            // HDD reads swap into ascending offset order at indices 1 (seq 3, off 200) and 3 (seq 1, off 800).
+            assert_eq!(seqs, vec![0, 3, 2, 1]);
+            assert!(!lane.reads[0].rotational && lane.reads[0].merged.is_none());
+            assert!(!lane.reads[2].rotational && lane.reads[2].merged.is_none());
+            assert!(lane.reads[1].rotational && lane.reads[1].merged.is_some());
+            assert!(lane.reads[3].rotational && lane.reads[3].merged.is_some());
+            assert!(Arc::ptr_eq(
+                lane.reads[1].merged.as_ref().unwrap(),
+                lane.reads[3].merged.as_ref().unwrap()
+            ));
+
+            // 2. Per-request staging policy: base staging = 32 MiB, hold 10 MiB in flight.
+            //    A 30 MiB SSD read (10 + 30 > 32 MiB) must be refused, while a 30 MiB HDD
+            //    read (10 + 30 <= 64 MiB) is allowed under the HDD staging ceiling.
+            let mut staging_lanes = test_lanes(STAGING);
+            staging_lanes.lanes.insert(1, Lane::new(0, 16));
+            staging_lanes.lanes.insert(2, Lane::new(0, 16));
+            staging_lanes.staged = 10 << 20;
+
+            staging_lanes.lanes.get_mut(&1).unwrap().unsubmitted.push(Command::Read(
+                file_req_with_dest(ssd_obj as usize, 0, 30 << 20, 0x20_0000 as *mut u8),
+                None,
+                None,
+            ));
+            staging_lanes.submit(1);
+            assert!(
+                staging_lanes.start().is_none(),
+                "SSD read exceeding 32 MiB base staging must not inherit 64 MiB HDD ceiling"
+            );
+            assert!(staging_lanes.starved);
+
+            staging_lanes.lanes.get_mut(&2).unwrap().unsubmitted.push(Command::Read(
+                file_req_with_dest(hdd_obj as usize, 0, 30 << 20, 0x500_0000 as *mut u8),
+                None,
+                None,
+            ));
+            staging_lanes.submit(2);
+            let hdd_job = staging_lanes
+                .start()
+                .expect("HDD read within 64 MiB rotational staging ceiling should start");
+            assert_eq!(hdd_job.lane, 2);
+            staging_lanes.finish(&hdd_job, Ok(()));
+
+            release(ssd_obj.cast::<Instance<File>>());
+            release(hdd_obj.cast::<Instance<File>>());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2655,5 +3143,142 @@ mod queue_tests {
                 (false, 1, 500),
             ]
         );
+    }
+
+    fn mip_handle_with_buffer(len: u64) -> (u64, *mut u8) {
+        let handle = mivc_gpu::mips::hand_out(&mivc_gpu::mips::Range {
+            kind: mivc_gpu::mips::Kind::Whole,
+            texinfo: 0x1000,
+            class: 0,
+            desc: [0; 14],
+            first: 0,
+            size: len,
+            cpu_read: true,
+            shifted: false,
+            content: None,
+        });
+        let ptr = mivc_gpu::mips::read_into(handle, 0, len);
+        mivc_gpu::mips::issued(handle);
+        assert!(mivc_gpu::mips::reads_pending(handle));
+        assert!(matches!(
+            mivc_gpu::mips::destination(ptr as usize, len as usize),
+            Destination::Buffer(_)
+        ));
+        (handle, ptr)
+    }
+
+    #[test]
+    fn close_lane_releases_unsubmitted_mip_destinations() {
+        let q = queue_for_test();
+        let (handle, ptr) = mip_handle_with_buffer(64);
+        let req = Request {
+            options: MEMORY_SOURCE,
+            destination: ptr.cast(),
+            _page_offset: 0,
+            destination_size: 64,
+            source: std::ptr::null(),
+            offset: 0,
+            source_size: 64,
+            intermediate_size: 0,
+            tag: 0,
+            name: std::ptr::null(),
+        };
+        enqueue_request(q, &req);
+        close(q);
+
+        assert!(
+            !mivc_gpu::mips::reads_pending(handle),
+            "closing a queue with an unsubmitted mip read must land it failed"
+        );
+        assert!(
+            matches!(mivc_gpu::mips::destination(ptr as usize, 64), Destination::Title),
+            "transient mip buffer must be removed after unsubmitted read is dropped"
+        );
+        mivc_gpu::mips::release(handle);
+        release(q);
+    }
+
+    #[test]
+    fn close_lane_releases_submitted_unstarted_mip_destinations() {
+        let q = queue_for_test();
+        let (handle, ptr) = mip_handle_with_buffer(64);
+        let scheduler = scheduler().unwrap();
+
+        let source_size = {
+            let mut lanes = scheduler.lock();
+            lanes.staged += 1;
+            u32::try_from(lanes.staging.max(1)).unwrap_or(u32::MAX)
+        };
+
+        let req = Request {
+            options: 0,
+            destination: ptr.cast(),
+            _page_offset: 0,
+            destination_size: 64,
+            source: std::ptr::null(),
+            offset: 0,
+            source_size,
+            intermediate_size: 0,
+            tag: 0,
+            name: std::ptr::null(),
+        };
+        enqueue_request(q, &req);
+        {
+            let mut lanes = scheduler.lock();
+            // SAFETY: test holds `q` until `release(q)`.
+            let q_id = unsafe { (*q).state.id };
+            lanes.submit(q_id);
+            assert_eq!(lanes.lanes[&q_id].reads.len(), 1);
+        }
+
+        close(q);
+        {
+            let mut lanes = scheduler.lock();
+            lanes.staged -= 1;
+            scheduler.work.notify_all();
+        }
+
+        assert!(
+            !mivc_gpu::mips::reads_pending(handle),
+            "closing a queue with a submitted unstarted mip read must land it failed"
+        );
+        assert!(
+            matches!(mivc_gpu::mips::destination(ptr as usize, 64), Destination::Title),
+            "transient mip buffer must be removed after queued read is dropped"
+        );
+        mivc_gpu::mips::release(handle);
+        release(q);
+    }
+
+    #[test]
+    fn enqueue_on_closed_queue_releases_mip_destination() {
+        let q = queue_for_test();
+        close(q);
+
+        let (handle, ptr) = mip_handle_with_buffer(64);
+        let req = Request {
+            options: MEMORY_SOURCE,
+            destination: ptr.cast(),
+            _page_offset: 0,
+            destination_size: 64,
+            source: std::ptr::null(),
+            offset: 0,
+            source_size: 64,
+            intermediate_size: 0,
+            tag: 0,
+            name: std::ptr::null(),
+        };
+        enqueue_request(q, &req);
+
+        assert!(
+            !mivc_gpu::mips::reads_pending(handle),
+            "enqueueing onto an already-closed queue must land the mip destination failed"
+        );
+        assert!(
+            matches!(mivc_gpu::mips::destination(ptr as usize, 64), Destination::Title),
+            "transient mip buffer must be removed when enqueue drops a read on a closed queue"
+        );
+        mivc_gpu::mips::release(handle);
+        release(q);
     }
 }

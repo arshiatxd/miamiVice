@@ -942,6 +942,7 @@ pub fn stream_pager(blake3_hex: &str, base: usize, budget: Option<u64>) -> Resul
             starved: base + p.starved,
             peak: base + p.peak,
             categories: base + p.categories,
+            pause: base + p.pause,
         },
         mivc_hle::modules::dstorage::destination_in_flight,
         budget,
@@ -2251,6 +2252,12 @@ extern "C" fn first_person_select() {
 /// menu's row, F7) then switches the title's first-person view. Call
 /// before the title runs.
 pub fn first_person(blake3_hex: &str, base: usize) {
+    if !mivc_hle::firstperson::mod_enabled() {
+        tracing::info!(
+            "hook: camera selector skipped (first-person mod disabled by MIVC_FIRST_PERSON_MOD=0)"
+        );
+        return;
+    }
     let Some(p) = mivc_game::hooks::hooks(blake3_hex).and_then(|h| h.first_person.as_ref()) else {
         tracing::warn!("hook: none for this build (camera selector): the first-person option does nothing");
         return;

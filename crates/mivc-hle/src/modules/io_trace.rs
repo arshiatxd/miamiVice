@@ -93,7 +93,6 @@ pub(crate) fn mono_ms() -> u32 {
 
 fn env_enabled() -> bool {
     mivc_core::env_os("MIVC_IO_TRACE").is_some_and(|v| v == "1")
-        || std::env::var_os("LARP_IO_TRACE").is_some_and(|v| v == "1")
 }
 
 /// Initializes `<cache_dir>\io-trace.bin` and starts the background writer when `MIVC_IO_TRACE=1`.

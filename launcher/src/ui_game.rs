@@ -4,7 +4,7 @@ use egui::{Align, Color32, CornerRadius, Layout, Margin, Pos2, Rect, RichText, S
 
 use crate::config::LauncherConfig;
 use crate::gpu::{GameValidation, HardwareInfo, drive_space_gb, locate_game_exe_in_dir};
-use crate::runner::victory_exe_path;
+use crate::runner::runtime_exe_path;
 use crate::theme::{Palette, helper_text, preflight_pill, primary_btn, rounded_card, save_apply_btn, soft_btn};
 use crate::tour::TourAnchors;
 
@@ -110,7 +110,7 @@ pub fn draw_game_panel(
 
         let vram_gb = (hw.vram_mb as f64 / 1024.0).round() as u64;
         let ram_gb = (hw.total_ram_mb as f64 / 1024.0).round() as u64;
-        let victory_ok = victory_exe_path(cfg).is_file();
+        let runtime_ok = runtime_exe_path(cfg).is_file();
 
         ui.columns(3, |cols| {
             preflight_pill(
@@ -154,8 +154,8 @@ pub fn draw_game_panel(
                 &mut cols[2],
                 pal,
                 "Runtime Binary",
-                if victory_ok { "victory.exe ready" } else { "victory.exe missing" },
-                victory_ok,
+                if runtime_ok { "MiamiViceRuntime.exe ready" } else { "MiamiViceRuntime.exe missing" },
+                runtime_ok,
             );
         });
     });

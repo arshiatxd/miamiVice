@@ -28,7 +28,7 @@ use std::process::Command;
 use crate::config::LauncherConfig;
 use crate::embedded::load_icon;
 use crate::gpu::HardwareInfo;
-use crate::runner::{build_launch_env, create_desktop_shortcut, victory_exe_path};
+use crate::runner::{build_launch_env, create_desktop_shortcut, runtime_exe_path};
 use crate::ui::MiamiViceApp;
 
 // --- Headless Game Relauncher ---
@@ -37,7 +37,7 @@ fn run_headless_relaunch() {
     let mut hw = HardwareInfo::detect(None);
     let cfg = LauncherConfig::load_or_default(&hw);
     hw.refresh_drive(&cfg.game_exe);
-    let exe = victory_exe_path(&cfg);
+    let exe = runtime_exe_path(&cfg);
     if !exe.is_file() {
         return;
     }
@@ -46,7 +46,10 @@ fn run_headless_relaunch() {
         .parent()
         .unwrap_or_else(|| Path::new(&cfg.game_exe));
 
-    if std::env::var_os("VICTORY_PRELOAD").is_some_and(|v| v == "1") {
+    let preload = ["MIVC_PRELOAD", "MIAMIVICE_PRELOAD", "LARP_PRELOAD", "VICTORY_PRELOAD"]
+        .into_iter()
+        .any(|k| std::env::var_os(k).is_some_and(|v| v == "1"));
+    if preload {
         let _ = Command::new(&exe)
             .current_dir(&cfg.runtime_dir)
             .arg("shaders")

@@ -1205,7 +1205,7 @@ mod tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos());
             let dir = std::env::temp_dir().join(format!(
-                "larp-dstorage-store-{label}-{}-{stamp}-{n}",
+                "mivc-dstorage-store-{label}-{}-{stamp}-{n}",
                 std::process::id()
             ));
             std::fs::create_dir_all(&dir).expect("create temp dir");

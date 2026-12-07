@@ -7,14 +7,14 @@ use std::sync::OnceLock;
 #[inline]
 pub(crate) fn env_bool(cell: &OnceLock<bool>, var: &str, label: &str) -> bool {
     *cell.get_or_init(|| {
-        let on = flag_on(std::env::var_os(var).as_deref());
+        let on = flag_on(mivc_core::env_os(var).as_deref());
         tracing::info!(on, "perf: {label} ({var})");
         on
     })
 }
 
 /// Whether a flag's value leaves its optimization on: unset, or anything but
-/// `0` / `off`. The value is trimmed first: `set LARP_OPT_COPY_BATCH=0 ` in a
+/// `0` / `off`. The value is trimmed first: `set MIVC_OPT_COPY_BATCH=0 ` in a
 /// `.cmd` keeps the space, and the switch must still turn the path off.
 fn flag_on(value: Option<&std::ffi::OsStr>) -> bool {
     value
@@ -26,25 +26,25 @@ fn flag_on(value: Option<&std::ffi::OsStr>) -> bool {
 #[inline]
 pub(crate) fn fast_heap_tables() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    env_bool(&ON, "LARP_FAST_HEAP_TABLES", "fast heap table cache")
+    env_bool(&ON, "MIVC_FAST_HEAP_TABLES", "fast heap table cache")
 }
 
 #[inline]
 pub(crate) fn opt_copy_batch() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    env_bool(&ON, "LARP_OPT_COPY_BATCH", "copy-upload batching & coalescing")
+    env_bool(&ON, "MIVC_OPT_COPY_BATCH", "copy-upload batching & coalescing")
 }
 
 #[inline]
 pub(crate) fn opt_view_mirror() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    env_bool(&ON, "LARP_OPT_VIEW_MIRROR", "descriptor view mirror fast path")
+    env_bool(&ON, "MIVC_OPT_VIEW_MIRROR", "descriptor view mirror fast path")
 }
 
 #[inline]
 pub(crate) fn opt_list_reuse() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    env_bool(&ON, "LARP_OPT_LIST_REUSE", "command-list reset/recycle fast path")
+    env_bool(&ON, "MIVC_OPT_LIST_REUSE", "command-list reset/recycle fast path")
 }
 
 #[inline]
@@ -52,8 +52,18 @@ pub(crate) fn opt_release_held() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     env_bool(
         &ON,
-        "LARP_OPT_RELEASE_HELD",
+        "MIVC_OPT_RELEASE_HELD",
         "non-blocking release_held + bounded COM reaper",
+    )
+}
+
+#[inline]
+pub(crate) fn opt_skip_untouched_lists() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "MIVC_OPT_SKIP_UNTOUCHED_LISTS",
+        "skip submitting untouched title command lists",
     )
 }
 

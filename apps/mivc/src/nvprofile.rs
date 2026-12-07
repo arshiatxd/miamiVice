@@ -89,7 +89,7 @@ pub fn bytes_of(mb: u32) -> u32 {
 
 pub fn exe_names(own: Option<&str>, extra: &[String]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
-    let candidates = ["victory.exe", "larp.exe"]
+    let candidates = ["MiamiViceRuntime.exe", "victory.exe", "larp.exe"]
         .into_iter()
         .chain(own)
         .chain(extra.iter().map(String::as_str));

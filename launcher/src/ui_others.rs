@@ -126,7 +126,7 @@ pub fn draw_others_panel(
         helper_text(ui, pal, "Developer crash breadcrumbs and GPU timing counters (keep off for max FPS).");
         if *diag_expanded {
             ui.add_space(4.0);
-            ui.checkbox(&mut cfg.use_diag_build, "Use diagnostics build (target/diag/victory.exe)");
+            ui.checkbox(&mut cfg.use_diag_build, "Use diagnostics build (MiamiViceRuntime-diag.exe / target/diag/MiamiViceRuntime.exe)");
             ui.checkbox(&mut cfg.dred, "Enable D3D12 DRED breadcrumbs");
             ui.checkbox(&mut cfg.gpu_timing, "Enable GPU pass timing counters");
             ui.checkbox(&mut cfg.timer_log, "Log frame pacing telemetry");

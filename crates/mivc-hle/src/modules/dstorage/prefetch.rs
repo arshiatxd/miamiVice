@@ -33,9 +33,7 @@ pub(crate) fn enabled() -> bool {
     }
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let raw = mivc_core::env("MIVC_HDD_PREFETCH")
-            .or_else(|_| std::env::var("LARP_HDD_PREFETCH"))
-            .ok();
+        let raw = mivc_core::env("MIVC_HDD_PREFETCH").ok();
         raw.as_deref()
             .map(str::trim)
             .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true"))
@@ -226,7 +224,6 @@ fn write_prefetch_file(path: &Path, paths: &[String], ranges: &[RangeEntry]) -> 
 
 fn ram_floor_bytes() -> u64 {
     let mb = mivc_core::env("MIVC_HOST_RAM_FLOOR_MB")
-        .or_else(|_| std::env::var("LARP_HOST_RAM_FLOOR_MB"))
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok())
         .unwrap_or(DEFAULT_RAM_FLOOR_MB);

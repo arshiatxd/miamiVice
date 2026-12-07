@@ -325,6 +325,12 @@ impl Drop for Heap {
     fn drop(&mut self) {
         let at = std::ptr::from_ref::<Heap>(self) as usize;
         shader_heaps_change(|heaps| heaps.retain(|&(_, _, h)| h != at));
+        // Both caches are keyed by the HostHeap's address, which a later
+        // Box<Heap> may reuse. Drop them before this heap's fields go.
+        if let Some(Some(host)) = self.host.get() {
+            crate::draw::forget_heap(host);
+            crate::memory::forget_heap(host);
+        }
     }
 }
 
@@ -1077,6 +1083,15 @@ pub(crate) fn texture_made(resource: usize) {
         .push(resource);
 }
 
+/// [`texture_made`] for a copy being made: `publish` (which makes the copy
+/// visible) runs under [`MADE_LATE`]'s lock, so a submission whose lists saw
+/// the copy drains its texture too ([`make_waiting`] takes the same lock).
+pub(crate) fn publish_texture_made(resource: usize, publish: impl FnOnce()) {
+    let mut made = MADE_LATE.lock().unwrap_or_else(|e| e.into_inner());
+    publish();
+    made.push(resource);
+}
+
 /// The slot at `handle` was written with a view of texture `resource`,
 /// which has no host copy: it waits for one.
 fn wait_for(resource: usize, handle: u64) {
@@ -1234,6 +1249,15 @@ pub(crate) fn writing(handle: u64) -> Writing {
     Writing(stripe)
 }
 
+/// Spin iterations in [`read_record`] before sleeping 1 ms.
+///
+/// 32 spins (~1 us) caused command-list recording threads to hit 1 ms sleeps
+/// on ordinary, unpreempted writes to other slots in the same stripe, producing
+/// periodic 50-100 ms frame-time spikes on Windows (first measured in #923).
+/// 2048 spins (~tens of us) lets normal writers finish without sleeping while
+/// still backing off to 1 ms when a writer is genuinely preempted.
+const READ_SPINS: u32 = 2048;
+
 /// The first `N` words of the record at `handle` (3: tag, index,
 /// generation; 8: a view's whole record), never parts of two writes
 /// ([`Stripe`]).
@@ -1244,7 +1268,7 @@ pub(crate) fn read_record<const N: usize>(handle: u64) -> [u32; N] {
     use std::{hint::spin_loop, thread::sleep};
     use std::sync::atomic::{Ordering, fence};
     let stripe = stripe(handle);
-    let mut spins_left = 32u32;
+    let mut spins_left = READ_SPINS;
     #[cfg(feature = "diagnostics")]
     let mut again = false;
     loop {
@@ -1863,6 +1887,23 @@ static FUNCTIONS: Table<24> = {
 #[cfg(test)]
 mod tests {
     use super::{normalize_placed_desc, shape_of};
+
+    /// The copy is published under `MADE_LATE`'s lock, and its texture is
+    /// in the list once that lock is let go.
+    #[test]
+    fn publish_texture_made_publishes_under_the_drains_lock() {
+        use super::{MADE_LATE, publish_texture_made};
+        let resource = 0x2266_0001_usize;
+        let mut ran = false;
+        publish_texture_made(resource, || {
+            assert!(MADE_LATE.try_lock().is_err(), "publish ran outside MADE_LATE's lock");
+            ran = true;
+        });
+        assert!(ran);
+        let mut made = MADE_LATE.lock().unwrap();
+        assert!(made.contains(&resource));
+        made.retain(|&r| r != resource);
+    }
 
     #[test]
     fn normalize_placed_desc_preserves_tex1d_array_srv_min_lod_clamp() {

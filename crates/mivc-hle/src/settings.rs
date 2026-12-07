@@ -25,7 +25,7 @@ mod menu;
 mod modmenu;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use mivc_game::hooks::SettingsManager;
@@ -33,8 +33,10 @@ use mivc_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, siz
 
 pub use menu::{
     BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, MOD_TOGGLE, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP,
-    from_pad, input, input_with_keys, is_open,
+    from_pad, input, input_with_keys, input_with_state, is_open,
 };
+#[cfg(test)]
+pub(crate) use menu::{SWALLOW_MAX, Swallow};
 pub use modmenu::{
     input as modmenu_input, is_open as is_modmenu_open, record_loaded_mod, trainer_enabled,
 };
@@ -98,9 +100,6 @@ impl Opt {
         match pick {
             Some(i) => self.def.choices[i].text.to_owned(),
             None if let Some(ours) = self.def.target.layer_default() => format!("default ({ours})"),
-            None if self.def.key == "taa" && mivc_gpu::dlss::external_active() && !keep_game_taa() => {
-                "default (0)".to_owned()
-            }
             None => match self.title {
                 Some(v) => format!("title ({})", self.number(v)),
                 None => "title".to_owned(),
@@ -121,9 +120,6 @@ impl Opt {
                     _ => display_choice(self.def.target, ours),
                 };
                 format!("{default_word} ({ours_label})")
-            }
-            None if self.def.key == "taa" && mivc_gpu::dlss::external_active() && !keep_game_taa() => {
-                format!("{} (0)", mivc_core::i18n::text("menu.value.default"))
             }
             None => {
                 let title_word = mivc_core::i18n::text("menu.value.title");
@@ -173,38 +169,13 @@ pub(super) fn menu_open() -> bool {
     MENU_OPEN.load(Ordering::Relaxed)
 }
 
-/// Opt-in (`LARP_KEEP_GAME_TAA=1`) to keep the title's own TAA pass enabled
-/// when DLSS, FSR, or DittoSR is active instead of bypassing it.
-fn keep_game_taa() -> bool {
-    static KEEP: OnceLock<bool> = OnceLock::new();
-    *KEEP.get_or_init(|| {
-        mivc_core::env("MIVC_KEEP_GAME_TAA").is_ok_and(|v| {
-            let trimmed = v.trim();
-            trimmed == "1"
-                || trimmed.eq_ignore_ascii_case("true")
-                || trimmed.eq_ignore_ascii_case("on")
-                || trimmed.eq_ignore_ascii_case("yes")
-        })
-    })
-}
-
-fn effective_block_value(
-    key: &str,
-    explicit: Option<f64>,
-    external_upscaler_active: bool,
-    keep_taa: bool,
-) -> Option<f64> {
-    if explicit.is_some() {
-        return explicit;
-    }
-    if key == "taa" && external_upscaler_active && !keep_taa {
-        return Some(0.0);
-    }
-    None
-}
-
 pub(super) fn set_menu_open(open: bool) {
     MENU_OPEN.store(open, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+pub(crate) fn set_menu_open_for_test(open: bool) {
+    set_menu_open(open);
 }
 
 fn state() -> std::sync::MutexGuard<'static, Option<State>> {
@@ -228,21 +199,48 @@ fn output_size_alias(text: &str) -> &str {
     }
 }
 
+/// Parses an exact, shorthand, or custom `WxH` output resolution, snapping unlisted sizes
+/// (such as `1600x900` or `1366x768`) to the nearest title-supported resolution.
+fn snap_output_size_choice(s: &Setting, raw: &str) -> Option<(usize, f64)> {
+    let lookup = output_size_alias(raw);
+    if let Some(i) = s
+        .choices
+        .iter()
+        .position(|c| c.text.eq_ignore_ascii_case(lookup))
+    {
+        return Some((i, s.choices[i].value));
+    }
+    let (w_str, h_str) = lookup.split_once(['x', 'X'])?;
+    let w = w_str.trim().parse::<u32>().ok()?;
+    let h = h_str.trim().parse::<u32>().ok()?;
+    if w < 320 || h < 240 || s.choices.is_empty() {
+        return None;
+    }
+    let (best_idx, _) = s
+        .choices
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, c)| {
+            let (cw, ch) = size_of(c.value);
+            let dist = (i64::from(cw) - i64::from(w)).abs() + (i64::from(ch) - i64::from(h)).abs();
+            (dist, cw)
+        })?;
+    Some((best_idx, s.choices[best_idx].value))
+}
+
 /// The choice of `s` whose text is `value` (any case) or whose number it
 /// is; `Some(None)` for `default`, `None` if it is neither.
 fn parse(s: &Setting, value: &str) -> Option<Pick> {
     if value.eq_ignore_ascii_case("default") {
         return Some(None);
     }
-    let lookup = if matches!(s.target, Target::OutputSize { .. }) {
-        output_size_alias(value)
-    } else {
-        value
-    };
+    if matches!(s.target, Target::OutputSize { .. }) {
+        return snap_output_size_choice(s, value).map(|(idx, _)| Some(idx));
+    }
     if let Some(i) = s
         .choices
         .iter()
-        .position(|c| c.text.eq_ignore_ascii_case(lookup))
+        .position(|c| c.text.eq_ignore_ascii_case(value))
     {
         return Some(Some(i));
     }
@@ -328,10 +326,19 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "6" => Some(5.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
-        // One of the title's sizes, by its text (`2560x1440`) or shorthand (`1440p`).
+        // One of the title's sizes, by exact text (`2560x1440`), shorthand (`1440p`),
+        // or nearest supported `WxH` fallback (`1600x900` -> `1664x936`).
         Target::OutputSize { .. } => {
-            let key = output_size_alias(&text);
-            s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(key)).map(|c| c.value)
+            let (idx, val) = snap_output_size_choice(s, &text)?;
+            let chosen = s.choices[idx].text;
+            if !chosen.eq_ignore_ascii_case(output_size_alias(&text)) {
+                tracing::info!(
+                    requested = text.trim(),
+                    chosen,
+                    "settings: snapped unlisted resolution to nearest title-supported size"
+                );
+            }
+            Some(val)
         }
         // The levels down, 0 to 2 (0 or 1 for a switch), or one of the
         // option's own values.
@@ -638,6 +645,15 @@ pub fn load(path: PathBuf) {
         }
     }
     for o in &mut opts {
+        if o.def.target == Target::FirstPerson {
+            if !crate::firstperson::mod_enabled() {
+                o.wanted = Some(0);
+                o.env = Some(("disabled".to_owned(), 0.0));
+            } else if o.env.is_none() {
+                // Always spawn in standard third-person; F7 toggles first-person live during play.
+                o.wanted = None;
+            }
+        }
         o.running = o.wanted;
         if o.def.target != Target::Language || o.written().is_some() {
             ours(o.def.target, o.written());
@@ -950,15 +966,13 @@ pub unsafe fn applying(block: *mut u8) {
     let Some(s) = guard.as_mut() else { return };
     let first = !s.applied;
     s.applied = true;
-    let external_upscaler = mivc_gpu::dlss::external_active();
-    let keep_taa = keep_game_taa();
     let mut ours = Vec::new();
     for o in &mut s.opts {
         // SAFETY: the caller's block.
         let Some(was) = (unsafe { get(block, o.def.target) }) else {
             continue;
         };
-        match effective_block_value(o.def.key, o.written(), external_upscaler, keep_taa) {
+        match o.written() {
             None => o.title = Some(was),
             Some(v) => {
                 if first {
@@ -1054,21 +1068,13 @@ pub unsafe fn asking(manager: usize) {
         std::ptr::copy_nonoverlapping((manager + m.current_at) as *const u8, block, BLOCK_SIZE)
     };
     let mut given = Vec::new();
-    let external_upscaler = mivc_gpu::dlss::external_active();
-    let keep_taa = keep_game_taa();
     for o in &mut s.opts {
         let Some(pick) = o.queued.take() else {
             continue;
         };
         o.running = pick;
         if o.def.target.in_block()
-            && let Some(v) = effective_block_value(
-                o.def.key,
-                pick.map(|i| o.def.choices[i].value),
-                external_upscaler,
-                keep_taa,
-            )
-            .or(o.title)
+            && let Some(v) = pick.map(|i| o.def.choices[i].value).or(o.title)
         {
             // SAFETY: our copy, BLOCK_SIZE bytes.
             unsafe { put(block, o.def.target, v) };
@@ -1121,9 +1127,14 @@ fn thread() -> String {
 
 #[cfg(test)]
 mod tests {
-    use mivc_game::settings::{SETTINGS, Target, size_of};
+    use std::path::PathBuf;
 
-    use super::{effective_block_value, legacy_ui_size, parse, parse_env_field, parse_env_texture_detail};
+    use mivc_game::settings::{BLOCK_SIZE, SETTINGS, Target, size_of};
+
+    use super::{
+        Opt, Pick, State, applying, file, get, legacy_ui_size, menu, parse, parse_env_field,
+        parse_env_texture_detail, put, state,
+    };
 
     #[test]
     fn output_size_parses_exact_and_shorthand_presets() {
@@ -1143,8 +1154,11 @@ mod tests {
         assert_eq!(parsed_dims("720p"), Some((1280, 720)));
         assert_eq!(parsed_dims("4k"), Some((3840, 2160)));
         assert_eq!(parsed_dims("2160p"), Some((3840, 2160)));
+        assert_eq!(parsed_dims("1600x900"), Some((1664, 936)));
+        assert_eq!(parsed_dims("1366x768"), Some((1280, 720)));
+        assert_eq!(parsed_dims("1920x1080"), Some((1920, 1080)));
         assert_eq!(parse(res, "default"), Some(None));
-        assert_eq!(parse(res, "800x600"), None);
+        assert_eq!(parse(res, "bogus"), None);
     }
 
     #[test]
@@ -1153,19 +1167,55 @@ mod tests {
         assert_eq!(legacy_ui_size(Some((5160, 2160))), (5160, 2160));
     }
 
+    /// The title's first [`applying`] of a block holding its own `taa`:
+    /// with `taa` at default the block keeps the title's value (nothing of
+    /// ours goes in); an explicit 0, 1 or 2 is written over it. Either way
+    /// the title's value is read first. The only test of this module that
+    /// sets [`super::STATE`].
     #[test]
-    fn taa_bypass_follows_external_upscaler_and_explicit_overrides() {
-        // Default TAA is bypassed to 0 when an external upscaler (DLSS/FSR/DittoSR) is active.
-        assert_eq!(effective_block_value("taa", None, true, false), Some(0.0));
-        // Title's own upscaler leaves TAA untouched so the title's default (1) applies.
-        assert_eq!(effective_block_value("taa", None, false, false), None);
-        // Explicit user choice (menu or options.ini) always wins over automatic bypass.
-        assert_eq!(effective_block_value("taa", Some(1.0), true, false), Some(1.0));
-        assert_eq!(effective_block_value("taa", Some(2.0), true, false), Some(2.0));
-        // LARP_KEEP_GAME_TAA=1 opt-out preserves the title's TAA pass even with external upscaling.
-        assert_eq!(effective_block_value("taa", None, true, true), None);
-        // Other settings are unaffected.
-        assert_eq!(effective_block_value("sharpen", None, true, false), None);
+    fn taa_at_default_leaves_the_titles_value_untouched() {
+        let taa = SETTINGS
+            .iter()
+            .find(|s| s.key == "taa")
+            .expect("setting exists");
+        let values: Vec<f64> = taa.choices.iter().map(|c| c.value).collect();
+        assert_eq!(values, [0.0, 1.0, 2.0]);
+        // Non-zero title value (`1` or `2` depending on profile).
+        const TITLE: f64 = 2.0;
+        // With `taa` at `pick`: the block's `taa` after the apply, and the
+        // title's value as read.
+        let apply = |pick: Pick| {
+            *state() = Some(State {
+                path: PathBuf::new(),
+                file: file::File::parse(""),
+                opts: vec![Opt {
+                    def: taa,
+                    wanted: pick,
+                    running: pick,
+                    queued: None,
+                    title: None,
+                    env: None,
+                }],
+                menu: menu::Menu::default(),
+                manager: None,
+                live: false,
+                applied: false,
+            });
+            let mut copy = vec![0u128; BLOCK_SIZE.div_ceil(16)];
+            let block = copy.as_mut_ptr().cast::<u8>();
+            // SAFETY: our copy, BLOCK_SIZE bytes, on this thread only.
+            let after = unsafe {
+                put(block, taa.target, TITLE);
+                applying(block);
+                get(block, taa.target)
+            };
+            let title = state().take().and_then(|s| s.opts[0].title);
+            (after, title)
+        };
+        assert_eq!(apply(None), (Some(TITLE), Some(TITLE)));
+        for (i, c) in taa.choices.iter().enumerate() {
+            assert_eq!(apply(Some(i)), (Some(c.value), Some(TITLE)), "taa {}", c.text);
+        }
     }
 
     #[test]

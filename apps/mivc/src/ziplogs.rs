@@ -172,7 +172,7 @@ fn data_dirs(configured: Option<PathBuf>, env_set: bool, root: &Path) -> Vec<(&'
 }
 
 pub fn run() -> Result<()> {
-    let exe = std::env::current_exe().context("locating larp.exe")?;
+    let exe = std::env::current_exe().context("locating MiamiViceRuntime.exe")?;
     let bin_dir = exe.parent().unwrap_or_else(|| Path::new("."));
     let root = bin_dir.parent().unwrap_or(bin_dir);
 
@@ -231,7 +231,7 @@ pub fn run() -> Result<()> {
     } else {
         root.to_path_buf()
     };
-    let zip_path = out_dir.join(format!("larp-logs-{stamp}.zip"));
+    let zip_path = out_dir.join(format!("mivc-logs-{stamp}.zip"));
     write_zip(&zip_path, &entries)?;
 
     for (name, _) in &entries {
@@ -256,11 +256,11 @@ mod encoding_tests {
     fn a_utf16_play_log_is_included_and_redacted() {
         let user = std::env::var("USERNAME").expect("USERNAME, which the redaction reads");
         assert!(user.len() >= 2, "a USERNAME the redaction acts on");
-        let text = format!(r"INFO mods: C:\Users\{user}\Larp\bin\larp.exe")
+        let text = format!(r"INFO mods: C:\Users\{user}\Mivc\bin\MiamiViceRuntime.exe")
             + "\r\nERROR device removed\r\n";
         let mut bytes = vec![0xFF, 0xFE];
         bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
-        let dir = std::env::temp_dir().join(format!("larp-ziplogs-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mivc-ziplogs-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a scratch folder");
         let path = dir.join("play.log");
         std::fs::write(&path, &bytes).expect("the log written");
@@ -271,7 +271,7 @@ mod encoding_tests {
         let got = String::from_utf8(entries[0].1.clone()).expect("UTF-8 in the zip");
         assert_eq!(
             got,
-            r"INFO mods: C:\Users\<user>\Larp\bin\larp.exe".to_owned()
+            r"INFO mods: C:\Users\<user>\Mivc\bin\MiamiViceRuntime.exe".to_owned()
                 + "\r\nERROR device removed\r\n"
         );
     }
@@ -309,7 +309,7 @@ mod place_tests {
     use std::path::{Path, PathBuf};
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("larp-ziplogs-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mivc-ziplogs-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("a scratch folder");
         dir

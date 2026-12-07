@@ -411,7 +411,7 @@ mod tests {
     /// that one line.
     #[test]
     fn a_toggle_in_a_utf16_controls_ini_keeps_its_other_lines() {
-        let dir = std::env::temp_dir().join(format!("larp-extra-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mivc-extra-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a scratch folder");
         let path = dir.join("controls.ini");
         let text = "jump = E\r\nkeyboard_driving = 0\r\nsensitivity = 2\r\n";
@@ -431,7 +431,7 @@ mod tests {
     /// but cannot be read (here a folder by that name) is not written over.
     #[test]
     fn a_controls_ini_that_cannot_be_read_is_not_written_over() {
-        let dir = std::env::temp_dir().join(format!("larp-extra-unread-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("mivc-extra-unread-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("folder.ini")).expect("a scratch folder");
         let missing = dir.join("missing.ini");
         set_controls_value_at(&missing, "keyboard_driving", "1").expect("made");

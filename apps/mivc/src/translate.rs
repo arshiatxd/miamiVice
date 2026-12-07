@@ -217,7 +217,7 @@ pub fn run(
                     s.spawn(|| {
                         if mivc_tracy::ON {
                             let n = named.fetch_add(1, Ordering::Relaxed);
-                            mivc_tracy::thread_name(&format!("larp-translate-{n}"));
+                            mivc_tracy::thread_name(&format!("mivc-translate-{n}"));
                         }
                         let mut t = Tally {
                             list,

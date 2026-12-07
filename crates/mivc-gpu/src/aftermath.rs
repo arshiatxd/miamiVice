@@ -353,7 +353,7 @@ unsafe extern "C" fn on_dump(dump: *const c_void, size: u32, _user: *mut c_void)
     }
     // SAFETY: the library's data, valid for this call.
     let bytes = unsafe { std::slice::from_raw_parts(dump.cast::<u8>(), size as usize) };
-    let path = lib.folder.join(format!("larp-{}-{}.nv-gpudmp", std::process::id(), stamp()));
+    let path = lib.folder.join(format!("mivc-{}-{}.nv-gpudmp", std::process::id(), stamp()));
     match std::fs::write(&path, bytes) {
         Ok(()) => tracing::error!(path = %path.display(), bytes = size, "Aftermath: the card driver's dump of a fault"),
         Err(error) => tracing::error!(path = %path.display(), %error, "Aftermath: the dump could not be written"),

@@ -211,6 +211,7 @@ fn is_safe_install_dir(dir: &Path) -> bool {
         }
     }
     dir.join("MiamiVice.exe").is_file()
+        || dir.join("MiamiViceRuntime.exe").is_file()
         || dir.join("victory.exe").is_file()
         || dir.join("MiamiViceUninstall.exe").is_file()
         || dir.join("miamivice_launcher.json").is_file()
@@ -320,8 +321,14 @@ fn discover_paths(install_dir: &Path, local_app_data: Option<&Path>, temp_dir: O
     }
 
     let logs_dir = local_app_data
-        .map(|base| base.join("victory").join("logs"))
-        .filter(|p| p.exists());
+        .clone()
+        .map(|base| base.join("MiamiVice").join("logs"))
+        .filter(|p| p.exists())
+        .or_else(|| {
+            local_app_data
+                .map(|base| base.join("victory").join("logs"))
+                .filter(|p| p.exists())
+        });
     let temp_update_dir = temp_dir
         .map(|base| base.join("MiamiViceUpdate"))
         .filter(|p| p.exists());
@@ -468,10 +475,16 @@ fn remove_cache_group(cache_roots: &[PathBuf], names: &[&str]) -> usize {
     removed
 }
 
-/// Stops running MiamiVice / victory processes so files in `install_dir` can be deleted.
+/// Stops running MiamiVice processes so files in `install_dir` can be deleted.
 fn stop_running_processes() {
     #[cfg(windows)]
-    for image in ["MiamiVice.exe", "victory.exe", "victory-diag.exe"] {
+    for image in [
+        "MiamiVice.exe",
+        "MiamiViceRuntime.exe",
+        "MiamiViceRuntime-diag.exe",
+        "victory.exe",
+        "victory-diag.exe",
+    ] {
         let mut cmd = Command::new("taskkill.exe");
         cmd.args(["/F", "/IM", image]);
         hide_window(&mut cmd);
@@ -507,6 +520,8 @@ fn remove_windows_integration() {
 
 const KNOWN_INSTALL_FILES: &[&str] = &[
     "MiamiVice.exe",
+    "MiamiViceRuntime.exe",
+    "MiamiViceRuntime-diag.exe",
     "victory.exe",
     "victory-diag.exe",
     "Get-AMD-FSR.cmd",
@@ -520,6 +535,7 @@ const KNOWN_INSTALL_FILES: &[&str] = &[
     "uninstall.cmd",
     "miamivice_launcher.json",
     "controls.ini",
+    "miamivice-settings.txt",
     "victory-settings.txt",
     "menu-overrides.txt",
 ];
@@ -1220,7 +1236,7 @@ mod tests {
 
         std::fs::create_dir_all(install_dir.join("scripts")).unwrap();
         std::fs::write(install_dir.join("MiamiVice.exe"), b"exe").unwrap();
-        std::fs::write(install_dir.join("victory.exe"), b"rt").unwrap();
+        std::fs::write(install_dir.join("MiamiViceRuntime.exe"), b"rt").unwrap();
         std::fs::write(install_dir.join("user_unrelated.txt"), b"keep").unwrap();
 
         std::fs::create_dir_all(nv_cache.join("pipelines")).unwrap();
@@ -1233,7 +1249,7 @@ mod tests {
         std::fs::create_dir_all(data_root.join("7952987A").join("saves")).unwrap();
         std::fs::write(data_root.join("7952987A").join("saves").join("save.dat"), b"save").unwrap();
         std::fs::create_dir_all(&logs_dir).unwrap();
-        std::fs::write(logs_dir.join("victory.log"), b"log").unwrap();
+        std::fs::write(logs_dir.join("miamivice.log"), b"log").unwrap();
 
         std::fs::write(
             install_dir.join("miamivice_launcher.json"),
@@ -1270,7 +1286,7 @@ mod tests {
 
         // Install files gone, unrelated user file intact.
         assert!(!install_dir.join("MiamiVice.exe").exists());
-        assert!(!install_dir.join("victory.exe").exists());
+        assert!(!install_dir.join("MiamiViceRuntime.exe").exists());
         assert!(!install_dir.join("scripts").exists());
         assert!(install_dir.join("user_unrelated.txt").is_file());
 

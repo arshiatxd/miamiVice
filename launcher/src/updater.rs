@@ -176,7 +176,9 @@ pub fn spawn_update_check(state: Arc<Mutex<UpdateState>>) {
 pub fn resolve_install_dir(current_exe: Option<&Path>, runtime_dir: &str) -> PathBuf {
     let exe_dir = current_exe.and_then(|p| p.parent()).map(Path::to_path_buf);
     let has_runtime_files = |dir: &Path| {
-        dir.join("victory.exe").is_file() || dir.join("miamivice_launcher.json").is_file()
+        dir.join("MiamiViceRuntime.exe").is_file()
+            || dir.join("victory.exe").is_file()
+            || dir.join("miamivice_launcher.json").is_file()
     };
     let chosen = match exe_dir {
         Some(ref dir) if has_runtime_files(dir) => dir.clone(),
@@ -460,7 +462,7 @@ mod tests {
 
     #[test]
     fn setup_update_targets_runtime_install_dir_and_sanitizes_trailing_slash() {
-        let setup = Path::new(r"C:\Temp\MiamiVice-Setup-v1.0.7.exe");
+        let setup = Path::new(r"C:\Temp\MiamiVice-Setup-v1.0.8.exe");
         let cache = Path::new(r"C:\Temp\MiamiViceUpdate");
         let exe = Path::new(r"F:\MiamiVice\MiamiVice.exe");
         let dir = Path::new(r"F:\MiamiVice\");
@@ -488,7 +490,7 @@ mod tests {
         let exe_dir = tmp.join("other");
         let _ = std::fs::create_dir_all(&rt_dir);
         let _ = std::fs::create_dir_all(&exe_dir);
-        std::fs::write(rt_dir.join("victory.exe"), b"x").unwrap();
+        std::fs::write(rt_dir.join("MiamiViceRuntime.exe"), b"x").unwrap();
 
         let resolved = resolve_install_dir(
             Some(&exe_dir.join("MiamiVice.exe")),

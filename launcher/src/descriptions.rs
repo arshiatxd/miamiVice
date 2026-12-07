@@ -560,12 +560,12 @@ pub fn describe_setting(
         },
         "first_person" => SettingDoc {
             title: "First-Person Camera Mode (F7)".into(),
-            summary: "Activates close head-mounted camera perspective at boot or on F7 press.".into(),
+            summary: "Installs the in-game First-Person Camera mod toggled with F7.".into(),
             value_name: if cfg.mod_first_person { "On" } else { "Off" }.into(),
             value_detail: if cfg.mod_first_person {
-                "Spawns directly into First-Person camera view; press F7 anytime to toggle.".into()
+                "Starts in normal third-person camera; press F7 anytime in-game to toggle First-Person view.".into()
             } else {
-                "Starts in standard third-person camera; press F7 in-game to switch.".into()
+                "First-Person Camera mod disabled (camera hook not loaded and F7 does nothing).".into()
             },
             warning: None,
             preview_kind: "none",

@@ -9,7 +9,7 @@
     "zh-Hans-SG"
   ],
   "messages": {
-    "advisor.nv_heap_fix": "[advisor] 请在管理员 PowerShell 中执行一次修复：victory.exe nv-profile --mb 2048",
+    "advisor.nv_heap_fix": "[advisor] 请在管理员 PowerShell 中执行一次修复：MiamiViceRuntime.exe nv-profile --mb 2048",
     "advisor.nv_heap_warn": "[advisor] NVIDIA 着色器堆仍为默认 512 MiB（可能导致 0x887A0005 设备丢失崩溃）。",
     "advisor.ram_below_rated": "[advisor] 桌面内存当前运行在 {0} MT/s（额定 {1} MT/s，BIOS 中可能未开启 XMP/EXPO）。",
     "controls.about.keyboard_driving": "启用后，W/S 控制汽车、船只和摩托车的油门与刹车。需要重启游戏。",
@@ -95,7 +95,7 @@
     "look.start.display_mode.label": "窗口模式",
     "look.start.ds_triggers.about": "将游戏的扳机效果和扳机震动发送到 DualSense。",
     "look.start.ds_triggers.label": "DualSense 自适应扳机",
-    "look.start.fg_backend.about": "由谁呈现并控制 DLSS 生成帧的节奏：larp 自带的节奏控制，或 NVIDIA Streamline（帧时间更稳定）。Streamline 需要其 DLL（sl.interposer.dll 及其插件）位于 victory.exe 旁的 streamline 文件夹，或 MIVC_STREAMLINE_DIR 指向的位置。下次启动时生效。",
+    "look.start.fg_backend.about": "由谁呈现并控制 DLSS 生成帧的节奏：larp 自带的节奏控制，或 NVIDIA Streamline（帧时间更稳定）。Streamline 需要其 DLL（sl.interposer.dll 及其插件）位于 MiamiViceRuntime.exe 旁的 streamline 文件夹，或 MIVC_STREAMLINE_DIR 指向的位置。下次启动时生效。",
     "look.start.fg_backend.label": "帧生成节奏",
     "look.start.fixed": "已由环境变量或命令行固定：此处不更改。",
     "look.start.fixed_by": "已由 {0} 固定：不使用菜单中的选择。",

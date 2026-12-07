@@ -102,7 +102,9 @@ fn detect_existing_registry_install_dir() -> Option<String> {
     let p = Path::new(&candidate);
     if !candidate.is_empty()
         && p.is_dir()
-        && (p.join("MiamiVice.exe").is_file() || p.join("victory.exe").is_file())
+        && (p.join("MiamiVice.exe").is_file()
+            || p.join("MiamiViceRuntime.exe").is_file()
+            || p.join("victory.exe").is_file())
     {
         Some(candidate)
     } else {
@@ -204,7 +206,12 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
 
 /// Waits briefly for running executables in `dir` to become writable after exit.
 fn wait_exe_unlocked(dir: &Path) {
-    for name in ["MiamiVice.exe", "MiamiViceUninstall.exe", "victory.exe"] {
+    for name in [
+        "MiamiVice.exe",
+        "MiamiViceUninstall.exe",
+        "MiamiViceRuntime.exe",
+        "victory.exe",
+    ] {
         let exe = dir.join(name);
         if !exe.is_file() {
             continue;
@@ -225,6 +232,7 @@ fn choose_browse_install_dir(folder: &Path) -> PathBuf {
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.eq_ignore_ascii_case("MiamiVice"));
     let has_install = folder.join("MiamiVice.exe").is_file()
+        || folder.join("MiamiViceRuntime.exe").is_file()
         || folder.join("victory.exe").is_file()
         || folder.join("miamivice_launcher.json").is_file();
     if already_named || has_install {
@@ -288,7 +296,7 @@ fn run_install(
         for rel in [
             "MiamiVice.exe",
             "MiamiViceUninstall.exe",
-            "victory.exe",
+            "MiamiViceRuntime.exe",
             "miamivice.ico",
             "README.md",
             "LICENSE",
@@ -297,7 +305,8 @@ fn run_install(
             "vcruntime140_1.dll",
             "Get-NVIDIA-DLSS.cmd",
             "Get-AMD-FSR.cmd",
-            r"target\release\victory.exe",
+            r"target\dist\MiamiViceRuntime.exe",
+            r"target\release\MiamiViceRuntime.exe",
         ] {
             let s = src_dir.join(rel);
             if s.is_file() {
@@ -633,7 +642,7 @@ impl eframe::App for InstallerApp {
                             ui.add_space(8.0);
                             ui.label(
                                 "This wizard installs the MiamiVice desktop launcher, the AVX2-optimized \
-                                 victory.exe runtime, and helper scripts for optional NVIDIA DLSS / AMD FSR \
+                                 MiamiViceRuntime.exe runtime, and helper scripts for optional NVIDIA DLSS / AMD FSR \
                                  SDK downloads.",
                             );
                             ui.add_space(10.0);

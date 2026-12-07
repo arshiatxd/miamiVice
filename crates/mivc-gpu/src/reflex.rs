@@ -165,13 +165,43 @@ pub fn status() -> String {
     }
 }
 
+fn effective_wanted(
+    wanted: u8,
+    streamline: bool,
+    asked_fg: u32,
+    running_external_fg: bool,
+    sleep_override: Option<bool>,
+) -> u8 {
+    if wanted == Mode::Off as u8 && streamline && asked_fg != 0 {
+        return Mode::On as u8;
+    }
+    if !streamline && running_external_fg && sleep_override != Some(true) {
+        return Mode::Off as u8;
+    }
+    wanted
+}
+
 /// The calls while the mode is on. A change of what is asked for is given
 /// to the driver first.
 /// The mode asked for; at least on while Streamline generates frames,
-/// which needs Reflex.
+/// which needs Reflex; paused while external non-Streamline frame generation
+/// is active unless `MIVC_REFLEX_SLEEP=1` forces it on.
 fn wanted_now() -> u8 {
     let wanted = WANTED.load(Relaxed);
-    if wanted == Mode::Off as u8 && crate::slfg::live() && crate::dlssfg::asked_count() != 0 { Mode::On as u8 } else { wanted }
+    let streamline = crate::slfg::live();
+    let asked_fg = crate::dlssfg::asked_count();
+    let external_fg = !streamline && crate::dlssfg::generated_each() != 0;
+    let ov = sleep_override();
+    let effective = effective_wanted(wanted, streamline, asked_fg, external_fg, ov);
+    if external_fg && wanted != Mode::Off as u8 && effective == Mode::Off as u8 {
+        static PAUSED_SAID: AtomicBool = AtomicBool::new(false);
+        if !PAUSED_SAID.swap(true, Relaxed) {
+            tracing::info!(
+                "Reflex: paused while external frame generation is active (set LARP_REFLEX_SLEEP=1 to force on)"
+            );
+        }
+    }
+    effective
 }
 
 fn api() -> Option<&'static Api> {
@@ -360,25 +390,39 @@ fn mark(api: &Api, frame: u64, kind: Kind) {
     }
 }
 
-fn parse_sleep_enabled(value: Option<&str>) -> bool {
-    !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+fn parse_sleep_override(value: Option<&str>) -> Option<bool> {
+    let trimmed = value?.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match trimmed.as_str() {
+        "0" | "off" | "false" | "no" => Some(false),
+        "1" | "on" | "true" | "yes" => Some(true),
+        _ => None,
+    }
 }
 
-/// Whether [`tick_begin`] invokes the driver's pre-tick sleep (`LARP_REFLEX_SLEEP`,
-/// default `1`). Setting `LARP_REFLEX_SLEEP=0` keeps Reflex initialized and all
-/// Streamline PCL frame markers active (required by DLSS Frame Generation) while
-/// allowing one queued frame ahead so copy-queue work can overlap with graphics
-/// work instead of waiting behind the pre-tick sleep.
-fn sleep_enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = parse_sleep_enabled(mivc_core::env("MIVC_REFLEX_SLEEP").ok().as_deref());
-        if !on {
+fn should_sleep(override_val: Option<bool>, streamline: bool, external_fg_active: bool) -> bool {
+    match override_val {
+        Some(v) => v,
+        None => streamline || !external_fg_active,
+    }
+}
+
+/// Optional explicit override for pre-tick Reflex sleep (`MIVC_REFLEX_SLEEP` /
+/// `LARP_REFLEX_SLEEP`). When unset, pre-tick sleep stays enabled normally and
+/// under Streamline DLSS FG, and is skipped during external FSR/MVFG frame
+/// generation because out-of-band pacer presents confuse NVAPI sleep timing.
+fn sleep_override() -> Option<bool> {
+    static OVERRIDE: OnceLock<Option<bool>> = OnceLock::new();
+    *OVERRIDE.get_or_init(|| {
+        let ov = parse_sleep_override(mivc_core::env("MIVC_REFLEX_SLEEP").ok().as_deref());
+        if ov == Some(false) {
             tracing::info!(
                 "Reflex: pre-tick CPU sleep disabled (LARP_REFLEX_SLEEP=0); Streamline Reflex & PCL markers remain active for frame generation"
             );
         }
-        on
+        ov
     })
 }
 
@@ -387,7 +431,8 @@ fn sleep_enabled() -> bool {
 pub fn tick_begin() {
     let Some(api) = api() else { return };
     let frame = number();
-    if sleep_enabled() {
+    let external_fg_active = !api.streamline && crate::dlssfg::generated_each() != 0;
+    if should_sleep(sleep_override(), api.streamline, external_fg_active) {
         let _zone = mivc_tracy::zone!("Reflex: the driver's sleep before the game tick");
         let before = Instant::now();
         let refused = if api.streamline {
@@ -403,6 +448,13 @@ pub fn tick_begin() {
         SLEEPS.fetch_add(1, Relaxed);
         SLEPT_US.fetch_add(slept, Relaxed);
         LONGEST_US.fetch_max(slept, Relaxed);
+    } else if external_fg_active && sleep_override().is_none() {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) {
+            tracing::info!(
+                "Reflex: auto-skipping non-Streamline pre-tick sleep during external frame generation (SetSleepMode and markers remain active)"
+            );
+        }
     }
     TICK.store(frame, Relaxed);
     mark(api, frame, Kind::SimulationStart);
@@ -514,17 +566,32 @@ pub(crate) fn line() {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_sleep_enabled;
+    use super::{Mode, effective_wanted, parse_sleep_override, should_sleep};
 
     #[test]
-    fn reflex_sleep_defaults_on_and_honors_disable_values() {
-        assert!(parse_sleep_enabled(None));
-        assert!(parse_sleep_enabled(Some("")));
-        assert!(parse_sleep_enabled(Some("1")));
-        assert!(parse_sleep_enabled(Some("true")));
-        assert!(!parse_sleep_enabled(Some("0")));
-        assert!(!parse_sleep_enabled(Some("off")));
-        assert!(!parse_sleep_enabled(Some("FALSE")));
-        assert!(!parse_sleep_enabled(Some(" no ")));
+    fn reflex_sleep_override_and_external_fg_policy() {
+        assert_eq!(parse_sleep_override(None), None);
+        assert_eq!(parse_sleep_override(Some("")), None);
+        assert_eq!(parse_sleep_override(Some("1")), Some(true));
+        assert_eq!(parse_sleep_override(Some("true")), Some(true));
+        assert_eq!(parse_sleep_override(Some("0")), Some(false));
+        assert_eq!(parse_sleep_override(Some("off")), Some(false));
+        assert_eq!(parse_sleep_override(Some("FALSE")), Some(false));
+        assert_eq!(parse_sleep_override(Some(" no ")), Some(false));
+
+        assert!(should_sleep(None, false, false));
+        assert!(should_sleep(None, true, true));
+        assert!(!should_sleep(None, false, true));
+        assert!(should_sleep(Some(true), false, true));
+        assert!(!should_sleep(Some(false), true, false));
+
+        // External FG off -> preserve requested mode.
+        assert_eq!(effective_wanted(Mode::Boost as u8, false, 0, false, None), Mode::Boost as u8);
+        // Streamline FG forces at least On even when requested Off.
+        assert_eq!(effective_wanted(Mode::Off as u8, true, 1, false, None), Mode::On as u8);
+        // External FG pauses Reflex cleanly to Off unless MIVC_REFLEX_SLEEP=1 forces it on.
+        assert_eq!(effective_wanted(Mode::Boost as u8, false, 1, true, None), Mode::Off as u8);
+        assert_eq!(effective_wanted(Mode::On as u8, false, 1, true, Some(false)), Mode::Off as u8);
+        assert_eq!(effective_wanted(Mode::Boost as u8, false, 1, true, Some(true)), Mode::Boost as u8);
     }
 }

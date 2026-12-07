@@ -33,7 +33,7 @@ pub fn timing_probe() {
     if !tracing::enabled!(tracing::Level::TRACE) {
         return;
     }
-    let _ = std::thread::Builder::new().name("larp timing probe".into()).spawn(|| {
+    let _ = std::thread::Builder::new().name("mivc timing probe".into()).spawn(|| {
         loop {
             std::thread::sleep(std::time::Duration::from_secs(1));
             let at = Instant::now();

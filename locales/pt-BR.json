@@ -5,7 +5,7 @@
     "pt"
   ],
   "messages": {
-    "advisor.nv_heap_fix": "[advisor] Corrija uma vez em um PowerShell de Administrador: victory.exe nv-profile --mb 2048",
+    "advisor.nv_heap_fix": "[advisor] Corrija uma vez em um PowerShell de Administrador: MiamiViceRuntime.exe nv-profile --mb 2048",
     "advisor.nv_heap_warn": "[advisor] O heap de shaders da NVIDIA está no padrão de 512 MiB (pode causar falhas 0x887A0005 de perda de dispositivo).",
     "advisor.ram_below_rated": "[advisor] A RAM de desktop está operando a {0} MT/s (especificada para {1} MT/s — XMP/EXPO parece estar desativado na BIOS).",
     "controls.about.keyboard_driving": "Quando ativado, W/S controlam o acelerador e o freio em carros, barcos e motos. Requer reiniciar o jogo.",
@@ -91,7 +91,7 @@
     "look.start.display_mode.label": "Modo de janela",
     "look.start.ds_triggers.about": "Envia os efeitos e a vibração dos gatilhos do jogo para um DualSense.",
     "look.start.ds_triggers.label": "Gatilhos adaptáveis do DualSense",
-    "look.start.fg_backend.about": "Quem apresenta e dá o ritmo aos quadros gerados pelo DLSS: o ritmo próprio do larp ou o NVIDIA Streamline (tempos de quadro mais estáveis). O Streamline precisa de suas DLLs (sl.interposer.dll e seus plugins) em uma pasta streamline ao lado do victory.exe ou onde MIVC_STREAMLINE_DIR indicar. Aplicado na próxima inicialização.",
+    "look.start.fg_backend.about": "Quem apresenta e dá o ritmo aos quadros gerados pelo DLSS: o ritmo próprio do larp ou o NVIDIA Streamline (tempos de quadro mais estáveis). O Streamline precisa de suas DLLs (sl.interposer.dll e seus plugins) em uma pasta streamline ao lado do MiamiViceRuntime.exe ou onde MIVC_STREAMLINE_DIR indicar. Aplicado na próxima inicialização.",
     "look.start.fg_backend.label": "Ritmo da geração de quadros",
     "look.start.fixed": "Definido pelo ambiente ou pela linha de comando: não é alterado aqui.",
     "look.start.fixed_by": "Definido por {0}: a escolha do menu não é usada.",

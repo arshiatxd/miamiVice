@@ -9,6 +9,7 @@
 //! there is put back. A short black cut, as when the title changes view.
 //! The hook: `apps/larp` `hooks.rs` `first_person`.
 
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 const FIRST_PERSON: u32 = 2;
@@ -18,9 +19,25 @@ static ON: AtomicBool = AtomicBool::new(false);
 static HELD: AtomicBool = AtomicBool::new(false);
 static SAVED: AtomicU32 = AtomicU32::new(0);
 
+fn parse_mod_enabled(raw: Option<&str>) -> bool {
+    !matches!(
+        raw.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+
+/// Whether the optional F7 first-person camera mod is enabled for this session.
+pub fn mod_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        let raw = mivc_core::env("MIVC_FIRST_PERSON_MOD").ok();
+        parse_mod_enabled(raw.as_deref())
+    })
+}
+
 /// The option's value (`crate::settings`).
 pub fn set(on: bool) {
-    ON.store(on, Ordering::Release);
+    ON.store(on && mod_enabled(), Ordering::Release);
 }
 
 pub fn on() -> bool {
@@ -71,5 +88,17 @@ mod tests {
         set(false);
         assert_eq!(select(), 1);
         assert_eq!(select(), 1);
+    }
+
+    #[test]
+    fn mod_enabled_parser_defaults_on_unless_explicitly_disabled() {
+        assert!(parse_mod_enabled(None));
+        assert!(parse_mod_enabled(Some("1")));
+        assert!(parse_mod_enabled(Some("on")));
+        assert!(parse_mod_enabled(Some("true")));
+        assert!(!parse_mod_enabled(Some("0")));
+        assert!(!parse_mod_enabled(Some("off")));
+        assert!(!parse_mod_enabled(Some("FALSE")));
+        assert!(!parse_mod_enabled(Some(" no ")));
     }
 }

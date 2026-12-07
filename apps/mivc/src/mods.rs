@@ -131,7 +131,7 @@ fn fg_warning(missing: Missing, streamline: Option<&mivc_hle::slfg::MissingFile>
             "MFG Unlocker: its winmm.dll was not found (looked for: {}), so it is not loaded",
             folders(proxy)
         ));
-        lines.push("put it in the mfg folder beside victory.exe, or set MIVC_MFG_UNLOCKER_DLL to the file".to_owned());
+        lines.push("put it in the mfg folder beside MiamiViceRuntime.exe, or set MIVC_MFG_UNLOCKER_DLL to the file".to_owned());
     }
     if matches!(missing, Missing::Streamline | Missing::Both) {
         let nowhere: &[PathBuf] = &[];
@@ -143,7 +143,7 @@ fn fg_warning(missing: Missing, streamline: Option<&mivc_hle::slfg::MissingFile>
         ));
         lines.push(
             "put sl.interposer.dll, sl.common.dll, sl.dlss_g.dll, sl.reflex.dll and sl.pcl.dll in the streamline \
-             folder beside victory.exe, or set MIVC_STREAMLINE_DIR to their folder"
+             folder beside MiamiViceRuntime.exe, or set MIVC_STREAMLINE_DIR to their folder"
                 .to_owned(),
         );
     }
@@ -199,7 +199,7 @@ pub fn load_mfg() {
         }
         tracing::info!(
             path = %proxy.display(),
-            "MFG Unlocker active via winmm.dll proxy already loaded beside victory.exe (Backspace opens its menu)"
+            "MFG Unlocker active via winmm.dll proxy already loaded beside MiamiViceRuntime.exe (Backspace opens its menu)"
         );
         eprintln!("MFG Unlocker active ({}). Backspace opens its menu.", proxy.display());
         warn_ampere_external_unlocker_dlss();
@@ -395,8 +395,8 @@ fn load_winmm(host_name: Option<&str>) {
         );
     }
     if is_system && beside.is_some() {
-        tracing::warn!("a winmm.dll beside larp.exe exists, but Windows' own is the one loaded");
-        println!("mods           winmm.dll beside larp.exe NOT in use: Windows' own was loaded first");
+        tracing::warn!("a winmm.dll beside MiamiViceRuntime.exe exists, but Windows' own is the one loaded");
+        println!("mods           winmm.dll beside MiamiViceRuntime.exe NOT in use: Windows' own was loaded first");
     }
 }
 
@@ -517,7 +517,7 @@ mod fg_choice_tests {
 
     #[test]
     fn mfg_candidates_falls_back_to_winmm_beside_exe() {
-        if std::env::var_os("LARP_MFG_UNLOCKER_DLL").is_some_and(|v| !v.is_empty()) {
+        if mivc_core::env_os("MIVC_MFG_UNLOCKER_DLL").is_some_and(|v| !v.is_empty()) {
             return;
         }
         let cands = mfg_candidates();

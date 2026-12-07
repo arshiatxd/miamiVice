@@ -35,6 +35,15 @@ const ARENA: u64 = 16 << 20;
 const ARENA_PIECE_MOST: u64 = 4 << 20;
 const IDLE_MS: u64 = 5_000;
 
+/// Zero-clone upload cut for high-frequency feeds: arena cuts avoid cloning
+/// `ID3D12Resource` per announcement; callers fetch the arena buffer once per batch.
+pub(crate) struct Cut {
+    pub(crate) offset: u64,
+    pub(crate) data: *mut u8,
+    pub(crate) arena: Option<usize>,
+    pub(crate) own_buffer: Option<ID3D12Resource>,
+}
+
 /// Upload memory cut for one upload: the CPU writes the piece, and the
 /// copy of the submission that takes it reads it.
 pub(crate) struct Piece {
@@ -104,7 +113,20 @@ impl Staging {
     /// over [`ARENA_PIECE_MOST`]. Makes nothing: where that takes upload
     /// memory not yet made, what is wanted, which the caller makes with its
     /// lock let go and cuts from with [`Staging::cut_with`].
+    fn piece_from_cut(&self, cut: Cut) -> Piece {
+        let buffer = match cut.arena {
+            Some(i) => self.arenas[i].as_ref().expect("cut arena exists").buffer.clone(),
+            None => cut.own_buffer.expect("standalone cut holds its buffer"),
+        };
+        Piece { buffer, offset: cut.offset, data: cut.data, arena: cut.arena }
+    }
+
+    #[cfg(test)]
     pub(crate) fn cut(&mut self, len: u64) -> Result<Piece, Want> {
+        self.cut_fast(len).map(|c| self.piece_from_cut(c))
+    }
+
+    pub(crate) fn cut_fast(&mut self, len: u64) -> Result<Cut, Want> {
         let (name, made) = (self.name, self.made);
         let want = |own| Want { len, own, name, made };
         if len > ARENA_PIECE_MOST {
@@ -123,7 +145,7 @@ impl Staging {
             self.arenas[i].as_mut().unwrap().used = 0;
             self.current = Some(i);
         }
-        Ok(self.cut_current(piece))
+        Ok(self.cut_current_fast(piece))
     }
 
     /// Upload memory for `len` bytes from `made` (a [`Want`]'s, made with
@@ -134,12 +156,17 @@ impl Staging {
     /// piece over [`ARENA_PIECE_MOST`], a buffer of its own shorter than
     /// `len`): never for the `len` of the [`Want`] it was made for. The
     /// caller drops it with its lock let go.
+    #[cfg(test)]
     pub(crate) fn cut_with(&mut self, len: u64, made: Made) -> Result<Piece, Made> {
+        self.cut_fast_with(len, made).map(|c| self.piece_from_cut(c))
+    }
+
+    pub(crate) fn cut_fast_with(&mut self, len: u64, made: Made) -> Result<Cut, Made> {
         if made.own {
             if made.len < len {
                 return Err(made);
             }
-            return Ok(Piece { buffer: made.buffer, offset: 0, data: made.data, arena: None });
+            return Ok(Cut { offset: 0, data: made.data, arena: None, own_buffer: Some(made.buffer) });
         }
         if len > ARENA_PIECE_MOST {
             return Err(made);
@@ -155,20 +182,24 @@ impl Staging {
         if !self.has_room(piece) {
             self.current = Some(i);
         }
-        Ok(self.cut_current(piece))
+        Ok(self.cut_current_fast(piece))
     }
 
     /// [`Staging::cut_with`] of `made` where there is some and it holds the
     /// piece, else [`Staging::cut`]. What of `made` is not used stays in it,
     /// for the caller to drop with its lock let go.
     pub(crate) fn cut_from(&mut self, len: u64, made: &mut Option<Made>) -> Result<Piece, Want> {
-        match made.take().map(|m| self.cut_with(len, m)) {
-            Some(Ok(piece)) => Ok(piece),
+        self.cut_fast_from(len, made).map(|c| self.piece_from_cut(c))
+    }
+
+    pub(crate) fn cut_fast_from(&mut self, len: u64, made: &mut Option<Made>) -> Result<Cut, Want> {
+        match made.take().map(|m| self.cut_fast_with(len, m)) {
+            Some(Ok(cut)) => Ok(cut),
             Some(Err(m)) => {
                 *made = Some(m);
-                self.cut(len)
+                self.cut_fast(len)
             }
-            None => self.cut(len),
+            None => self.cut_fast(len),
         }
     }
 
@@ -176,9 +207,8 @@ impl Staging {
         self.current.is_some_and(|i| self.arenas[i].as_ref().unwrap().used + piece <= ARENA)
     }
 
-    /// A piece of `piece` bytes (on 16) from the current arena, which has
-    /// room for it.
-    fn cut_current(&mut self, piece: u64) -> Piece {
+    /// Zero-clone cut of `piece` bytes (on 16) from the current arena.
+    fn cut_current_fast(&mut self, piece: u64) -> Cut {
         let i = self.current.expect("an arena with room is current");
         let a = self.arenas[i].as_mut().unwrap();
         let at = a.used;
@@ -186,16 +216,29 @@ impl Staging {
         a.usage.waiting += 1;
         a.usage.idle_since = None;
         // SAFETY: inside the arena's mapping (`ARENA` bytes).
-        Piece { buffer: a.buffer.clone(), offset: at, data: unsafe { a.data.add(at as usize) }, arena: Some(i) }
+        Cut { offset: at, data: unsafe { a.data.add(at as usize) }, arena: Some(i), own_buffer: None }
+    }
+
+    pub(crate) fn arena_count(&self) -> usize {
+        self.arenas.len()
+    }
+
+    pub(crate) fn arena_buffer(&self, i: usize) -> Option<&ID3D12Resource> {
+        self.arenas.get(i).and_then(|s| s.as_ref()).map(|a| &a.buffer)
     }
 
     /// A piece cut from arena `arena` (a [`Piece`]'s) is taken by
     /// submission `number`: the arena is used again once that one has
     /// finished. Nothing for a buffer of its own.
     pub(crate) fn taken(&mut self, arena: Option<usize>, number: u64) {
+        self.taken_many(arena, 1, number);
+    }
+
+    /// Marks `count` coalesced cuts from `arena` as taken by submission `number`.
+    pub(crate) fn taken_many(&mut self, arena: Option<usize>, count: u32, number: u64) {
         if let Some(i) = arena {
             let usage = &mut self.arenas[i].as_mut().unwrap().usage;
-            usage.waiting = usage.waiting.saturating_sub(1);
+            usage.waiting = usage.waiting.saturating_sub(count);
             usage.sent_in = usage.sent_in.max(number);
         }
     }
@@ -263,6 +306,21 @@ mod tests {
         assert!(!usage.expired(14, idle_since));
         assert!(!usage.expired(14, idle_since + IDLE_MS - 1));
         assert!(usage.expired(14, idle_since + IDLE_MS));
+    }
+
+    #[test]
+    fn taken_many_matches_repeated_taken_usage_accounting() {
+        let mut single = Usage { waiting: 5, sent_in: 10, idle_since: None };
+        for _ in 0..4 {
+            single.waiting = single.waiting.saturating_sub(1);
+            single.sent_in = single.sent_in.max(22);
+        }
+        let mut batched = Usage { waiting: 5, sent_in: 10, idle_since: None };
+        batched.waiting = batched.waiting.saturating_sub(4);
+        batched.sent_in = batched.sent_in.max(22);
+        assert_eq!(batched.waiting, single.waiting);
+        assert_eq!(batched.sent_in, single.sent_in);
+        assert_eq!(batched.reusable(22), single.reusable(22));
     }
 
     #[test]

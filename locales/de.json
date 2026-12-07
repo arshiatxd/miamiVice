@@ -9,7 +9,7 @@
     "de-LU"
   ],
   "messages": {
-    "advisor.nv_heap_fix": "[advisor] Einmalig in einer Administrator-PowerShell beheben: victory.exe nv-profile --mb 2048",
+    "advisor.nv_heap_fix": "[advisor] Einmalig in einer Administrator-PowerShell beheben: MiamiViceRuntime.exe nv-profile --mb 2048",
     "advisor.nv_heap_warn": "[advisor] Der NVIDIA-Shader-Heap steht auf Standard 512 MiB (kann 0x887A0005 Device-Lost-Abstürze auslösen).",
     "advisor.ram_below_rated": "[advisor] Desktop-RAM läuft mit {0} MT/s (Nennwert {1} MT/s — XMP/EXPO ist im BIOS offenbar aus).",
     "controls.about.keyboard_driving": "Wenn aktiviert, steuern W/S Gas und Bremse in Autos, Booten und Motorrädern. Ein Neustart des Spiels ist erforderlich.",
@@ -95,7 +95,7 @@
     "look.start.display_mode.label": "Fenstermodus",
     "look.start.ds_triggers.about": "Sendet die Trigger-Effekte und -Vibration des Spiels an einen DualSense.",
     "look.start.ds_triggers.label": "Adaptive Trigger des DualSense",
-    "look.start.fg_backend.about": "Wer die von DLSS erzeugten Bilder ausgibt und taktet: larps eigener Taktgeber oder NVIDIA Streamline (gleichmäßigere Bildzeiten). Streamline braucht seine DLLs (sl.interposer.dll und seine Plugins) in einem Ordner streamline neben victory.exe oder dort, wohin MIVC_STREAMLINE_DIR zeigt. Gilt ab dem nächsten Start.",
+    "look.start.fg_backend.about": "Wer die von DLSS erzeugten Bilder ausgibt und taktet: larps eigener Taktgeber oder NVIDIA Streamline (gleichmäßigere Bildzeiten). Streamline braucht seine DLLs (sl.interposer.dll und seine Plugins) in einem Ordner streamline neben MiamiViceRuntime.exe oder dort, wohin MIVC_STREAMLINE_DIR zeigt. Gilt ab dem nächsten Start.",
     "look.start.fg_backend.label": "Takt der Bildgenerierung",
     "look.start.fixed": "Durch Umgebung oder Befehlszeile festgelegt: hier nicht geändert.",
     "look.start.fixed_by": "Durch {0} festgelegt: die Wahl im Menü wird nicht verwendet.",

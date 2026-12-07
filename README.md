@@ -55,8 +55,8 @@ Requires Windows 10/11 (64-bit), MSVC Build Tools, and the Rust toolchain in `ru
 
 ```powershell
 # Runtime binary
-cargo build --profile dist -p mivc --bin victory -j 4
-copy target\dist\victory.exe .\victory.exe
+cargo build --profile dist -p mivc --bin MiamiViceRuntime -j 4
+copy target\dist\MiamiViceRuntime.exe .\MiamiViceRuntime.exe
 
 # Launcher & Uninstaller binaries (builds MiamiVice.exe, MiamiViceUninstall.exe, MiamiViceSetup.exe)
 cargo build --release --manifest-path launcher\Cargo.toml

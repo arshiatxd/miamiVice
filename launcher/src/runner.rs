@@ -219,27 +219,56 @@ pub fn scan_cache_stats(cache_dir: &Path) -> CacheStats {
     }
 }
 
-pub fn victory_exe_path(cfg: &LauncherConfig) -> PathBuf {
+pub fn runtime_exe_path(cfg: &LauncherConfig) -> PathBuf {
     let profile = if cfg.use_diag_build { "diag" } else { "release" };
-    let target_bin = Path::new(&cfg.runtime_dir)
-        .join("target")
-        .join(profile)
-        .join("victory.exe");
-    if target_bin.is_file() {
-        return target_bin;
+    let candidates = if cfg.use_diag_build {
+        [
+            Path::new(&cfg.runtime_dir)
+                .join("target")
+                .join(profile)
+                .join("MiamiViceRuntime.exe"),
+            Path::new(&cfg.runtime_dir).join("MiamiViceRuntime-diag.exe"),
+            Path::new(&cfg.runtime_dir).join("MiamiViceRuntime.exe"),
+            Path::new(&cfg.runtime_dir)
+                .join("target")
+                .join(profile)
+                .join("victory.exe"),
+            Path::new(&cfg.runtime_dir).join("victory-diag.exe"),
+            Path::new(&cfg.runtime_dir).join("victory.exe"),
+        ]
+    } else {
+        [
+            Path::new(&cfg.runtime_dir)
+                .join("target")
+                .join("dist")
+                .join("MiamiViceRuntime.exe"),
+            Path::new(&cfg.runtime_dir)
+                .join("target")
+                .join(profile)
+                .join("MiamiViceRuntime.exe"),
+            Path::new(&cfg.runtime_dir).join("MiamiViceRuntime.exe"),
+            Path::new(&cfg.runtime_dir)
+                .join("target")
+                .join("dist")
+                .join("victory.exe"),
+            Path::new(&cfg.runtime_dir)
+                .join("target")
+                .join(profile)
+                .join("victory.exe"),
+            Path::new(&cfg.runtime_dir).join("victory.exe"),
+        ]
+    };
+    if let Some(found) = candidates.iter().find(|p| p.is_file()) {
+        return found.clone();
     }
-    let flat_bin = Path::new(&cfg.runtime_dir).join("victory.exe");
-    if flat_bin.is_file() {
-        return flat_bin;
-    }
-    target_bin
+    candidates.into_iter().next().unwrap()
 }
 
 pub fn logs_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Temp"))
-        .join("victory")
+        .join("MiamiVice")
         .join("logs")
 }
 
@@ -305,7 +334,7 @@ pub fn effective_compiler_exe(cfg: &LauncherConfig) -> PathBuf {
     if !custom.is_empty() {
         return PathBuf::from(custom);
     }
-    victory_exe_path(cfg)
+    runtime_exe_path(cfg)
 }
 
 pub fn effective_compiler_target(cfg: &LauncherConfig) -> PathBuf {
@@ -447,12 +476,12 @@ pub fn build_launch_env(
     let toml_path = Path::new(&cfg.runtime_dir).join("miamivice.toml");
     if toml_path.is_file() {
         env.insert(
-            "VICTORY_CONFIG".into(),
+            "MIAMIVICE_CONFIG".into(),
             toml_path.to_string_lossy().into_owned(),
         );
     }
     env.insert(
-        "VICTORY_GAME_DIR".into(),
+        "MIVC_GAME_DIR".into(),
         game_dir.to_string_lossy().into_owned(),
     );
     env.insert(
@@ -464,7 +493,7 @@ pub fn build_launch_env(
         game_dir.to_string_lossy().into_owned(),
     );
     env.insert(
-        "VICTORY_CACHE_DIR".into(),
+        "MIVC_CACHE_DIR".into(),
         cache_dir.to_string_lossy().into_owned(),
     );
     env.insert(
@@ -475,20 +504,20 @@ pub fn build_launch_env(
         "MIAMIVICE_CACHE_DIR".into(),
         cache_dir.to_string_lossy().into_owned(),
     );
-    env.insert("VICTORY_DATA_DIR".into(), cfg.data_root.clone());
+    env.insert("MIVC_DATA_DIR".into(), cfg.data_root.clone());
     env.insert("LARP_DATA_DIR".into(), cfg.data_root.clone());
     env.insert("MIAMIVICE_DATA_DIR".into(), cfg.data_root.clone());
 
     env.insert(
-        "VICTORY_MENU_FILE".into(),
+        "MIAMIVICE_MENU_FILE".into(),
         cfg.menu_file_path().to_string_lossy().into_owned(),
     );
     if let Ok(self_exe) = std::env::current_exe() {
         env.insert(
-            "VICTORY_MENU_PLAY".into(),
+            "MIAMIVICE_MENU_PLAY".into(),
             self_exe.to_string_lossy().into_owned(),
         );
-        env.insert("VICTORY_MENU_ARGS".into(), "--launch".into());
+        env.insert("MIAMIVICE_MENU_ARGS".into(), "--launch".into());
     }
 
     let is_borderless = cfg.display_mode == DisplayMode::Borderless;
@@ -497,7 +526,7 @@ pub fn build_launch_env(
 
     let res_str = cfg.resolution.env_str();
     env.insert("LARP_RESOLUTION".into(), res_str.clone());
-    env.insert("VICTORY_DISPLAY_MODE".into(), res_str);
+    env.insert("MIAMIVICE_RESOLUTION".into(), res_str);
 
     let fps_env = if cfg.frame_lock > FRAME_LOCK_MAX_CAP {
         "1000".to_owned()
@@ -522,7 +551,7 @@ pub fn build_launch_env(
     env.insert("LARP_DSTORAGE_HDD_MODE".into(), hdd_flag.into());
     env.insert("MIAMIVICE_DSTORAGE_HDD_MODE".into(), hdd_flag.into());
     env.insert("LARP_DSTORAGE_HDD_ELEVATOR".into(), hdd_flag.into());
-    env.insert("VICTORY_DSTORAGE_HDD_ELEVATOR".into(), hdd_flag.into());
+    env.insert("MIAMIVICE_DSTORAGE_HDD_ELEVATOR".into(), hdd_flag.into());
     if cfg.dstorage_hdd_io {
         env.insert("MIVC_DSTORAGE_HDD_CONCURRENCY".into(), "4".into());
         env.insert("MIVC_DSTORAGE_HDD_OVERLAPPED_QD".into(), "16".into());
@@ -531,7 +560,7 @@ pub fn build_launch_env(
     }
     env.insert("LARP_DSTORAGE_STAGING_MB".into(), cfg.dstorage_staging_mb.to_string());
     env.insert(
-        "VICTORY_DSTORAGE_STAGING_MB".into(),
+        "MIAMIVICE_DSTORAGE_STAGING_MB".into(),
         cfg.dstorage_staging_mb.to_string(),
     );
     if hw.is_16gb_or_less() {
@@ -556,7 +585,7 @@ pub fn build_launch_env(
     env.insert("MIVC_PIPELINE_BLOBS".into(), blobs_flag.into());
     env.insert("LARP_PIPELINE_BLOBS".into(), blobs_flag.into());
     let workers_str = cfg.pipeline_workers.max(1).to_string();
-    env.insert("VICTORY_PIPELINE_WORKERS".into(), workers_str.clone());
+    env.insert("MIVC_PIPELINE_WORKERS".into(), workers_str.clone());
     env.insert("MIVC_PRELOAD_THREADS".into(), workers_str.clone());
     env.insert("LARP_PRELOAD_THREADS".into(), workers_str);
 
@@ -586,8 +615,8 @@ pub fn build_launch_env(
     if sl_ok {
         let sl_str = sl_dir.to_string_lossy().into_owned();
         env.insert("LARP_DLSS_PATH".into(), sl_str.clone());
-        env.insert("LARP_STREAMLINE_DIR".into(), sl_str.clone());
-        env.insert("VICTORY_STREAMLINE_DIR".into(), sl_str);
+        env.insert("MIVC_STREAMLINE_DIR".into(), sl_str.clone());
+        env.insert("MIAMIVICE_STREAMLINE_DIR".into(), sl_str);
     }
     if fsr_up_ok || fsr_fg_ok {
         let fx_str = fx_dir.to_string_lossy().into_owned();
@@ -673,10 +702,9 @@ pub fn build_launch_env(
         if cfg.keybinds.wheel_invert { "1" } else { "0" }.into(),
     );
 
-    env.insert(
-        "LARP_FIRST_PERSON".into(),
-        if cfg.mod_first_person { "1" } else { "0" }.into(),
-    );
+    let fp_mod = if cfg.mod_first_person { "1" } else { "0" };
+    env.insert("MIVC_FIRST_PERSON_MOD".into(), fp_mod.into());
+    env.insert("LARP_FIRST_PERSON_MOD".into(), fp_mod.into());
     if cfg.mod_direct_mouse {
         env.insert("LARP_MOUSE_CAMERA".into(), "direct".into());
     }
@@ -746,7 +774,7 @@ pub fn spawn_preload(
         let exe = effective_compiler_exe(&cfg);
         if !exe.is_file() {
             let msg = format!(
-                "Missing compiler/runtime binary: {} (select MiamiVice or build `victory`)",
+                "Missing compiler/runtime binary: {} (select MiamiVice or build `MiamiViceRuntime`)",
                 exe.display()
             );
             let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
@@ -802,7 +830,7 @@ pub fn spawn_preload(
         let mut env = build_launch_env(&cfg, &hw, Some(vendor));
         let game_dir = effective_compiler_target(&cfg);
         env.insert(
-            "VICTORY_GAME_DIR".into(),
+            "MIAMIVICE_GAME_DIR".into(),
             game_dir.to_string_lossy().into_owned(),
         );
         env.insert(
@@ -975,7 +1003,11 @@ fn spawn_compile_shaders_inner(
         let mut env = build_launch_env(&cfg, &hw, Some(vendor));
         let game_dir = effective_compiler_target(&cfg);
         env.insert(
-            "VICTORY_GAME_DIR".into(),
+            "MIAMIVICE_GAME_DIR".into(),
+            game_dir.to_string_lossy().into_owned(),
+        );
+        env.insert(
+            "MIVC_GAME_DIR".into(),
             game_dir.to_string_lossy().into_owned(),
         );
         let work_dir = exe
@@ -1058,7 +1090,7 @@ fn spawn_compile_shaders_inner(
     });
 }
 
-/// Warms D3D12 PSO pipelines via `victory.exe warm` so the GPU driver cache matches `victory.exe`.
+/// Warms D3D12 PSO pipelines via `MiamiViceRuntime.exe warm` so the GPU driver cache matches `MiamiViceRuntime.exe`.
 pub fn spawn_warm_psos_only(
     cfg: LauncherConfig,
     hw: HardwareInfo,
@@ -1082,7 +1114,7 @@ pub fn spawn_warm_psos_only(
             vendor.label()
         );
         st.push_log(format!(
-            "=== Warming {} {} PSOs via victory.exe ===",
+            "=== Warming {} {} PSOs via MiamiViceRuntime.exe ===",
             if used_only { "active" } else { "all" },
             vendor.label()
         ));
@@ -1103,7 +1135,7 @@ pub fn spawn_warm_psos_only(
         let mut warm_env = build_launch_env(&cfg, &hw, Some(vendor));
         let game_dir = effective_compiler_target(&cfg);
         warm_env.insert(
-            "VICTORY_GAME_DIR".into(),
+            "MIAMIVICE_GAME_DIR".into(),
             game_dir.to_string_lossy().into_owned(),
         );
         warm_env.insert(
@@ -1262,7 +1294,7 @@ pub fn spawn_export_diagnostics(
             }
             let menu_cfg = cfg.menu_file_path();
             if menu_cfg.is_file() {
-                let _ = std::fs::copy(&menu_cfg, stage_dir.join("victory-settings.txt"));
+                let _ = std::fs::copy(&menu_cfg, stage_dir.join("miamivice-settings.txt"));
             }
 
             let settings_xml = Path::new(&cfg.data_root)
@@ -1280,7 +1312,7 @@ pub fn spawn_export_diagnostics(
             }
 
             if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-                let logs_dir = PathBuf::from(local).join("victory").join("logs");
+                let logs_dir = PathBuf::from(local).join("MiamiVice").join("logs");
                 if let Ok(entries) = std::fs::read_dir(&logs_dir) {
                     let mut files: Vec<(SystemTime, PathBuf)> = entries
                         .flatten()
@@ -1367,7 +1399,7 @@ fn open_session_log_file() -> Option<(PathBuf, Arc<Mutex<std::fs::File>>)> {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Temp"))
-        .join("victory")
+        .join("MiamiVice")
         .join("logs");
     std::fs::create_dir_all(&base).ok()?;
     let ts = SystemTime::now()
@@ -1392,7 +1424,7 @@ pub fn spawn_game(cfg: LauncherConfig, hw: HardwareInfo, worker: Arc<Mutex<Worke
     }
 
     std::thread::spawn(move || {
-        let exe = victory_exe_path(&cfg);
+        let exe = runtime_exe_path(&cfg);
         if !exe.is_file() {
             let msg = format!("Missing runtime binary: {}", exe.display());
             let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
@@ -1935,5 +1967,24 @@ mod tests {
         hw.vram_mb = 8_192;
         let env_8g = build_launch_env(&cfg, &hw, Some(GpuVendor::Nvidia));
         assert_eq!(env_8g.get("MIVC_KEPT_MIPS_MB").map(String::as_str), Some("256"));
+    }
+
+    #[test]
+    fn build_launch_env_controls_first_person_mod_without_forcing_spawn_state() {
+        let hw = HardwareInfo::default();
+
+        let mut cfg_on = LauncherConfig::default();
+        cfg_on.mod_first_person = true;
+        let env_on = build_launch_env(&cfg_on, &hw, Some(GpuVendor::Nvidia));
+        assert_eq!(env_on.get("MIVC_FIRST_PERSON_MOD").map(String::as_str), Some("1"));
+        assert_eq!(env_on.get("LARP_FIRST_PERSON_MOD").map(String::as_str), Some("1"));
+        assert!(!env_on.contains_key("LARP_FIRST_PERSON"));
+
+        let mut cfg_off = LauncherConfig::default();
+        cfg_off.mod_first_person = false;
+        let env_off = build_launch_env(&cfg_off, &hw, Some(GpuVendor::Nvidia));
+        assert_eq!(env_off.get("MIVC_FIRST_PERSON_MOD").map(String::as_str), Some("0"));
+        assert_eq!(env_off.get("LARP_FIRST_PERSON_MOD").map(String::as_str), Some("0"));
+        assert!(!env_off.contains_key("LARP_FIRST_PERSON"));
     }
 }

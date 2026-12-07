@@ -18,7 +18,7 @@ use crate::icons::{TabIcon, paint_floppy_icon, paint_tab_icon};
 use crate::runner::{
     CacheStats, ExternalMod, WorkerState, scan_cache_stats, scan_external_mods,
     spawn_compile_shaders_only, spawn_game, spawn_preload, spawn_warm_psos_only,
-    terminate_worker_on_exit, victory_exe_path,
+    terminate_worker_on_exit, runtime_exe_path,
 };
 use crate::saves::{SaveEditorDraft, SaveInventory, apply_save_stats, inspect_save_slot, scan_saves};
 use crate::theme::{Palette, apply_vice_theme};
@@ -353,7 +353,7 @@ impl MiamiViceApp {
         if let Some(i) = selected_save_idx
             && let Some(slot) = save_inv.slots.get(i)
         {
-            let vexe = victory_exe_path(&cfg);
+            let vexe = runtime_exe_path(&cfg);
             let gexe = PathBuf::from(&cfg.game_exe);
             if let Ok(loaded) = inspect_save_slot(&vexe, &gexe, slot) {
                 save_draft = loaded;
@@ -485,7 +485,7 @@ impl MiamiViceApp {
         self.save_draft.loaded_for_dir = Some(slot.container_dir.clone());
         self.save_draft.error_message = None;
         self.save_draft.status_message = format!("Decrypting {} (ASAV + JSAV)...", slot.slot_id);
-        let vexe = victory_exe_path(&self.cfg);
+        let vexe = runtime_exe_path(&self.cfg);
         let gexe = PathBuf::from(&self.cfg.game_exe);
         let sink = Arc::clone(&self.save_job_result);
         let ctx_c = ctx.clone();
@@ -506,7 +506,7 @@ impl MiamiViceApp {
         self.save_draft.loading = true;
         self.save_draft.error_message = None;
         self.save_draft.status_message = format!("Backing up, patching & re-signing {}...", slot.slot_id);
-        let vexe = victory_exe_path(&self.cfg);
+        let vexe = runtime_exe_path(&self.cfg);
         let gexe = PathBuf::from(&self.cfg.game_exe);
         let inv = self.save_inv.clone();
         let draft = self.save_draft.clone();

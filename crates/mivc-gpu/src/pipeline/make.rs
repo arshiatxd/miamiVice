@@ -41,7 +41,7 @@ use super::host::{GraphicsState, HostPipeline};
 /// What a host pipeline is made from, and the host pipeline once made.
 pub(crate) struct Pending {
     shaders: Vec<Arc<Shader>>,
-    pub(crate) graphics: Option<Box<GraphicsState>>,
+    pub(crate) graphics: Option<Arc<GraphicsState>>,
     queue_state: AtomicU8,
     made: OnceLock<Option<HostPipeline>>,
     /// What identifies it across runs (shader containers and state).
@@ -73,8 +73,17 @@ unsafe impl Send for Pending {}
 unsafe impl Sync for Pending {}
 
 impl Pending {
-    pub(crate) fn new(shaders: Vec<Arc<Shader>>, graphics: Option<Box<GraphicsState>>) -> Pending {
-        let key = key_of(shaders.iter().map(|s| (s.stage, s.hash.as_str())), graphics.as_deref());
+    pub(crate) fn new(shaders: Vec<Arc<Shader>>, graphics: Option<Arc<GraphicsState>>) -> Pending {
+        let described = graphics.as_deref().map(GraphicsState::describe);
+        Self::new_described(shaders, graphics, described.as_deref().unwrap_or(""))
+    }
+
+    pub(crate) fn new_described(
+        shaders: Vec<Arc<Shader>>,
+        graphics: Option<Arc<GraphicsState>>,
+        described: &str,
+    ) -> Pending {
+        let key = key_of_described(shaders.iter().map(|s| (s.stage, s.hash.as_str())), described);
         Pending {
             shaders,
             graphics,
@@ -257,15 +266,26 @@ impl Pending {
 }
 
 /// What identifies a title pipeline across runs: its shaders, by stage and
-/// container hash, and all its graphics state holds.
-pub(crate) fn key_of<'a>(shaders: impl Iterator<Item = (&'a str, &'a str)>, graphics: Option<&GraphicsState>) -> String {
+/// container hash, and a preformatted `GraphicsState::describe()` string.
+pub(crate) fn key_of_described<'a>(
+    shaders: impl Iterator<Item = (&'a str, &'a str)>,
+    described: &str,
+) -> String {
     let mut key = blake3::Hasher::new();
     for (stage, hash) in shaders {
         key.update(stage.as_bytes());
         key.update(hash.as_bytes());
     }
-    key.update(graphics.map(|g| g.describe()).unwrap_or_default().as_bytes());
+    key.update(described.as_bytes());
     key.finalize().to_hex()[..32].to_owned()
+}
+
+/// What identifies a title pipeline across runs: its shaders, by stage and
+/// container hash, and all its graphics state holds.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn key_of<'a>(shaders: impl Iterator<Item = (&'a str, &'a str)>, graphics: Option<&GraphicsState>) -> String {
+    let described = graphics.map(GraphicsState::describe);
+    key_of_described(shaders, described.as_deref().unwrap_or(""))
 }
 
 /// The title's name of a shader (`PS_<name>_<hash>_Wrapped`), as its
@@ -942,7 +962,7 @@ fn tell_episode() {
 fn feeder() {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
-        let spawned = std::thread::Builder::new().name("larp-watchdog-feed".into()).spawn(|| {
+        let spawned = std::thread::Builder::new().name("mivc-watchdog-feed".into()).spawn(|| {
             let mut fed = false;
             loop {
                 std::thread::sleep(Duration::from_millis(500));
@@ -1258,20 +1278,23 @@ fn queue_listed(only_used: bool) {
     let began = Instant::now();
     let bytes = super::created::container_bytes();
     let mut stored = super::created::ListedShaders::new(&bytes);
+    let list_bytes = super::created::list_bytes();
+    let mut states = super::created::GraphicsStates::default();
     let with_variant = super::created::quads();
     let mut keep_keys = only_used.then(std::collections::HashSet::new);
     let [mut queued, mut variants, mut without_shader, mut bakes] = [0u64; 4];
-    super::created::visit_list(|listed| {
+    super::created::visit_listed(&list_bytes, |listed| {
         let shaders: Option<Vec<Arc<Shader>>> = listed
-            .shaders
+            .shaders()
             .iter()
-            .map(|(stage, hash)| stored.resolve(stage, hash))
+            .map(|&(stage, hash)| stored.resolve(stage, hash))
             .collect();
         let Some(shaders) = shaders else {
             without_shader += 1;
             return;
         };
-        let p = shared(Pending::new(shaders, listed.graphics()));
+        let (graphics, described) = listed.graphics_cached(&mut states);
+        let p = shared(Pending::new_described(shaders, graphics, described));
         let bake = p.is_one_shot_bake();
         let keep_used = keep_drawn_pipeline(&p.key)
             || bake
@@ -1577,15 +1600,36 @@ fn run_with_frame_budget(
     crate::copystat::add(crate::copystat::C::PipelineWaitUs, whole.as_micros() as u64);
 }
 
+/// Cap on cold uncached pipeline waits when `MIVC_HOLD_PIPELINES=0`.
+const NO_HOLD_COLD_WAIT: Duration = Duration::from_millis(12);
+
+/// Allows inline driver compile on a title render thread only for graphics pipelines
+/// when startup holds are enabled or an on-disk cached blob already exists.
+fn may_make_here_in_wait(is_compute: bool, has_blob: bool, hold_enabled: bool) -> bool {
+    !is_compute && (hold_enabled || has_blob)
+}
+
+/// Keeps steady background compiler threads minimal after 3D entry when `MIVC_HOLD_PIPELINES=0`.
+fn steady_no_hold_worker_cap(logical: usize) -> usize {
+    if logical <= 12 { 1 } else { (logical / 6).clamp(1, 2) }
+}
+
 fn wait(p: &Pending, frame: u64) {
     let _zone = mivc_tracy::zone!("pipeline: wait in the frame's budget");
     // The frame the budget belongs to, and what was waited of it (or is
     // taken by a thread waiting now).
     static SPENT: Mutex<(u64, Duration)> = Mutex::new((u64::MAX, Duration::ZERO));
-    run_with_frame_budget(&SPENT, WAIT_BUDGET, frame, |left| {
+    let has_blob = !p.computes() && super::blobs::has_on_disk(&p.key);
+    let hold_on = hold_pipelines_enabled();
+    let budget = if !hold_on && !has_blob && !p.lasting() {
+        NO_HOLD_COLD_WAIT
+    } else {
+        WAIT_BUDGET
+    };
+    run_with_frame_budget(&SPENT, budget, frame, |left| {
         // (A graphics pipeline takes a driver well under the budget mostly;
-        // one made here can take longer, and the frame's budget is spent then.)
-        if !p.computes() && claim(p) {
+        // cold uncached compiles in no-hold mode stay on workers so render threads do not stall.)
+        if may_make_here_in_wait(p.computes(), has_blob, hold_on) && claim(p) {
             make_here(p);
         } else {
             until_made(p, left);
@@ -1714,10 +1758,25 @@ fn next() -> Arc<Pending> {
 /// translation on the same threads, 2.06 times): 8 / 1.24 = 6.5 and
 /// 24 / 2.06 = 11.7 compiles' worth at once. Offline, 32 threads made the
 /// 83,579 listed pipelines anew in 253 s.
+fn resolve_worker_counts(logical: usize, ram_gib: Option<u64>, asked: Option<usize>, hold_enabled: bool) -> (usize, usize) {
+    let default = default_workers_for(logical, ram_gib);
+    let (workers, while_held) = match asked {
+        Some(n) => (n, n),
+        None => (default, hold_workers_for(logical, ram_gib)),
+    };
+    if hold_enabled {
+        (workers, while_held)
+    } else {
+        let cap = steady_no_hold_worker_cap(logical);
+        let steady = workers.min(cap);
+        let burst = if asked == Some(1) { 1 } else { hold_workers_for(logical, ram_gib).max(steady) };
+        (steady, burst)
+    }
+}
+
 fn worker_count() -> (usize, usize) {
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
     let ram_gib = total_ram_gib();
-    let default = default_workers_for(logical, ram_gib);
     let env_val = mivc_core::env("MIVC_PRELOAD_THREADS")
         .or_else(|_| mivc_core::env("MIVC_PRELOAD_CPU"))
         .or_else(|_| mivc_core::env("VICTORY_PIPELINE_WORKERS"))
@@ -1730,18 +1789,7 @@ fn worker_count() -> (usize, usize) {
         Some(n) => n.parse::<usize>().ok().map(|v| v.clamp(1, 32)),
         None => None,
     };
-    let (workers, while_held) = match asked {
-        Some(n) => (n, n),
-        None => (default, hold_workers_for(logical, ram_gib)),
-    };
-    let (workers, while_held) = if hold_pipelines_enabled() {
-        (workers, while_held)
-    } else {
-        let cap = (logical / 4).clamp(1, 2);
-        let steady = workers.min(cap);
-        let burst = workers.min(memory_cap(ram_gib)).max(steady);
-        (steady, burst)
-    };
+    let (workers, while_held) = resolve_worker_counts(logical, ram_gib, asked, hold_pipelines_enabled());
     tracing::info!(workers, while_held, logical, ram_gib = ?ram_gib, "host pipeline workers: started");
     (workers, while_held)
 }
@@ -2279,5 +2327,22 @@ mod tests {
         assert!(!leaves(2, 2, no_hold_burst_active(false, false)));
         assert!(leaves(2, 2, no_hold_burst_active(false, true)));
         assert!(!leaves(1, 2, no_hold_burst_active(false, true)));
+    }
+
+    #[test]
+    fn no_hold_avoids_inline_cold_compile_and_limits_steady_workers() {
+        assert!(!may_make_here_in_wait(false, false, false));
+        assert!(may_make_here_in_wait(false, true, false));
+        assert!(may_make_here_in_wait(false, false, true));
+        assert!(!may_make_here_in_wait(true, true, true));
+
+        assert_eq!(steady_no_hold_worker_cap(12), 1);
+        assert_eq!(steady_no_hold_worker_cap(8), 1);
+        assert_eq!(steady_no_hold_worker_cap(16), 2);
+
+        // 12-thread / 15-16 GiB with hold disabled bursts to hold_workers_for (4) before 3D, then 1 steady.
+        assert_eq!(resolve_worker_counts(12, Some(15), Some(2), false), (1, 4));
+        assert_eq!(resolve_worker_counts(12, Some(15), None, false), (1, 4));
+        assert_eq!(resolve_worker_counts(12, Some(15), Some(1), false), (1, 1));
     }
 }

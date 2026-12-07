@@ -501,7 +501,7 @@ impl Update {
 #[test]
 fn a_bad_newer_version_does_not_displace_the_last_complete_save() {
     let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let root = std::env::temp_dir().join(format!("larp-recover-{}-{unique}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("mivc-recover-{}-{unique}", std::process::id()));
     let dir = container_dir(&root, "test");
     commit(&dir, 1, "test", "", &[("checkpoint", Source::Data(b"last good"))]).unwrap();
     std::fs::create_dir(dir.join("v2")).unwrap();
