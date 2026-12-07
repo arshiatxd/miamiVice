@@ -482,11 +482,11 @@ impl ContextActionMap {
             sprint: ActionBind::new("LShift", "", BindTrigger::Hold),
             jump: ActionBind::new("Space", "", BindTrigger::Tap),
             crouch_stealth: ActionBind::new("LControl", "", BindTrigger::Press),
-            enter_vehicle: ActionBind::new("F", "", BindTrigger::Tap),
-            interact: ActionBind::new("E", "", BindTrigger::Press),
+            enter_vehicle: ActionBind::new("E", "", BindTrigger::Tap),
+            interact: ActionBind::new("G", "", BindTrigger::Press),
             cover: ActionBind::new("Q", "", BindTrigger::Press),
             reload: ActionBind::new("R", "", BindTrigger::Tap),
-            melee: ActionBind::new("R", "V", BindTrigger::Hold),
+            melee: ActionBind::new("F", "", BindTrigger::Hold),
             holster: ActionBind::new("Tab", "", BindTrigger::Tap),
             waink_app: ActionBind::new("Up", "", BindTrigger::Hold),
             radio_menu: ActionBind::new("Left", "", BindTrigger::Press),
@@ -500,21 +500,21 @@ impl ContextActionMap {
             steer_left: ActionBind::new("A", "", BindTrigger::Press),
             steer_right: ActionBind::new("D", "", BindTrigger::Press),
             handbrake: ActionBind::new("Space", "", BindTrigger::Press),
-            horn: ActionBind::new("E", "LShift", BindTrigger::Tap),
-            radio_wheel: ActionBind::new("Q", "G", BindTrigger::Hold),
+            horn: ActionBind::new("H", "", BindTrigger::Tap),
+            radio_wheel: ActionBind::new("Q", "", BindTrigger::Hold),
             look_behind_veh: ActionBind::new("C", "", BindTrigger::Press),
             veh_aim_npc: ActionBind::new("MouseRight", "", BindTrigger::Hold),
             veh_fire_driveby: ActionBind::new("MouseLeft", "", BindTrigger::Press),
             veh_duck: ActionBind::new("X", "LControl", BindTrigger::Press),
-            veh_headlights: ActionBind::new("H", "", BindTrigger::Tap),
+            veh_headlights: ActionBind::new("L", "", BindTrigger::Tap),
             fire: ActionBind::new("MouseLeft", "", BindTrigger::Press),
             aim: ActionBind::new("MouseRight", "", BindTrigger::Hold),
             weapon_wheel: ActionBind::new("Tab", "", BindTrigger::Hold),
-            special_ability: ActionBind::new("CapsLock", "", BindTrigger::Press),
-            melee_strike: ActionBind::new("MouseLeft", "R", BindTrigger::Press),
+            special_ability: ActionBind::new("CapsLock", "Mouse3", BindTrigger::Press),
+            melee_strike: ActionBind::new("MouseLeft", "F", BindTrigger::Press),
             melee_block: ActionBind::new("Space", "Q", BindTrigger::Hold),
             melee_dodge: ActionBind::new("Space", "", BindTrigger::Tap),
-            melee_grapple: ActionBind::new("E", "", BindTrigger::Press),
+            melee_grapple: ActionBind::new("G", "", BindTrigger::Press),
             air_throttle_up: ActionBind::new("W", "LShift", BindTrigger::Press),
             air_throttle_down: ActionBind::new("S", "LControl", BindTrigger::Press),
             air_yaw_left: ActionBind::new("Q", "", BindTrigger::Press),
@@ -689,7 +689,7 @@ impl Default for LauncherConfig {
             allow_tearing: true,
             upscaler: UpscalerChoice::Auto,
             upscale_quality: UpscaleQuality::Quality,
-            sharpening: 0.35,
+            sharpening: 0.10,
             frame_gen: FrameGenChoice::Auto,
             frame_gen_multiplier: 2,
             hudless_fg: true,
@@ -943,7 +943,7 @@ impl LauncherConfig {
                 self.frame_lock = FRAME_LOCK_UNLIMITED;
                 self.upscaler = UpscalerChoice::Auto;
                 self.upscale_quality = UpscaleQuality::Quality;
-                self.sharpening = 0.35;
+                self.sharpening = 0.10;
                 self.frame_gen = FrameGenChoice::Auto;
                 self.frame_gen_multiplier = 2;
                 self.hudless_fg = true;
@@ -980,7 +980,7 @@ impl LauncherConfig {
                 self.frame_lock = 30;
                 self.upscaler = UpscalerChoice::Auto;
                 self.upscale_quality = UpscaleQuality::Balanced;
-                self.sharpening = 0.35;
+                self.sharpening = 0.10;
                 self.frame_gen = FrameGenChoice::Auto;
                 self.frame_gen_multiplier = 2;
                 self.hudless_fg = true;
@@ -1017,7 +1017,7 @@ impl LauncherConfig {
                 self.frame_lock = FRAME_LOCK_UNLIMITED;
                 self.upscaler = UpscalerChoice::Auto;
                 self.upscale_quality = UpscaleQuality::Performance;
-                self.sharpening = 0.45;
+                self.sharpening = 0.15;
                 self.frame_gen = FrameGenChoice::Auto;
                 self.frame_gen_multiplier = 2;
                 self.hudless_fg = true;
@@ -1494,6 +1494,11 @@ impl LauncherConfig {
         for (k, v) in &kb.controller_binds {
             remap_lines.push_str(&format!("{k} = {v}\r\n"));
         }
+        let b_ini = match (kb.reload.to_ini_value(), kb.melee.to_ini_value()) {
+            (r, m) if !r.is_empty() && !m.is_empty() => format!("{r},{m}"),
+            (r, _) if !r.is_empty() => r,
+            (_, m) => m,
+        };
         let body = format!(
             "# MiamiVice Multi-Context Controls (controls.ini)\r\n\
              [Controls]\r\n\
@@ -1516,6 +1521,12 @@ impl LauncherConfig {
              rb = {}\r\n\
              ls = {}\r\n\
              rs = {}\r\n\
+             focus = {}\r\n\
+             walk = LAlt\r\n\
+             right_stick_mouse = RAlt\r\n\
+             horn = {}\r\n\
+             radio_wheel = {}\r\n\
+             headlights = {}\r\n\
              lt = {}\r\n\
              rt = {}\r\n\
              menu = {}\r\n\
@@ -1539,7 +1550,7 @@ impl LauncherConfig {
              interact = {}\r\n\
              cover = {}\r\n\
              reload = {}\r\n\
-             b = {}\r\n\
+             melee = {}\r\n\
              holster = {}\r\n\
              waink_app = {}\r\n\
              radio_menu = {}\r\n\
@@ -1550,29 +1561,29 @@ impl LauncherConfig {
              cellphone = {}\r\n\
              \r\n\
              [InVehicle]\r\n\
-             move_up = {}\r\n\
-             move_down = {}\r\n\
-             move_left = {}\r\n\
-             move_right = {}\r\n\
-             rt = {}\r\n\
-             lt = {}\r\n\
-             x = {}\r\n\
-             y = {}\r\n\
-             interact = {}\r\n\
-             lb = {}\r\n\
-             rs = {}\r\n\
+             veh_up = {}\r\n\
+             veh_down = {}\r\n\
+             veh_left = {}\r\n\
+             veh_right = {}\r\n\
+             veh_rt = {}\r\n\
+             veh_lt = {}\r\n\
+             handbrake = {}\r\n\
+             veh_y = {}\r\n\
+             veh_horn = {}\r\n\
+             veh_radio = {}\r\n\
+             veh_rs = {}\r\n\
              aim_npc = {}\r\n\
              fire_driveby = {}\r\n\
              duck = {}\r\n\
-             headlights = {}\r\n\
+             veh_headlights = {}\r\n\
              \r\n\
              [Aiming]\r\n\
-             lt = {}\r\n\
-             rt = {}\r\n\
-             lb = {}\r\n\
-             rb = {}\r\n\
-             ls = {}\r\n\
-             reload = {}\r\n\
+             aim_lt = {}\r\n\
+             aim_rt = {}\r\n\
+             aim_lb = {}\r\n\
+             aim_rb = {}\r\n\
+             aim_focus = {}\r\n\
+             aim_reload = {}\r\n\
              \r\n\
              [Melee]\r\n\
              strike = {}\r\n\
@@ -1589,13 +1600,13 @@ impl LauncherConfig {
              countermeasures = {}\r\n\
              \r\n\
              [CameraMenu]\r\n\
-             view = {}\r\n\
-             rs = {}\r\n\
-             menu = {}\r\n\
+             cam_view = {}\r\n\
+             cam_rs = {}\r\n\
+             cam_menu = {}\r\n\
              map = {}\r\n\
-             dpad_up = {}\r\n\
-             confirm = {}\r\n\
-             cancel = {}\r\n\
+             cam_dpad_up = {}\r\n\
+             cam_confirm = {}\r\n\
+             cam_cancel = {}\r\n\
              \r\n\
              [ControllerRemap]\r\n\
              {remap_lines}",
@@ -1610,7 +1621,7 @@ impl LauncherConfig {
             kb.move_left.to_ini_value(),
             kb.move_right.to_ini_value(),
             kb.sprint.to_ini_value(),
-            kb.reload.to_ini_value(),
+            b_ini,
             kb.jump.to_ini_value(),
             kb.enter_vehicle.to_ini_value(),
             kb.interact.to_ini_value(),
@@ -1618,6 +1629,10 @@ impl LauncherConfig {
             kb.cover.to_ini_value(),
             kb.crouch_stealth.to_ini_value(),
             kb.look_behind.to_ini_value(),
+            kb.special_ability.to_ini_value(),
+            kb.horn.to_ini_value(),
+            kb.radio_wheel.to_ini_value(),
+            kb.veh_headlights.to_ini_value(),
             kb.aim.to_ini_value(),
             kb.fire.to_ini_value(),
             kb.pause_menu.to_ini_value(),
@@ -1729,7 +1744,12 @@ impl LauncherConfig {
         xml = replace_xml_val(&xml, "vehicleVarietyMultiplier", &format!("{:.6}", self.vehicle_density));
         xml = replace_xml_val(&xml, "asyncComputeEnabled", if is_low { "false" } else { "true" });
         xml = replace_xml_val(&xml, "transferQueuesEnabled", if is_low { "false" } else { "true" });
-        xml = replace_xml_val(&xml, "manualMipBias", if is_low { "0.250000" } else { "-1.000000" });
+        xml = replace_xml_val(&xml, "manualMipBias", &format!("{:.6}", self.mip_lod_bias));
+        if self.upscaler != UpscalerChoice::Native {
+            xml = replace_xml_val(&xml, "sharpenEnabled", "false");
+            xml = replace_xml_val(&xml, "sharpenIntensity", "0.000000");
+            xml = replace_xml_val(&xml, "fsrSharpen", "0.000000");
+        }
 
         let (ss_q, wh_q, long_sh, part_sh) = match self.shadow_quality {
             0 => ("0.000000", "0.000000", "false", "false"),
@@ -1799,4 +1819,69 @@ fn replace_xml_val(xml: &str, tag: &str, new_val: &str) -> String {
     out.push_str(new_val);
     out.push_str(&xml[start + rel_end..]);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rdr2_defaults_and_controls_ini_avoid_flat_key_clobber() {
+        let mut cfg = LauncherConfig::default();
+        let tmp = std::env::temp_dir().join(format!("mivc_cfg_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        cfg.data_root = tmp.to_string_lossy().into_owned();
+
+        assert_eq!(cfg.keybinds.enter_vehicle.primary, "E");
+        assert_eq!(cfg.keybinds.interact.primary, "G");
+        assert_eq!(cfg.keybinds.reload.primary, "R");
+        assert_eq!(cfg.keybinds.melee.primary, "F");
+        assert_eq!(cfg.keybinds.special_ability.primary, "CapsLock");
+        assert_eq!(cfg.keybinds.special_ability.secondary, "Mouse3");
+        assert!((cfg.sharpening - 0.10).abs() < 1e-6);
+
+        let ini_path = cfg.write_controls_ini();
+        let text = std::fs::read_to_string(&ini_path).unwrap();
+        assert!(text.contains("y = tap:E\r\n"));
+        assert!(text.contains("b = tap:R,hold:F\r\n"));
+        assert!(text.contains("interact = G\r\n"));
+        assert!(text.contains("focus = CapsLock,Mouse3\r\n"));
+        assert!(text.contains("walk = LAlt\r\n"));
+        assert!(text.contains("right_stick_mouse = RAlt\r\n"));
+        assert!(text.contains("horn = tap:H\r\n"));
+        assert!(text.contains("radio_wheel = hold:Q\r\n"));
+        assert!(text.contains("headlights = tap:L\r\n"));
+        // Later sections must not overwrite [Controls] b / interact / ls / lb.
+        assert_eq!(text.matches("\nb = ").count(), 1);
+        assert_eq!(text.matches("\ninteract = ").count(), 2); // [Controls] + [OnFoot] both G
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn sync_game_xml_applies_mip_lod_bias_and_disables_redundant_sharpening() {
+        let mut cfg = LauncherConfig::default();
+        let tmp = std::env::temp_dir().join(format!("mivc_xml_test_{}", std::process::id()));
+        let settings_dir = tmp.join("7952987A").join("storage").join("settings");
+        std::fs::create_dir_all(&settings_dir).unwrap();
+        let xml_path = settings_dir.join("settings.xml");
+        std::fs::write(
+            &xml_path,
+            "<rage><manualMipBias value=\"1.063432\" /><sharpenEnabled value=\"true\" /><sharpenIntensity value=\"1.000000\" /><fsrSharpen value=\"0.200000\" /></rage>",
+        )
+        .unwrap();
+
+        cfg.data_root = tmp.to_string_lossy().into_owned();
+        cfg.upscaler = UpscalerChoice::NvidiaDlss;
+        cfg.mip_lod_bias = -0.5;
+        cfg.sync_game_xml();
+
+        let out = std::fs::read_to_string(&xml_path).unwrap();
+        assert!(out.contains("<manualMipBias value=\"-0.500000\" />"), "{out}");
+        assert!(out.contains("<sharpenEnabled value=\"false\" />"), "{out}");
+        assert!(out.contains("<sharpenIntensity value=\"0.000000\" />"), "{out}");
+        assert!(out.contains("<fsrSharpen value=\"0.000000\" />"), "{out}");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

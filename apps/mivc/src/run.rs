@@ -47,6 +47,8 @@ pub fn run(
     // Our replacement shaders, before the title starts.
     mivc_hle::modules::d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
     // DirectStorage's decoded results, beside the translations.
+    mivc_hle::modules::files::set_game_dir(title_dir);
+    mivc_hle::modules::io_trace::init(&cfg.cache_dir);
     mivc_hle::modules::dstorage::use_cache(cfg.cache_subdir("dstorage")?);
     let image = mivc_loader::load(&prepared, &images)?;
     // The title's watchdog is fed while a draw or dispatch waits for its

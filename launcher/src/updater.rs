@@ -206,6 +206,31 @@ fn sanitize_cli_dir(dir: &Path) -> PathBuf {
     }
 }
 
+/// Builds the self-update batch script for an extracted release zip archive.
+fn build_zip_update_script(extract_dir: &Path, cache_dir: &Path, install_dir: &Path) -> String {
+    let clean_dir = sanitize_cli_dir(install_dir);
+    let target_exe = clean_dir.join("MiamiVice.exe");
+    let legacy_cmd = clean_dir.join("uninstall.cmd");
+    format!(
+        "@echo off\r\n\
+         for /L %%i in (1,1,15) do (\r\n\
+         tasklist /FI \"IMAGENAME eq MiamiVice.exe\" 2>nul | find /I \"MiamiVice.exe\" >nul || goto mv_zip_ready\r\n\
+         ping 127.0.0.1 -n 2 >nul\r\n\
+         )\r\n\
+         :mv_zip_ready\r\n\
+         xcopy /E /Y /I /Q \"{}\\*\" \"{}\" >nul\r\n\
+         del /F /Q \"{}\" >nul 2>&1\r\n\
+         rmdir /S /Q \"{}\" >nul 2>&1\r\n\
+         start \"\" \"{}\"\r\n\
+         del \"%~f0\" >nul 2>&1\r\n",
+        extract_dir.display(),
+        clean_dir.display(),
+        legacy_cmd.display(),
+        cache_dir.display(),
+        target_exe.display(),
+    )
+}
+
 /// Builds the self-update batch script for a downloaded Setup installer or standalone executable.
 fn build_exe_update_script(
     dest: &Path,
@@ -388,22 +413,7 @@ pub fn spawn_update_download(
                 .creation_flags(CREATE_NO_WINDOW)
                 .status();
             let script = std::env::temp_dir().join("miamivice_apply_update.cmd");
-            let cmd_body = format!(
-                "@echo off\r\n\
-                 for /L %%i in (1,1,15) do (\r\n\
-                 tasklist /FI \"IMAGENAME eq MiamiVice.exe\" 2>nul | find /I \"MiamiVice.exe\" >nul || goto mv_zip_ready\r\n\
-                 ping 127.0.0.1 -n 2 >nul\r\n\
-                 )\r\n\
-                 :mv_zip_ready\r\n\
-                 xcopy /E /Y /I /Q \"{}\\*\" \"{}\" >nul\r\n\
-                 rmdir /S /Q \"{}\" >nul 2>&1\r\n\
-                 start \"\" \"{}\"\r\n\
-                 del \"%~f0\" >nul 2>&1\r\n",
-                extract_dir.display(),
-                install_dir.display(),
-                cache_dir.display(),
-                install_dir.join("MiamiVice.exe").display(),
-            );
+            let cmd_body = build_zip_update_script(&extract_dir, &cache_dir, &install_dir);
             if std::fs::write(&script, cmd_body).is_ok() {
                 let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
                 st.status = UpdateStatus::ReadyToApply {
@@ -457,6 +467,17 @@ mod tests {
         let script = build_exe_update_script(setup, cache, exe, dir, true);
         assert!(script.contains("--silent --dir \"F:\\MiamiVice\""));
         assert!(script.contains("start \"\" \"F:\\MiamiVice\\MiamiVice.exe\""));
+    }
+
+    #[test]
+    fn zip_update_targets_runtime_install_dir_and_cleans_legacy_cmd() {
+        let extract = Path::new(r"C:\Temp\MiamiViceUpdate\extracted");
+        let cache = Path::new(r"C:\Temp\MiamiViceUpdate");
+        let dir = Path::new(r"D:\Portable\MiamiVice\");
+        let script = build_zip_update_script(extract, cache, dir);
+        assert!(script.contains("xcopy /E /Y /I /Q \"C:\\Temp\\MiamiViceUpdate\\extracted\\*\" \"D:\\Portable\\MiamiVice\""));
+        assert!(script.contains("del /F /Q \"D:\\Portable\\MiamiVice\\uninstall.cmd\""));
+        assert!(script.contains("start \"\" \"D:\\Portable\\MiamiVice\\MiamiVice.exe\""));
     }
 
     #[test]

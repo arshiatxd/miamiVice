@@ -237,8 +237,7 @@ impl Packets {
         let steps = self.packet[slot].map_or(0, |before| packet.wrapping_sub(before));
         if self.packet[slot] != Some(packet) {
             self.packet[slot] = Some(packet);
-            HOST_PACKETS[slot].fetch_add(1, Ordering::Relaxed);
-            HOST_PACKET_STEPS[slot].fetch_add(u64::from(steps), Ordering::Relaxed);
+            stats::host_packet(slot, steps);
         }
         // A line per press and release, with the log's own time: beside
         // the kernel's time for the same event (`evtest` on the pad) it
@@ -333,16 +332,20 @@ fn with_keys(pad: PadState, keys: &PadState) -> PadState {
     }
 }
 
-/// The performance panel's key, F9 (`mivc_gpu::overlay::perf`): each
-/// press shows or hides the panel. The title is not given the key.
+/// The performance panel's key, F3 or F9 (`mivc_gpu::overlay::perf`): each
+/// press cycles the HUD mode (`Hidden -> Compact -> Detailed`). The title is
+/// not given either key.
 fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     const F3: u8 = 0x72;
-    static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let held = keys.iter().any(|k| k.virtual_key == F3);
-    if HELD.swap(held, Ordering::Relaxed) != held && held {
-        mivc_gpu::overlay::perf::toggle();
+    const F9: u8 = 0x78;
+    static HELD: [std::sync::atomic::AtomicBool; 2] = [const { std::sync::atomic::AtomicBool::new(false) }; 2];
+    for (idx, vk) in [F3, F9].into_iter().enumerate() {
+        let held = keys.iter().any(|k| k.virtual_key == vk);
+        if HELD[idx].swap(held, Ordering::Relaxed) != held && held {
+            mivc_gpu::overlay::perf::toggle();
+        }
     }
-    keys.retain(|k| k.virtual_key != F3);
+    keys.retain(|k| k.virtual_key != F3 && k.virtual_key != F9);
     keys
 }
 
@@ -388,9 +391,10 @@ fn capture_marker_dir() -> Option<&'static std::path::PathBuf> {
 /// the title gets pads at rest and no keys.
 fn menu_input(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> bool {
     use crate::settings as menu;
-    // Virtual keys: F1 (settings), F2 (mod menu), F7 (first-person), arrows, Enter, Escape, Tab, Page Up/Down, Q/E, Space/F.
-    const KEYS: [(u8, u32); 16] = [
+    // Virtual keys: F1/F10 (settings), F2 (mod menu), F7 (first-person), arrows, Enter, Escape, Tab, Page Up/Down, Q/E, Space/F.
+    const KEYS: [(u8, u32); 17] = [
         (0x70, menu::TOGGLE),
+        (0x79, menu::TOGGLE),
         (0x71, menu::MOD_TOGGLE),
         (0x76, menu::FIRST_PERSON),
         (0x26, menu::UP),

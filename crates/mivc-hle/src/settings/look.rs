@@ -1,22 +1,13 @@
-//! The settings menu's new look, as Darner's F1 menu draws it: the whole
-//! picture in a plum gradient, the tabs along the top, the rows of the tab
-//! on the left and what the row picked does on the right. The rows, their
-//! values and what changing them does are the menu's (`super::menu`); this
-//! file says which tab and section a row is in and how it all looks.
-//!
-//! Painted on the processor with GDI (Bahnschrift and Verdana) into a
-//! picture the size of the output only when something changes, and blended
-//! over the game by each pixel's alpha (`mivc_gpu::overlay`): the
-//! background 20% see-through, the text and the controls solid. The layout
-//! is that of a 1920 x 1080 reference, scaled and kept in a 16:9 area in
-//! the middle. M switches to the classic panel; if the picture cannot be
-//! painted the classic panel is shown instead.
+//! Redesigned Vice Violet in-game settings menu matching the launcher UI
+//! (`launcher/src/theme.rs`): centered translucent backdrop, rounded `#2E154D`
+//! container, pill tab bar, two-column settings + info/hardware cards, and
+//! zero-overlap placement beside the top-left performance HUD.
 
-use std::collections::HashMap;
-use std::ffi::c_void;
 use std::sync::Arc;
 
 use mivc_game::settings::{Page, When};
+use mivc_gpu::overlay::canvas::{BODY_FACE, Canvas, Font, Rgb, TITLE_FACE, palette};
+use mivc_gpu::overlay::perf::{self, HardwareSnapshot};
 
 use crate::modules::gameinput::mouse;
 
@@ -38,17 +29,21 @@ pub(super) struct Place {
     pub(super) pad: bool,
 }
 
-/// A row of a tab: an option (an index into the state's) or the menu's style.
+/// A row of a tab: an option (an index into the state's) or a runtime control.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Item {
     Opt(usize),
     Style,
     Console,
     See,
-    /// The size of the new look's text.
+    /// The size of the settings menu's text.
     Text,
     /// NVIDIA's shader heap.
     Heap,
+    /// Live corner performance HUD mode (`Off` / `Compact` / `Detailed`).
+    PerfMode,
+    /// Built-in runtime mod / trainer status item.
+    ModStatus(&'static str),
     /// One of `super::extra::STARTS`.
     Start(usize),
     /// Starts the game again (two presses).
@@ -64,59 +59,74 @@ struct Section {
 
 struct Tab {
     name: &'static str,
+    fallback: &'static str,
     sections: Vec<Section>,
 }
 
-/// The tested options' places: tab, then its sections and their keys. A
-/// key that is not an option is passed over; `*style` is the menu's style.
-const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
+/// The tested options' places: tab, fallback label, then sections and keys.
+const LAYOUT: &[(&str, &str, &[(&str, &str, &[&str])])] = &[
     (
         "look.tab.display",
+        "Display",
         &[
-            ("look.section.output", &["*console", "+display_mode", "resolution", "frame_rate", "sync_interval"]),
-            ("look.section.image", &["gamma", "exposure"]),
-            ("look.section.language", &["language"]),
-            ("look.section.output", &["+stretch"]),
-            ("look.section.menu", &["*style", "*see", "*text", "*restart"]),
+            ("look.section.output", "Output & Mode", &["*console", "+display_mode", "resolution", "frame_rate", "sync_interval", "+stretch"]),
+            ("look.section.image", "Image", &["gamma", "exposure"]),
+            ("look.section.language", "Language", &["language"]),
+            ("look.section.menu", "Overlay Menu", &["*style", "*see", "*text", "*restart"]),
         ],
-    ),
-    (
-        "look.tab.controls",
-        &[
-            ("look.section.mouse", &["+sensitivity", "+invert_y", "+wheel_invert"]),
-            ("look.section.camera", &["first_person", "+vehicle_auto_center"]),
-            ("look.section.vehicle", &["*keyboard_driving"]),
-            ("look.section.pad", &["+controls", "+prompts", "+ds_triggers"]),
-        ],
-    ),
-    (
-        "look.tab.hud",
-        &[("look.section.indicators", &["+perf_overlay", "+advisor"])],
-    ),
-    (
-        "look.tab.memory",
-        &[("look.section.memory", &["+stream_budget", "+card_budget", "*heap", "nvapi_cvv"])],
     ),
     (
         "look.tab.upscaling",
+        "Upscaling",
         &[
-            ("look.section.upscaler", &["upscaler", "scaling_mode", "upscaler_mode", "upscaler_sharpening"]),
-            ("look.section.detail", &["taa", "texture_detail", "+graphics_preset"]),
+            ("look.section.upscaler", "Super Resolution", &["upscaler", "scaling_mode", "upscaler_mode", "upscaler_sharpening"]),
+            ("look.section.detail", "Detail & Preset", &["taa", "texture_detail", "+graphics_preset"]),
         ],
     ),
     (
         "look.tab.frames",
+        "Frames",
         &[
-            ("look.section.generation", &["frame_generation", "frame_generator", "+fg_backend"]),
-            ("look.section.compat", &["+mfg_unlocker"]),
-            ("look.section.latency", &["reflex"]),
-            ("look.section.blur", &["motion_blur", "motion_blur_limit", "motion_blur_scale"]),
+            ("look.section.generation", "Frame Generation", &["frame_generation", "frame_generator", "+fg_backend"]),
+            ("look.section.compat", "Compatibility", &["+mfg_unlocker"]),
+            ("look.section.latency", "Low Latency", &["reflex"]),
+            ("look.section.blur", "Motion Blur", &["motion_blur", "motion_blur_limit", "motion_blur_scale"]),
         ],
+    ),
+    (
+        "look.tab.controls",
+        "Controls",
+        &[
+            ("look.section.mouse", "Mouse", &["+sensitivity", "+invert_y", "+wheel_invert"]),
+            ("look.section.camera", "Camera", &["first_person", "+vehicle_auto_center"]),
+            ("look.section.vehicle", "Vehicle", &["*keyboard_driving"]),
+            ("look.section.pad", "Gamepad", &["+controls", "+prompts", "+ds_triggers"]),
+        ],
+    ),
+    (
+        "look.tab.hud",
+        "HUD",
+        &[("look.section.indicators", "Performance & Diagnostics", &["*perf_mode", "+perf_overlay", "+advisor"])],
+    ),
+    (
+        "look.tab.memory",
+        "Memory",
+        &[("look.section.memory", "Memory & Driver Heap", &["+stream_budget", "+card_budget", "*heap", "nvapi_cvv"])],
+    ),
+    (
+        "look.tab.mods",
+        "Mods",
+        &[("look.section.mods", "Runtime QoL & Mods", &["*mod_direct_cam", "*mod_map_mouse", "*mod_bridge"])],
     ),
 ];
 
 /// The untested options' tabs, by their keys.
-const UNTESTED_TABS: [&str; 4] = ["look.tab.quality", "look.tab.shadows", "look.tab.textures", "look.tab.water"];
+const UNTESTED_TABS: [(&str, &str); 4] = [
+    ("look.tab.quality", "Quality"),
+    ("look.tab.shadows", "Shadows"),
+    ("look.tab.textures", "Textures"),
+    ("look.tab.water", "Water"),
+];
 
 fn untested_tab(key: &str) -> usize {
     if key.contains("shadow") || key.starts_with("rt_") {
@@ -136,55 +146,46 @@ fn untested_tab(key: &str) -> usize {
     }
 }
 
-/// The tabs with the options there are, every option in one of them.
+/// The tabs with every option assigned.
 fn tabs(s: &State) -> Vec<Tab> {
     let find = |key: &str| s.opts.iter().position(|o| o.def.key == key);
     let mut placed = vec![false; s.opts.len()];
     let mut tabs: Vec<Tab> = LAYOUT
         .iter()
-        .map(|(name, sections)| Tab {
+        .map(|(name, fallback, sections)| Tab {
             name,
+            fallback,
             sections: sections
                 .iter()
-                .map(|(title, keys)| Section {
+                .map(|(title, _title_fallback, keys)| Section {
                     title,
                     items: keys
                         .iter()
-                        .filter_map(|&k| {
-                            if k == "*style" {
-                                return Some(Item::Style);
+                        .filter_map(|&k| match k {
+                            "*style" => Some(Item::Style),
+                            "*see" => Some(Item::See),
+                            "*text" => Some(Item::Text),
+                            "*heap" => Some(Item::Heap),
+                            "*restart" => Some(Item::Restart),
+                            "*keyboard_driving" => Some(Item::KeyboardDriving),
+                            "*console" => Some(Item::Console),
+                            "*perf_mode" => Some(Item::PerfMode),
+                            "*mod_direct_cam" => Some(Item::ModStatus("direct_cam")),
+                            "*mod_map_mouse" => Some(Item::ModStatus("map_mouse")),
+                            "*mod_bridge" => Some(Item::ModStatus("bridge")),
+                            _ if k.starts_with('+') => super::extra::start(&k[1..]).map(Item::Start),
+                            _ => {
+                                let o = find(k).filter(|&o| s.opts[o].def.page == Page::Picture)?;
+                                placed[o] = true;
+                                Some(Item::Opt(o))
                             }
-                            if k == "*see" {
-                                return Some(Item::See);
-                            }
-                            if k == "*text" {
-                                return Some(Item::Text);
-                            }
-                            if k == "*heap" {
-                                return Some(Item::Heap);
-                            }
-                            if k == "*restart" {
-                                return Some(Item::Restart);
-                            }
-                            if k == "*keyboard_driving" {
-                                return Some(Item::KeyboardDriving);
-                            }
-                            if let Some(key) = k.strip_prefix('+') {
-                                return super::extra::start(key).map(Item::Start);
-                            }
-                            if k == "*console" {
-                                return Some(Item::Console);
-                            }
-                            let o = find(k).filter(|&o| s.opts[o].def.page == Page::Picture)?;
-                            placed[o] = true;
-                            Some(Item::Opt(o))
                         })
                         .collect(),
                 })
                 .collect(),
         })
         .collect();
-    // Tested options this layout does not name: under "Other" in the first tab.
+    // Tested options this layout does not explicitly list go under "Other" on the first tab.
     let other: Vec<Item> = (0..s.opts.len())
         .filter(|&o| !placed[o] && s.opts[o].def.page == Page::Picture)
         .map(Item::Opt)
@@ -196,8 +197,12 @@ fn tabs(s: &State) -> Vec<Tab> {
             untested[untested_tab(opt.def.key)].push(Item::Opt(o));
         }
     }
-    for (name, items) in UNTESTED_TABS.iter().zip(untested) {
-        tabs.push(Tab { name, sections: vec![Section { title: "look.section.untested", items }] });
+    for (&(name, fallback), items) in UNTESTED_TABS.iter().zip(untested) {
+        tabs.push(Tab {
+            name,
+            fallback,
+            sections: vec![Section { title: "look.section.untested", items }],
+        });
     }
     for t in &mut tabs {
         t.sections.retain(|s| !s.items.is_empty());
@@ -214,19 +219,39 @@ fn t(key: &str) -> &str {
     mivc_core::i18n::text(key)
 }
 
-/// The new look's share of a press: `act`, the actions pressed or repeating.
-/// How many values a row has and the index of the one it has, in the order
-/// the help lists them; none for a row whose value is not chosen here.
+fn t_or<'a>(key: &str, fallback: &'a str) -> &'a str {
+    mivc_core::i18n::lookup(key).unwrap_or(fallback)
+}
+
+const PERF_MODES: [perf::Mode; 3] = [perf::Mode::Hidden, perf::Mode::Compact, perf::Mode::Detailed];
+
+fn perf_mode_name(mode: perf::Mode) -> &'static str {
+    match mode {
+        perf::Mode::Hidden => t("menu.choice.off"),
+        perf::Mode::Compact => "Compact",
+        perf::Mode::Detailed => "Detailed",
+    }
+}
+
+/// How many values a row has and the index of its current value; `None` if fixed/action-only.
 fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
     match *item {
-        Item::Opt(o) if s.opts[o].env.is_none() => Some((s.opts[o].def.choices.len() + 1, menu::index(s.opts[o].wanted))),
+        Item::Opt(o) if s.opts[o].env.is_none() => {
+            Some((s.opts[o].def.choices.len() + 1, menu::index(s.opts[o].wanted)))
+        }
         Item::Style => Some((2, usize::from(menu::classic(s)))),
         Item::Text => Some((TEXTS.len(), TEXTS.iter().position(|t| t.0 == text_size(s).0).unwrap_or(0))),
         Item::Heap => {
             let now = super::extra::asked().or(super::extra::heap().flatten());
             Some((super::extra::HEAPS.len(), super::extra::HEAPS.iter().position(|&mb| Some(mb) == now).unwrap_or(0)))
         }
-        Item::Start(i) if !super::extra::fixed(i) => Some((super::extra::STARTS[i].values.len(), super::extra::current(s, i))),
+        Item::PerfMode => {
+            let now = perf::mode();
+            Some((PERF_MODES.len(), PERF_MODES.iter().position(|&m| m == now).unwrap_or(0)))
+        }
+        Item::Start(i) if !super::extra::fixed(i) => {
+            Some((super::extra::STARTS[i].values.len(), super::extra::current(s, i)))
+        }
         Item::See => Some((menu::SEES.len(), menu::SEES.iter().position(|&v| v == menu::see(s)).unwrap_or(0))),
         Item::Console if !menu::console_fixed() => Some((2, usize::from(menu::series_s(s)))),
         Item::KeyboardDriving => Some((2, usize::from(mouse::keyboard_driving_wanted()))),
@@ -234,7 +259,6 @@ fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
     }
 }
 
-/// The row given its value `to`, an index as [`values_of`] counts.
 fn set_to(s: &mut State, item: Item, to: usize) {
     match item {
         Item::Opt(o) => {
@@ -255,6 +279,10 @@ fn set_to(s: &mut State, item: Item, to: usize) {
                 s.menu.note = Some(t("look.heap.refused").to_owned());
             }
         }
+        Item::PerfMode => {
+            let next = PERF_MODES[to.min(PERF_MODES.len() - 1)];
+            perf::set_mode(next);
+        }
         Item::Start(i) => {
             if super::extra::current(s, i) != to {
                 super::extra::set(s, i, to);
@@ -267,11 +295,10 @@ fn set_to(s: &mut State, item: Item, to: usize) {
             }
         }
         Item::KeyboardDriving => menu::set_keyboard_driving(s, to != 0),
-        Item::Restart => {}
+        Item::Restart | Item::ModStatus(_) => {}
     }
 }
 
-/// The new look's share of a press: `act`, the actions pressed or repeating.
 pub(super) fn act_on(s: &mut State, act: u32) {
     let tabs = tabs(s);
     let n = tabs.len();
@@ -282,7 +309,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
     let at = s.menu.look.row[tab].min(list.len().saturating_sub(1));
     let armed = s.menu.note.as_deref() == Some(t("look.restart.again"));
     s.menu.note = None;
-    // Reset the tab? Yes or no, nothing else.
+
     if s.menu.look.ask_reset {
         if act & CONFIRM != 0 {
             for item in &list {
@@ -298,7 +325,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
         }
         return;
     }
-    // Choosing from the row's list: up and down move, Enter takes, back leaves.
+
     if let Some(k) = s.menu.look.choosing {
         let Some((n, _)) = list.get(at).and_then(|i| values_of(s, i)) else {
             s.menu.look.choosing = None;
@@ -316,6 +343,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
         }
         return;
     }
+
     if act & UP != 0 {
         s.menu.look.row[tab] = (at + list.len() - 1) % list.len();
     } else if act & DOWN != 0 {
@@ -367,6 +395,20 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                         s.menu.note = Some(t("look.heap.refused").to_owned());
                     }
                 }
+            }
+            Some(Item::PerfMode) => {
+                let now = PERF_MODES.iter().position(|&m| m == perf::mode()).unwrap_or(0);
+                let to = if act & RESET != 0 {
+                    0
+                } else if back {
+                    (now + PERF_MODES.len() - 1) % PERF_MODES.len()
+                } else {
+                    (now + 1) % PERF_MODES.len()
+                };
+                perf::set_mode(PERF_MODES[to]);
+            }
+            Some(Item::ModStatus(_)) => {
+                s.menu.note = Some("Configured in launcher / environment before launch.".to_owned());
             }
             Some(&Item::Start(i)) if super::extra::STARTS[i].key == "graphics_preset" => {
                 if act & CONFIRM != 0 {
@@ -428,52 +470,57 @@ pub(super) fn act_on(s: &mut State, act: u32) {
     }
 }
 
-/// A row's control at the right of the list.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Control {
-    /// Off or on, as a switch.
     Switch(bool),
-    /// One of a list: the value, its place ("2 / 5") and both arrows.
     Choice,
 }
 
-/// A line of the list as it is laid out.
 #[derive(Clone)]
 enum Line {
     Heading(String),
-    Row { label: String, value: String, values: Vec<String>, control: Control, dim: bool, pending: bool },
+    Row {
+        label: String,
+        value: String,
+        values: Vec<String>,
+        control: Control,
+        dim: bool,
+        env_locked: bool,
+        pending: bool,
+    },
 }
 
-/// What the picture shows, read from the state under its lock, so that the
-/// painting (at the present) needs nothing of it.
 #[derive(Clone)]
 struct View {
     chinese: bool,
     title: String,
+    subtitle: String,
     tabs: Vec<String>,
     tab: usize,
     lines: Vec<Line>,
     picked: usize,
     help_title: String,
     help_text: String,
+    active_badge: String,
+    running_summary: String,
+    when_tag: Option<(String, bool)>,
     options: Vec<(String, bool)>,
-    /// The option the cursor is on while a value is chosen from the list.
     pub(super) choosing: Option<usize>,
     notes: Vec<String>,
     foot_note: Option<String>,
     pad: bool,
     ask_reset: bool,
     see: u8,
-    /// The text's own scale (letters and button prompts, not the layout).
     text: f32,
+    hw: HardwareSnapshot,
     words: Words,
 }
 
-/// The look's own words in the language shown.
 #[derive(Clone)]
 struct Words {
     options: String,
-    buttons: [(String, char); 5],
+    reset_tab_btn: String,
+    apply_close_btn: String,
     reset_title: String,
     reset_text: String,
     yes: String,
@@ -484,9 +531,12 @@ fn upper(text: &str, chinese: bool) -> String {
     if chinese { text.to_owned() } else { text.to_uppercase() }
 }
 
-/// The sizes of the new look's text: kept value, message key, scale (as Darner's).
-const TEXTS: [(&str, &str, f32); 4] =
-    [("small", "look.text.small", 1.0), ("medium", "look.text.medium", 1.12), ("large", "look.text.large", 1.25), ("xlarge", "look.text.xlarge", 1.4)];
+const TEXTS: [(&str, &str, f32); 4] = [
+    ("small", "look.text.small", 1.0),
+    ("medium", "look.text.medium", 1.12),
+    ("large", "look.text.large", 1.25),
+    ("xlarge", "look.text.xlarge", 1.4),
+];
 
 fn text_size(s: &State) -> (&'static str, &'static str, f32) {
     let kept = menu::value(s, "text");
@@ -512,10 +562,12 @@ fn view(s: &State) -> View {
     let at = s.menu.look.row.get(tab).copied().unwrap_or(0).min(list.len().saturating_sub(1));
     let style_words = [t("look.menu_style.new").to_owned(), t("look.menu_style.classic").to_owned()];
     let console_words = [console_name(false).to_owned(), console_name(true).to_owned()];
+    let perf_words: Vec<String> = PERF_MODES.iter().map(|&m| perf_mode_name(m).to_owned()).collect();
     let mut lines = Vec::new();
     let mut picked = 0;
     let mut n = 0;
     let mut pending_any = false;
+
     for section in &tabs[tab].sections {
         lines.push(Line::Heading(upper(t(section.title), chinese)));
         for item in &section.items {
@@ -530,6 +582,7 @@ fn view(s: &State) -> View {
                     values: style_words.to_vec(),
                     control: Control::Choice,
                     dim: false,
+                    env_locked: false,
                     pending: false,
                 },
                 Item::Restart => Line::Row {
@@ -538,6 +591,7 @@ fn view(s: &State) -> View {
                     values: vec![t("look.restart.value").to_owned()],
                     control: Control::Choice,
                     dim: false,
+                    env_locked: false,
                     pending: false,
                 },
                 Item::KeyboardDriving => {
@@ -550,6 +604,7 @@ fn view(s: &State) -> View {
                         values: vec![t("menu.choice.off").to_owned(), t("menu.choice.on").to_owned()],
                         control: Control::Switch(on),
                         dim: false,
+                        env_locked: false,
                         pending,
                     }
                 }
@@ -559,6 +614,7 @@ fn view(s: &State) -> View {
                     values: TEXTS.iter().map(|x| t(x.1).to_owned()).collect(),
                     control: Control::Choice,
                     dim: false,
+                    env_locked: false,
                     pending: false,
                 },
                 Item::Heap => {
@@ -572,7 +628,54 @@ fn view(s: &State) -> View {
                         values: super::extra::HEAPS.iter().map(|&mb| heap_name(Some(mb))).collect(),
                         control: Control::Choice,
                         dim: read.is_none(),
+                        env_locked: false,
                         pending,
+                    }
+                }
+                Item::PerfMode => {
+                    let now = perf::mode();
+                    Line::Row {
+                        label: "Resource Monitor (F3 / F9)".to_owned(),
+                        value: perf_mode_name(now).to_owned(),
+                        values: perf_words.clone(),
+                        control: Control::Choice,
+                        dim: false,
+                        env_locked: false,
+                        pending: false,
+                    }
+                }
+                Item::ModStatus(kind) => {
+                    let (label, value, on) = match kind {
+                        "direct_cam" => {
+                            let active = mivc_core::env("MIVC_MOUSE_CAMERA").is_ok_and(|v| v.trim().eq_ignore_ascii_case("direct"));
+                            ("Direct 1:1 Mouse Camera".to_owned(), if active { t("menu.choice.on") } else { t("menu.choice.off") }.to_owned(), Some(active))
+                        }
+                        "map_mouse" => {
+                            let off = mivc_core::env("MIVC_MAP_MOUSE").is_ok_and(|v| v.trim() == "0");
+                            ("World Map Mouse Navigation".to_owned(), if off { t("menu.choice.off") } else { t("menu.choice.on") }.to_owned(), Some(!off))
+                        }
+                        _ => {
+                            let loaded = super::modmenu::loaded_mods();
+                            let bridge = mivc_core::env("MIVC_TRAINER").is_ok_and(|v| v.trim() == "1");
+                            let text = if loaded.is_empty() {
+                                if bridge { "Bridge Ready (F2)".to_owned() } else { "Inactive".to_owned() }
+                            } else {
+                                format!("{} loaded ({})", loaded.len(), loaded.join(", "))
+                            };
+                            ("Trainer Bridge & mods\\ (F2)".to_owned(), text, None)
+                        }
+                    };
+                    Line::Row {
+                        label,
+                        value: value.clone(),
+                        values: vec![value],
+                        control: match on {
+                            Some(b) => Control::Switch(b),
+                            None => Control::Choice,
+                        },
+                        dim: true,
+                        env_locked: true,
+                        pending: false,
                     }
                 }
                 Item::Start(i) => {
@@ -587,6 +690,7 @@ fn view(s: &State) -> View {
                         control: if off_on { Control::Switch(o.values[at].0 == "1") } else { Control::Choice },
                         values,
                         dim: fixed,
+                        env_locked: fixed,
                         pending: false,
                     }
                 }
@@ -596,6 +700,7 @@ fn view(s: &State) -> View {
                     values: menu::SEES.iter().map(|v| format!("{v} %")).collect(),
                     control: Control::Choice,
                     dim: false,
+                    env_locked: false,
                     pending: false,
                 },
                 Item::Console => {
@@ -609,6 +714,7 @@ fn view(s: &State) -> View {
                         values: console_words.to_vec(),
                         control: Control::Choice,
                         dim: menu::console_fixed(),
+                        env_locked: menu::console_fixed(),
                         pending,
                     }
                 }
@@ -622,6 +728,7 @@ fn view(s: &State) -> View {
                             values: vec![text.clone()],
                             control: Control::Choice,
                             dim: true,
+                            env_locked: true,
                             pending: false,
                         },
                         None => {
@@ -635,43 +742,75 @@ fn view(s: &State) -> View {
                             };
                             let pending = opt.wanted != opt.running && matches!(opt.when(s.live), When::Start(_));
                             pending_any |= pending;
-                            let values: Vec<String> = values.into_iter().enumerate().map(|(j, v)| with_size(s, opt, j.checked_sub(1), v)).collect();
+                            let values: Vec<String> = values
+                                .into_iter()
+                                .enumerate()
+                                .map(|(j, v)| with_size(s, opt, j.checked_sub(1), v))
+                                .collect();
                             let value = with_size(s, opt, opt.wanted, opt.display_text(opt.wanted));
-                            Line::Row { label, value, values, control, dim: unused(s, opt), pending }
+                            Line::Row {
+                                label,
+                                value,
+                                values,
+                                control,
+                                dim: unused(s, opt),
+                                env_locked: false,
+                                pending,
+                            }
                         }
                     }
                 }
             });
         }
     }
-    let (help_title, help_text, options, mut notes) = match list.get(at) {
-        Some(Item::Style) => (
-            t("look.menu_style.label").to_owned(),
-            t("look.menu_style.about").to_owned(),
-            vec![(style_words[0].clone(), !menu::classic(s)), (style_words[1].clone(), menu::classic(s))],
-            Vec::new(),
-        ),
+
+    let (help_title, help_text, active_badge, running_summary, when_tag, options, mut notes) = match list.get(at) {
+        Some(Item::Style) => {
+            let cur = style_words[usize::from(menu::classic(s))].clone();
+            (
+                t("look.menu_style.label").to_owned(),
+                t("look.menu_style.about").to_owned(),
+                cur.clone(),
+                format!("Active: {cur}"),
+                Some(("TAKES EFFECT NOW".to_owned(), true)),
+                vec![(style_words[0].clone(), !menu::classic(s)), (style_words[1].clone(), menu::classic(s))],
+                Vec::new(),
+            )
+        }
         Some(Item::Restart) => (
             t("look.restart.label").to_owned(),
             t("look.restart.about").to_owned(),
+            t("look.restart.value").to_owned(),
+            "Press Enter twice to restart the runtime cleanly.".to_owned(),
+            Some(("ACTION".to_owned(), false)),
             Vec::new(),
             Vec::new(),
         ),
-        Some(Item::KeyboardDriving) => (
-            t("controls.keyboard_driving.label").to_owned(),
-            t("controls.about.keyboard_driving").to_owned(),
-            vec![
-                (t("menu.choice.off").to_owned(), !mouse::keyboard_driving_wanted()),
-                (t("menu.choice.on").to_owned(), mouse::keyboard_driving_wanted()),
-            ],
-            Vec::new(),
-        ),
-        Some(Item::Text) => (
-            t("look.text.label").to_owned(),
-            t("look.text.about").to_owned(),
-            TEXTS.iter().map(|x| (t(x.1).to_owned(), x.0 == text_size(s).0)).collect(),
-            Vec::new(),
-        ),
+        Some(Item::KeyboardDriving) => {
+            let on = mouse::keyboard_driving_wanted();
+            let cur = t(if on { "menu.choice.on" } else { "menu.choice.off" }).to_owned();
+            (
+                t("controls.keyboard_driving.label").to_owned(),
+                t("controls.about.keyboard_driving").to_owned(),
+                cur,
+                format!("Applies at next start ({})", if crate::vehicle::keyboard_driving() { "currently on" } else { "currently off" }),
+                Some(("NEXT START".to_owned(), false)),
+                vec![(t("menu.choice.off").to_owned(), !on), (t("menu.choice.on").to_owned(), on)],
+                Vec::new(),
+            )
+        }
+        Some(Item::Text) => {
+            let cur = t(text_size(s).1).to_owned();
+            (
+                t("look.text.label").to_owned(),
+                t("look.text.about").to_owned(),
+                cur.clone(),
+                format!("Scale multiplier: {:.2}x", text_size(s).2),
+                Some(("TAKES EFFECT NOW".to_owned(), true)),
+                TEXTS.iter().map(|x| (t(x.1).to_owned(), x.0 == text_size(s).0)).collect(),
+                Vec::new(),
+            )
+        }
         Some(Item::Heap) => {
             let read = super::extra::heap();
             let mut notes = vec![t("look.heap.admin").to_owned()];
@@ -679,79 +818,157 @@ fn view(s: &State) -> View {
                 notes.push(t("look.heap.unknown").to_owned());
             }
             if let Some(a) = super::extra::asked() {
-                notes.push(format!("\t{}", mivc_core::i18n::format("look.heap.asked", &[&heap_name(Some(a))])));
+                notes.push(mivc_core::i18n::format("look.heap.asked", &[&heap_name(Some(a))]));
             }
+            let cur = super::extra::asked().map(Some).or(read).map_or_else(|| t("look.heap.unknown").to_owned(), heap_name);
             (
                 t("look.heap.label").to_owned(),
                 t("look.heap.about").to_owned(),
+                cur.clone(),
+                format!("Current driver heap: {cur}"),
+                Some(("NEXT START".to_owned(), false)),
                 super::extra::HEAPS.iter().map(|&mb| (heap_name(Some(mb)), read == Some(Some(mb)))).collect(),
                 notes,
+            )
+        }
+        Some(Item::PerfMode) => {
+            let m = perf::mode();
+            let cur = perf_mode_name(m).to_owned();
+            (
+                "Resource Monitor (F3 / F9)".to_owned(),
+                "Cycles the top-left performance HUD between Hidden, Compact MangoHud card with live frametime line graph, and Detailed VRAM breakdown.".to_owned(),
+                cur,
+                "F3 or F9 cycles this mode at any time during gameplay.".to_owned(),
+                Some(("TAKES EFFECT NOW".to_owned(), true)),
+                PERF_MODES.iter().map(|&pm| (perf_mode_name(pm).to_owned(), pm == m)).collect(),
+                Vec::new(),
+            )
+        }
+        Some(Item::ModStatus(kind)) => {
+            let (title, about, val) = match *kind {
+                "direct_cam" => (
+                    "Direct 1:1 Mouse Camera",
+                    "Streams desktop mouse deltas directly into camera look without stick deadzone or acceleration.",
+                    if mivc_core::env("MIVC_MOUSE_CAMERA").is_ok_and(|v| v.trim().eq_ignore_ascii_case("direct")) { "On" } else { "Off" }.to_owned(),
+                ),
+                "map_mouse" => (
+                    "World Map Mouse Navigation",
+                    "Enables mouse wheel zoom and pointer pan inside the pause menu world map.",
+                    if mivc_core::env("MIVC_MAP_MOUSE").is_ok_and(|v| v.trim() == "0") { "Off" } else { "On" }.to_owned(),
+                ),
+                _ => (
+                    "Trainer Bridge & mods\\",
+                    "Exposes live gameplay hooks for F2 Mod Menu and external mods\\ DLL/ASI plugins.",
+                    format!("{} loaded", super::modmenu::loaded_mods().len()),
+                ),
+            };
+            (
+                title.to_owned(),
+                about.to_owned(),
+                val,
+                "Press F2 during gameplay to open quick trainer toggles.".to_owned(),
+                Some(("ENV LOCKED".to_owned(), false)),
+                Vec::new(),
+                Vec::new(),
             )
         }
         Some(&Item::Start(i)) => {
             let o = &super::extra::STARTS[i];
             let at = super::extra::current(s, i);
-            let mut notes = if matches!(o.key, "display_mode" | "graphics_preset") {
-                Vec::new()
-            } else {
-                vec![t("look.console.next").to_owned()]
-            };
-            if super::extra::fixed(i) {
+            let cur = super::extra::name(o.values[at].1).to_owned();
+            let immediate = matches!(o.key, "display_mode" | "graphics_preset");
+            let fixed = super::extra::fixed(i);
+            let mut notes = Vec::new();
+            if fixed {
                 notes.push(mivc_core::i18n::format("look.start.fixed_by", &[&o.first.unwrap_or("")]));
             }
+            let tag = if fixed {
+                ("ENV LOCKED".to_owned(), false)
+            } else if immediate {
+                ("TAKES EFFECT NOW".to_owned(), true)
+            } else {
+                ("NEXT START".to_owned(), false)
+            };
             (
                 t(&format!("look.start.{}.label", o.key)).to_owned(),
                 t(&format!("look.start.{}.about", o.key)).to_owned(),
+                cur.clone(),
+                format!("Saved setting: {cur}"),
+                Some(tag),
                 o.values.iter().enumerate().map(|(j, v)| (super::extra::name(v.1).to_owned(), j == at)).collect(),
                 notes,
             )
         }
-        Some(Item::See) => (
-            t("look.see.label").to_owned(),
-            t("look.see.about").to_owned(),
-            menu::SEES.iter().map(|&v| (format!("{v} %"), v == menu::see(s))).collect(),
-            Vec::new(),
-        ),
+        Some(Item::See) => {
+            let cur = format!("{} %", menu::see(s));
+            (
+                t("look.see.label").to_owned(),
+                t("look.see.about").to_owned(),
+                cur.clone(),
+                format!("Backdrop transparency: {cur}"),
+                Some(("TAKES EFFECT NOW".to_owned(), true)),
+                menu::SEES.iter().map(|&v| (format!("{v} %"), v == menu::see(s))).collect(),
+                Vec::new(),
+            )
+        }
         Some(Item::Console) => {
             let chosen = menu::series_s(s);
             let running = crate::console::current() == crate::console::Console::SeriesS;
-            let mut notes = vec![t("look.console.next").to_owned()];
-            if menu::console_fixed() {
+            let fixed = menu::console_fixed();
+            let mut notes = Vec::new();
+            if fixed {
                 notes.push(t("look.console.cli").to_owned());
             }
-            notes.push(format!("\t{}", mivc_core::i18n::format("menu.status.this_run", &[&console_name(running)])));
+            let cur = console_name(chosen).to_owned();
             (
                 t("look.console.label").to_owned(),
                 t("look.console.about").to_owned(),
+                cur,
+                mivc_core::i18n::format("menu.status.this_run", &[&console_name(running)]),
+                Some((if fixed { "ENV LOCKED" } else { "NEXT START" }.to_owned(), false)),
                 vec![(console_words[0].clone(), !chosen), (console_words[1].clone(), chosen)],
                 notes,
             )
         }
         Some(&Item::Opt(o)) => {
             let opt = &s.opts[o];
-            // The default named for whose it is: the game's or the layer's.
             let layer = opt.def.target.layer_default().is_some();
             let short = mivc_core::i18n::text(if layer { "menu.value.default" } else { "menu.value.title" });
             let shown = opt.display_text(None);
             let whose = t(if layer { "look.default.layer_name" } else { "look.default.title_name" });
-            // "Default (Larp): DLSS ...", the value known after a colon.
-            let detail = shown.strip_prefix(short).map(str::trim).and_then(|d| d.strip_prefix('(')).and_then(|d| d.strip_suffix(')'));
+            let detail = shown
+                .strip_prefix(short)
+                .map(str::trim)
+                .and_then(|d| d.strip_prefix('('))
+                .and_then(|d| d.strip_suffix(')'));
             let default_text = match detail {
                 Some(d) if !d.is_empty() => format!("{whose}: {d}"),
                 _ => whose.to_owned(),
             };
             let mut options = vec![(with_size(s, opt, None, default_text), opt.wanted.is_none())];
-            options.extend((0..opt.def.choices.len()).map(|i| (with_size(s, opt, Some(i), opt.display_text(Some(i))), opt.wanted == Some(i))));
+            options.extend((0..opt.def.choices.len()).map(|i| {
+                (with_size(s, opt, Some(i), opt.display_text(Some(i))), opt.wanted == Some(i))
+            }));
             let mut notes = Vec::new();
             if matches!(opt.def.key, "scaling_mode" | "upscaler_mode") {
                 let (w, h) = output_size(s);
                 notes.push(mivc_core::i18n::format("look.res.output", &[&format!("{w} × {h}")]));
                 if unused(s, opt) {
-                    notes.push(t(if opt.def.key == "scaling_mode" { "look.res.unused_upscaler" } else { "look.res.needs_upscaler" }).to_owned());
+                    notes.push(
+                        t(if opt.def.key == "scaling_mode" {
+                            "look.res.unused_upscaler"
+                        } else {
+                            "look.res.needs_upscaler"
+                        })
+                        .to_owned(),
+                    );
                 }
             }
-            match (&opt.env, opt.def.env) {
-                (Some((text, _)), Some(var)) => notes.push(mivc_core::i18n::format("menu.effect.env", &[&var, text])),
+            let (active_badge, running_summary, when_tag) = match (&opt.env, opt.def.env) {
+                (Some((text, _)), Some(var)) => {
+                    notes.push(mivc_core::i18n::format("menu.effect.env", &[&var, text]));
+                    (text.clone(), format!("Locked by {var}={text}"), Some(("ENV LOCKED".to_owned(), false)))
+                }
                 _ => {
                     let when = opt.when(s.live);
                     let soon = matches!(when, When::Now | When::Reset);
@@ -760,39 +977,54 @@ fn view(s: &State) -> View {
                     } else {
                         super::ours_status(opt.def.target)
                     };
-                    // A line after a tab: plain help under the pink note, in white.
-                    notes.push(format!("{}\t{running}", super::file::when_localized(when)));
+                    let summary = if running.trim().is_empty() {
+                        super::file::when_localized(when)
+                    } else {
+                        running
+                    };
+                    let badge = with_size(s, opt, opt.wanted, opt.display_text(opt.wanted));
+                    let tag = (if soon { "TAKES EFFECT NOW" } else { "NEXT START" }.to_owned(), soon);
+                    (badge, summary, Some(tag))
                 }
-            }
-            if opt.env.is_none() {
-                // What the first value, the default, is.
-                let key = if opt.def.target.layer_default().is_some() { "look.default.layer" } else { "look.default.title" };
-                notes.push(format!("	{}", t(key)));
-            }
+            };
             if s.manager.is_none() && opt.def.target.in_block() {
                 notes.push(t("menu.status.no_hooks").to_owned());
             }
-            (menu::setting_label(opt.def).to_owned(), menu::setting_about(opt.def).to_owned(), options, notes)
+            (
+                menu::setting_label(opt.def).to_owned(),
+                menu::setting_about(opt.def).to_owned(),
+                active_badge,
+                running_summary,
+                when_tag,
+                options,
+                notes,
+            )
         }
-        None => (String::new(), String::new(), Vec::new(), Vec::new()),
+        None => (String::new(), String::new(), String::new(), String::new(), None, Vec::new(), Vec::new()),
     };
+
     if tabs[tab].sections.iter().any(|s| s.title == "look.section.untested") {
-        notes.push(format!("\t{}", t("menu.page_about.untested")));
+        notes.push(t("menu.page_about.untested").to_owned());
     }
     let foot_note = match &s.menu.note {
         Some(note) => Some(note.clone()),
         None if pending_any => Some(t("look.pending_restart").to_owned()),
         None => None,
     };
+
     View {
         chinese,
-        title: t("look.title").to_owned(),
-        tabs: tabs.iter().map(|t_| upper(t(t_.name), chinese)).collect(),
+        title: "MIAMIVICE SETTINGS".to_owned(),
+        subtitle: "Display modes, upscaling, frame generation, controls, HUD, and memory settings.".to_owned(),
+        tabs: tabs.iter().map(|t_| upper(t_or(t_.name, t_.fallback), chinese)).collect(),
         tab,
         lines,
         picked,
         help_title: upper(&help_title, chinese),
         help_text,
+        active_badge,
+        running_summary,
+        when_tag,
         options,
         choosing: s.menu.look.choosing,
         notes,
@@ -801,15 +1033,11 @@ fn view(s: &State) -> View {
         ask_reset: s.menu.look.ask_reset,
         see: menu::see(s),
         text: text_size(s).2,
+        hw: perf::hardware_snapshot(),
         words: Words {
             options: t("look.options").to_owned(),
-            buttons: [
-                (upper(t("look.foot.reset_all"), chinese), 'Y'),
-                (upper(t("look.foot.reset_default"), chinese), 'X'),
-                (upper(t("look.foot.switch_tab"), chinese), 'T'),
-                (upper(t("look.foot.select"), chinese), 'A'),
-                (upper(t("look.foot.back"), chinese), 'B'),
-            ],
+            reset_tab_btn: if s.menu.look.pad { "Reset Tab [Y]".to_owned() } else { "Reset Tab [F]".to_owned() },
+            apply_close_btn: if s.menu.look.pad { "Apply / Close [B]".to_owned() } else { "Apply / Close [Esc]".to_owned() },
             reset_title: upper(t("look.reset.title"), chinese),
             reset_text: t("look.reset.text").to_owned(),
             yes: upper(t("look.reset.yes"), chinese),
@@ -822,7 +1050,6 @@ fn opt_of<'a>(s: &'a State, key: &str) -> Option<&'a super::Opt> {
     s.opts.iter().find(|o| o.def.key == key)
 }
 
-/// The value an option has in the file (the environment's first), if any.
 fn value_of(opt: &super::Opt) -> Option<f64> {
     match &opt.env {
         Some((_, v)) => Some(*v),
@@ -830,7 +1057,6 @@ fn value_of(opt: &super::Opt) -> Option<f64> {
     }
 }
 
-/// The output size chosen (at the next start), else the console's default.
 fn output_size(s: &State) -> (u32, u32) {
     match opt_of(s, "resolution").and_then(value_of) {
         Some(v) => mivc_game::settings::size_of(v),
@@ -839,12 +1065,10 @@ fn output_size(s: &State) -> (u32, u32) {
     }
 }
 
-/// Whether DLSS or FSR upscales (the default is the layer's DLSS or FSR).
 fn upscaler_on(s: &State) -> bool {
     opt_of(s, "upscaler").and_then(value_of).is_none_or(|v| v != 0.0)
 }
 
-/// Whether the option does nothing as the others stand.
 fn unused(s: &State, opt: &super::Opt) -> bool {
     match opt.def.key {
         "scaling_mode" => upscaler_on(s),
@@ -853,8 +1077,6 @@ fn unused(s: &State, opt: &super::Opt) -> bool {
     }
 }
 
-/// The render size of a value of the render scale or of the upscaler's mode,
-/// after its name: "2/3 · 1280 × 720".
 fn with_size(s: &State, opt: &super::Opt, pick: Option<usize>, text: String) -> String {
     let (w, h) = output_size(s);
     let size = match opt.def.key {
@@ -885,14 +1107,12 @@ fn with_size(s: &State, opt: &super::Opt, pick: Option<usize>, text: String) -> 
     }
 }
 
-/// Shows the menu as it stands in the new look, from the next present on.
-/// False if it cannot be (the caller shows the classic panel).
+/// Shows the menu as it stands in the new look. False if GDI cannot paint it.
 pub(super) fn show(s: &State) -> bool {
     if s.opts.is_empty() {
         return false;
     }
     let v = view(s);
-    // A first painting here, small, tells whether GDI paints at all.
     if paint(&v, 320, 180).is_none() {
         return false;
     }
@@ -900,371 +1120,13 @@ pub(super) fn show(s: &State) -> bool {
     true
 }
 
-// ---------------------------------------------------------------- painting
+// ---------------------------------------------------------------- Layout & Painting
 
-type Rgb = (u8, u8, u8);
-
-const PLUM_TL: Rgb = (0x2A, 0x10, 0x3D);
-const PLUM_BL: Rgb = (0x18, 0x0C, 0x26);
-const PLUM_TR: Rgb = (0x5E, 0x1E, 0x5A);
-const PLUM_BR: Rgb = (0x36, 0x12, 0x48);
-const WHITE: Rgb = (0xFF, 0xFF, 0xFF);
-const IVORY: Rgb = (0xFF, 0xF5, 0xFA);
-const LILAC: Rgb = (0x62, 0xE6, 0xFF);
-const INK: Rgb = (0x19, 0x06, 0x28);
-const PINK: Rgb = (0xFF, 0x38, 0x9E);
-const DIM: Rgb = (0xC0, 0xA4, 0xD2);
-
-const TITLE_FACE: &str = "Bahnschrift SemiBold Condensed";
-const HEAD_FACE: &str = "Bahnschrift SemiBold Condensed";
-const BODY_FACE: &str = "Verdana";
-const CHINESE_FACE: &str = "Microsoft YaHei UI";
-
-#[repr(C)]
-struct BitmapInfoHeader {
-    size: u32,
-    width: i32,
-    height: i32,
-    planes: u16,
-    bit_count: u16,
-    compression: u32,
-    size_image: u32,
-    x_pels_per_meter: i32,
-    y_pels_per_meter: i32,
-    clr_used: u32,
-    clr_important: u32,
-}
-
-#[repr(C)]
-struct BitmapInfo {
-    header: BitmapInfoHeader,
-    colors: [u32; 1],
-}
-
-#[repr(C)]
-struct GdiSize {
-    cx: i32,
-    cy: i32,
-}
-
-#[link(name = "gdi32")]
-unsafe extern "system" {
-    fn CreateCompatibleDC(hdc: *mut c_void) -> *mut c_void;
-    fn DeleteDC(hdc: *mut c_void) -> i32;
-    fn CreateDIBSection(
-        hdc: *mut c_void,
-        info: *const BitmapInfo,
-        usage: u32,
-        bits: *mut *mut c_void,
-        section: *mut c_void,
-        offset: u32,
-    ) -> *mut c_void;
-    fn SelectObject(hdc: *mut c_void, object: *mut c_void) -> *mut c_void;
-    fn DeleteObject(object: *mut c_void) -> i32;
-    #[allow(clippy::too_many_arguments)]
-    fn CreateFontW(
-        height: i32,
-        width: i32,
-        escapement: i32,
-        orientation: i32,
-        weight: i32,
-        italic: u32,
-        underline: u32,
-        strikeout: u32,
-        charset: u32,
-        out_precision: u32,
-        clip_precision: u32,
-        quality: u32,
-        pitch_and_family: u32,
-        face: *const u16,
-    ) -> *mut c_void;
-    fn SetBkMode(hdc: *mut c_void, mode: i32) -> i32;
-    fn SetTextColor(hdc: *mut c_void, color: u32) -> u32;
-    fn TextOutW(hdc: *mut c_void, x: i32, y: i32, text: *const u16, count: i32) -> i32;
-    fn GetTextExtentPoint32W(hdc: *mut c_void, text: *const u16, count: i32, size: *mut GdiSize) -> i32;
-    fn GdiFlush() -> i32;
-}
-
-const TRANSPARENT: i32 = 1;
-const ANTIALIASED_QUALITY: u32 = 4;
-const DEFAULT_CHARSET: u32 = 1;
-
-type Font = (&'static str, u32, i32);
-
-/// A DIB section to paint on: shapes into its pixels, text with GDI as it
-/// comes (GDI leaves the alpha byte of the pixels it touched at 0, which
-/// [`Canvas::finish`] makes solid).
-struct Canvas {
-    dc: *mut c_void,
-    bitmap: *mut c_void,
-    old: *mut c_void,
-    bits: *mut u8,
-    w: i32,
-    h: i32,
-    fonts: HashMap<Font, *mut c_void>,
-    chinese: bool,
-}
-
-impl Canvas {
-    fn new(w: u32, h: u32, chinese: bool) -> Option<Canvas> {
-        let info = BitmapInfo {
-            header: BitmapInfoHeader {
-                size: size_of::<BitmapInfoHeader>() as u32,
-                width: w as i32,
-                height: -(h as i32),
-                planes: 1,
-                bit_count: 32,
-                compression: 0,
-                size_image: 0,
-                x_pels_per_meter: 0,
-                y_pels_per_meter: 0,
-                clr_used: 0,
-                clr_important: 0,
-            },
-            colors: [0],
-        };
-        // SAFETY: a DC and a DIB section of our own, released in `drop`.
-        unsafe {
-            let dc = CreateCompatibleDC(std::ptr::null_mut());
-            if dc.is_null() {
-                return None;
-            }
-            let mut bits: *mut c_void = std::ptr::null_mut();
-            let bitmap = CreateDIBSection(dc, &info, 0, &mut bits, std::ptr::null_mut(), 0);
-            if bitmap.is_null() || bits.is_null() {
-                DeleteDC(dc);
-                return None;
-            }
-            let old = SelectObject(dc, bitmap);
-            SetBkMode(dc, TRANSPARENT);
-            Some(Canvas { dc, bitmap, old, bits: bits.cast(), w: w as i32, h: h as i32, fonts: HashMap::new(), chinese })
-        }
-    }
-
-    fn px(&mut self) -> &mut [u8] {
-        // SAFETY: the DIB section's pixels, 4 bytes each, ours while the canvas lives; GDI's
-        // drawing so far is finished first.
-        unsafe {
-            GdiFlush();
-            std::slice::from_raw_parts_mut(self.bits, (self.w * self.h * 4) as usize)
-        }
-    }
-
-    fn font(&mut self, (face, px, weight): Font) -> *mut c_void {
-        let face = if self.chinese { CHINESE_FACE } else { face };
-        *self.fonts.entry((face, px, weight)).or_insert_with(|| {
-            let name: Vec<u16> = face.encode_utf16().chain([0]).collect();
-            // SAFETY: a font of our own, deleted in `drop`.
-            unsafe { CreateFontW(-(px as i32), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, name.as_ptr()) }
-        })
-    }
-
-    fn width(&mut self, text: &str, font: Font) -> f32 {
-        let f = self.font(font);
-        let wide: Vec<u16> = text.encode_utf16().collect();
-        let mut size = GdiSize { cx: 0, cy: 0 };
-        // SAFETY: our DC and font; the text and size are ours.
-        unsafe {
-            SelectObject(self.dc, f);
-            GetTextExtentPoint32W(self.dc, wide.as_ptr(), wide.len() as i32, &mut size);
-        }
-        size.cx as f32
-    }
-
-    /// Text at `x` with its middle at `mid`.
-    fn text(&mut self, x: f32, mid: f32, text: &str, font: Font, (r, g, b): Rgb) {
-        let f = self.font(font);
-        let wide: Vec<u16> = text.encode_utf16().collect();
-        let top = mid - font.1 as f32 * if font.0 == BODY_FACE { 0.70 } else { 0.62 };
-        // SAFETY: our DC and font; the text is ours.
-        unsafe {
-            SelectObject(self.dc, f);
-            SetTextColor(self.dc, u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16);
-            TextOutW(self.dc, x.round() as i32, top.round() as i32, wide.as_ptr(), wide.len() as i32);
-        }
-    }
-
-    fn text_right(&mut self, right: f32, mid: f32, text: &str, font: Font, rgb: Rgb) {
-        let w = self.width(text, font);
-        self.text(right - w, mid, text, font, rgb);
-    }
-
-    /// `text` cut with "…" to fit `room`.
-    fn fitted(&mut self, text: &str, font: Font, room: f32) -> String {
-        if self.width(text, font) <= room {
-            return text.to_owned();
-        }
-        let chars: Vec<char> = text.chars().collect();
-        for n in (0..chars.len()).rev() {
-            let cut = chars[..n].iter().collect::<String>().trim_end().to_owned() + "…";
-            if self.width(&cut, font) <= room {
-                return cut;
-            }
-        }
-        String::new()
-    }
-
-    /// `text` broken into lines no wider than `room`.
-    fn wrap(&mut self, text: &str, font: Font, room: f32) -> Vec<String> {
-        let mut lines = Vec::new();
-        let mut line = String::new();
-        let cjk = text.chars().any(|c| mivc_core::i18n::char_width(c) > 1);
-        let pieces: Vec<String> =
-            if cjk { text.chars().map(String::from).collect() } else { text.split_whitespace().map(|w| format!("{w} ")).collect() };
-        for p in pieces {
-            let next = format!("{line}{p}");
-            if !line.is_empty() && self.width(next.trim_end(), font) > room {
-                lines.push(line.trim_end().to_owned());
-                line = p;
-            } else {
-                line = next;
-            }
-        }
-        if !line.trim().is_empty() {
-            lines.push(line.trim_end().to_owned());
-        }
-        lines
-    }
-
-    /// `rgb` over pixel `(x, y)` by `a`; `solid`: the pixel becomes as solid as that much of it.
-    fn put(px: &mut [u8], w: i32, h: i32, x: i32, y: i32, (r, g, b): Rgb, a: f32, solid: bool) {
-        if x < 0 || y < 0 || x >= w || y >= h || a <= 0.0 {
-            return;
-        }
-        let a = a.min(1.0);
-        let i = (y * w + x) as usize * 4;
-        let p = &mut px[i..i + 4];
-        p[0] = mix(p[0], b, a);
-        p[1] = mix(p[1], g, a);
-        p[2] = mix(p[2], r, a);
-        if solid {
-            let old = if p[3] == 0 { 255.0 } else { f32::from(p[3]) };
-            p[3] = (old + (255.0 - old) * a).round().clamp(1.0, 255.0) as u8;
-        }
-    }
-
-    fn rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, rgb: Rgb, a: f32, solid: bool) {
-        let (w, h) = (self.w, self.h);
-        let px = self.px();
-        for y in (y0.floor() as i32).max(0)..(y1.ceil() as i32).min(h) {
-            let cy = (y1.min(y as f32 + 1.0) - y0.max(y as f32)).clamp(0.0, 1.0);
-            for x in (x0.floor() as i32).max(0)..(x1.ceil() as i32).min(w) {
-                let cx = (x1.min(x as f32 + 1.0) - x0.max(x as f32)).clamp(0.0, 1.0);
-                Self::put(px, w, h, x, y, rgb, a * cx * cy, solid);
-            }
-        }
-    }
-
-    fn gradient(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, left: Rgb, right: Rgb) {
-        let (w, h) = (self.w, self.h);
-        let px = self.px();
-        let span = (x1 - x0).max(1.0);
-        for x in (x0.floor() as i32).max(0)..(x1.ceil() as i32).min(w) {
-            let t = ((x as f32 + 0.5 - x0) / span).clamp(0.0, 1.0);
-            let cx = (x1.min(x as f32 + 1.0) - x0.max(x as f32)).clamp(0.0, 1.0);
-            let c = mix_rgb(left, right, t);
-            for y in (y0.floor() as i32).max(0)..(y1.ceil() as i32).min(h) {
-                let cy = (y1.min(y as f32 + 1.0) - y0.max(y as f32)).clamp(0.0, 1.0);
-                Self::put(px, w, h, x, y, c, cx * cy, true);
-            }
-        }
-    }
-
-    fn outline(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, t: f32, rgb: Rgb, a: f32) {
-        self.rect(x0, y0, x1, y0 + t, rgb, a, true);
-        self.rect(x0, y1 - t, x1, y1, rgb, a, true);
-        self.rect(x0, y0 + t, x0 + t, y1 - t, rgb, a, true);
-        self.rect(x1 - t, y0 + t, x1, y1 - t, rgb, a, true);
-    }
-
-    /// A shape by its signed distance (negative inside) over its box, smoothed at the edge.
-    fn shape(&mut self, (x0, y0, x1, y1): (f32, f32, f32, f32), rgb: Rgb, a: f32, solid: bool, d: impl Fn(f32, f32) -> f32) {
-        let (w, h) = (self.w, self.h);
-        let px = self.px();
-        for y in (y0.floor() as i32 - 1).max(0)..(y1.ceil() as i32 + 1).min(h) {
-            for x in (x0.floor() as i32 - 1).max(0)..(x1.ceil() as i32 + 1).min(w) {
-                let cover = (0.5 - d(x as f32 + 0.5, y as f32 + 0.5)).clamp(0.0, 1.0);
-                if cover > 0.0 {
-                    Self::put(px, w, h, x, y, rgb, a * cover, solid);
-                }
-            }
-        }
-    }
-
-    fn capsule(&mut self, x: f32, y: f32, w: f32, h: f32, rgb: Rgb) {
-        let r = h / 2.0;
-        let (ax, bx, cy) = (x + r, x + w - r, y + r);
-        self.shape((x, y, x + w, y + h), rgb, 1.0, true, |px, py| {
-            let qx = px.clamp(ax, bx);
-            ((px - qx).powi(2) + (py - cy).powi(2)).sqrt() - r
-        });
-    }
-
-    fn disc(&mut self, cx: f32, cy: f32, r: f32, rgb: Rgb) {
-        self.shape((cx - r, cy - r, cx + r, cy + r), rgb, 1.0, true, |px, py| ((px - cx).powi(2) + (py - cy).powi(2)).sqrt() - r);
-    }
-
-    fn ring(&mut self, cx: f32, cy: f32, r: f32, t: f32, rgb: Rgb) {
-        self.shape((cx - r - t, cy - r - t, cx + r + t, cy + r + t), rgb, 1.0, true, |px, py| {
-            (((px - cx).powi(2) + (py - cy).powi(2)).sqrt() - r).abs() - t / 2.0
-        });
-    }
-
-    fn line(&mut self, (ax, ay): (f32, f32), (bx, by): (f32, f32), t: f32, rgb: Rgb) {
-        let (dx, dy) = (bx - ax, by - ay);
-        let len2 = (dx * dx + dy * dy).max(1e-6);
-        let r = t / 2.0;
-        let b = (ax.min(bx) - r, ay.min(by) - r, ax.max(bx) + r, ay.max(by) + r);
-        self.shape(b, rgb, 1.0, true, |px, py| {
-            let s = (((px - ax) * dx + (py - ay) * dy) / len2).clamp(0.0, 1.0);
-            ((px - ax - s * dx).powi(2) + (py - ay - s * dy).powi(2)).sqrt() - r
-        });
-    }
-
-    /// A chevron pointing left or right, its middle at `(x, y)`, `h` high.
-    fn chevron(&mut self, x: f32, y: f32, h: f32, right: bool, rgb: Rgb) {
-        let w = h * 0.45 * if right { 1.0 } else { -1.0 };
-        let t = (h * 0.13).max(1.4);
-        self.line((x - w / 2.0, y - h / 2.0), (x + w / 2.0, y), t, rgb);
-        self.line((x + w / 2.0, y), (x - w / 2.0, y + h / 2.0), t, rgb);
-    }
-
-    /// The picture as RGBA: GDI's letters (alpha left at 0) made solid.
-    fn finish(mut self) -> Vec<[u8; 4]> {
-        self.px().chunks_exact(4).map(|p| [p[2], p[1], p[0], if p[3] == 0 { 255 } else { p[3] }]).collect()
-    }
-}
-
-impl Drop for Canvas {
-    fn drop(&mut self) {
-        // SAFETY: objects created by `new` and `font`, deselected before deletion.
-        unsafe {
-            SelectObject(self.dc, self.old);
-            for &f in self.fonts.values() {
-                DeleteObject(f);
-            }
-            DeleteObject(self.bitmap);
-            DeleteDC(self.dc);
-        }
-    }
-}
-
-fn mix(a: u8, b: u8, t: f32) -> u8 {
-    (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round().clamp(0.0, 255.0) as u8
-}
-
-fn mix_rgb(a: Rgb, b: Rgb, t: f32) -> Rgb {
-    (mix(a.0, b.0, t), mix(a.1, b.1, t), mix(a.2, b.2, t))
-}
-
-/// The reference's measures scaled into the picture: `k` reference pixels to one, and the
-/// 16:9 area's corner.
 #[derive(Clone, Copy)]
 struct Geo {
     k: f32,
     ox: f32,
     oy: f32,
-    /// The text's own scale ([`TEXTS`]).
     text: f32,
 }
 
@@ -1279,385 +1141,644 @@ impl Geo {
         v * self.k
     }
     fn px(&self, v: f32) -> u32 {
-        (v * self.k * self.text).round().max(8.0) as u32
+        (v * self.k * self.text).round().clamp(8.0, 96.0) as u32
     }
 }
 
-/// A row's control at the right of the list, its middle at `mid`.
+/// Computes the 1920x1080-reference container rectangle `(x0, y0, x1, y1)`, shifting
+/// horizontally when needed so the card never overlaps the top-left performance HUD.
+pub(crate) fn compute_card_rect(w: u32, h: u32, hud_rect: Option<(u32, u32, u32, u32)>) -> (f32, f32, f32, f32) {
+    let k = (w as f32 / 1920.0).min(h as f32 / 1080.0).max(0.01);
+    let ox = (w as f32 - 1920.0 * k) * 0.5;
+    // Account for horizontal stretch squeeze if aspect ratio is wider than 16:9.
+    let fx = if w * 9 > h * 16 && w > 0 {
+        ((h as f32 * 16.0 / 9.0) / w as f32).clamp(0.25, 1.0)
+    } else {
+        1.0
+    };
+
+    let def_w = 1460.0f32;
+    let def_h = 860.0f32;
+    let y0 = (1080.0 - def_h) * 0.5;
+    let y1 = y0 + def_h;
+    let mut min_x = 28.0f32;
+    if let Some((hx, _hy, hw, _hh)) = hud_rect {
+        let hud_right_unsqueezed = (hx + hw) as f32 / fx;
+        let hud_right_ref = (hud_right_unsqueezed - ox) / k;
+        min_x = min_x.max(hud_right_ref + 20.0);
+    }
+    let max_x1 = 1920.0 - 28.0;
+    let avail_w = (max_x1 - min_x).max(640.0);
+    let card_w = def_w.min(avail_w);
+    let x0 = if hud_rect.is_some() {
+        min_x + ((avail_w - card_w) * 0.5).max(0.0)
+    } else {
+        (1920.0 - card_w) * 0.5
+    };
+    (x0, y0, x0 + card_w, y1)
+}
+
 #[allow(clippy::too_many_arguments)]
-fn draw_control(
+fn draw_pill_button(
+    c: &mut Canvas,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    fill: Rgb,
+    stroke: Rgb,
+    stroke_w: f32,
+    label: &str,
+    font: Font,
+    ink: Rgb,
+) {
+    c.rounded_rect(x, y, x + w, y + h, r, fill, 1.0);
+    c.rounded_outline(x, y, x + w, y + h, r, stroke_w, stroke, 0.95);
+    c.text_center(x + w * 0.5, y + h * 0.5, label, font, ink);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_row_control(
     c: &mut Canvas,
     geo: Geo,
     control: Control,
     value: &str,
     values: &[String],
     mid: f32,
-    arrow_right: f32,
+    right_edge: f32,
     picked: bool,
     dim: bool,
+    env_locked: bool,
     font: Font,
     label_end: f32,
     yes_no: (&str, &str),
 ) {
-    let ink = if picked { INK } else if dim { DIM } else { WHITE };
-    let chevron_h = geo.s(17.0);
+    let ink = if picked {
+        palette::SELECTED_INK
+    } else if dim {
+        palette::TEXT_MUTED
+    } else {
+        palette::TEXT
+    };
+    let sub_ink = if picked { (92, 58, 120) } else { palette::TEXT_MUTED };
+
     match control {
         Control::Switch(on) => {
-            // The word, then the switch at the right.
-            let (x, wd, ht) = (geo.x(875.0), geo.s(61.0), geo.s(28.0));
-            let track = if on { PINK } else if picked { (0xB9, 0xA6, 0xBE) } else { (0x8F, 0x7B, 0x96) };
-            c.capsule(x, mid - ht / 2.0, wd, ht, track);
-            let r = ht / 2.0 - geo.s(3.0);
-            let cx = if on { x + wd - ht / 2.0 } else { x + ht / 2.0 };
-            c.disc(cx, mid, r, IVORY);
-            c.text_right(geo.x(855.0), mid, if on { yes_no.0 } else { yes_no.1 }, font, ink);
+            let wd = geo.s(50.0);
+            let ht = geo.s(24.0);
+            let sx = right_edge - wd;
+            let track = if on { palette::TOGGLE_PINK } else { palette::TOGGLE_OFF };
+            c.capsule(sx, mid - ht * 0.5, wd, ht, track, 1.0);
+            if !on {
+                c.capsule_outline(sx, mid - ht * 0.5, wd, ht, geo.s(1.0).max(1.0), palette::BORDER, 0.65);
+            }
+            let r = ht * 0.5 - geo.s(3.2);
+            let cx = if on { sx + wd - ht * 0.5 } else { sx + ht * 0.5 };
+            c.disc(cx, mid, r, (255, 255, 255), 1.0);
+
+            let word = if on { yes_no.0 } else { yes_no.1 };
+            let mut end = sx - geo.s(12.0);
+            if env_locked {
+                let ef = (BODY_FACE, geo.px(13.0), 600);
+                let ew = c.width("env", ef) + geo.s(14.0);
+                let eh = geo.s(19.0);
+                c.rounded_rect(end - ew, mid - eh * 0.5, end, mid + eh * 0.5, geo.s(4.0), palette::BG_SIDEBAR, 0.9);
+                c.rounded_outline(end - ew, mid - eh * 0.5, end, mid + eh * 0.5, geo.s(4.0), geo.s(1.0).max(1.0), palette::PEACH, 0.6);
+                c.text_center(end - ew * 0.5, mid, "env", ef, palette::PEACH);
+                end -= ew + geo.s(10.0);
+            }
+            c.text_right(end, mid, word, font, ink);
         }
         Control::Choice => {
-            // As Darner's: the value, its place in the list ("1 / 4"), then both arrows at the right.
-            let left = geo.x(arrow_right - 36.0);
-            let right = geo.x(arrow_right);
-            let at = values.iter().position(|v| v == value);
-            let mut end = geo.x(855.0);
-            if let (Some(i), true) = (at, values.len() > 1) {
-                let count = format!("{}  /  {}", i + 1, values.len());
-                c.text_right(end, mid, &count, font, ink);
-                end -= c.width(&count, font) + geo.s(26.0);
+            let mut end = right_edge;
+            if values.len() > 1 {
+                let ch_h = geo.s(13.0);
+                let r_x = end - geo.s(8.0);
+                let l_x = r_x - geo.s(28.0);
+                c.chevron(l_x, mid, ch_h, false, ink, 0.95);
+                c.chevron(r_x, mid, ch_h, true, ink, 0.95);
+                end = l_x - geo.s(16.0);
+
+                if let Some(i) = values.iter().position(|v| v == value) {
+                    let count = format!("{} / {}", i + 1, values.len());
+                    let cf = (BODY_FACE, geo.px(15.0), 600);
+                    c.text_right(end, mid, &count, cf, sub_ink);
+                    end -= c.width(&count, cf) + geo.s(14.0);
+                }
+            } else if env_locked {
+                let ef = (BODY_FACE, geo.px(13.0), 600);
+                let ew = c.width("env", ef) + geo.s(14.0);
+                let eh = geo.s(19.0);
+                c.rounded_rect(end - ew, mid - eh * 0.5, end, mid + eh * 0.5, geo.s(4.0), palette::BG_SIDEBAR, 0.9);
+                c.rounded_outline(end - ew, mid - eh * 0.5, end, mid + eh * 0.5, geo.s(4.0), geo.s(1.0).max(1.0), palette::PEACH, 0.6);
+                c.text_center(end - ew * 0.5, mid, "env", ef, palette::PEACH);
+                end -= ew + geo.s(10.0);
             }
-            let room = (end - label_end - geo.s(40.0)).max(geo.s(200.0));
+
+            let room = (end - label_end - geo.s(20.0)).max(geo.s(80.0));
             let shown = c.fitted(value, font, room);
             c.text_right(end, mid, &shown, font, ink);
-            if values.len() > 1 {
-                c.chevron(left, mid, chevron_h, false, ink);
-                c.chevron(right, mid, chevron_h, true, ink);
-            }
         }
     }
 }
 
-/// A button's word and its key at the foot, ending at `right`. Where it begins.
-#[allow(clippy::too_many_arguments)]
-fn foot_button(c: &mut Canvas, geo: Geo, right: f32, mid: f32, word: &str, key: char, pad: bool, px: u32) -> f32 {
-    let r = geo.s(17.0) * geo.text;
-    let gap = geo.s(14.0) * geo.text;
-    let key_font = (HEAD_FACE, geo.px(19.0), 400);
-    let boxed = |c: &mut Canvas, k: &str| {
-        let kw = c.width(k, key_font);
-        let key_w = kw + geo.s(22.0);
-        c.outline(right - key_w, mid - r, right, mid + r, geo.s(2.0).max(1.0), WHITE, 1.0);
-        c.text(right - key_w + geo.s(11.0), mid, k, key_font, WHITE);
-        key_w
-    };
-    let key_w = if key == 'T' {
-        boxed(c, if pad { "LB / RB" } else { "Q / E" })
-    } else if pad {
-        let cx = right - r;
-        c.ring(cx, mid, r - geo.s(1.0), geo.s(2.2), WHITE);
-        let k = key.to_string();
-        let kf = (HEAD_FACE, geo.px(22.0), 400);
-        let kw = c.width(&k, kf);
-        c.text(cx - kw / 2.0, mid, &k, kf, WHITE);
-        2.0 * r
-    } else {
-        boxed(
-            c,
-            match key {
-                'A' => "ENTER",
-                'X' => "SPACE",
-                'Y' => "F",
-                _ => "ESC",
-            },
-        )
-    };
-    let font = (HEAD_FACE, px, 400);
-    let ww = c.width(word, font);
-    let x = right - key_w - gap - ww;
-    c.text(x, mid, word, font, WHITE);
-    x
+fn draw_progress_bar(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, frac: f32, fill: Rgb, radius: f32) {
+    c.rounded_rect(x, y, x + w, y + h, radius, palette::BG_SIDEBAR, 0.95);
+    c.rounded_outline(x, y, x + w, y + h, radius, 1.0, palette::BORDER, 0.45);
+    let fw = (w * frac.clamp(0.0, 1.0)).max(if frac > 0.01 { h } else { 0.0 });
+    if fw >= 2.0 {
+        c.rounded_rect(x, y, x + fw, y + h, radius, fill, 0.96);
+    }
 }
 
-/// The picture of `v` for an output `w` x `h`.
+/// Paints the launcher-matched settings overlay picture for output size `w` x `h`.
 fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     if w < 64 || h < 36 {
         return None;
     }
     let mut c = Canvas::new(w, h, v.chinese)?;
     let k = (w as f32 / 1920.0).min(h as f32 / 1080.0);
-    let geo = Geo { k, ox: (w as f32 - 1920.0 * k) / 2.0, oy: (h as f32 - 1080.0 * k) / 2.0, text: v.text };
-    // The background: the plum gradient (darkest bottom left, lightest top right), see-through.
-    {
-        let alpha = (255.0 * (1.0 - f32::from(v.see) / 100.0)).round() as u8;
-        let (fw, fh) = ((w.max(2) - 1) as f32, (h.max(2) - 1) as f32);
-        let px = c.px();
-        for y in 0..h as usize {
-            let t = y as f32 / fh;
-            let (l, r) = (mix_rgb(PLUM_TL, PLUM_BL, t), mix_rgb(PLUM_TR, PLUM_BR, t));
-            for x in 0..w as usize {
-                let col = mix_rgb(l, r, x as f32 / fw);
-                let i = (y * w as usize + x) * 4;
-                px[i..i + 4].copy_from_slice(&[col.2, col.1, col.0, alpha]);
-            }
-        }
-    }
-    let line_t = geo.s(1.5).max(1.0);
-    let tab_font = (TITLE_FACE, geo.px(27.0), 400);
-    let heading_font = (HEAD_FACE, geo.px(35.0), 400);
-    let label_font = (BODY_FACE, geo.px(24.0), 400);
-    let help_font = (BODY_FACE, geo.px(25.0), 400);
-    let help_strong = (BODY_FACE, geo.px(25.0), 600);
-
-    // The title and the tabs.
-    c.text(geo.x(33.0), geo.y(45.0), &v.title, (TITLE_FACE, geo.px(37.0), 400), WHITE);
-    // As Darner's tab bar: a narrow strip over the list's width, each tab a light see-through
-    // block as wide as its name, slanted at both sides, the tab shown white with dark letters.
-    // What does not fit is hidden, faded out where it begins; the strip slides so the tab shown
-    // is in sight. The keys that turn the tabs at both ends.
-    let (ty0, ty1) = (geo.y(77.0), geo.y(112.0));
-    let tmid = (ty0 + ty1) / 2.0;
-    let (key_l, key_r) = if v.pad { ("LB", "RB") } else { ("Q", "E") };
-    let (room0, room1) = (geo.x(76.0), geo.x(985.0));
-    let (pad_x, gap, slant, fade) = (geo.s(15.0), geo.s(6.0), geo.s(6.0), geo.s(56.0));
-    let widths: Vec<f32> = v.tabs.iter().map(|n| c.width(n, tab_font) + 2.0 * pad_x).collect();
-    let mut starts = Vec::with_capacity(widths.len());
-    let mut x = 0.0;
-    for wd in &widths {
-        starts.push(x);
-        x += wd + gap;
-    }
-    let row_len = x - gap;
-    let room = room1 - room0;
-    let shown_end = starts[v.tab] + widths[v.tab] + if v.tab + 1 < widths.len() { fade } else { 0.0 };
-    let shift = (shown_end - room).max(0.0).min((row_len - room).max(0.0));
-    // The strip's ground before the tabs: what hidden parts and the fade go back to.
-    let (sx0, sx1) = (0u32, ((room1 + slant * 2.0 + geo.s(400.0)) as u32).min(w));
-    let (sy0, sy1) = ((ty0.floor() as u32).saturating_sub(1), (ty1.ceil() as u32 + 1).min(h));
-    let ground: Vec<[u8; 4]> = {
-        let bits = c.px();
-        (sy0..sy1)
-            .flat_map(|y| (sx0..sx1).map(move |x| (x, y)))
-            .map(|(x, y)| {
-                let i = ((y * w + x) * 4) as usize;
-                [bits[i], bits[i + 1], bits[i + 2], bits[i + 3]]
-            })
-            .collect()
+    let geo = Geo {
+        k,
+        ox: (w as f32 - 1920.0 * k) * 0.5,
+        oy: (h as f32 - 1080.0 * k) * 0.5,
+        text: v.text,
     };
+
+    // 1. Translucent outer backdrop (#1D0E34).
+    let alpha = (255.0 * (1.0 - f32::from(v.see) / 100.0)).round().clamp(0.0, 255.0) as u8;
+    c.fill_rgba(palette::BG_BASE, alpha);
+
+    // 2. Main container bounds shifted clear of the top-left HUD when visible.
+    let hud_rect = mivc_gpu::overlay::corner_rect().or_else(|| perf::estimated_corner_rect(w, h));
+    let (rx0, ry0, rx1, ry1) = compute_card_rect(w, h, hud_rect);
+    let (cx0, cy0, cx1, cy1) = (geo.x(rx0), geo.y(ry0), geo.x(rx1), geo.y(ry1));
+    let card_r = geo.s(10.0);
+    let stroke_1 = geo.s(1.2).max(1.0);
+
+    c.rounded_rect(cx0, cy0, cx1, cy1, card_r, palette::CARD, 0.97);
+    c.rounded_outline(cx0, cy0, cx1, cy1, card_r, stroke_1, palette::BORDER, 0.90);
+
+    // 3. Top header strip (#210F3A) + action buttons.
+    let topbar_h = 84.0;
+    c.rounded_rect(cx0 + 1.0, cy0 + 1.0, cx1 - 1.0, geo.y(ry0 + topbar_h), card_r, palette::BG_TOPBAR, 0.98);
+    c.rect(cx0 + 1.0, geo.y(ry0 + topbar_h - card_r), cx1 - 1.0, geo.y(ry0 + topbar_h), palette::BG_TOPBAR, 0.98);
+    c.line((cx0 + 1.0, geo.y(ry0 + topbar_h)), (cx1 - 1.0, geo.y(ry0 + topbar_h)), stroke_1, palette::BORDER, 0.55);
+
+    let pad_x = 28.0;
+    let title_font = (TITLE_FACE, geo.px(28.0), 700);
+    let sub_font = (BODY_FACE, geo.px(15.0), 400);
+    c.text(geo.x(rx0 + pad_x), geo.y(ry0 + 30.0), &v.title, title_font, palette::TEXT);
+    let sub_fit = c.fitted(&v.subtitle, sub_font, geo.s((rx1 - rx0) - 460.0));
+    c.text(geo.x(rx0 + pad_x), geo.y(ry0 + 58.0), &sub_fit, sub_font, palette::TEXT_MUTED);
+
+    let btn_font = (TITLE_FACE, geo.px(15.5), 700);
+    let btn_h = geo.s(36.0);
+    let btn_y = geo.y(ry0 + 24.0);
+    let apply_w = (c.width(&v.words.apply_close_btn, btn_font) + geo.s(30.0)).max(geo.s(154.0));
+    let reset_w = (c.width(&v.words.reset_tab_btn, btn_font) + geo.s(30.0)).max(geo.s(136.0));
+    let apply_x = cx1 - geo.s(pad_x) - apply_w;
+    let reset_x = apply_x - geo.s(12.0) - reset_w;
+
+    draw_pill_button(
+        &mut c,
+        reset_x,
+        btn_y,
+        reset_w,
+        btn_h,
+        geo.s(6.0),
+        palette::PINK_DEEP,
+        palette::CYAN,
+        stroke_1,
+        &v.words.reset_tab_btn,
+        btn_font,
+        (255, 255, 255),
+    );
+    draw_pill_button(
+        &mut c,
+        apply_x,
+        btn_y,
+        apply_w,
+        btn_h,
+        geo.s(6.0),
+        palette::CORAL,
+        palette::PEACH,
+        stroke_1,
+        &v.words.apply_close_btn,
+        btn_font,
+        (255, 255, 255),
+    );
+
+    // 4. Tab pills row inside the container.
+    let tab_y0 = ry0 + topbar_h + 16.0;
+    let tab_h = 34.0;
+    let tab_mid = geo.y(tab_y0 + tab_h * 0.5);
+    let tab_font = (TITLE_FACE, geo.px(15.5), 700);
+    let hint_font = (TITLE_FACE, geo.px(13.0), 700);
+    let (key_l, key_r) = if v.pad { ("LB", "RB") } else { ("Q", "E") };
+    let key_w = geo.s(34.0);
+    let key_h = geo.s(26.0);
+
+    let tabs_x0 = rx0 + pad_x + 42.0;
+    let tabs_x1 = rx1 - pad_x - 42.0;
+    draw_pill_button(
+        &mut c,
+        geo.x(rx0 + pad_x),
+        tab_mid - key_h * 0.5,
+        key_w,
+        key_h,
+        geo.s(5.0),
+        palette::CARD_ALT,
+        palette::BORDER,
+        stroke_1,
+        key_l,
+        hint_font,
+        palette::TEXT_MUTED,
+    );
+    draw_pill_button(
+        &mut c,
+        geo.x(rx1 - pad_x) - key_w,
+        tab_mid - key_h * 0.5,
+        key_w,
+        key_h,
+        geo.s(5.0),
+        palette::CARD_ALT,
+        palette::BORDER,
+        stroke_1,
+        key_r,
+        hint_font,
+        palette::TEXT_MUTED,
+    );
+
+    let pill_pad = geo.s(14.0);
+    let pill_gap = geo.s(8.0);
+    let pill_widths: Vec<f32> = v.tabs.iter().map(|n| c.width(n, tab_font) + pill_pad * 2.0).collect();
+    let mut starts = Vec::with_capacity(pill_widths.len());
+    let mut cur_x = 0.0f32;
+    for wd in &pill_widths {
+        starts.push(cur_x);
+        cur_x += wd + pill_gap;
+    }
+    let total_tabs_w = (cur_x - pill_gap).max(0.0);
+    let avail_tabs_w = geo.s(tabs_x1 - tabs_x0);
+    let active_end = starts[v.tab] + pill_widths[v.tab];
+    let shift = (active_end - avail_tabs_w * 0.85).max(0.0).min((total_tabs_w - avail_tabs_w).max(0.0));
+
     for (i, name) in v.tabs.iter().enumerate() {
-        let x0 = room0 + starts[i] - shift;
-        let x1 = x0 + widths[i];
-        if x1 <= room0 - slant || x0 >= room1 + slant {
+        let px0 = geo.x(tabs_x0) + starts[i] - shift;
+        let px1 = px0 + pill_widths[i];
+        if px0 < geo.x(tabs_x0) - 2.0 || px1 > geo.x(tabs_x1) + 2.0 {
             continue;
         }
         let active = i == v.tab;
-        let (hh, s) = (ty1 - ty0, slant);
-        // Both sides lean as "/": the bottom further left than the top.
-        c.shape((x0 - s, ty0, x1 + s, ty1), WHITE, if active { 1.0 } else { 0.16 }, !active, |px, py| {
-            let off = s * ((py - ty0) / hh - 0.5);
-            (x0 - off - px).max(px - (x1 - off)).max(ty0 - py).max(py - ty1)
-        });
-        let tw = c.width(name, tab_font);
-        c.text(x0 + (widths[i] - tw) / 2.0, tmid, name, tab_font, if active { INK } else { WHITE });
-    }
-    // Past the ends: the ground again; just inside an end with more hidden past it, a fade to it.
-    let (hidden_l, hidden_r) = (shift > 0.5, row_len - shift > room + 0.5);
-    {
-        let out = c.px();
-        for y in sy0..sy1 {
-            for x in sx0..sx1 {
-                let fx = x as f32 + 0.5;
-                let back = if fx < room0 || fx > room1 {
-                    1.0
-                } else if hidden_r && fx > room1 - fade {
-                    (fx - (room1 - fade)) / fade
-                } else if hidden_l && fx < room0 + fade {
-                    ((room0 + fade) - fx) / fade
-                } else {
-                    0.0
-                };
-                if back > 0.0 {
-                    let g = ground[((y - sy0) * (sx1 - sx0) + (x - sx0)) as usize];
-                    let (i, k) = (((y * w + x) * 4) as usize, back.min(1.0));
-                    for b in 0..3 {
-                        out[i + b] = (f32::from(out[i + b]) * (1.0 - k) + f32::from(g[b]) * k).round() as u8;
-                    }
-                    // GDI's letters leave the alpha at 0: the ground's is kept.
-                    out[i + 3] = g[3].max(out[i + 3]);
-                }
-            }
+        let py0 = geo.y(tab_y0);
+        let py1 = py0 + geo.s(tab_h);
+        if active {
+            c.rounded_rect(px0, py0, px1, py1, geo.s(6.0), palette::TEXT, 1.0);
+            c.text_center((px0 + px1) * 0.5, tab_mid, name, tab_font, palette::SELECTED_INK);
+        } else {
+            c.rounded_rect(px0, py0, px1, py1, geo.s(6.0), palette::CARD_ALT, 0.95);
+            c.rounded_outline(px0, py0, px1, py1, geo.s(6.0), stroke_1, palette::BORDER, 0.55);
+            c.text_center((px0 + px1) * 0.5, tab_mid, name, tab_font, palette::TEXT_MUTED);
         }
-    }
-    let right_key = (room0 + row_len.min(room) + geo.s(35.0)).min(room1 + geo.s(35.0));
-    for (kname, kx) in [(key_l, geo.x(48.0)), (key_r, right_key)] {
-        let kf = (HEAD_FACE, geo.px(19.0), 700);
-        let kw = c.width(kname, kf);
-        let (bw, bh) = ((kw + geo.s(12.0)).max(geo.s(30.0)), geo.s(22.0));
-        c.rect(kx - bw / 2.0, tmid - bh / 2.0, kx + bw / 2.0, tmid + bh / 2.0, WHITE, 1.0, true);
-        c.text(kx - kw / 2.0, tmid, kname, kf, INK);
     }
 
-    // The list: rows always 68 high (the list scrolls), a heading 68 high with 30 before it.
-    let (top, bottom): (f32, f32) = (171.0, 850.0);
-    let mut ys: Vec<(f32, f32)> = Vec::with_capacity(v.lines.len());
-    let mut y = top;
-    for (i, l) in v.lines.iter().enumerate() {
-        if matches!(l, Line::Heading(_)) && i > 0 {
-            y += 30.0;
-        }
-        ys.push((y, y + 68.0));
-        y += 68.0;
+    // 5. Two-column body region.
+    let body_y0 = tab_y0 + tab_h + 18.0;
+    let footer_h = 48.0;
+    let body_y1 = ry1 - footer_h - 10.0;
+    let inner_x0 = rx0 + pad_x;
+    let inner_x1 = rx1 - pad_x;
+    let inner_w = inner_x1 - inner_x0;
+    let col_gap = 24.0;
+    let left_w = (inner_w - col_gap) * 0.58;
+    let lx0 = inner_x0;
+    let lx1 = lx0 + left_w;
+    let rx_col0 = lx1 + col_gap;
+    let rx_col1 = inner_x1;
+
+    // 5A. Left column list card.
+    c.rounded_rect(geo.x(lx0), geo.y(body_y0), geo.x(lx1), geo.y(body_y1), geo.s(8.0), palette::BG_SIDEBAR, 0.38);
+    c.rounded_outline(geo.x(lx0), geo.y(body_y0), geo.x(lx1), geo.y(body_y1), geo.s(8.0), stroke_1, palette::BORDER, 0.40);
+
+    let list_top = body_y0 + 14.0;
+    let list_bot = body_y1 - 14.0;
+    let row_h = 46.0;
+    let head_h = 34.0;
+
+    let mut ys = Vec::with_capacity(v.lines.len());
+    let mut y = list_top;
+    for (i, line) in v.lines.iter().enumerate() {
+        let h_line = match line {
+            Line::Heading(_) => {
+                if i > 0 {
+                    y += 14.0;
+                }
+                head_h
+            }
+            Line::Row { .. } => row_h,
+        };
+        ys.push((y, y + h_line));
+        y += h_line;
     }
     let content_end = y;
-    let mut scroll: f32 = 0.0;
+    let mut scroll = 0.0f32;
     if let Some(&(_, end)) = ys.get(v.picked) {
-        let at = v.picked;
-        let first = if at > 0 && matches!(v.lines[at - 1], Line::Heading(_)) { at - 1 } else { at };
-        if end > bottom {
-            scroll = end - bottom;
+        let first = if v.picked > 0 && matches!(v.lines[v.picked - 1], Line::Heading(_)) {
+            v.picked - 1
+        } else {
+            v.picked
+        };
+        if end > list_bot {
+            scroll = end - list_bot;
         }
-        if ys[first].0 - scroll < top {
-            scroll = ys[first].0 - top;
+        if ys[first].0 - scroll < list_top {
+            scroll = ys[first].0 - list_top;
         }
     }
-    scroll = scroll.clamp(0.0, (content_end - bottom).max(0.0));
-    let (lx0, lx1): (f32, f32) = (33.0, 970.0);
-    let arrow_right = 925.0;
+    scroll = scroll.clamp(0.0, (content_end - list_bot).max(0.0));
+
+    let heading_font = (TITLE_FACE, geo.px(15.0), 700);
+    let label_font = (BODY_FACE, geo.px(17.5), 600);
     let yes_no = (t("menu.choice.on"), t("menu.choice.off"));
-    let mut counter = (0, 0);
-    for (i, (l, &(y0, y1))) in v.lines.iter().zip(&ys).enumerate() {
-        if matches!(l, Line::Row { .. }) {
+    let row_lx0 = lx0 + 14.0;
+    let row_lx1 = lx1 - 22.0;
+    let mut counter = (0usize, 0usize);
+
+    for (i, (line, &(y0, y1))) in v.lines.iter().zip(&ys).enumerate() {
+        if matches!(line, Line::Row { .. }) {
             counter.1 += 1;
             if i == v.picked {
                 counter.0 = counter.1;
             }
         }
         let (y0, y1) = (y0 - scroll, y1 - scroll);
-        if y0 < top - 0.5 || y1 > bottom + 0.5 {
+        if y0 < list_top - 1.0 || y1 > list_bot + 1.0 {
             continue;
         }
-        // A heading is not left at the foot without its first row.
-        if matches!(l, Line::Heading(_)) && ys.get(i + 1).is_some_and(|&(_, next)| next - scroll > bottom + 0.5) {
+        if matches!(line, Line::Heading(_)) && ys.get(i + 1).is_some_and(|&(_, next)| next - scroll > list_bot + 1.0) {
             continue;
         }
-        let mid = geo.y((y0 + y1) / 2.0);
-        match l {
-            Line::Heading(title) => c.text(geo.x(lx0), geo.y(y0 + 35.0), title, heading_font, WHITE),
-            Line::Row { label, value, values, control, dim, pending } => {
+        let mid = geo.y((y0 + y1) * 0.5);
+        match line {
+            Line::Heading(title) => {
+                c.rect(geo.x(row_lx0), mid - geo.s(6.5), geo.x(row_lx0 + 3.5), mid + geo.s(6.5), palette::PINK, 0.95);
+                c.text(geo.x(row_lx0 + 10.0), mid, title, heading_font, palette::PEACH);
+            }
+            Line::Row {
+                label,
+                value,
+                values,
+                control,
+                dim,
+                env_locked,
+                pending,
+            } => {
                 let picked = i == v.picked;
-                let ink = if picked { INK } else if *dim { DIM } else { WHITE };
                 if picked {
-                    c.gradient(geo.x(lx0), geo.y(y0 + 2.0), geo.x(lx1), geo.y(y1 - 2.0), IVORY, LILAC);
+                    c.rounded_rect(geo.x(row_lx0), geo.y(y0 + 2.0), geo.x(row_lx1), geo.y(y1 - 2.0), geo.s(5.0), palette::SELECTED_BG, 1.0);
                 } else {
-                    c.rect(geo.x(lx0), geo.y(y1) - line_t, geo.x(950.0), geo.y(y1), WHITE, 0.18, false);
+                    c.line((geo.x(row_lx0 + 4.0), geo.y(y1)), (geo.x(row_lx1 - 4.0), geo.y(y1)), (1.0 * k).max(1.0), palette::BORDER, 0.45);
                 }
                 if *pending {
-                    c.disc(geo.x(lx0 + 7.0), mid, geo.s(3.5), PINK);
+                    c.disc(geo.x(row_lx0 + 8.0), mid, geo.s(3.2), palette::PINK, 1.0);
                 }
-                let label = c.fitted(label, label_font, geo.s(520.0));
-                c.text(geo.x(lx0 + 16.0), mid, &label, label_font, ink);
-                let label_end = geo.x(lx0 + 16.0) + c.width(&label, label_font);
-                draw_control(&mut c, geo, *control, value, values, mid, arrow_right, picked, *dim, label_font, label_end, yes_no);
+                let ink = if picked {
+                    palette::SELECTED_INK
+                } else if *dim {
+                    palette::TEXT_MUTED
+                } else {
+                    palette::TEXT
+                };
+                let label_room = geo.s((row_lx1 - row_lx0) * 0.48);
+                let label_fit = c.fitted(label, label_font, label_room);
+                let label_x = geo.x(row_lx0 + 16.0);
+                c.text(label_x, mid, &label_fit, label_font, ink);
+                let label_end = label_x + c.width(&label_fit, label_font);
+                draw_row_control(
+                    &mut c,
+                    geo,
+                    *control,
+                    value,
+                    values,
+                    mid,
+                    geo.x(row_lx1 - 12.0),
+                    picked,
+                    *dim,
+                    *env_locked,
+                    label_font,
+                    label_end,
+                    yes_no,
+                );
             }
         }
     }
-    // Where the row picked is in the list, under it at the left: "17 / 24".
-    if counter.0 > 0 {
-        let (cf, cy) = ((BODY_FACE, geo.px(23.0), 400), geo.y(879.0));
-        let here = counter.0.to_string();
-        let rest = format!("  /  {}", counter.1);
-        c.text(geo.x(lx0), cy, &here, cf, WHITE);
-        let hw = c.width(&here, cf);
-        c.text(geo.x(lx0) + hw, cy, &rest, cf, DIM);
-    }
-    // More above or below: a thin light bar at the list's right, as long as the part shown.
-    let total = content_end - top;
-    if total > bottom - top + 0.5 {
-        let (bx0, bx1) = (geo.x(978.0), geo.x(985.0));
-        let shown = (bottom - top) / total;
-        let t0 = top + (bottom - top) * (scroll / total);
-        let t1 = (t0 + (bottom - top) * shown).min(bottom);
-        c.rect(bx0, geo.y(t0), bx1, geo.y(t1), WHITE, 0.3, true);
+
+    // Subtle scrollbar when list overflows.
+    let total_list_h = content_end - list_top;
+    let vis_list_h = list_bot - list_top;
+    if total_list_h > vis_list_h + 1.0 {
+        let bx0 = geo.x(lx1 - 10.0);
+        let bx1 = geo.x(lx1 - 5.0);
+        let frac = vis_list_h / total_list_h;
+        let t0 = list_top + vis_list_h * (scroll / total_list_h);
+        let t1 = (t0 + vis_list_h * frac).min(list_bot);
+        c.rounded_rect(bx0, geo.y(t0), bx1, geo.y(t1), geo.s(2.5), palette::PINK, 0.70);
     }
 
-    // The help on the right: the title level with the first heading, a pink line under it,
-    // then the text 39 a line.
-    let (hx0, hx1): (f32, f32) = (1182.0, 1869.0);
-    let mut hy = top;
-    c.text(geo.x(hx0), geo.y(hy + 35.0), &v.help_title, heading_font, WHITE);
-    c.rect(geo.x(hx0), geo.y(hy + 63.0), geo.x(hx1), geo.y(hy + 63.0) + line_t, PINK, 0.9, true);
-    hy += 109.0;
-    let step = 39.0;
-    for l in c.wrap(&v.help_text, help_font, geo.s(hx1 - hx0)) {
-        c.text(geo.x(hx0), geo.y(hy), &l, help_font, WHITE);
-        hy += step;
+    // 5B. Right column: Top Info Card + Bottom Hardware Card.
+    let hw_card_h = 166.0;
+    let card_gap = 16.0;
+    let info_y0 = body_y0;
+    let info_y1 = body_y1 - hw_card_h - card_gap;
+    let hw_y0 = info_y1 + card_gap;
+    let hw_y1 = body_y1;
+    let r_card = geo.s(8.0);
+
+    // Top Info Card
+    c.rounded_rect(geo.x(rx_col0), geo.y(info_y0), geo.x(rx_col1), geo.y(info_y1), r_card, palette::CARD_ALT, 0.42);
+    c.rounded_outline(geo.x(rx_col0), geo.y(info_y0), geo.x(rx_col1), geo.y(info_y1), r_card, stroke_1, palette::BORDER, 0.75);
+
+    let ic_x0 = rx_col0 + 20.0;
+    let ic_x1 = rx_col1 - 20.0;
+    let ic_w = ic_x1 - ic_x0;
+    let mut iy = info_y0 + 26.0;
+
+    let help_head_font = (TITLE_FACE, geo.px(20.0), 700);
+    let help_body_font = (BODY_FACE, geo.px(16.0), 400);
+    let help_strong_font = (BODY_FACE, geo.px(16.0), 600);
+    let badge_font = (TITLE_FACE, geo.px(13.0), 700);
+
+    let title_fit = c.fitted(&v.help_title, help_head_font, geo.s(ic_w));
+    c.text(geo.x(ic_x0), geo.y(iy), &title_fit, help_head_font, palette::TEXT);
+    iy += 24.0;
+
+    // Inset #170A2A summary box inside top info card.
+    let sum_y0 = iy;
+    let sum_h = 84.0;
+    c.rounded_rect(geo.x(ic_x0), geo.y(sum_y0), geo.x(ic_x1), geo.y(sum_y0 + sum_h), geo.s(6.0), palette::BG_SIDEBAR, 0.94);
+    c.rounded_outline(geo.x(ic_x0), geo.y(sum_y0), geo.x(ic_x1), geo.y(sum_y0 + sum_h), geo.s(6.0), stroke_1, palette::BORDER, 0.55);
+
+    let active_fit = c.fitted(&v.active_badge, badge_font, geo.s(ic_w * 0.48));
+    let bw = (c.width(&active_fit, badge_font) + geo.s(20.0)).max(geo.s(64.0));
+    let bh = geo.s(24.0);
+    draw_pill_button(
+        &mut c,
+        geo.x(ic_x0 + 12.0),
+        geo.y(sum_y0 + 10.0),
+        bw,
+        bh,
+        geo.s(5.0),
+        palette::CARD_ALT,
+        palette::CYAN,
+        stroke_1,
+        &active_fit,
+        badge_font,
+        palette::TEXT,
+    );
+    if let Some((tag_txt, is_now)) = &v.when_tag {
+        let tag_col = if *is_now { palette::CYAN } else { palette::PEACH };
+        c.text_right(geo.x(ic_x1 - 12.0), geo.y(sum_y0 + 22.0), tag_txt, badge_font, tag_col);
     }
-    if v.options.len() > 1 {
-        hy += 18.0;
-        c.text(geo.x(hx0), geo.y(hy), &v.words.options, help_strong, WHITE);
-        hy += 40.0;
-        for (n, (o, current)) in v.options.iter().enumerate() {
-            if hy > 960.0 {
+    let bar_frac = if v.options.len() > 1 {
+        let cur_idx = v.options.iter().position(|o| o.1).unwrap_or(0);
+        (cur_idx + 1) as f32 / v.options.len() as f32
+    } else {
+        1.0
+    };
+    draw_progress_bar(&mut c, geo.x(ic_x0 + 12.0), geo.y(sum_y0 + 44.0), geo.s(ic_w - 24.0), geo.s(7.0), bar_frac, palette::PINK, geo.s(3.5));
+    let sum_line = c.fitted(&v.running_summary, (BODY_FACE, geo.px(13.5), 400), geo.s(ic_w - 24.0));
+    c.text(geo.x(ic_x0 + 12.0), geo.y(sum_y0 + 67.0), &sum_line, (BODY_FACE, geo.px(13.5), 400), palette::TEXT_MUTED);
+    iy = sum_y0 + sum_h + 18.0;
+
+    // Description copy
+    for line in c.wrap(&v.help_text, help_body_font, geo.s(ic_w)) {
+        if iy > info_y1 - 16.0 {
+            break;
+        }
+        c.text(geo.x(ic_x0), geo.y(iy), &line, help_body_font, palette::TEXT_MUTED);
+        iy += 23.0;
+    }
+
+    // Choice list (highlighted when Enter opened selection, or compact options preview)
+    if v.options.len() > 1 && iy < info_y1 - 44.0 {
+        iy += 8.0;
+        c.text(geo.x(ic_x0), geo.y(iy), &upper(&v.words.options, v.chinese), badge_font, palette::PEACH);
+        iy += 22.0;
+        for (idx, (opt_label, current)) in v.options.iter().enumerate() {
+            if iy > info_y1 - 18.0 {
                 break;
             }
-            if v.choosing == Some(n) {
-                c.rect(geo.x(hx0), geo.y(hy - 19.0), geo.x(hx1), geo.y(hy + 19.0), WHITE, 0.25, true);
-                c.rect(geo.x(hx0), geo.y(hy - 19.0), geo.x(hx0 + 6.0), geo.y(hy + 19.0), PINK, 0.9, true);
+            let choosing_here = v.choosing == Some(idx);
+            if choosing_here {
+                c.rounded_rect(geo.x(ic_x0), geo.y(iy - 12.0), geo.x(ic_x1), geo.y(iy + 12.0), geo.s(4.0), palette::SELECTED_BG, 1.0);
+            } else if *current {
+                c.rect(geo.x(ic_x0), geo.y(iy - 9.0), geo.x(ic_x0 + 3.5), geo.y(iy + 9.0), palette::PINK, 0.95);
             }
-            c.text(geo.x(hx0 + 26.0), geo.y(hy), o, if *current { help_strong } else { help_font }, if *current { IVORY } else { WHITE });
-            hy += 38.0;
-        }
-    }
-    if !v.notes.is_empty() {
-        hy += 18.0;
-        for note in &v.notes {
-            // A line after a tab: plain help under the pink warning, in white.
-            let (warn, plain) = note.split_once('\t').unwrap_or((note.as_str(), ""));
-            for (part, ink, f) in [(warn, PINK, (BODY_FACE, geo.px(23.0), 400)), (plain, WHITE, help_font)] {
-                for l in c.wrap(part, f, geo.s(hx1 - hx0)) {
-                    if hy > 990.0 {
-                        break;
-                    }
-                    c.text(geo.x(hx0), geo.y(hy), &l, f, ink);
-                    hy += step;
-                }
-            }
+            let col = if choosing_here {
+                palette::SELECTED_INK
+            } else if *current {
+                palette::TEXT
+            } else {
+                palette::TEXT_MUTED
+            };
+            let fit_opt = c.fitted(opt_label, if *current { help_strong_font } else { help_body_font }, geo.s(ic_w - 18.0));
+            c.text(geo.x(ic_x0 + 12.0), geo.y(iy), &fit_opt, if *current { help_strong_font } else { help_body_font }, col);
+            iy += 24.0;
         }
     }
 
-    // The foot: what the menu says, and the buttons.
-    let foot_mid = geo.y(1036.0);
-    let foot_px = geo.px(30.0);
-    let mut right = geo.x(1884.0);
-    for (word, key) in v.words.buttons.iter().rev() {
-        right = foot_button(&mut c, geo, right, foot_mid, word, *key, v.pad, foot_px);
-        right -= geo.s(36.0);
+    for note in &v.notes {
+        if iy > info_y1 - 16.0 {
+            break;
+        }
+        for l in c.wrap(note, (BODY_FACE, geo.px(13.5), 400), geo.s(ic_w)) {
+            if iy > info_y1 - 14.0 {
+                break;
+            }
+            c.text(geo.x(ic_x0), geo.y(iy), &l, (BODY_FACE, geo.px(13.5), 400), palette::PEACH);
+            iy += 19.0;
+        }
     }
+
+    // Bottom Hardware Card
+    c.rounded_rect(geo.x(rx_col0), geo.y(hw_y0), geo.x(rx_col1), geo.y(hw_y1), r_card, palette::CARD_ALT, 0.42);
+    c.rounded_outline(geo.x(rx_col0), geo.y(hw_y0), geo.x(rx_col1), geo.y(hw_y1), r_card, stroke_1, palette::BORDER, 0.75);
+
+    let hw_x0 = geo.x(ic_x0);
+    let hw_x1 = geo.x(ic_x1);
+    let hw_w = hw_x1 - hw_x0;
+    let hw_lbl_f = (TITLE_FACE, geo.px(13.5), 700);
+    let hw_val_f = (TITLE_FACE, geo.px(13.5), 700);
+
+    let vram_pct = if v.hw.vram_budget_mb > 0 {
+        (v.hw.vram_used_mb as f32 / v.hw.vram_budget_mb as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let vram_txt = if v.hw.vram_budget_mb > 0 {
+        format!("{} / {} MB ({:.0}%)", v.hw.vram_used_mb, v.hw.vram_budget_mb, vram_pct * 100.0)
+    } else {
+        "N/A".to_owned()
+    };
+    c.text(hw_x0, geo.y(hw_y0 + 24.0), "VIDEO MEMORY", hw_lbl_f, palette::TEXT_MUTED);
+    c.text_right(hw_x1, geo.y(hw_y0 + 24.0), &vram_txt, hw_val_f, palette::VRAM_GOLD);
+    draw_progress_bar(&mut c, hw_x0, geo.y(hw_y0 + 40.0), hw_w, geo.s(10.0), vram_pct, palette::VRAM_GOLD, geo.s(5.0));
+
+    let cpu_pct = (v.hw.cpu_percent / 100.0).clamp(0.0, 1.0);
+    c.text(hw_x0, geo.y(hw_y0 + 78.0), "CPU LOAD", hw_lbl_f, palette::TEXT_MUTED);
+    c.text_right(hw_x1, geo.y(hw_y0 + 78.0), &format!("{:.0}%", v.hw.cpu_percent), hw_val_f, palette::TEXT);
+    draw_progress_bar(&mut c, hw_x0, geo.y(hw_y0 + 92.0), hw_w * 0.85, geo.s(8.0), cpu_pct, palette::PINK, geo.s(4.0));
+
+    let gpu_pct = (v.hw.gpu_percent / 100.0).clamp(0.0, 1.0);
+    c.text(hw_x0, geo.y(hw_y0 + 124.0), "GPU LOAD", hw_lbl_f, palette::TEXT_MUTED);
+    c.text_right(hw_x1, geo.y(hw_y0 + 124.0), &format!("{:.0}%", v.hw.gpu_percent), hw_val_f, palette::TEXT);
+    draw_progress_bar(&mut c, hw_x0, geo.y(hw_y0 + 138.0), hw_w * 0.85, geo.s(8.0), gpu_pct, palette::CYAN, geo.s(4.0));
+
+    // 6. Footer bar.
+    let foot_y = ry1 - footer_h;
+    c.line((cx0 + 1.0, geo.y(foot_y)), (cx1 - 1.0, geo.y(foot_y)), stroke_1, palette::BORDER, 0.45);
+    let foot_mid = geo.y(foot_y + footer_h * 0.5);
+    let foot_f = (BODY_FACE, geo.px(14.0), 400);
+    let hints = if v.pad {
+        "D-Pad Move   Left/Right Change   LB/RB Tab   A Select   B Close   Y Reset"
+    } else {
+        "Up/Down Move   Left/Right Change   Q/E Tab   Enter Select   Esc Close   F10 Hide"
+    };
+    let hint_w = c.width(hints, foot_f);
+    c.text_right(geo.x(rx1 - pad_x), foot_mid, hints, foot_f, palette::TEXT_MUTED);
+
+    let left_room = (geo.x(rx1 - pad_x) - hint_w - geo.x(rx0 + pad_x) - geo.s(24.0)).max(geo.s(120.0));
     if let Some(note) = &v.foot_note {
-        let f = (BODY_FACE, geo.px(24.0), 400);
-        let beside = right - geo.x(33.0);
-        let (mid, room) = if c.width(note, f) <= beside { (foot_mid, beside) } else { (geo.y(990.0), geo.s(1851.0)) };
-        let note = c.fitted(note, f, room);
-        c.text(geo.x(33.0), mid, &note, f, PINK);
+        let fit_note = c.fitted(note, foot_f, left_room);
+        c.text(geo.x(rx0 + pad_x), foot_mid, &fit_note, foot_f, palette::PEACH);
+    } else if counter.0 > 0 {
+        c.text(geo.x(rx0 + pad_x), foot_mid, &format!("{} / {}", counter.0, counter.1), foot_f, palette::TEXT_MUTED);
     }
 
-    // Reset the tab? Over all of it.
+    // 7. Reset Tab confirmation modal.
     if v.ask_reset {
-        c.rect(0.0, 0.0, w as f32, h as f32, (0x72, 0x3A, 0x60), 1.0, true);
-        let big = (HEAD_FACE, geo.px(80.0), 400);
-        let mut yy = 448.0;
-        for l in c.wrap(&v.words.reset_title, big, geo.s(900.0)) {
-            c.text(geo.x(480.0), geo.y(yy), &l, big, WHITE);
-            yy += 86.0;
+        c.rounded_rect(cx0, cy0, cx1, cy1, card_r, palette::BG_BASE, 0.72);
+        let mw = geo.s(540.0);
+        let mh = geo.s(230.0);
+        let mx0 = (cx0 + cx1 - mw) * 0.5;
+        let my0 = (cy0 + cy1 - mh) * 0.5;
+        c.rounded_rect(mx0, my0, mx0 + mw, my0 + mh, card_r, palette::CARD, 0.98);
+        c.rounded_outline(mx0, my0, mx0 + mw, my0 + mh, card_r, stroke_1 * 1.3, palette::PINK, 0.95);
+        c.text(mx0 + geo.s(28.0), my0 + geo.s(42.0), &v.words.reset_title, (TITLE_FACE, geo.px(22.0), 700), palette::TEXT);
+        let mut ty = my0 + geo.s(86.0);
+        for l in c.wrap(&v.words.reset_text, help_body_font, mw - geo.s(56.0)) {
+            c.text(mx0 + geo.s(28.0), ty, &l, help_body_font, palette::TEXT_MUTED);
+            ty += geo.s(24.0);
         }
-        let ly = yy - 86.0 + 53.0;
-        c.gradient(geo.x(480.0), geo.y(ly), geo.x(1130.0), geo.y(ly) + geo.s(2.0).max(1.0), PINK, mix_rgb(PINK, (0x72, 0x3A, 0x60), 0.8));
-        let mut ty = ly + 45.0;
-        for l in c.wrap(&v.words.reset_text, help_font, geo.s(620.0)) {
-            c.text(geo.x(480.0), geo.y(ty), &l, help_font, WHITE);
-            ty += 39.0;
-        }
-        let mut right = geo.x(1884.0);
-        right = foot_button(&mut c, geo, right, foot_mid, &v.words.no, 'B', v.pad, foot_px);
-        right -= geo.s(36.0);
-        foot_button(&mut c, geo, right, foot_mid, &v.words.yes, 'A', v.pad, foot_px);
+        let bw = geo.s(120.0);
+        let bh = geo.s(36.0);
+        let by = my0 + mh - geo.s(58.0);
+        draw_pill_button(&mut c, mx0 + mw - geo.s(28.0) - bw, by, bw, bh, geo.s(6.0), palette::CARD_ALT, palette::BORDER, stroke_1, &v.words.no, btn_font, palette::TEXT);
+        draw_pill_button(&mut c, mx0 + mw - geo.s(40.0) - bw * 2.0, by, bw, bh, geo.s(6.0), palette::CORAL, palette::PEACH, stroke_1, &v.words.yes, btn_font, (255, 255, 255));
     }
+
     Some((w, h, c.finish()))
 }
 
@@ -1678,14 +1799,41 @@ mod tests {
     fn controls_tab_includes_keyboard_driving_toggle() {
         let controls = LAYOUT
             .iter()
-            .find(|(tab, _)| *tab == "look.tab.controls")
+            .find(|(tab, _, _)| *tab == "look.tab.controls")
             .expect("controls tab");
         assert!(
             controls
-                .1
+                .2
                 .iter()
-                .any(|(_, items)| items.contains(&"*keyboard_driving"))
+                .any(|(_, _, items)| items.contains(&"*keyboard_driving"))
         );
+    }
+
+    #[test]
+    fn settings_card_does_not_overlap_corner_hud() {
+        for (w, h) in [(1920, 1080), (1280, 720), (3840, 2160)] {
+            for mode in [perf::Mode::Compact, perf::Mode::Detailed] {
+                let s = (h as f32 / 1080.0).clamp(0.65, 2.5);
+                let inset = ((16.0 * (h as f32 / 1080.0)).round().clamp(8.0, 48.0)) as u32;
+                let (hw, hh) = match mode {
+                    perf::Mode::Compact => ((296.0 * s).ceil() as u32, (248.0 * s).ceil() as u32),
+                    perf::Mode::Detailed => ((324.0 * s).ceil() as u32, (560.0 * s).ceil() as u32),
+                    perf::Mode::Hidden => unreachable!(),
+                };
+                let (rx0, _ry0, rx1, _ry1) = compute_card_rect(w, h, Some((inset, inset, hw, hh)));
+                let k = (w as f32 / 1920.0).min(h as f32 / 1080.0);
+                let ox = (w as f32 - 1920.0 * k) * 0.5;
+                let card_left_px = ox + rx0 * k;
+                let card_right_px = ox + rx1 * k;
+                assert!(
+                    card_left_px >= (inset + hw) as f32 + 10.0,
+                    "overlap at {w}x{h} {:?}: card_left={card_left_px} hud_right={}",
+                    mode,
+                    inset + hw
+                );
+                assert!(card_right_px <= w as f32, "card right {card_right_px} exceeds {w}");
+            }
+        }
     }
 
     fn sample(ask_reset: bool) -> View {
@@ -1695,28 +1843,45 @@ mod tests {
             values: vec!["a".into(), "b".into()],
             control,
             dim: false,
+            env_locked: false,
             pending: true,
         };
         View {
             chinese: false,
-            title: "LARP SETTINGS".into(),
-            tabs: (0..7).map(|i| format!("TAB NUMBER {i}")).collect(),
+            title: "MIAMIVICE SETTINGS".into(),
+            subtitle: "Subtitle".into(),
+            tabs: (0..7).map(|i| format!("TAB {i}")).collect(),
             tab: 5,
-            lines: vec![Line::Heading("H".into()), row("one", Control::Choice), row("two", Control::Switch(true))],
+            lines: vec![
+                Line::Heading("H".into()),
+                row("one", Control::Choice),
+                row("two", Control::Switch(true)),
+            ],
             picked: 1,
             help_title: "T".into(),
             help_text: "some help text that wraps".into(),
+            active_badge: "b".into(),
+            running_summary: "Active: b".into(),
+            when_tag: Some(("TAKES EFFECT NOW".into(), true)),
             options: vec![("a".into(), true), ("b".into(), false)],
             choosing: None,
-            notes: vec!["note\tplain".into()],
+            notes: vec!["note".into()],
             foot_note: Some("pending".into()),
             pad: false,
             ask_reset,
             see: 20,
             text: 1.0,
+            hw: HardwareSnapshot {
+                vram_used_mb: 5800,
+                vram_budget_mb: 9100,
+                cpu_percent: 34.0,
+                gpu_percent: 54.0,
+                gpu_temp_c: Some(60),
+            },
             words: Words {
                 options: "Options".into(),
-                buttons: [('Y', "RESET ALL"), ('X', "RESET"), ('T', "TAB"), ('A', "SELECT"), ('B', "BACK")].map(|(k, w)| (w.to_owned(), k)),
+                reset_tab_btn: "Reset Tab [F]".into(),
+                apply_close_btn: "Apply / Close [Esc]".into(),
                 reset_title: "RESET?".into(),
                 reset_text: "text".into(),
                 yes: "YES".into(),
@@ -1732,21 +1897,8 @@ mod tests {
             assert_eq!(px.len(), (w * h) as usize);
             assert!(px.iter().any(|p| p[3] == 255));
         }
-        // The background is see-through.
+        // The outer backdrop is see-through (see = 20 -> 204 alpha).
         let (_, _, px) = paint(&sample(false), 1280, 720).unwrap();
         assert!(px.iter().any(|p| p[3] == 204));
-    }
-
-    /// A picture of the look in `LARP_MENU_SHOT` (a .ppm file), to compare with Darner's.
-    #[test]
-    #[ignore = "writes a picture; run with LARP_MENU_SHOT"]
-    fn look_picture() {
-        let Some(path) = mivc_core::env_os("MIVC_MENU_SHOT") else { return };
-        let (w, h, px) = paint(&sample(false), 1920, 1080).unwrap();
-        let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
-        for p in px {
-            ppm.extend_from_slice(&p[..3]);
-        }
-        std::fs::write(path, ppm).unwrap();
     }
 }

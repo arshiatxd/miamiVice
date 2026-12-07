@@ -202,17 +202,35 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Waits briefly for an existing `MiamiVice.exe` binary in `dir` to become writable after exit.
+/// Waits briefly for running executables in `dir` to become writable after exit.
 fn wait_exe_unlocked(dir: &Path) {
-    let exe = dir.join("MiamiVice.exe");
-    if !exe.is_file() {
-        return;
-    }
-    for _ in 0..15 {
-        if std::fs::OpenOptions::new().write(true).open(&exe).is_ok() {
-            return;
+    for name in ["MiamiVice.exe", "MiamiViceUninstall.exe", "victory.exe"] {
+        let exe = dir.join(name);
+        if !exe.is_file() {
+            continue;
         }
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        for _ in 0..15 {
+            if std::fs::OpenOptions::new().write(true).open(&exe).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+}
+
+/// Normalizes a folder picked via Browse so existing MiamiVice folders are not nested twice.
+fn choose_browse_install_dir(folder: &Path) -> PathBuf {
+    let already_named = folder
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("MiamiVice"));
+    let has_install = folder.join("MiamiVice.exe").is_file()
+        || folder.join("victory.exe").is_file()
+        || folder.join("miamivice_launcher.json").is_file();
+    if already_named || has_install {
+        folder.to_path_buf()
+    } else {
+        folder.join("MiamiVice")
     }
 }
 
@@ -269,7 +287,14 @@ fn run_install(
             .unwrap_or_else(|| PathBuf::from("."));
         for rel in [
             "MiamiVice.exe",
+            "MiamiViceUninstall.exe",
+            "victory.exe",
             "miamivice.ico",
+            "README.md",
+            "LICENSE",
+            "msvcp140.dll",
+            "vcruntime140.dll",
+            "vcruntime140_1.dll",
             "Get-NVIDIA-DLSS.cmd",
             "Get-AMD-FSR.cmd",
             r"target\release\victory.exe",
@@ -315,15 +340,28 @@ fn run_install(
 
     if start_menu_shortcut {
         push(0.78, "Creating Start Menu shortcut...");
+        let uninstall_exe = install_dir.join("MiamiViceUninstall.exe");
+        let uninstall_ps = if uninstall_exe.is_file() {
+            format!(
+                "; $ulnk=$ws.CreateShortcut($sm + '\\Uninstall MiamiVice.lnk'); \
+                 $ulnk.TargetPath='{}'; $ulnk.WorkingDirectory='{}'; $ulnk.IconLocation='{},0'; $ulnk.Save()",
+                uninstall_exe.display().to_string().replace('\'', "''"),
+                install_dir.display().to_string().replace('\'', "''"),
+                uninstall_exe.display().to_string().replace('\'', "''"),
+            )
+        } else {
+            String::new()
+        };
         let ps = format!(
             "$sm=[Environment]::GetFolderPath('Programs') + '\\MiamiVice'; \
              New-Item -ItemType Directory -Force -Path $sm | Out-Null; \
              $ws=New-Object -ComObject WScript.Shell; \
              $lnk=$ws.CreateShortcut($sm + '\\MiamiVice.lnk'); \
-             $lnk.TargetPath='{}'; $lnk.WorkingDirectory='{}'; $lnk.IconLocation='{},0'; $lnk.Save()",
+             $lnk.TargetPath='{}'; $lnk.WorkingDirectory='{}'; $lnk.IconLocation='{},0'; $lnk.Save(){}",
             exe_path.display().to_string().replace('\'', "''"),
             install_dir.display().to_string().replace('\'', "''"),
             ico_arg.replace('\'', "''"),
+            uninstall_ps,
         );
         let mut cmd = Command::new("powershell.exe");
         cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps]);
@@ -333,17 +371,12 @@ fn run_install(
 
     if register_uninstall {
         push(0.90, "Registering uninstaller & Windows Installed Apps entry...");
-        let uninstall_cmd = install_dir.join("uninstall.cmd");
-        let uninstall_body = format!(
-            "@echo off\r\n\
-             taskkill /F /IM MiamiVice.exe >nul 2>&1\r\n\
-             del /F /Q \"%USERPROFILE%\\Desktop\\MiamiVice.lnk\" >nul 2>&1\r\n\
-             rmdir /S /Q \"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\MiamiVice\" >nul 2>&1\r\n\
-             reg delete \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MiamiVice\" /f >nul 2>&1\r\n\
-             start \"\" /b cmd /c \"timeout /t 1 >nul & rmdir /S /Q \\\"{}\\\"\"\r\n",
-            install_dir.display()
-        );
-        let _ = std::fs::write(&uninstall_cmd, uninstall_body);
+        let legacy_cmd = install_dir.join("uninstall.cmd");
+        if legacy_cmd.is_file() {
+            let _ = std::fs::remove_file(&legacy_cmd);
+        }
+        let uninstall_exe = install_dir.join("MiamiViceUninstall.exe");
+        let uninstall_cmd_str = format!("\"{}\"", uninstall_exe.display());
 
         let ps_reg = format!(
             "$k='HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MiamiVice'; \
@@ -353,13 +386,13 @@ fn run_install(
              Set-ItemProperty -Path $k -Name 'Publisher' -Value 'MiamiVice'; \
              Set-ItemProperty -Path $k -Name 'InstallLocation' -Value '{}'; \
              Set-ItemProperty -Path $k -Name 'DisplayIcon' -Value '{}'; \
-             Set-ItemProperty -Path $k -Name 'UninstallString' -Value 'cmd.exe /c \"{}\"'; \
+             Set-ItemProperty -Path $k -Name 'UninstallString' -Value '{}'; \
              Set-ItemProperty -Path $k -Name 'NoModify' -Type DWord -Value 1; \
              Set-ItemProperty -Path $k -Name 'NoRepair' -Type DWord -Value 1",
             APP_VERSION,
             install_dir.display().to_string().replace('\'', "''"),
             ico_arg.replace('\'', "''"),
-            uninstall_cmd.display().to_string().replace('\'', "''"),
+            uninstall_cmd_str.replace('\'', "''"),
         );
         let mut cmd = Command::new("powershell.exe");
         cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_reg]);
@@ -630,7 +663,9 @@ impl eframe::App for InstallerApp {
                                 if ui.button("Browse...").clicked()
                                     && let Some(folder) = rfd::FileDialog::new().pick_folder()
                                 {
-                                    self.install_dir = folder.join("MiamiVice").to_string_lossy().into_owned();
+                                    self.install_dir = choose_browse_install_dir(&folder)
+                                        .to_string_lossy()
+                                        .into_owned();
                                 }
                             });
                             ui.add_space(10.0);
@@ -745,5 +780,17 @@ mod tests {
         let c2 = parse_cli_options(["MiamiViceSetup.exe", r"--dir=D:\Games\MiamiVice"]);
         assert!(!c2.silent);
         assert_eq!(c2.dir, Some(PathBuf::from(r"D:\Games\MiamiVice")));
+    }
+
+    #[test]
+    fn choose_browse_install_dir_avoids_double_nesting() {
+        assert_eq!(
+            choose_browse_install_dir(Path::new(r"F:\Games")),
+            PathBuf::from(r"F:\Games\MiamiVice")
+        );
+        assert_eq!(
+            choose_browse_install_dir(Path::new(r"F:\MiamiVice")),
+            PathBuf::from(r"F:\MiamiVice")
+        );
     }
 }

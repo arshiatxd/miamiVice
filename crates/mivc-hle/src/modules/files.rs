@@ -13,13 +13,17 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 #![allow(clippy::too_many_arguments)]
 
+use std::collections::HashSet;
 use std::ffi::{CStr, c_char, c_void};
+use std::fs::OpenOptions;
+use std::io::Read;
 use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use windows_sys::Win32::Globalization::{CP_ACP, MultiByteToWideChar};
-use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
+use windows_sys::Win32::Storage::FileSystem::{CREATEFILE2_EXTENDED_PARAMETERS, GetLogicalDrives};
 
 use crate::{HleExport, HleModule, hle_export};
 
@@ -99,6 +103,163 @@ const VERBATIM: [u16; 4] = [b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u1
 /// Host paths from this length on take the `\\?\` form, which lifts the
 /// host's MAX_PATH limit (248 characters for a directory, 260 for a file).
 const LONG: usize = 248;
+const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
+const FILE_FLAG_SEQUENTIAL_SCAN: u32 = 0x0800_0000;
+const GENERIC_WRITE_ACCESS: u32 = 0x4000_0000;
+const OPEN_EXISTING_DISP: u32 = 3;
+const WARM_ARCHIVE_MAX_BYTES: u64 = 512 << 20;
+
+static GAME_DIR_LOWER: OnceLock<String> = OnceLock::new();
+static WARMED_ARCHIVES: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+fn normalize_lower_path(path: &Path) -> String {
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let s = abs.to_string_lossy().replace('/', "\\");
+    let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    stripped.trim_end_matches('\\').to_ascii_lowercase()
+}
+
+/// Registers the title game directory so HDD archive reads can coordinate
+/// with DirectStorage and keep small archives in Windows Standby cache.
+pub fn set_game_dir(dir: &Path) {
+    let norm = normalize_lower_path(dir);
+    let _ = GAME_DIR_LOWER.set(norm);
+    let _ = WARMED_ARCHIVES.set(Mutex::new(HashSet::new()));
+}
+
+pub(crate) fn game_dir() -> Option<PathBuf> {
+    GAME_DIR_LOWER.get().map(PathBuf::from)
+}
+
+pub(crate) fn host_path_for_wide(path: *const u16) -> String {
+    let p = wide(path);
+    // SAFETY: `p.ptr()` is NUL-terminated UTF-16.
+    unsafe { utf16_to_string(p.ptr()) }.unwrap_or_default()
+}
+
+unsafe fn utf16_to_string(ptr: *const u16) -> Option<String> {
+    if ptr.is_null() {
+        return None;
+    }
+    let mut len = 0usize;
+    while len < 4096 {
+        // SAFETY: caller provides readable NUL-terminated UTF-16 string.
+        if unsafe { *ptr.add(len) } == 0 {
+            break;
+        }
+        len += 1;
+    }
+    // SAFETY: slice up to terminating NUL.
+    Some(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(ptr, len) }))
+}
+
+fn classify_game_path(raw: &str) -> (bool, bool, String) {
+    let Some(base) = GAME_DIR_LOWER.get() else {
+        return (false, false, String::new());
+    };
+    let norm = normalize_lower_path(Path::new(raw));
+    let in_game_dir = norm == *base
+        || norm
+            .strip_prefix(base.as_str())
+            .is_some_and(|rest| rest.starts_with('\\'));
+    if !in_game_dir {
+        return (false, false, norm);
+    }
+    let is_archive = norm.ends_with(".rpf") || norm.ends_with(".ttpf");
+    (true, is_archive, norm)
+}
+
+/// Starts a single below-normal sequential read of `path` to warm OS Standby cache.
+pub(crate) fn warm_archive_sequential(path: &Path) {
+    if !super::dstorage::hdd_mode() {
+        return;
+    }
+    let norm = normalize_lower_path(path);
+    let set = WARMED_ARCHIVES.get_or_init(|| Mutex::new(HashSet::new()));
+    {
+        let mut guard = set.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.insert(norm.clone()) {
+            return;
+        }
+    }
+    let path_buf = PathBuf::from(&norm);
+    let Ok(meta) = std::fs::metadata(&path_buf) else {
+        return;
+    };
+    if !meta.is_file() || meta.len() == 0 || meta.len() > WARM_ARCHIVE_MAX_BYTES {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("archive-warm".into())
+        .spawn(move || {
+            // SAFETY: lowers priority on this background cache-warming thread only.
+            unsafe {
+                windows_sys::Win32::System::Threading::SetThreadPriority(
+                    windows_sys::Win32::System::Threading::GetCurrentThread(),
+                    windows_sys::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL,
+                );
+            }
+            let Ok(mut file) = OpenOptions::new()
+                .read(true)
+                .share_mode(1 | 2 | 4)
+                .custom_flags(FILE_FLAG_SEQUENTIAL_SCAN)
+                .open(&path_buf)
+            else {
+                return;
+            };
+            let t0 = std::time::Instant::now();
+            let mut buf = vec![0u8; 4 << 20];
+            let mut total = 0u64;
+            loop {
+                let n = {
+                    let _permit = super::dstorage::HddIoPermit::acquire();
+                    match file.read(&mut buf) {
+                        Ok(n) => n,
+                        Err(_) => break,
+                    }
+                };
+                if n == 0 {
+                    break;
+                }
+                total += n as u64;
+            }
+            tracing::info!(
+                path = %path_buf.display(),
+                mb = total >> 20,
+                ms = t0.elapsed().as_millis() as u64,
+                "hdd archive warm: sequential OS standby fill done"
+            );
+        });
+}
+
+fn prepare_open_wide(path: *const u16, access: u32, disposition: u32, flags: u32) -> (u32, bool, String) {
+    if !super::dstorage::hdd_mode() || path.is_null() {
+        return (flags, false, String::new());
+    }
+    // SAFETY: `path` is NUL-terminated UTF-16.
+    let Some(s) = (unsafe { utf16_to_string(path) }) else {
+        return (flags, false, String::new());
+    };
+    let (in_game_dir, is_archive, norm) = classify_game_path(&s);
+    let read_only = (access & GENERIC_WRITE_ACCESS) == 0 && disposition == OPEN_EXISTING_DISP;
+    let strip_no_buffering = in_game_dir && is_archive && read_only;
+    let out_flags = if strip_no_buffering {
+        flags & !FILE_FLAG_NO_BUFFERING
+    } else {
+        flags
+    };
+    let warm_candidate = strip_no_buffering && norm.ends_with("\\shaders.rpf");
+    (out_flags, warm_candidate, norm)
+}
+
+fn record_game_handle(handle: Handle, warm_candidate: bool, norm: &str) {
+    if handle as isize == -1 || handle.is_null() {
+        return;
+    }
+    if warm_candidate {
+        warm_archive_sequential(Path::new(norm));
+    }
+}
 
 /// `root` and the title's `tail` as a `\\?\` path. That form turns off the
 /// host's own clean-up, so `/` becomes `\` and `.` and `..` are resolved
@@ -263,15 +424,20 @@ pub extern "system" fn CreateFileW(
     template: Handle,
 ) -> Handle {
     let p = wide(path);
-    host!("kernel32.dll", "CreateFileW": extern "system" fn(*const u16, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
+    let (adj_flags, warm_candidate, norm) =
+        prepare_open_wide(p.ptr(), access, disposition, flags);
+    let handle = host!("kernel32.dll", "CreateFileW": extern "system" fn(*const u16, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
         p.ptr(),
         access,
         share,
         security,
         disposition,
-        flags,
+        adj_flags,
         template,
-    )
+    );
+    record_game_handle(handle, warm_candidate, &norm);
+    super::io_trace::register_handle(handle as usize, p.ptr());
+    handle
 }
 
 pub extern "system" fn CreateFileA(
@@ -285,26 +451,49 @@ pub extern "system" fn CreateFileA(
 ) -> Handle {
     match narrow(path) {
         Some(p) => {
-            host!("kernel32.dll", "CreateFileW": extern "system" fn(*const u16, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
+            let (adj_flags, warm_candidate, norm) =
+                prepare_open_wide(p.as_ptr(), access, disposition, flags);
+            let handle = host!("kernel32.dll", "CreateFileW": extern "system" fn(*const u16, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
                 p.as_ptr(),
                 access,
                 share,
                 security,
                 disposition,
-                flags,
+                adj_flags,
                 template,
-            )
+            );
+            record_game_handle(handle, warm_candidate, &norm);
+            super::io_trace::register_handle(handle as usize, p.as_ptr());
+            handle
         }
         None => {
-            host!("kernel32.dll", "CreateFileA": extern "system" fn(*const c_char, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
+            let mut warm_candidate = false;
+            let mut norm = String::new();
+            let mut adj_flags = flags;
+            if super::dstorage::hdd_mode() && !path.is_null() {
+                // SAFETY: `path` is NUL-terminated ANSI.
+                let s = unsafe { CStr::from_ptr(path) }.to_string_lossy();
+                let (ig, isa, n) = classify_game_path(&s);
+                let ro = (access & GENERIC_WRITE_ACCESS) == 0 && disposition == OPEN_EXISTING_DISP;
+                let strip_no_buffering = ig && isa && ro;
+                warm_candidate = strip_no_buffering && n.ends_with("\\shaders.rpf");
+                norm = n;
+                if strip_no_buffering {
+                    adj_flags &= !FILE_FLAG_NO_BUFFERING;
+                }
+            }
+            let handle = host!("kernel32.dll", "CreateFileA": extern "system" fn(*const c_char, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
                 path,
                 access,
                 share,
                 security,
                 disposition,
-                flags,
+                adj_flags,
                 template,
-            )
+            );
+            record_game_handle(handle, warm_candidate, &norm);
+            super::io_trace::register_handle_narrow(handle as usize, path);
+            handle
         }
     }
 }
@@ -318,13 +507,32 @@ pub extern "system" fn CreateFile2(
     params: *const c_void,
 ) -> Handle {
     let p = wide(path);
-    host!("kernel32.dll", "CreateFile2": extern "system" fn(*const u16, u32, u32, u32, *const c_void) -> Handle)(
+    let (mut local_params, has_params) = if !params.is_null() {
+        // SAFETY: caller provides a valid `CREATEFILE2_EXTENDED_PARAMETERS`.
+        (unsafe { *params.cast::<CREATEFILE2_EXTENDED_PARAMETERS>() }, true)
+    } else {
+        // SAFETY: zero-initialized POD struct, used only if `has_params`.
+        (unsafe { std::mem::zeroed::<CREATEFILE2_EXTENDED_PARAMETERS>() }, false)
+    };
+    let in_flags = if has_params { local_params.dwFileFlags } else { 0 };
+    let (adj_flags, warm_candidate, norm) =
+        prepare_open_wide(p.ptr(), access, disposition, in_flags);
+    let eff_params = if has_params && adj_flags != in_flags {
+        local_params.dwFileFlags = adj_flags;
+        (&local_params as *const CREATEFILE2_EXTENDED_PARAMETERS).cast()
+    } else {
+        params
+    };
+    let handle = host!("kernel32.dll", "CreateFile2": extern "system" fn(*const u16, u32, u32, u32, *const c_void) -> Handle)(
         p.ptr(),
         access,
         share,
         disposition,
-        params,
-    )
+        eff_params,
+    );
+    record_game_handle(handle, warm_candidate, &norm);
+    super::io_trace::register_handle(handle as usize, p.ptr());
+    handle
 }
 
 pub extern "system" fn DeleteFileA(path: *const c_char) -> i32 {
@@ -493,25 +701,35 @@ pub extern "system" fn SetCurrentDirectoryA(path: *const c_char) -> i32 {
 
 pub extern "C" fn _wfopen(path: *const u16, mode: *const u16) -> File {
     let p = wide(path);
-    host!("ucrtbase.dll", "_wfopen": extern "C" fn(*const u16, *const u16) -> File)(p.ptr(), mode)
+    let stream = host!("ucrtbase.dll", "_wfopen": extern "C" fn(*const u16, *const u16) -> File)(p.ptr(), mode);
+    super::io_trace::register_stream(stream as usize, p.ptr());
+    stream
 }
 
 pub extern "C" fn _wfopen_s(out: *mut File, path: *const u16, mode: *const u16) -> i32 {
     let p = wide(path);
-    host!("ucrtbase.dll", "_wfopen_s": extern "C" fn(*mut File, *const u16, *const u16) -> i32)(
+    let rc = host!("ucrtbase.dll", "_wfopen_s": extern "C" fn(*mut File, *const u16, *const u16) -> i32)(
         out,
         p.ptr(),
         mode,
-    )
+    );
+    if rc == 0 && !out.is_null() {
+        // SAFETY: host wrote opened stream into non-null `out`.
+        let stream = unsafe { *out };
+        super::io_trace::register_stream(stream as usize, p.ptr());
+    }
+    rc
 }
 
 pub extern "C" fn _wfsopen(path: *const u16, mode: *const u16, share: i32) -> File {
     let p = wide(path);
-    host!("ucrtbase.dll", "_wfsopen": extern "C" fn(*const u16, *const u16, i32) -> File)(
+    let stream = host!("ucrtbase.dll", "_wfsopen": extern "C" fn(*const u16, *const u16, i32) -> File)(
         p.ptr(),
         mode,
         share,
-    )
+    );
+    super::io_trace::register_stream(stream as usize, p.ptr());
+    stream
 }
 
 // Kernel reads into title memory. The GPU side leaves blocks of title GPU
@@ -532,6 +750,33 @@ pub extern "system" fn ReadFile(
     overlapped: *mut c_void,
 ) -> i32 {
     use windows_sys::Win32::Foundation::{ERROR_IO_PENDING, GetLastError, SetLastError};
+    use windows_sys::Win32::System::IO::OVERLAPPED;
+
+    let tracing_io = super::io_trace::enabled();
+    let trace_offset = if tracing_io {
+        if !overlapped.is_null() {
+            // SAFETY: caller passed valid OVERLAPPED struct pointer.
+            let ov = unsafe { &*overlapped.cast::<OVERLAPPED>() };
+            // SAFETY: union holds Offset/OffsetHigh for file I/O.
+            unsafe {
+                (u64::from(ov.Anonymous.Anonymous.OffsetHigh) << 32)
+                    | u64::from(ov.Anonymous.Anonymous.Offset)
+            }
+        } else {
+            let mut pos = 0i64;
+            let ok = host!("kernel32.dll", "SetFilePointerEx": extern "system" fn(*mut c_void, i64, *mut i64, u32) -> i32)(
+                file,
+                0,
+                &mut pos,
+                1,
+            );
+            if ok != 0 && pos >= 0 { pos as u64 } else { u64::MAX }
+        }
+    } else {
+        0
+    };
+    let trace_t0 = tracing_io.then(std::time::Instant::now);
+
     // Opened before the read; the consumers of the bytes are told once they
     // are in, whether the read succeeded or failed (part may be written).
     mivc_gpu::kernel_write_begins(buffer as usize, len as usize);
@@ -548,6 +793,37 @@ pub extern "system" fn ReadFile(
         // SAFETY: plain call.
         (done, unsafe { GetLastError() })
     };
+    if let Some(t0) = trace_t0 {
+        let us_spent = t0.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
+        let is_pending = done == 0 && error == ERROR_IO_PENDING;
+        let actual_len = if done != 0 && !read.is_null() {
+            // SAFETY: host wrote byte count to non-null `read` before returning non-zero.
+            unsafe { *read }
+        } else if is_pending {
+            len
+        } else {
+            0
+        };
+        let (served, flags) = if done != 0 {
+            (super::io_trace::SERVED_DISK, 0)
+        } else if is_pending {
+            (super::io_trace::SERVED_DISK, super::io_trace::FLAG_OVERLAPPED_PENDING)
+        } else {
+            (super::io_trace::SERVED_FAILED, 0)
+        };
+        super::io_trace::record(super::io_trace::IoEvent {
+            source: super::io_trace::SOURCE_WIN32_READFILE,
+            served,
+            flags,
+            mono_ms: super::io_trace::mono_ms(),
+            path_id: super::io_trace::lookup_handle(file as usize),
+            offset: trace_offset,
+            length: actual_len,
+            dest_len: actual_len,
+            us_spent,
+            options: 0,
+        });
+    }
     // An overlapped read still under way gets its bytes later, and nothing
     // here sees it end: its consumers are told now, before the bytes are in.
     // The title's callers read synchronously, so any such read says that
@@ -585,39 +861,95 @@ pub extern "C" fn fread(buffer: *mut u8, size: usize, count: usize, stream: File
         // The CRT's own checks and answer (EINVAL, or nothing to read).
         return read(buffer, size, count, stream);
     }
+    let tracing_io = super::io_trace::enabled();
+    let trace_offset = if tracing_io {
+        let pos = host!("ucrtbase.dll", "_ftelli64": extern "C" fn(File) -> i64)(stream);
+        if pos >= 0 { pos as u64 } else { u64::MAX }
+    } else {
+        0
+    };
+    let trace_t0 = tracing_io.then(std::time::Instant::now);
     const CHUNK: usize = 1 << 20;
-    let mut beside = vec![0u8; total.min(CHUNK)];
-    let mut done = 0;
-    while done < total {
-        let want = (total - done).min(CHUNK);
-        let n = read(beside.as_mut_ptr(), 1, want, stream);
-        if n > 0 {
-            // Opened before the copy; the consumers are told once the bytes
-            // are in.
-            mivc_gpu::kernel_write_begins(buffer as usize + done, n);
-            // SAFETY: the caller's buffer holds `size * count` bytes, and
-            // `done + n` is at most that.
-            unsafe { std::ptr::copy_nonoverlapping(beside.as_ptr(), buffer.add(done), n) };
-            mivc_gpu::kernel_wrote(buffer as usize + done, n);
-            done += n;
-        }
-        if n < want {
-            break;
-        }
+    thread_local! {
+        static BESIDE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
     }
-    done / size
+    let cap = total.min(CHUNK);
+    let read_into = |beside: &mut Vec<u8>| {
+        if beside.len() < cap {
+            if beside.capacity() < cap {
+                let extra = cap - beside.len();
+                beside.reserve_exact(extra);
+            }
+            beside.resize(cap, 0);
+        }
+        let mut done = 0;
+        while done < total {
+            let want = (total - done).min(CHUNK);
+            let n = read(beside.as_mut_ptr(), 1, want, stream);
+            if n > 0 {
+                // Opened before the copy; the consumers are told once the bytes
+                // are in.
+                mivc_gpu::kernel_write_begins(buffer as usize + done, n);
+                // SAFETY: the caller's buffer holds `size * count` bytes, and
+                // `done + n` is at most that.
+                unsafe { std::ptr::copy_nonoverlapping(beside.as_ptr(), buffer.add(done), n) };
+                mivc_gpu::kernel_wrote(buffer as usize + done, n);
+                done += n;
+            }
+            if n < want {
+                break;
+            }
+        }
+        if beside.capacity() > CHUNK {
+            beside.clear();
+            beside.shrink_to(CHUNK);
+        }
+        (done, done / size)
+    };
+    let (done_bytes, items) = BESIDE
+        .try_with(|cell| match cell.try_borrow_mut() {
+            Ok(mut beside) => read_into(&mut beside),
+            Err(_) => read_into(&mut vec![0u8; cap]),
+        })
+        .unwrap_or_else(|_| read_into(&mut vec![0u8; cap]));
+    if let Some(t0) = trace_t0 {
+        let len_u32 = done_bytes.min(u32::MAX as usize) as u32;
+        super::io_trace::record(super::io_trace::IoEvent {
+            source: super::io_trace::SOURCE_WIN32_FREAD,
+            served: if done_bytes > 0 {
+                super::io_trace::SERVED_DISK
+            } else {
+                super::io_trace::SERVED_FAILED
+            },
+            flags: 0,
+            mono_ms: super::io_trace::mono_ms(),
+            path_id: super::io_trace::lookup_stream(stream as usize),
+            offset: trace_offset,
+            length: len_u32,
+            dest_len: len_u32,
+            us_spent: t0.elapsed().as_micros().min(u128::from(u32::MAX)) as u32,
+            options: 0,
+        });
+    }
+    items
 }
 
 pub extern "C" fn fopen(path: *const c_char, mode: *const c_char) -> File {
     match narrow(path) {
-        Some(p) => host!("ucrtbase.dll", "_wfopen": extern "C" fn(*const u16, *const u16) -> File)(
-            p.as_ptr(),
-            widen(mode).as_ptr(),
-        ),
+        Some(p) => {
+            let stream = host!("ucrtbase.dll", "_wfopen": extern "C" fn(*const u16, *const u16) -> File)(
+                p.as_ptr(),
+                widen(mode).as_ptr(),
+            );
+            super::io_trace::register_stream(stream as usize, p.as_ptr());
+            stream
+        }
         None => {
-            host!("ucrtbase.dll", "fopen": extern "C" fn(*const c_char, *const c_char) -> File)(
+            let stream = host!("ucrtbase.dll", "fopen": extern "C" fn(*const c_char, *const c_char) -> File)(
                 path, mode,
-            )
+            );
+            super::io_trace::register_stream_narrow(stream as usize, path);
+            stream
         }
     }
 }
@@ -625,16 +957,27 @@ pub extern "C" fn fopen(path: *const c_char, mode: *const c_char) -> File {
 pub extern "C" fn fopen_s(out: *mut File, path: *const c_char, mode: *const c_char) -> i32 {
     match narrow(path) {
         Some(p) => {
-            host!("ucrtbase.dll", "_wfopen_s": extern "C" fn(*mut File, *const u16, *const u16) -> i32)(
+            let rc = host!("ucrtbase.dll", "_wfopen_s": extern "C" fn(*mut File, *const u16, *const u16) -> i32)(
                 out,
                 p.as_ptr(),
                 widen(mode).as_ptr(),
-            )
+            );
+            if rc == 0 && !out.is_null() {
+                // SAFETY: host wrote opened stream into non-null `out`.
+                let stream = unsafe { *out };
+                super::io_trace::register_stream(stream as usize, p.as_ptr());
+            }
+            rc
         }
         None => {
-            host!("ucrtbase.dll", "fopen_s": extern "C" fn(*mut File, *const c_char, *const c_char) -> i32)(
+            let rc = host!("ucrtbase.dll", "fopen_s": extern "C" fn(*mut File, *const c_char, *const c_char) -> i32)(
                 out, path, mode,
-            )
+            );
+            if rc == 0 && !out.is_null() {
+                // SAFETY: host wrote opened stream into non-null `out`.
+                super::io_trace::register_stream_narrow(unsafe { *out } as usize, path);
+            }
+            rc
         }
     }
 }

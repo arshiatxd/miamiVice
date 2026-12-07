@@ -40,13 +40,13 @@ Playable in the open world on Windows 10/11 (64-bit) with DirectX 12. Performanc
 
 ## Quick Start
 
-1. **Install or extract MiamiVice** from the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (`MiamiVice-Setup-v1.0.6.exe` or `MiamiVice-v1.0.6-win64.zip`) into a local folder, preferably on an SSD.
+1. **Install or extract MiamiVice** from the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (`MiamiVice-Setup-v1.0.6.exe` or `MiamiVice-v1.0.6-win64.zip`) into a local folder, preferably on an SSD. Both packages include `MiamiViceUninstall.exe` in the install folder (and Windows Installed Apps) with checkboxes to selectively keep or delete caches and saves when uninstalling.
 2. **Launch `MiamiVice.exe`**: On first launch, an interactive product tour highlights where every essential setting lives.
 3. **Select your game folder**: Open **Game & Paths** -> **Auto-Detect** (or **Browse**) and pick your local `game_scarlett_master.exe` folder. Cache and Save folders automatically route to your fastest SSD unless customized.
 4. *(Optional)* **Install Upscaler SDKs**: In **Performance** -> **Upscaler SDKs**, click **NVIDIA DLSS** or **AMD FSR** to download official binaries locally (`Get-NVIDIA-DLSS.cmd` / `Get-AMD-FSR.cmd`).
 5. **Compile & Preload Shaders/PSOs**: In **Performance**, run **Compile Shaders Only** (offline DXIL translation only) or **Compile All + Warm** (translates shaders and auto-preloads D3D12 PSOs by briefly opening and auto-closing the game window). Active tasks support true process **Pause / Play Resume / Cancel** at any point.
 6. **Optimize Graphics & Display**: Open **Graphics & Display** and click **Auto-Optimize** -- MiamiVice inspects your GPU tier, VRAM, CPU thread count/AVX2 support, display modes, and drive type to tune resolution, upscaler, Frame Gen, shadows, population density, CPU draw-call boost, and DirectStorage I/O while updating live **Video Memory**, **CPU Load**, and **GPU Load** meters.
-7. **Play & In-Game Overlays**: Click **Play** (or **Save & Apply** / sidebar floppy-disc **Save All** first). In-game hotkeys: `F1` Settings menu, `F2` Mod Menu (toggle in **Others**), `F3` Performance HUD, `F7` First-Person camera, `F8` Vehicle Camera Auto-Center. The game window displays `Americas | MiamiVice` with live FPS and frame time telemetry.
+7. **Play & In-Game Overlays**: Click **Play** (or **Save & Apply** / sidebar floppy-disc **Save All** first). In-game hotkeys: `F1`/`F10` launcher-styled Settings menu (`Display`, `Upscaling & FG`, `Frames`, `Controls`, `HUD`, `Memory`, `Mods`), `F2` Mod Menu (toggle in **Others**), `F3`/`F9` MangoHud-style compact & detailed resource monitor with green frametime graph, `F7` First-Person camera, and `F8` Vehicle Camera Auto-Center. The game window displays `Americas | MiamiVice` with live FPS and frame time telemetry.
 
 <details>
 <summary>Building from source (Rust / MSVC)</summary>
@@ -54,12 +54,14 @@ Playable in the open world on Windows 10/11 (64-bit) with DirectX 12. Performanc
 Requires Windows 10/11 (64-bit), MSVC Build Tools, and the Rust toolchain in `rust-toolchain.toml`.
 
 ```powershell
-# Release / distribution binaries
-cargo build --profile dist -p mivc --bin victory
+# Runtime binary
+cargo build --profile dist -p mivc --bin victory -j 4
 copy target\dist\victory.exe .\victory.exe
 
+# Launcher & Uninstaller binaries (builds MiamiVice.exe, MiamiViceUninstall.exe, MiamiViceSetup.exe)
 cargo build --release --manifest-path launcher\Cargo.toml
 copy launcher\target\release\MiamiVice.exe .\MiamiVice.exe
+copy launcher\target\release\MiamiViceUninstall.exe .\MiamiViceUninstall.exe
 ```
 
 </details>
@@ -117,9 +119,9 @@ All runtime variables accept `MIVC_*` (primary), `MIAMIVICE_*`, `LARP_*`, and `V
 
 | Load Stage | Pre-Fix HDD Baseline (`v1.0.4`/`v1.0.5`) | `v1.0.6` Tuned Mechanical HDD (`F:`) | SSD Cache / NVMe Notes |
 | :--- | :--- | :--- | :--- |
-| **Boot to Main Menu** | `64s` warm / `~120s` cold | **51.5s – 68.5s** (`15.2% – 20%` faster warm) | `MIVC_HOLD_PIPELINES=0` enters menu immediately while background-warming used & bake pipelines |
-| **Story / Open-World Load** | **8m 36s (`515.9s`)** (`~6m 57s` warmed) | **2m 26s – 4m 34s (`145.8s – 274.0s`)** | Driven by `MIVC_DSTORAGE_HDD_CONCURRENCY=4`, status-safe elevator sorting, urgent mip priority, and `2 GiB` bounded SSD hot-seek cache |
-| **Cutscene Entry Frame** | Black frames / `1,000+` dropped draws (`MIVC_HOLD_PIPELINES=0`) | **Non-black immediate 3D entry (`0` dropped bakes)** | Waits cleanly on `BAKE_PIXEL_SHADERS` & on-disk cached graphics blobs while feeding watchdog |
+| **Boot to Main Menu** | `64s` warm / `~120s` cold | **~32s warm** | `MIVC_HOLD_PIPELINES=0` enters menu quickly while background-warming used & bake pipelines |
+| **Boot to 3D Entry (Warm / Cold HDD)** | **8m 36s (`515.9s`)** (`~6m 57s` warmed) | **63.4s – 95.4s warm** / **191.2s cold** | Driven by `MIVC_DSTORAGE_HDD_CONCURRENCY=4`, status-safe elevator sorting, urgent mip priority, small-read cache prioritization, and pre-entry DirectStorage prefetch |
+| **Cutscene Entry Frame** | Black frames / `1,000+` dropped draws (`MIVC_HOLD_PIPELINES=0`) | **Non-black immediate 3D entry (`0` dropped draws)** | Waits cleanly on `BAKE_PIXEL_SHADERS` & on-disk cached graphics blobs while feeding watchdog |
 
 ### `v1.0.6` Diagnostics & Memory Audit (`RTX 3080 10 GB` Open-World Telemetry)
 
@@ -138,8 +140,9 @@ All runtime variables accept `MIVC_*` (primary), `MIAMIVICE_*`, `LARP_*`, and `V
 
 - **Zero Dropped One-Shot Character/Face Bakes & Non-Black Fast Entry (`mivc-gpu`):** Separated true one-shot `BAKE_PIXEL_SHADERS` character/skin/decoration/LUT passes from repeating compute dispatches so compute work can never exhaust `LASTING_BANK` or permanently drop a face/skin bake. Updated `MIVC_HOLD_PIPELINES=0` to wait on one-shot bakes and on-disk cached graphics blobs while background-warming `drawn-pipelines.txt`, `dispatched-pipelines.txt`, and `BAKE_PIXEL_SHADERS`, eliminating black cutscene entry frames and blank/black NPC skins.
 - **Smooth 8–12 GB VRAM Stream Budgeting & Reduced Mip Thrashing (`mivc-gpu`):** Replaced the hard `< 10 GiB -> budget / 3` cliff in `auto_stream_budget()` with a headroom-proportional curve (`4,606 MB` on 10 GB GPUs, uncapped `>= 11.5 GiB`) and raised `kept_limit()` to `target / 14` (`192–768 MiB`).
-- **Sub-5-Minute Mechanical HDD Streaming (`mivc-hle` DirectStorage):** Added status-barrier-safe `(source, offset)` elevator sorting, urgent priority queueing (`HDD_URGENT_STREAK_MAX = 6`), parallel SATA NCQ depth (`MIVC_DSTORAGE_HDD_CONCURRENCY=4`), and a bounded `2 GiB` small-read SSD hot-seek cache (`MIVC_DSTORAGE_HDD_CACHE_MB=2048`), cutting warm HDD boot-to-3D times from `8m 36s` down to `2m 26s – 4m 34s`.
-- **`MiamiVice.exe` Launcher & Updater (`v1.0.6`):** Synced `MIVC_DSTORAGE_HDD_CONCURRENCY=4` and `MIVC_DSTORAGE_HDD_CACHE_MB=2048` into `build_launch_env()`, raised the forced `MIVC_KEPT_MIPS_MB=256` cap threshold to `<= 8,500 MB` VRAM, tuned `Auto-Optimize` to select `Xbox Series S` on `<= 10.5 GB` VRAM + `16 GB` RAM / HDD configs, and updated `updater.rs` + `MiamiViceSetup` (`--dir` + registry `InstallLocation` lookup) so in-app updates always target the existing installation directory.
+- **Sub-2-Minute Warm Mechanical HDD Boot-to-3D (`mivc-hle` DirectStorage & `mivc-gpu`):** Added status-barrier-safe `(source, offset)` elevator sorting, urgent priority queueing (`HDD_URGENT_STREAK_MAX = 6`), parallel SATA NCQ depth (`MIVC_DSTORAGE_HDD_CONCURRENCY=4`), durable SSD decode store prioritizing small hot-seek reads (`MIVC_DSTORAGE_HDD_CACHE_MB=2048`), and boot-time DirectStorage prefetching, cutting warm HDD boot-to-3D times from `8m 36s` down to `63.4s – 95.4s` (`191.2s` cold).
+- **Launcher-Matched In-Game Settings & MangoHud Performance Overlays (`F1`/`F10`, `F3`/`F9`):** Redesigned the `F1`/`F10` settings menu with zero-overlap HUD placement, launcher palette/pills/toggles, and `F3`/`F9` MangoHud-style compact & detailed telemetry cards with live CPU %, GPU °C, VRAM, RAM, and green frametime line graph while keeping `0` per-frame overhead when hidden.
+- **`MiamiVice.exe` Launcher, In-App Updater & `MiamiViceUninstall.exe` (`v1.0.6`):** Synced `MIVC_DSTORAGE_HDD_CONCURRENCY=4` and `MIVC_DSTORAGE_HDD_CACHE_MB=2048` into `build_launch_env()`, raised the forced `MIVC_KEPT_MIPS_MB=256` cap threshold to `<= 8,500 MB` VRAM, tuned `Auto-Optimize` for `Xbox Series S` on `<= 10.5 GB` VRAM + `16 GB` RAM / HDD configs, ensured in-app `.zip`/`Setup.exe` updates always target the active install directory without double-nesting `\MiamiVice`, and added GUI `MiamiViceUninstall.exe` beside `MiamiVice.exe` with optional checkboxes to preserve or remove shader/PSO caches, DirectStorage cache, logs, and save data.
 
 <details>
 <summary>Previous Release: v1.0.51 Summary</summary>

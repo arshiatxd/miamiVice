@@ -313,3 +313,63 @@ fn pipeline_blobs_switch_turns_off_only_on_zero_or_off() {
     assert!(!blobs_switch(Some(" 0 ")));
     assert!(!blobs_switch(Some("OFF")));
 }
+
+/// The only user of [`in_play`] among the tests, so no other test writes
+/// these counters.
+#[test]
+fn in_play_splits_creations_from_their_blob_and_compiled() {
+    let scratch = Scratch::new();
+    let store = disk(&scratch.0, A);
+    let driver = Driver::default();
+    let (before_from_blob, before_compiled) = in_play_counts();
+
+    // No entry yet: compiled without one, its blob kept for the next.
+    in_play(|| driver.request(&store, BLOB_A, false));
+    // The kept blob: created from it.
+    in_play(|| driver.request(&store, BLOB_A, false));
+    driver.assert_calls(&[Call::Compiled, Call::Accepted(BLOB_A)]);
+
+    let (from_blob, compiled) = in_play_counts();
+    assert_eq!(compiled.n, before_compiled.n + 1);
+    assert_eq!(from_blob.n, before_from_blob.n + 1);
+    assert!(compiled.total_ms >= before_compiled.total_ms);
+    assert!(from_blob.total_ms >= before_from_blob.total_ms);
+
+    // Outside `in_play` a creation is not counted.
+    driver.request(&store, BLOB_A, false);
+    driver.assert_calls(&[Call::Accepted(BLOB_A)]);
+    assert_eq!(in_play_counts(), (from_blob, compiled));
+}
+
+#[test]
+fn reclaim_unused_in_dir_moves_and_prunes_unreferenced_blobs() {
+    let scratch = Scratch::new();
+    let entries = scratch.0.join("blobs");
+    let cold = scratch.0.join("cold");
+    let keep_key = "0123456789abcdef0123456789abcdef";
+    let drop_key = "fedcba9876543210fedcba9876543210";
+    let prune_key = "abcdef0123456789abcdef0123456789";
+
+    for (k, bytes) in [(keep_key, b"keep".as_slice()), (drop_key, b"move"), (prune_key, b"drop")] {
+        let p = path_of(&entries, k);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, bytes).unwrap();
+    }
+
+    let mut keep = std::collections::HashSet::new();
+    keep.insert(keep_key.to_owned());
+    keep.insert(prune_key.to_owned());
+    let (moved, bytes) = reclaim_unused_in_dir(&entries, &keep, Some(&cold));
+    assert_eq!(moved, 1);
+    assert_eq!(bytes, 4);
+    assert!(path_of(&entries, keep_key).is_file());
+    assert!(!path_of(&entries, drop_key).exists());
+    assert!(path_of(&cold, drop_key).is_file());
+
+    keep.remove(prune_key);
+    let (deleted, bytes2) = reclaim_unused_in_dir(&entries, &keep, None);
+    assert_eq!(deleted, 1);
+    assert_eq!(bytes2, 4);
+    assert!(path_of(&entries, keep_key).is_file());
+    assert!(!path_of(&entries, prune_key).exists());
+}

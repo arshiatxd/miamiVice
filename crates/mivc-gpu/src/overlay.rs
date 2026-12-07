@@ -14,6 +14,7 @@
 //! shown, the present reads one flag and nothing else is done; nothing runs
 //! on the recording threads.
 
+pub mod canvas;
 mod font;
 pub mod perf;
 
@@ -178,6 +179,34 @@ static SHOWN: AtomicBool = AtomicBool::new(false);
 /// place hiding does not clear [`SHOWN`] while the other is being shown.
 static CHANGING: Mutex<()> = Mutex::new(());
 static NUMBER: AtomicU64 = AtomicU64::new(0);
+/// Packed `(x: u16, y: u16, w: u16, h: u16)` of the active corner HUD, or `0` when hidden.
+static CORNER_RECT: AtomicU64 = AtomicU64::new(0);
+
+#[inline]
+fn pack_rect(x: u32, y: u32, w: u32, h: u32) -> u64 {
+    let clamp = |v: u32| v.min(u32::from(u16::MAX)) as u64;
+    clamp(x) | (clamp(y) << 16) | (clamp(w) << 32) | (clamp(h) << 48)
+}
+
+#[inline]
+fn unpack_rect(packed: u64) -> Option<(u32, u32, u32, u32)> {
+    if packed == 0 {
+        return None;
+    }
+    let x = (packed & 0xFFFF) as u32;
+    let y = ((packed >> 16) & 0xFFFF) as u32;
+    let w = ((packed >> 32) & 0xFFFF) as u32;
+    let h = ((packed >> 48) & 0xFFFF) as u32;
+    (w > 0 && h > 0).then_some((x, y, w, h))
+}
+
+/// Active output rectangle `(x, y, w, h)` of the corner performance HUD, if currently shown.
+pub fn corner_rect() -> Option<(u32, u32, u32, u32)> {
+    if !SLOTS[Place::Corner as usize].shown.load(Ordering::Acquire) {
+        return None;
+    }
+    unpack_rect(CORNER_RECT.load(Ordering::Acquire))
+}
 
 fn put(place: Place, panel: Panel) {
     put_content(place, Content::Panel(panel));
@@ -195,6 +224,9 @@ fn put_content(place: Place, panel: Content) {
 fn take_away(place: Place) {
     let _changing = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
     SLOTS[place as usize].shown.store(false, Ordering::Release);
+    if place == Place::Corner {
+        CORNER_RECT.store(0, Ordering::Release);
+    }
     SHOWN.store(SLOTS.iter().any(|s| s.shown.load(Ordering::Acquire)), Ordering::Release);
 }
 
@@ -217,8 +249,15 @@ pub fn hide() {
 
 /// Shows `panel` in the top left corner from the next present on, in place
 /// of the one shown there.
+#[allow(dead_code)]
 pub(crate) fn show_in_corner(panel: Panel) {
     put(Place::Corner, panel);
+}
+
+/// Shows an alpha-blended painted picture in the top left corner from the
+/// next present on.
+pub(crate) fn show_in_corner_painted(painter: Painter) {
+    put_content(Place::Corner, Content::Painted(painter));
 }
 
 /// Shows no panel in the corner from the next present on.
@@ -283,22 +322,32 @@ impl Look {
     }
 }
 
-const BACKGROUND: [u8; 3] = [16, 10, 28];
-const BORDER: [u8; 3] = [212, 72, 168];
-const TITLE_BAND: [u8; 3] = [32, 16, 54];
-const SELECTED_BAND: [u8; 3] = [74, 24, 96];
-const RULE: [u8; 3] = [88, 44, 114];
-const MARK: [u8; 3] = [255, 236, 248];
+const BACKGROUND: [u8; 3] = [29, 14, 52];
+const BORDER: [u8; 3] = [123, 46, 145];
+const TITLE_BAND: [u8; 3] = [33, 15, 58];
+const SELECTED_BAND: [u8; 3] = [230, 221, 240];
+const RULE: [u8; 3] = [81, 32, 108];
+const MARK: [u8; 3] = [246, 234, 248];
 
 fn tone(tone: Tone) -> [u8; 3] {
     match tone {
-        Tone::Heading => [255, 240, 248],
-        Tone::Text => [226, 222, 238],
-        Tone::Dim => [156, 134, 178],
-        Tone::Value => [72, 232, 255],
-        Tone::Fixed => [255, 194, 92],
-        Tone::Now => [88, 242, 184],
-        Tone::Later => [255, 118, 178],
+        Tone::Heading => [246, 234, 248],
+        Tone::Text => [246, 234, 248],
+        Tone::Dim => [209, 177, 219],
+        Tone::Value => [0, 240, 255],
+        Tone::Fixed => [255, 184, 107],
+        Tone::Now => [0, 240, 255],
+        Tone::Later => [255, 184, 107],
+        Tone::Rgb(colour) => colour,
+    }
+}
+
+fn tone_on_selected(tone_of: Tone) -> [u8; 3] {
+    match tone_of {
+        Tone::Heading | Tone::Text => [29, 14, 52],
+        Tone::Dim => [92, 58, 120],
+        Tone::Value | Tone::Now => [102, 24, 128],
+        Tone::Fixed | Tone::Later => [168, 42, 74],
         Tone::Rgb(colour) => colour,
     }
 }
@@ -428,6 +477,7 @@ fn raster(panel: &Panel, look: Look) -> Picture {
         // span's are twice the size and the others stand on its baseline (a
         // glyph's is 14 of its 18 rows down).
         let head = row.band == Band::Head;
+        let selected = row.band == Band::Selected;
         let first = y + rh.saturating_sub(GLYPH_H * if head { 2 } else { 1 }) / 2;
         for (n, span) in row.spans.iter().enumerate() {
             let (big, at) = match (head, n) {
@@ -435,7 +485,8 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                 (true, _) => (1, first + 14),
                 (false, _) => (1, first),
             };
-            texts.push((u32::from(span.column), at, big, span.text.as_str(), tone(span.tone)));
+            let span_colour = if selected { tone_on_selected(span.tone) } else { tone(span.tone) };
+            texts.push((u32::from(span.column), at, big, span.text.as_str(), span_colour));
         }
         y += rh;
     }
@@ -1035,9 +1086,14 @@ mod copy {
                 };
                 d.buffer = Some((resource, footprint));
                 d.number = number;
-                d.inset = 0;
+                d.inset = match place {
+                    Place::Middle => 0,
+                    Place::Corner | Place::Top => {
+                        (16.0 * (height as f32 / 1080.0)).round().clamp(8.0, 48.0) as u32
+                    }
+                };
                 d.blend = true;
-                return blended(host, list, back, format, width, height, d);
+                return blended(host, list, back, format, width, height, place, d);
             }
             d.blend = false;
             let pitch = (picture.width as u64 * texel.bytes() as u64)
@@ -1061,7 +1117,7 @@ mod copy {
             d.inset = inset;
         }
         if d.blend {
-            return blended(host, list, back, format, width, height, d);
+            return blended(host, list, back, format, width, height, place, d);
         }
         let (buffer, footprint) = d.buffer.as_ref()?;
         let f = footprint.Footprint;
@@ -1071,7 +1127,10 @@ mod copy {
         }
         let (x, y) = match place {
             Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
-            Place::Corner => (inset, inset),
+            Place::Corner => {
+                super::CORNER_RECT.store(super::pack_rect(inset, inset, f.Width, f.Height), std::sync::atomic::Ordering::Release);
+                (inset, inset)
+            }
             Place::Top => ((width - f.Width) / 2, inset),
         };
         let from = D3D12_TEXTURE_COPY_LOCATION {
@@ -1093,7 +1152,8 @@ mod copy {
         Some(buffer.clone())
     }
 
-    /// The painted picture in `d`, blended over the middle of the output.
+    /// The painted picture in `d`, blended over the output at `place`.
+    #[allow(clippy::too_many_arguments)]
     fn blended(
         host: &crate::host::Host,
         list: &ID3D12GraphicsCommandList,
@@ -1101,6 +1161,7 @@ mod copy {
         format: DXGI_FORMAT,
         width: u32,
         height: u32,
+        place: Place,
         d: &Drawn,
     ) -> Option<ID3D12Resource> {
         let (buffer, footprint) = d.buffer.as_ref()?;
@@ -1108,7 +1169,15 @@ mod copy {
         if f.Width > width || f.Height > height {
             return None;
         }
-        let at = ((width - f.Width) / 2, (height - f.Height) / 2);
+        let at = match place {
+            Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
+            Place::Corner => {
+                let inset = d.inset.min(width - f.Width).min(height - f.Height);
+                super::CORNER_RECT.store(super::pack_rect(inset, inset, f.Width, f.Height), std::sync::atomic::Ordering::Release);
+                (inset, inset)
+            }
+            Place::Top => ((width - f.Width) / 2, d.inset.min(height - f.Height)),
+        };
         super::blend::draw(host, list, back, format, (width, height), buffer, f.RowPitch, at, (f.Width, f.Height))
             .then(|| buffer.clone())
     }
@@ -1177,5 +1246,12 @@ mod tests {
         };
         let panel = Panel { columns: 29, rows: vec![head] }.fit(0);
         assert_eq!(panel.columns, 29);
+    }
+
+    #[test]
+    fn corner_rect_packs_and_unpacks_cleanly() {
+        assert_eq!(super::unpack_rect(0), None);
+        let packed = super::pack_rect(16, 16, 300, 226);
+        assert_eq!(super::unpack_rect(packed), Some((16, 16, 300, 226)));
     }
 }

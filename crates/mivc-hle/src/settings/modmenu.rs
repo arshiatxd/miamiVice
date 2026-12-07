@@ -21,6 +21,10 @@ pub fn record_loaded_mod(name: &str) {
     }
 }
 
+pub fn loaded_mods() -> Vec<String> {
+    LOADED_MODS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 pub fn trainer_enabled() -> bool {
     std::env::var("MIAMIVICE_MOD_MENU")
         .or_else(|_| mivc_core::env("MIVC_TRAINER"))

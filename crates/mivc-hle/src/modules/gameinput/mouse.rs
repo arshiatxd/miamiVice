@@ -208,23 +208,23 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     ControlMeta {
         key: "reload",
         aliases: &["b"],
-        label: "Reload / Cancel (B)",
-        about: "Xbox B: reload weapon, melee/cancel, back in menus.",
-        default_text: "R",
+        label: "Reload / Melee (B)",
+        about: "Xbox B: reload weapon (R), melee/secondary (F), back in menus.",
+        default_text: "R, F",
     },
     ControlMeta {
         key: "enter_vehicle",
         aliases: &["y"],
-        label: "Enter / Hijack (Y)",
-        about: "Xbox Y: enter, hijack, or exit vehicles.",
-        default_text: "F",
+        label: "Enter / Mount / Hijack (Y)",
+        about: "Xbox Y: enter, mount, hijack, or exit vehicles.",
+        default_text: "E",
     },
     ControlMeta {
         key: "interact",
         aliases: &[],
         label: "Interact (D-pad Right)",
         about: "Context interact action (also drives D-pad Right).",
-        default_text: "E",
+        default_text: "G",
     },
     ControlMeta {
         key: "weapon_wheel",
@@ -258,8 +258,8 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         key: "focus",
         aliases: &[],
         label: "Focus / Special (LS+RS)",
-        about: "Presses LS + RS together in one button (CapsLock, Mouse4, Mouse5, or any key).",
-        default_text: "CapsLock",
+        about: "Presses LS + RS together in one button (CapsLock, Mouse3, Mouse4, Mouse5, or any key).",
+        default_text: "CapsLock, Mouse3",
     },
     ControlMeta {
         key: "menu",
@@ -329,35 +329,35 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         aliases: &["rightstickmouse"],
         label: "Mouse -> Right stick",
         about: "Hold under LARP_MOUSE_CAMERA=direct to steer the 360-degree Right Stick with mouse (minigames).",
-        default_text: "Alt",
+        default_text: "RAlt",
     },
     ControlMeta {
         key: "walk",
         aliases: &[],
         label: "Walk (hold)",
-        about: "Hold to walk slowly: the left stick is shortened to walk_scale (LARP_WALK_SCALE, 0.4). Unbound unless set here or by LARP_WALK_KEY.",
-        default_text: "none",
+        about: "Hold to walk slowly: the left stick is shortened to walk_scale (LARP_WALK_SCALE, 0.4). Set to none to unbind.",
+        default_text: "LAlt",
     },
     ControlMeta {
         key: "horn",
         aliases: &[],
         label: "Horn (in vehicle)",
-        about: "Hold to sound the horn while driving (presses LS; needs keyboard_driving). Replaces that key's on-foot action in a vehicle. Unbound by default.",
-        default_text: "none",
+        about: "Hold to sound the horn while driving (presses LS; needs keyboard_driving). Replaces that key's on-foot action in a vehicle. Set to none to unbind.",
+        default_text: "H",
     },
     ControlMeta {
         key: "radio_wheel",
         aliases: &[],
         label: "Radio / vehicle menu (in vehicle)",
-        about: "While driving (keyboard_driving): D-pad Left, which is radio on foot and the indicator / vehicle menu at the wheel. Replaces that key's on-foot action in a vehicle. Unbound by default.",
-        default_text: "none",
+        about: "While driving (keyboard_driving): D-pad Left, which is radio on foot and the indicator / vehicle menu at the wheel. Replaces that key's on-foot action in a vehicle. Set to none to unbind.",
+        default_text: "Q",
     },
     ControlMeta {
         key: "headlights",
         aliases: &[],
         label: "Headlights (in vehicle)",
-        about: "While driving (keyboard_driving): toggles headlights (presses B; also duck if held). Replaces that key's on-foot action in a vehicle. Unbound by default.",
-        default_text: "none",
+        about: "While driving (keyboard_driving): toggles headlights (presses B; also duck if held). Replaces that key's on-foot action in a vehicle. Set to none to unbind.",
+        default_text: "L",
     },
 ];
 
@@ -634,13 +634,15 @@ fn default_controls_save_path() -> PathBuf {
     PathBuf::from("controls.ini")
 }
 
-/// The walk keys: `walk` in controls.ini, else `LARP_WALK_KEY`, else none.
+/// The walk keys: `walk` in controls.ini, else `LARP_WALK_KEY`, else LAlt (`0xA4`).
 fn walk_keys(custom: &HashMap<String, String>) -> Vec<u8> {
     let raw = custom
         .get("walk")
         .cloned()
-        .or_else(|| mivc_core::env("MIVC_WALK_KEY").ok())
-        .unwrap_or_default();
+        .or_else(|| mivc_core::env("MIVC_WALK_KEY").ok());
+    let Some(raw) = raw else {
+        return vec![0xA4];
+    };
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.eq_ignore_ascii_case("none")
@@ -660,7 +662,7 @@ fn walk_keys(custom: &HashMap<String, String>) -> Vec<u8> {
 }
 
 fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
-    let key_for = |names: &[&str], default: u8| -> Vec<u8> {
+    let keys_for = |names: &[&str], defaults: &[u8]| -> Vec<u8> {
         for &name in names {
             if let Some(raw) = custom.get(name) {
                 let trimmed = raw.trim();
@@ -678,37 +680,37 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
                 }
             }
         }
-        vec![default]
+        defaults.to_vec()
     };
 
     // Supports both larp controls.ini names (sprint, jump, enter_vehicle, ...)
     // and Darner bindings.ini names (A, X, Y, B, LB, RB, LS, RS, Menu, View, DpadUp, MoveUp, ...),
     // including comma-separated multi-key binds (e.g. `A = Shift, Enter`).
     let mut buttons: Vec<(u8, u32)> = Vec::new();
-    let mut push_bind = |names: &[&str], default: u8, bit: u32| {
-        for vk in key_for(names, default) {
+    let mut push_bind = |names: &[&str], defaults: &[u8], bit: u32| {
+        for vk in keys_for(names, defaults) {
             buttons.push((vk, bit));
         }
     };
-    push_bind(&["menu", "start"], 0x1B, MENU);
-    push_bind(&["pause"], b'P', MENU);
-    push_bind(&["view", "back", "select"], b'V', VIEW);
-    push_bind(&["map"], b'M', MENU);
-    push_bind(&["a", "sprint"], 0x10, A);
-    push_bind(&["confirm"], 0x0D, A);
-    push_bind(&["x", "jump", "melee"], 0x20, X);
-    push_bind(&["b", "reload"], b'R', B);
-    push_bind(&["cancel"], 0x08, B);
-    push_bind(&["y", "enter_vehicle"], b'F', Y);
-    push_bind(&["interact"], b'E', RIGHT);
-    push_bind(&["lb", "weapon_wheel"], 0x09, LEFT_SHOULDER);
-    push_bind(&["rb", "cover"], b'Q', RIGHT_SHOULDER);
-    push_bind(&["ls", "crouch"], 0x11, LEFT_STICK);
-    push_bind(&["rs", "look_behind"], b'C', RIGHT_STICK);
-    push_bind(&["dpadup", "dpad_up"], 0x26, UP);
-    push_bind(&["dpaddown", "dpad_down"], 0x28, DOWN);
-    push_bind(&["dpadleft", "dpad_left"], 0x25, LEFT);
-    push_bind(&["dpadright", "dpad_right"], 0x27, RIGHT);
+    push_bind(&["menu", "start"], &[0x1B], MENU);
+    push_bind(&["pause"], &[b'P'], MENU);
+    push_bind(&["view", "back", "select"], &[b'V'], VIEW);
+    push_bind(&["map"], &[b'M'], MENU);
+    push_bind(&["a", "sprint"], &[0x10], A);
+    push_bind(&["confirm"], &[0x0D], A);
+    push_bind(&["x", "jump", "melee"], &[0x20], X);
+    push_bind(&["b", "reload"], &[b'R', b'F'], B);
+    push_bind(&["cancel"], &[0x08], B);
+    push_bind(&["y", "enter_vehicle"], &[b'E'], Y);
+    push_bind(&["interact"], &[b'G'], RIGHT);
+    push_bind(&["lb", "weapon_wheel"], &[0x09], LEFT_SHOULDER);
+    push_bind(&["rb", "cover"], &[b'Q'], RIGHT_SHOULDER);
+    push_bind(&["ls", "crouch"], &[0x11], LEFT_STICK);
+    push_bind(&["rs", "look_behind"], &[b'C'], RIGHT_STICK);
+    push_bind(&["dpadup", "dpad_up"], &[0x26], UP);
+    push_bind(&["dpaddown", "dpad_down"], &[0x28], DOWN);
+    push_bind(&["dpadleft", "dpad_left"], &[0x25], LEFT);
+    push_bind(&["dpadright", "dpad_right"], &[0x27], RIGHT);
     buttons.push((b'1', UP));
     buttons.push((b'2', DOWN));
     buttons.push((b'3', LEFT));
@@ -731,14 +733,13 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
         default
     };
 
-    // Keys that are unbound unless the file names them.
-    let optional_keys = |names: &[&str]| -> Vec<u8> {
-        key_for(names, 0).into_iter().filter(|&vk| vk != 0).collect()
+    let optional_keys = |names: &[&str], defaults: &[u8]| -> Vec<u8> {
+        keys_for(names, defaults).into_iter().filter(|&vk| vk != 0).collect()
     };
 
     Bindings {
         buttons,
-        focus_vks: key_for(&["focus"], 0x14),
+        focus_vks: keys_for(&["focus"], &[0x14, 0x04]),
         left_trigger_vk: single_key(&["lt", "aim_key"], b'Z'),
         right_trigger_vk: single_key(&["rt", "shoot_key"], b'X'),
         move_up: single_key(&["moveup", "move_up"], b'W'),
@@ -746,11 +747,11 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
         move_left: single_key(&["moveleft", "move_left"], b'A'),
         move_right: single_key(&["moveright", "move_right"], b'D'),
         handbrake_vk: single_key(&["handbrake"], 0x20),
-        right_stick_mouse_vk: single_key(&["rightstickmouse", "right_stick_mouse"], 0x12),
+        right_stick_mouse_vk: single_key(&["rightstickmouse", "right_stick_mouse"], 0xA5),
         walk_vks: walk_keys(custom),
-        horn_vks: optional_keys(&["horn"]),
-        radio_vks: optional_keys(&["radio_wheel"]),
-        headlights_vks: optional_keys(&["headlights"]),
+        horn_vks: optional_keys(&["horn"], &[b'H']),
+        radio_vks: optional_keys(&["radio_wheel"], &[b'Q']),
+        headlights_vks: optional_keys(&["headlights"], &[b'L']),
     }
 }
 
@@ -2327,10 +2328,10 @@ mod tests {
     }
 
     #[test]
-    fn walk_key_is_unbound_by_default_and_read_from_controls_ini() {
-        let none = build_bindings(&parse_ini_text("sprint = SHIFT\n"));
-        if std::env::var("LARP_WALK_KEY").is_err() {
-            assert!(none.walk_vks.is_empty());
+    fn walk_key_defaults_to_lalt_and_is_read_from_controls_ini() {
+        let def = build_bindings(&parse_ini_text("sprint = SHIFT\n"));
+        if std::env::var("MIVC_WALK_KEY").is_err() && std::env::var("LARP_WALK_KEY").is_err() {
+            assert_eq!(def.walk_vks, vec![0xA4]);
         }
         let cfg = build_bindings(&parse_ini_text("walk = G, Mouse4\n"));
         assert_eq!(cfg.walk_vks, vec![b'G', 0x05]);
@@ -2419,6 +2420,7 @@ mod tests {
     #[test]
     fn horn_and_radio_keys_act_only_in_a_vehicle() {
         let mut b = default_bindings();
+        b.buttons.retain(|&(vk, _)| vk != b'G');
         b.horn_vks = vec![b'G'];
         b.radio_vks = vec![b'Q'];
         // On foot: Q is cover (RB), G does nothing.
@@ -2507,8 +2509,13 @@ mod tests {
     }
 
     #[test]
-    fn reset_text_leaves_walk_to_the_environment() {
-        assert!(!parse_ini_text(&default_controls_ini_text(false)).contains_key("walk"));
+    fn reset_text_includes_default_rdr2_walk_key() {
+        assert_eq!(
+            parse_ini_text(&default_controls_ini_text(false))
+                .get("walk")
+                .map(String::as_str),
+            Some("LAlt")
+        );
     }
 
     #[test]
@@ -2531,16 +2538,17 @@ mod tests {
                 (0x0D, A),
                 (0x20, X),
                 (b'R', B),
+                (b'F', B),
                 (0x08, B),
-                (b'F', Y),
-                (b'E', RIGHT),
+                (b'E', Y),
+                (b'G', RIGHT),
                 (0x27, RIGHT),
                 (0x09, LEFT_SHOULDER),
                 (b'Q', RIGHT_SHOULDER),
                 (0x11, LEFT_STICK),
                 (b'C', RIGHT_STICK),
             ],
-            focus_vks: vec![0x14],
+            focus_vks: vec![0x14, 0x04],
             left_trigger_vk: b'Z',
             right_trigger_vk: b'X',
             move_up: b'W',
@@ -2548,11 +2556,11 @@ mod tests {
             move_left: b'A',
             move_right: b'D',
             handbrake_vk: 0x20,
-            right_stick_mouse_vk: 0x12,
-            walk_vks: Vec::new(),
-            horn_vks: Vec::new(),
-            radio_vks: Vec::new(),
-            headlights_vks: Vec::new(),
+            right_stick_mouse_vk: 0xA5,
+            walk_vks: vec![0xA4],
+            horn_vks: vec![b'H'],
+            radio_vks: vec![b'Q'],
+            headlights_vks: vec![b'L'],
         }
     }
 
@@ -2573,12 +2581,12 @@ mod tests {
         let bound = bound_keys_of(&default_bindings());
         // Issue #62: the prompts named the stand-in pad's keys (Y, X, C, F, ...)
         // while mouse & keyboard reads these.
-        assert_eq!(keys_of(&bound, C::Y), vec![b'F']);
+        assert_eq!(keys_of(&bound, C::Y), vec![b'E']);
         assert_eq!(keys_of(&bound, C::X), vec![0x20]);
         assert_eq!(keys_of(&bound, C::A), vec![0x10, 0x0D]);
-        assert_eq!(keys_of(&bound, C::Right), vec![b'E', 0x27]);
+        assert_eq!(keys_of(&bound, C::Right), vec![b'G', 0x27]);
         assert_eq!(keys_of(&bound, C::LeftStick), vec![0x11]);
-        assert_eq!(keys_of(&bound, C::RightStick), vec![b'C', 0x04]);
+        assert_eq!(keys_of(&bound, C::RightStick), vec![b'C']);
         assert_eq!(keys_of(&bound, C::LeftShoulder), vec![0x09, 0x05]);
         assert_eq!(keys_of(&bound, C::RightTrigger), vec![0x01, b'X']);
         assert_eq!(keys_of(&bound, C::LeftTrigger), vec![0x02, b'Z']);
@@ -2591,10 +2599,10 @@ mod tests {
     fn a_key_bound_twice_to_one_control_is_listed_once() {
         use mivc_core::pad::PadControl as C;
         let mut cfg = default_bindings();
-        cfg.buttons.push((b'F', Y));
+        cfg.buttons.push((b'E', Y));
         cfg.right_trigger_vk = 0x01;
         let bound = bound_keys_of(&cfg);
-        assert_eq!(keys_of(&bound, C::Y), vec![b'F']);
+        assert_eq!(keys_of(&bound, C::Y), vec![b'E']);
         assert_eq!(keys_of(&bound, C::RightTrigger), vec![0x01]);
     }
 
@@ -2680,6 +2688,21 @@ mod tests {
     }
 
     #[test]
+    fn rdr2_default_kbm_keybinds_match_expected_layout() {
+        let b = build_bindings(&HashMap::new());
+        assert_eq!(eval_buttons(&b, &[ks(b'E')], 0, false, false, false), Y);
+        assert_eq!(eval_buttons(&b, &[ks(b'R')], 0, false, false, false), B);
+        assert_eq!(eval_buttons(&b, &[ks(b'F')], 0, false, false, false), B);
+        assert_eq!(eval_buttons(&b, &[ks(b'G')], 0, false, false, false), RIGHT);
+        assert_eq!(b.walk_vks, vec![0xA4]);
+        assert_eq!(b.focus_vks, vec![0x14, 0x04]);
+        assert_eq!(b.right_stick_mouse_vk, 0xA5);
+        assert_eq!(b.horn_vks, vec![b'H']);
+        assert_eq!(b.radio_vks, vec![b'Q']);
+        assert_eq!(b.headlights_vks, vec![b'L']);
+    }
+
+    #[test]
     fn driving_space_maps_to_a_handbrake_without_on_foot_binding() {
         let cfg = default_bindings();
         let buttons = eval_buttons(&cfg, &[ks(0x20)], 0, true, false, false);
@@ -2726,15 +2749,15 @@ mod tests {
     #[test]
     fn driving_handbrake_sends_a_normally_and_yields_to_x_in_cinematic_mode() {
         let mut cfg = default_bindings();
-        cfg.buttons.push((b'G', X));
+        cfg.buttons.push((b'K', X));
         let space = [ks(0x20)];
         // On foot: Space remains X.
         assert_eq!(eval_buttons(&cfg, &space, 0, false, false, false), X);
         // Normal driving: Space becomes A (Handbrake) and suppresses X.
         assert_eq!(eval_buttons(&cfg, &space, 0, true, false, false), A);
         // Normal driving with secondary X key held simultaneously: keeps both A and X.
-        let space_and_g = [ks(0x20), ks(b'G')];
-        assert_eq!(eval_buttons(&cfg, &space_and_g, 0, true, false, false), A | X);
+        let space_and_k = [ks(0x20), ks(b'K')];
+        assert_eq!(eval_buttons(&cfg, &space_and_k, 0, true, false, false), A | X);
         // Cinematic camera in vehicle: Space yields back to X (Enable Auto Drive).
         assert_eq!(eval_buttons(&cfg, &space, 0, true, true, false), X);
         // Mouse4 bound to handbrake: stays LB on foot, pulls pure handbrake (A) while driving.

@@ -169,9 +169,9 @@ pub(super) fn set_value(s: &mut State, key: &str, to: Option<&str>) {
     }
 }
 
-/// Whether the classic panel is shown: it is unless the menu file asks for the new look.
+/// Whether the classic panel is shown: only when explicitly requested via `style = classic`.
 pub(super) fn classic(s: &State) -> bool {
-    value(s, "style").as_deref() != Some("new")
+    value(s, "style").as_deref() == Some("classic")
 }
 
 /// The console chosen for the next start (true: Series S).
@@ -189,9 +189,9 @@ pub(super) fn console_fixed() -> bool {
 }
 
 /// The see-through choices of the new look's background, in percent.
-pub(super) const SEES: [u8; 9] = [0, 10, 20, 30, 40, 50, 60, 70, 80];
-/// Darner's: a fifth of the game shows through.
-pub(super) const SEE_DEFAULT: u8 = 20;
+pub(super) const SEES: [u8; 10] = [0, 10, 15, 20, 30, 40, 50, 60, 70, 80];
+/// Outer backdrop default (~85% opaque over the game).
+pub(super) const SEE_DEFAULT: u8 = 15;
 
 /// How much of the game shows through the new look, in percent.
 pub(super) fn see(s: &State) -> u8 {
