@@ -106,8 +106,8 @@ All runtime variables accept `MIVC_*` (primary), `MIAMIVICE_*`, `LARP_*`, and `V
 
 ## Hardware Requirements
 
-- **Minimum (~10 - 15 raw fps):** Windows 10/11 64-bit, 6C/12T AVX2 CPU (Ryzen 5 3600 / Core i5-10400), 16 GB RAM, 8 GB DX12 GPU (RTX 2060 / RX 5700), SATA SSD (HDD works with longer loads).
-- **Recommended (20 - 30+ raw fps):** High-IPC AVX2 CPU (Ryzen 5 5600X / Ryzen 7 7800X3D / Core i5-12600K+), 32 GB RAM, 10–16 GB VRAM DX12 GPU (RTX 3080 / 4070 / RX 6800 XT / RX 9070 XT), NVMe SSD.
+- **Minimum (~10 - 15 raw fps):** Windows 10/11 64-bit, 6C/12T AVX2 CPU (Ryzen 5 3600 / Core i5-10400), 16 GB RAM, 6–8 GB DX12 GPU (RTX 4050 Laptop with Series S + `2048` texture cap / RTX 2060 / RX 5700), SATA SSD (HDD works with longer loads).
+- **Recommended (20 - 30+ raw fps):** High-IPC AVX2 CPU (Ryzen 5 5600X / Ryzen 7 7800X3D / Core i5-12400HX / Core i5-12600K+), 24–32 GB RAM, 6–16 GB VRAM DX12 GPU (RTX 4050 Laptop 6 GB on Series S / RTX 3080 / 4070 / RX 6800 XT / RX 9070 XT), NVMe SSD.
 
 ---
 
@@ -117,10 +117,23 @@ All runtime variables accept `MIVC_*` (primary), `MIAMIVICE_*`, `LARP_*`, and `V
 
 | Version | System Specs (CPU · GPU · RAM · Storage) | Preset | Resolution & Upscaler | Frame Gen | Raw FPS | Shown FPS (FG) | CPU Prep / Frame | Stream Budget & VRAM | Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **`v1.0.8`** | **Core i5-12400HX · RTX 4050 Laptop 6 GB · 24 GB DDR5-4800 · NVMe SSD** | Xbox Series S (Tuned) | 1080p · DLSS Quality/Balanced (`0.10` sharp) | DLSS FG `2x` + Reflex Boost (or FSR 3 FG `2x`) | **30+ fps** (free roam) | **55 – 68 fps** | -- | Fits `6 GB` VRAM (`Series S` pool + `2048` tex cap, `256 MB` DStorage staging) | Cutscenes load cleanly; `RT Off`, `Shadows/Reflections/Water Medium`, `LOD 0.75–0.85`, `Grass 0.55`, `HDD I/O Off`, `4` PSO workers, `Skip Hold Off`, `2048 MiB` NVIDIA shader heap |
 | **`v1.0.6`** | **Ryzen 5 3600X · RTX 3080 10 GB · 16 GB · HDD** | Xbox Series S (Auto-Optimize) | 1080p · DLSS Balanced/Quality | FSR 3 FG `2x` + Reflex | **26.5 – 28.2 fps** (open world) | **~56 fps** | **5.8 ms** | **4,606 MB** cap (`3,977 MB` title pool kept, `~5.4 GB` VRAM) | Default Auto-Optimize profile on `<= 10.5 GB` VRAM + `16 GB`/HDD; crisp NPC faces & skin, `0` dropped bakes |
 | **`v1.0.6`** | **Ryzen 5 3600X · RTX 3080 10 GB · 16 GB · HDD** | Xbox Series X | 1080p · DLSS Balanced/Quality | FSR 3 FG `2x` + Reflex | **17.9 – 23.2 fps** (cutscene entry) | **37 fps** (HUD) | **8.4 – 11.3 ms** | **4,606 MB** (`6,236 -> 4,606 MB`), `5.8 GB` VRAM (`+0.8 GB` shared) | Higher draw count (`2,482 – 3,114` draws/frame); `0` dropped draws and non-black entry |
 | **`v1.0.51`** | **Core i5-11400F · RTX 3060 12 GB · 16 GB · HDD** | Standard | 720p / 1080p · Upscaled | OFF | **~30 fps (cap)** | -- | -- | Uncapped (`>= 11.5 GiB` VRAM) | Enters open-world free roam cleanly; `v1.0.6` further hardens one-shot NPC face/skin bakes |
 | **`v1.0.4`** | **Ryzen 5 3600X · RTX 3080 10 GB · 16 GB · HDD** | Xbox Series S | 720p · DLSS Performance | OFF | **13.9 – 14.7 fps** outdoor / **10.3 – 10.9 fps** interior | -- | **48.5 – 53.9 ms** (-40%) | `3,094 MB` pre-fix cliff | `thin` translation `-38%` (`385.5 -> 240.5 ms`), `memcpy -48%`; GPU wait near `0 ms` |
+
+<details>
+<summary>6 GB VRAM Laptop + NVMe Tuned Settings Profile (i5-12400HX · RTX 4050 Laptop · 24 GB DDR5-4800)</summary>
+
+Achieves **30+ raw fps**, **55–68 fps** in open-world free roam with 2x Frame Generation, and clean cutscene loading while staying inside 6 GB VRAM:
+
+- **Display & Frame Generation:** `Borderless` (`Allow Tearing: On`), `1920x1080`, `Frame Lock: 60 FPS` (or `Unlimited` on 120/144 Hz panels), `NVIDIA DLSS` (`Quality` or `Balanced`, `Sharpening: 0.10`), `NVIDIA DLSS FG` (`2x`, via `Get-NVIDIA-DLSS.cmd`, or `FSR 3`), `HUD-less FG: On`, `Reflex: Boost` (pauses automatically if using FSR FG).
+- **Graphics:** `Console Mode: Xbox Series S`, `Ray Tracing: Off`, `Ambient Light / Ambient Specular / Early Depth / Shader Replacements: On`, `Shadow / Reflection / Water Quality: Medium`, `CPU Draw-Call Boost: Off`, `LOD Scale: 0.75–0.85`, `Grass LOD: 0.55`, `Small Cull Threshold: 1.25–1.75`, `Texture Max Dimension: 2048`, `Anisotropic Filtering: 8x–16x`.
+- **Streaming & Storage:** `HDD Sequential I/O Reader: Off` (full NVMe queue depth), `DirectStorage Staging: 256 MB`, `Texture Stage Budget: 16 ms`, `Bounded Texture Catch-Up: Off`, `Disk Texture Store: On`, `Pipeline Binary Library: On`, `Active GPU Cache Route: Auto-Detect`, `PSO Background Workers: 4`, `Skip Startup Pipeline Hold: Off`.
+- **One-Time NVIDIA Setup:** Install DLSS DLLs (`Get-NVIDIA-DLSS.cmd`) and set the NVIDIA shader heap to `2048 MiB` (`MiamiViceRuntime.exe nv-profile --mb 2048` from Administrator PowerShell, or via the in-game `F1`/`F10` **Memory & Driver Heap** menu).
+
+</details>
 
 ### Storage Streaming & Loading Times
 
@@ -143,15 +156,17 @@ All runtime variables accept `MIVC_*` (primary), `MIAMIVICE_*`, `LARP_*`, and `V
 
 ---
 
-## What's Changed (v1.0.7)
+## What's Changed (v1.0.8)
 
-- **Sub-2-Minute Warm Mechanical HDD Boot-to-3D (`mivc-hle` DirectStorage & `mivc-gpu`):** Added status-barrier-safe `(source, offset)` elevator sorting, urgent priority queueing (`HDD_URGENT_STREAK_MAX = 6`), parallel SATA NCQ depth (`MIVC_DSTORAGE_HDD_CONCURRENCY=4`), durable SSD decode store prioritizing small hot-seek reads (`MIVC_DSTORAGE_HDD_CACHE_MB=2048`), and boot-time DirectStorage prefetching, cutting warm HDD boot-to-3D times from `8m 36s` down to `63.4s – 95.4s` (`191.2s` cold).
-- **Launcher-Matched In-Game Settings & MangoHud Performance Overlays (`F1`/`F10`, `F3`/`F9`):** Redesigned the `F1`/`F10` settings menu with zero-overlap HUD placement, launcher palette/pills/toggles, and `F3`/`F9` MangoHud-style compact & detailed telemetry cards with live CPU %, GPU °C, VRAM, RAM, and green frametime line graph while keeping `0` per-frame overhead when hidden.
-- **GUI Uninstaller (`MiamiViceUninstall.exe`) & In-App Updater Fixes (`v1.0.7`):** Added a standalone GUI uninstaller in the install folder (and Windows Installed Apps) with optional checkboxes to preserve or delete shader/PSO caches, DirectStorage caches, logs, and save games, and ensured `.zip`/`Setup.exe` updates plus folder browsing always target the active install directory without double-nesting `\MiamiVice`.
+- **`MiamiViceRuntime.exe` Rename & Surface Flicker Fixes:** Renamed the runtime binary from `victory.exe` to `MiamiViceRuntime.exe` across launcher, installer, uninstaller, scripts, and locales (keeping legacy `VICTORY_*`/`LARP_*` env fallbacks); fixed repeating surface light-to-dark flicker by restoring native TAA behavior, keeping `cpu_draw_boost` from downgrading GI/lighting quality on non-LowMaxFps presets, and bundling updated shader replacements (`191ecaed66eea3b1`, `1aa247ed3653b616`).
+- **Startup Pipeline Hold & No-Hold Reliability (`mivc-gpu`):** Normal startup hold (`MIVC_HOLD_PIPELINES=1`, now kept on by default and in Auto-Optimize) queues only previously drawn, dispatched, and bake pipelines when history exists instead of the full listed catalog, preventing both multi-minute holds and black-screen / 1–2 FPS dropped draws after loading. Also fixed a blob-key mismatch in `MIVC_HOLD_PIPELINES=0` and raised steady background workers so no-hold launches do not throttle to `1` thread.
+- **Per-Volume HDD Auto-Detection & Upstream Performance Ports (`mivc-hle`, `mivc-gpu`):** Tracked rotational seek-penalty classification per volume / opened file so SSD/NVMe archives keep full NVMe concurrency even on mixed-drive systems; ported `mimalloc`, `xmem` placeholder joins, `ownedslab` sub-allocation, detour protection checks, and SDL touchpad-to-VIEW mapping.
+- **Client Path Auto-Selection & Upgrade Migrations (`launcher`):** Removed hardcoded local developer paths, automatically clears stale non-existent dev `game_exe` entries and legacy `skip_startup_pipeline_hold: true` configs on load/update, opens a folder picker on **Play** when no game path is set yet, removes leftover `victory.exe`, and checks/applies the `2048 MiB` NVIDIA shader heap profile on install/update.
 
 <details>
-<summary>Previous Releases: v1.0.6 & v1.0.51 Summary</summary>
+<summary>Previous Releases: v1.0.7, v1.0.6 & v1.0.51 Summary</summary>
 
+- **v1.0.7:** Sub-2-minute warm mechanical HDD boot-to-3D (`63.4s – 95.4s` warm / `191.2s` cold), launcher-matched `F1`/`F10` Settings & `F3`/`F9` MangoHud telemetry overlays, standalone GUI uninstaller (`MiamiViceUninstall.exe`), and in-place `.zip`/`Setup.exe` updater targeting.
 - **v1.0.6:** Separated true one-shot `BAKE_PIXEL_SHADERS` passes (`0` dropped face/skin bakes, non-black fast entry with `MIVC_HOLD_PIPELINES=0`), smoothed `auto_stream_budget()` for 8–12 GB GPUs (`4,606 MB` on 10 GB), raised `kept_limit()` to `target / 14`, tuned launcher `Auto-Optimize` and `build_launch_env()` defaults, and upgraded registry-backed `--dir` updater support.
 - **v1.0.51:** Integrated `#939` placed-view SRV/UAV rebuild, `#1256`/`#889` memory reaping, `#1162` RAM floor, `#1122` budget scaling, Ada/Blackwell MFG unlocker, AVX2 shadow diffing, and `F8` auto-center toggle; fixed launcher env mappings (`LARP_FRAME_RATE=1000`, `LARP_TEXTURE_DETAIL`, `blobs*` PSO scanning, PlayStation control labels).
 
