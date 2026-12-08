@@ -40,7 +40,7 @@ Playable in the open world on Windows 10/11 (64-bit) with DirectX 12. Performanc
 
 ## Quick Start
 
-1. **Install or extract MiamiVice** from the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (`MiamiVice-Setup-v1.0.9.exe` or `MiamiVice-v1.0.9-win64.zip`) into a local folder, preferably on an SSD. Both packages include `MiamiViceUninstall.exe` in the install folder (and Windows Installed Apps) with checkboxes to selectively keep or delete caches and saves when uninstalling.
+1. **Install or extract MiamiVice** from the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (`MiamiVice-Setup-v1.1.0.exe` or `MiamiVice-v1.1.0-win64.zip`) into a local folder, preferably on an SSD. Both packages include `MiamiViceUninstall.exe` in the install folder (and Windows Installed Apps) with checkboxes to selectively keep or delete caches and saves when uninstalling.
 2. **Launch `MiamiVice.exe`**: On first launch, an interactive product tour highlights where every essential setting lives.
 3. **Select your game folder**: Click **Play** (which opens a folder picker automatically if no game path is set yet) or open **Game & Paths** -> **Select Game Folder (Auto-Detect)** and pick your local `game_scarlett_master.exe` folder. Cache and Save folders automatically route to your fastest SSD unless customized.
 4. *(Optional)* **Install Upscaler SDKs**: In **Performance** -> **Upscaler SDKs**, click **NVIDIA DLSS** or **AMD FSR** to download official binaries locally (`Get-NVIDIA-DLSS.cmd` / `Get-AMD-FSR.cmd`).
@@ -156,7 +156,7 @@ Achieves **30+ raw fps**, **55–68 fps** in open-world free roam with 2x Frame 
 
 ---
 
-## What's Changed (v1.0.9)
+## What's Changed (v1.1.0)
 
 - **6 GB VRAM Stream Pool & Keylento Deadlock Fix (`pager.rs`, `mips.rs`, `config.rs`, `runner.rs`):** Raised the 6 GB VRAM `auto_stream_budget()` floor from `1,717 MiB` to `2,240 MiB`, added a bounded `512 MiB` emergency streaming-pause loan paired with immediate lock-free kept-mip trimming to prevent `0x80000003` pressure deadlocks (`card_room_mb == 0`), switched launcher Auto-Optimize on 6 GB + >=16 GB RAM PCs to keep Xbox Series S `1080p` / `2048` textures (`MIVC_KEPT_MIPS_MB=192`) instead of downgrading to `1024`, and recovered cleanly from stale `.tmp-*` shader/pipeline cache files (`#2161`). *(Note: a clean full shader compile contains ~27k files — `25,753` precompiled DXIL entries plus ~1–2k runtime shaders; 50k+ folder counts come from prior-build hashes retained across updates.)*
 - **Upstream Runtime & GPU Stability Ports:** Ported `FenceRef` COM lifetime retention across deferred waits/signals (`#3033`), hybrid-laptop high-performance DXGI adapter matching and Streamline projection validation/history resets (`#655`, `#590`), tile unmap copy-queue ordering (`#2378`), view-heap null sampler fallback and quiet 0-element buffer views (`#3196`, `#2493`), copyback seqlock Acquire/Release ordering (`#1774`), enhanced barrier normalization (`#2389`), BVH packed index block scans past 4096 (`#2282`), draw rect scratch overflow guard (`#2251`), pipeline saturating buffer offset (`#3245`), 48-bit DRED fault sign extension (`#2484`), quoted env path trimming (`#2743`), startup NVIDIA heap advisory log (`#2988`), replay snapshot TLS null checks (`#2274`), and pager refusal INFO diagnostics.
