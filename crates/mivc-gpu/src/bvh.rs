@@ -49,7 +49,7 @@ fn read<T: Copy + Default>(at: u64) -> Option<T> {
 /// records after it, then a dword per triangle (the second header dword
 /// counts them), then 16-bit indices, which a block record places at up
 /// to 2 × 0x1FFFF bytes and a triangle's dword up to 254 bytes further.
-/// The end is taken from the block records (at most 4096 read); 0 if the
+/// The end is taken from the block records (all of them read); 0 if the
 /// header cannot be read. The bytes are read from the system copy of a
 /// piece's address.
 pub(crate) fn packed_indices(ib: u64) -> u64 {
@@ -60,17 +60,26 @@ pub(crate) fn packed_indices(ib: u64) -> u64 {
         return 0;
     };
     let blocks = u64::from(d0 & 0x1FFFF);
+    let mut records = vec![0u8; (blocks * 16) as usize];
+    if records.is_empty() || crate::host::read_into((ib + 12) as *const u8, &mut records) {
+        packed_indices_len(d0, d1, &records)
+    } else {
+        packed_indices_len(d0, d1, &[])
+    }
+}
+
+/// The header and block-record arithmetic of [`packed_indices`], pure.
+fn packed_indices_len(d0: u32, d1: u32, records: &[u8]) -> u64 {
+    let blocks = u64::from(d0 & 0x1FFFF);
     let triangles = 12 + 16 * blocks;
     let indices = triangles + 4 * u64::from(d1);
     let mut furthest = 0u64;
-    let mut records = vec![0u8; (blocks.min(4096) * 16) as usize];
-    if !records.is_empty() && crate::host::read_into((ib + 12) as *const u8, &mut records) {
-        for r in records.chunks_exact(16) {
-            let x = u32::from_le_bytes([r[0], r[1], r[2], r[3]]);
-            let y = u32::from_le_bytes([r[4], r[5], r[6], r[7]]);
-            furthest = furthest.max(u64::from(((x << 2) & 0x1_0000) | (y & 0xFFFF)));
-        }
-    } else {
+    for r in records.chunks_exact(16) {
+        let x = u32::from_le_bytes([r[0], r[1], r[2], r[3]]);
+        let y = u32::from_le_bytes([r[4], r[5], r[6], r[7]]);
+        furthest = furthest.max(u64::from(((x << 2) & 0x1_0000) | (y & 0xFFFF)));
+    }
+    if records.is_empty() {
         furthest = 0x1FFFF;
     }
     indices + 2 * furthest + 256 + 4
@@ -315,4 +324,41 @@ pub(crate) fn timing_line(by: &[(String, (u64, u64, u64))], frames: f64) {
         ms(walks.iter().map(|w| w.2).sum()),
         if walk_text.is_empty() { "none".to_owned() } else { walk_text.join(", ") },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::packed_indices_len;
+
+    fn record(x: u32, y: u32) -> [u8; 16] {
+        let mut r = [0u8; 16];
+        r[0..4].copy_from_slice(&x.to_le_bytes());
+        r[4..8].copy_from_slice(&y.to_le_bytes());
+        r
+    }
+
+    #[test]
+    fn packed_indices_len_preserved_within_old_cap() {
+        let blocks = 100u32;
+        let d1 = 50u32;
+        let mut records = Vec::new();
+        for i in 0..blocks {
+            records.extend_from_slice(&record(0, if i == 30 { 0x1234 } else { 0 }));
+        }
+        let expected = 12 + 16 * u64::from(blocks) + 4 * u64::from(d1) + 2 * 0x1234 + 256 + 4;
+        assert_eq!(packed_indices_len(blocks, d1, &records), expected);
+    }
+
+    #[test]
+    fn packed_indices_len_scans_past_4096_records() {
+        let blocks = 5000u32;
+        let d1 = 10000u32;
+        let mut records = Vec::new();
+        for i in 0..blocks {
+            records.extend_from_slice(&record(0, if i == 4500 { 0xFFFF } else { 0 }));
+        }
+        let expected = 12 + 16 * u64::from(blocks) + 4 * u64::from(d1) + 2 * 0xFFFF + 256 + 4;
+        assert_eq!(expected, 251342);
+        assert_eq!(packed_indices_len(blocks, d1, &records), expected);
+    }
 }

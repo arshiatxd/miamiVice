@@ -1119,7 +1119,7 @@ impl LauncherConfig {
 
         let constrain_to_series_s = hw.vram_mb <= 10_500 && (hw.is_16gb_or_less() || hw.game_is_hdd);
 
-        if hw.gpu_tier == GpuTier::Entry || hw.is_8gb_tier() {
+        if (hw.gpu_tier == GpuTier::Entry && hw.vram_mb < 5_500) || hw.is_8gb_tier() {
             let base = if hw.is_8gb_tier() { HardwarePreset::LowMaxFps } else { HardwarePreset::XboxSeriesS };
             self.apply_preset(base, hw);
             self.resolution = pick_res(1280, 720);
@@ -1135,7 +1135,7 @@ impl LauncherConfig {
             self.ambient_specular = false;
             self.motion_blur = false;
             self.anisotropic = 4;
-        } else if hw.gpu_tier == GpuTier::Mid {
+        } else if hw.gpu_tier == GpuTier::Mid || (hw.gpu_tier == GpuTier::Entry && hw.vram_mb >= 5_500) {
             let base = if hw.vram_mb >= 8000 && !constrain_to_series_s {
                 HardwarePreset::XboxSeriesX
             } else {
@@ -1216,7 +1216,7 @@ impl LauncherConfig {
         };
         self.thin_threads = 0;
 
-        self.texture_max_dim = if hw.vram_mb <= 7500 || hw.is_8gb_tier() {
+        self.texture_max_dim = if hw.vram_mb < 5_500 || (hw.is_8gb_tier() && hw.vram_mb <= 6_500) {
             1024
         } else if hw.vram_mb < 10_000 {
             2048
@@ -2411,5 +2411,27 @@ mod tests {
         assert_eq!(cfg.texture_stage_ms, 32);
         assert!(!cfg.texture_catchup);
         assert_eq!(cfg.pipeline_workers, 8);
+    }
+
+    #[test]
+    fn auto_optimize_6gb_vram_with_sufficient_ram_keeps_2048_textures_and_series_s() {
+        let mut hw = HardwareInfo::default();
+        hw.gpu_name = "NVIDIA GeForce RTX 4050 Laptop GPU".into();
+        hw.gpu_tier = GpuTier::Entry;
+        hw.vram_mb = 5920;
+        hw.total_ram_mb = 24_284;
+        hw.logical_cpus = 12;
+        hw.game_is_hdd = false;
+
+        let mut cfg = LauncherConfig::default();
+        let _ = cfg.apply_auto_optimize(&hw, true, true);
+        assert_eq!(cfg.preset, HardwarePreset::XboxSeriesS);
+        assert_eq!(cfg.texture_max_dim, 2048);
+        assert!(!cfg.ray_tracing);
+        assert_eq!(cfg.resolution, DisplayResolution::new(1920, 1080));
+
+        hw.vram_mb = 4096;
+        let _ = cfg.apply_auto_optimize(&hw, true, true);
+        assert_eq!(cfg.texture_max_dim, 1024);
     }
 }

@@ -24,7 +24,7 @@ pub struct Config {
 impl Config {
     /// Loads configuration from the environment.
     pub fn load() -> Result<Self> {
-        let env_path = |k: &str| crate::env_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+        let env_path = |k: &str| crate::env_os(k).and_then(|v| env_path_value(&v));
         let cache_dir = env_path("MIVC_CACHE_DIR").map_or_else(|| default_dir("cache"), Ok)?;
         let data_dir = env_path("MIVC_DATA_DIR").map_or_else(|| default_dir("data"), Ok)?;
         Ok(Config { game_dir: env_path("MIVC_GAME_DIR"), cache_dir, data_dir })
@@ -61,9 +61,21 @@ pub fn pipelines_override(env: Option<&OsStr>, setting: Option<&str>) -> Option<
         return Some((PathBuf::from(dir), PipelinesFrom::Env));
     }
     let dir = setting
-        .map(|v| v.trim().trim_matches('"').trim())
+        .map(unquoted)
         .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("default"))?;
     Some((PathBuf::from(dir), PipelinesFrom::Settings))
+}
+
+fn unquoted(value: &str) -> &str {
+    value.trim().trim_matches('"').trim()
+}
+
+/// An environment value as a path: surrounding spaces and quotes go, as cmd
+/// keeps them (`set LARP_CACHE_DIR="D:\my cache"`); a value that is not
+/// Unicode is taken as it is. Empty after that, as unset.
+fn env_path_value(v: &OsStr) -> Option<PathBuf> {
+    let v = v.to_str().map_or(v, |s| OsStr::new(unquoted(s)));
+    if v.is_empty() { None } else { Some(PathBuf::from(v)) }
 }
 
 /// Creates and validates an absolute cache directory located outside the source tree.
@@ -176,6 +188,20 @@ mod tests {
         std::fs::write(&file, b"").expect("the scratch file");
         assert!(cache_dir_at(&file.join("pipelines")).is_err());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_plain_environment_value_is_taken_as_it_is() {
+        assert_eq!(env_path_value(OsStr::new(r"D:\pso")), Some(PathBuf::from(r"D:\pso")));
+    }
+
+    #[test]
+    fn an_environment_path_value_is_trimmed_and_unquoted() {
+        assert_eq!(
+            env_path_value(OsStr::new("\"D:\\my pso\"")),
+            Some(PathBuf::from(r"D:\my pso"))
+        );
+        assert_eq!(env_path_value(OsStr::new("\"\"")), None);
     }
 
     #[test]

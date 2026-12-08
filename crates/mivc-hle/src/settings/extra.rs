@@ -348,9 +348,20 @@ pub(super) fn restart() -> bool {
 /// (none: the driver's default, 512).
 static HEAP: Mutex<Option<Option<u32>>> = Mutex::new(None);
 
-/// The shader heap as `larp run` read it at the start.
+/// The shader heap as `larp run` read it at the start; logged so
+/// device-removed reports confirm whether the 512 MiB default is active.
 pub fn shader_heap_is(read: Option<Option<u32>>) {
+    if let Some(line) = heap_line(read) {
+        mivc_core::safe_println!("nvidia         {line}");
+    }
     *HEAP.lock().unwrap_or_else(|e| e.into_inner()) = read;
+}
+
+fn heap_line(read: Option<Option<u32>>) -> Option<String> {
+    Some(match read? {
+        None => "shader heap: 512 MiB, the driver's default (`MiamiViceRuntime.exe nv-profile --mb 2048` raises it)".to_owned(),
+        Some(mb) => format!("shader heap: {mb} MiB, from the driver profile"),
+    })
 }
 
 pub(super) fn heap() -> Option<Option<u32>> {
@@ -458,6 +469,19 @@ mod tests {
             );
             assert!(super::super::parse(setting, value).is_some(), "{key} must offer {value}");
         }
+    }
+
+    #[test]
+    fn heap_line_says_the_size_and_nothing_without_an_nvidia_driver() {
+        assert_eq!(heap_line(None), None);
+        assert_eq!(
+            heap_line(Some(None)).as_deref(),
+            Some("shader heap: 512 MiB, the driver's default (`MiamiViceRuntime.exe nv-profile --mb 2048` raises it)")
+        );
+        assert_eq!(
+            heap_line(Some(Some(2048))).as_deref(),
+            Some("shader heap: 2048 MiB, from the driver profile")
+        );
     }
 
     #[test]

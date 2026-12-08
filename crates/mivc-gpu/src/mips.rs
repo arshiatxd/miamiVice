@@ -227,7 +227,7 @@
 //! texture (`LARP_KEPT_CHECK`); no budget reported for the card.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -1680,13 +1680,19 @@ impl Store {
     /// textures' heaps have the free space the card's budget asks for
     /// (module comment, "The limit"; the bytes dropped whose textures may
     /// not have gone yet count as free). With no budget reported, nothing
-    /// is kept. The card is queried once a frame. The ceiling is enforced
-    /// at every keep because a frame can release tens of textures.
+    /// is kept unless an explicit limit is set. The card is queried once a frame
+    /// unless an emergency trim was requested by the streaming pager. The ceiling
+    /// is enforced at every keep because a frame can release tens of textures.
     fn trim(&mut self) {
+        let emergency = EMERGENCY_TRIM.swap(false, Relaxed);
         if self.kept.is_empty() {
             return;
         }
         let frame = crate::frame::current();
+        if emergency {
+            while self.drop_oldest(frame).is_some() {}
+            return;
+        }
         if self.looked == Some(frame) {
             self.trim_to_limit(frame);
             return;
@@ -1695,12 +1701,15 @@ impl Store {
         let finished = crate::host::finished();
         self.going.retain(|&(started, at, _)| finished < started || frame < at + GOING_FRAMES);
         let Some(f) = crate::cardmem::figures() else {
-            premise(KEPT_NO_BUDGET, || "the system reports no budget for the card's memory: nothing is kept".into());
-            self.limit = 0;
+            premise(KEPT_NO_BUDGET, || {
+                "the system reports no budget for the card's memory: nothing is kept, or up to LARP_KEPT_MIPS_MB if set"
+                    .into()
+            });
+            self.limit = kept_limit(None, kept_cap());
             self.trim_to_limit(frame);
             return;
         };
-        self.limit = kept_limit(f.target(), kept_cap());
+        self.limit = kept_limit(Some(f.target()), kept_cap());
         self.trim_to_limit(frame);
         let going: u64 = self.going.iter().map(|g| g.2).sum();
         let asked = f.used.saturating_add(f.reserve()).saturating_sub(f.target());
@@ -1738,9 +1747,24 @@ impl Store {
     }
 }
 
-/// An explicit launch limit takes precedence over the target-based ceiling.
-fn kept_limit(target: u64, cap: Option<u64>) -> u64 {
-    cap.unwrap_or_else(|| (target / 14).clamp(192 << 20, 768 << 20))
+/// Set lock-free by `crate::pager` during an emergency streaming-pause loan so
+/// the next trim drops every kept mip texture to free card memory without
+/// taking `mips`'s lock under `g_xmem_pager_lock`.
+static EMERGENCY_TRIM: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn request_emergency_trim() {
+    EMERGENCY_TRIM.store(true, Relaxed);
+}
+
+/// An explicit launch limit takes precedence over the target-based ceiling,
+/// with a budget for the card's memory (`target`) or without one (then
+/// nothing is kept unless the limit asks for it).
+fn kept_limit(target: Option<u64>, cap: Option<u64>) -> u64 {
+    match (cap, target) {
+        (Some(cap), _) => cap,
+        (None, Some(target)) => (target / 14).clamp(192 << 20, 768 << 20),
+        (None, None) => 0,
+    }
 }
 
 /// `LARP_KEPT_MIPS_MB=<n>`: an optional override of [`kept_limit`], in MiB.
@@ -1766,11 +1790,18 @@ mod kept_cap_tests {
 
     #[test]
     fn the_mip_ceiling_scales_with_the_target_and_honours_explicit_limits() {
-        assert_eq!(kept_limit(0, None), 192 << 20);
-        assert_eq!(kept_limit(7168 << 20, None), 512 << 20);
-        assert_eq!(kept_limit(u64::MAX, None), 768 << 20);
-        assert_eq!(kept_limit(7680 << 20, Some(0)), 0);
-        assert_eq!(kept_limit(7680 << 20, Some(1024 << 20)), 1024 << 20);
+        assert_eq!(kept_limit(Some(0), None), 192 << 20);
+        assert_eq!(kept_limit(Some(7168 << 20), None), 512 << 20);
+        assert_eq!(kept_limit(Some(u64::MAX), None), 768 << 20);
+        assert_eq!(kept_limit(Some(7680 << 20), Some(0)), 0);
+        assert_eq!(kept_limit(Some(7680 << 20), Some(1024 << 20)), 1024 << 20);
+    }
+
+    #[test]
+    fn with_no_card_budget_only_an_explicit_limit_keeps_anything() {
+        assert_eq!(kept_limit(None, None), 0);
+        assert_eq!(kept_limit(None, Some(256 << 20)), 256 << 20);
+        assert_eq!(kept_limit(None, Some(0)), 0);
     }
 
     #[test]

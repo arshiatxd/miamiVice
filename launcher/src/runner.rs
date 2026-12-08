@@ -568,7 +568,9 @@ pub fn build_launch_env(
     if hw.is_16gb_or_less() {
         env.insert("MIVC_HOST_RAM_FLOOR_MB".into(), "768".into());
     }
-    if hw.vram_mb <= 8_500 {
+    if hw.vram_mb <= 6_500 {
+        env.insert("MIVC_KEPT_MIPS_MB".into(), "192".into());
+    } else if hw.vram_mb <= 8_500 {
         env.insert("MIVC_KEPT_MIPS_MB".into(), "256".into());
     }
     if cfg.shader_replace_enabled {
@@ -2082,6 +2084,10 @@ mod tests {
         hw.vram_mb = 8_192;
         let env_8g = build_launch_env(&cfg, &hw, Some(GpuVendor::Nvidia));
         assert_eq!(env_8g.get("MIVC_KEPT_MIPS_MB").map(String::as_str), Some("256"));
+
+        hw.vram_mb = 5_920;
+        let env_6g = build_launch_env(&cfg, &hw, Some(GpuVendor::Nvidia));
+        assert_eq!(env_6g.get("MIVC_KEPT_MIPS_MB").map(String::as_str), Some("192"));
     }
 
     #[test]
