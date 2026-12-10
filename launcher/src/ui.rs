@@ -101,7 +101,7 @@ impl Tab {
             Self::Game => "Game folder auto-validation, SSD folder routing, and hardware preflight.",
             Self::Controls => "Interactive DualSense/Xbox diagram mapping and multi-context KB/M keybinds.",
             Self::Saves => "Inspect save progress, atomic backups, and live Save Editor.",
-            Self::Mods => "Built-in camera/input hooks, trainer toggle, and external runtime plugins.",
+            Self::Mods => "",
             Self::Advanced => "Desktop shortcut, F2 Mod Menu toggle, guided tour, diagnostics, and runtime logs.",
         }
     }
@@ -1036,7 +1036,10 @@ impl eframe::App for MiamiViceApp {
                     self.paint_palms_backdrop(ui, full, &pal, if pal.dark { 24 } else { 18 });
                     Frame::new().inner_margin(Margin::symmetric(24, 18)).show(ui, |ui| {
                         ui.label(RichText::new(self.tab.title()).size(22.0).strong().color(pal.text));
-                        ui.label(RichText::new(self.tab.subtitle()).size(12.5).color(pal.text_muted));
+                        let sub = self.tab.subtitle();
+                        if !sub.is_empty() {
+                            ui.label(RichText::new(sub).size(12.5).color(pal.text_muted));
+                        }
                         ui.add_space(12.0);
                         let mut scroll = ScrollArea::vertical().id_salt("main_scroll");
                         if std::env::var("MIAMIVICE_PREVIEW_STATE").as_deref() == Ok("saves_editor") {
