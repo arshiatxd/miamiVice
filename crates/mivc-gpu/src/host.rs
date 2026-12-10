@@ -2237,6 +2237,36 @@ fn create() -> windows::core::Result<Host> {
         mivc_shader::emit::set_host_nvidia(vendor == Some(0x10de));
         // AMD's translations take the AMD-only workarounds (first-lane heap index, live quads).
         mivc_shader::emit::set_host_amd(vendor == Some(0x1002));
+        // The RX 6000 (RDNA 2) workarounds (`crate::amdgen`): by the card's device id, else (an
+        // id the table does not know) by its driver offering no byte offset views.
+        let rdna2 = match ids {
+            Some((0x1002, id)) => {
+                let mut options = [0i32; 4];
+                // `D3D12_FEATURE_DATA_D3D12_OPTIONS22`: its second BOOL is
+                // CreateByteOffsetViewsSupported.
+                let byte_offset_views = device
+                    .CheckFeatureSupport(D3D12_FEATURE(65), options.as_mut_ptr().cast(), size_of_val(&options) as u32)
+                    .is_ok()
+                    && options[1] != 0;
+                let generation = crate::amdgen::generation(id);
+                if crate::amdgen::driver_too_old(generation, byte_offset_views) {
+                    tracing::warn!(
+                        "host device: the AMD driver offers no byte offset views, older than MiamiVice is tested with; \
+                         update the driver if the device is lost"
+                    );
+                }
+                crate::amdgen::rdna2_workarounds(generation, byte_offset_views)
+            }
+            _ => false,
+        };
+        mivc_shader::emit::set_host_rdna2(rdna2);
+        if rdna2 {
+            tracing::info!(
+                quad_live = mivc_shader::emit::quad_live_on(),
+                heap_nonuniform = ?mivc_shader::emit::heap_nonuniform_programs().iter().map(|h| format!("{h:016x}")).collect::<Vec<_>>(),
+                "shader translation: RX 6000 workarounds (MIVC_QUAD_LIVE, MIVC_HEAP_NONUNIFORM)"
+            );
+        }
         if let Some(programs) = mivc_shader::emit::no_live_quads_key() {
             tracing::info!(
                 programs,

@@ -86,6 +86,11 @@ fn build() -> &'static [u8; 32] {
         hash.update(&[u8::from(mivc_shader::emit::heap_first_lane())]);
         // And whether pixel programs get their live-quad test (`MIVC_QUAD_LIVE`).
         hash.update(&[u8::from(mivc_shader::emit::quad_live_on())]);
+        // And the programs whose heap indices are marked non-uniform (by host and
+        // `MIVC_HEAP_NONUNIFORM`).
+        for program in mivc_shader::emit::heap_nonuniform_programs() {
+            hash.update(&program.to_le_bytes());
+        }
         // So are the switches a translation reads: without them here a
         // run with a translator switch set is served the translations an
         // earlier run of the same executable cached with the switch unset.

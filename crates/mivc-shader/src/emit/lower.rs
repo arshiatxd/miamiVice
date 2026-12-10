@@ -2075,29 +2075,128 @@ mod bvh_fence_tests {
     }
 }
 
-/// Whether a pixel program's live-quad test (`quad_live`: helper lanes and quad reads ahead of
-/// a discard) is made: on by default; `MIVC_QUAD_LIVE=0` (or `LARP_QUAD_LIVE`) turns it off,
-/// and the quad then counts as live (as where the test cannot be made). Upstream turns it off
-/// by default on AMD RDNA 2 under Windows, where `createHandleFromHeap` inside the divergent
-/// code the test makes faulted even with heap indices read as one value (RX 6750 XT, RX 6800 XT);
-/// without RDNA 2 detection here it is a switch for those cards.
-pub fn quad_live_on() -> bool {
-    quad_live_for(crate::env_var("LARP_QUAD_LIVE").as_deref())
+/// Whether the host takes the RX 6000 (RDNA 2) workarounds; see [`set_host_rdna2`].
+static HOST_RDNA2: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tells the translator whether the host card takes the RX 6000 (RDNA 2) workarounds: an AMD
+/// card of that generation by its device id, or an unknown AMD card whose driver offers no byte
+/// offset views (`mivc_gpu`'s `amdgen::rdna2_workarounds`).
+pub fn set_host_rdna2(on: bool) {
+    HOST_RDNA2.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn quad_live_for(asked: Option<&str>) -> bool {
-    asked.is_none_or(|v| v.trim() != "0")
+fn host_rdna2() -> bool {
+    HOST_RDNA2.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether a pixel program's live-quad test (`quad_live`: helper lanes and quad reads ahead of
+/// a discard) is made: off by default on [`set_host_rdna2`] hosts, on elsewhere;
+/// `MIVC_QUAD_LIVE=0|1` (or `LARP_QUAD_LIVE`) overrides. Off, the quad counts as live (as where
+/// the test cannot be made). Why: on RDNA 2 under Windows, `createHandleFromHeap` inside the
+/// divergent code the test makes faulted even with a non-uniform index (RX 6750 XT), and with
+/// heap indices read as one value ([`heap_first_lane`]) an RX 6800 XT still lost the device.
+pub fn quad_live_on() -> bool {
+    quad_live_for(crate::env_var("LARP_QUAD_LIVE").as_deref(), host_rdna2())
+}
+
+fn quad_live_for(asked: Option<&str>, rdna2: bool) -> bool {
+    match asked.map(str::trim) {
+        Some("1") => true,
+        Some("0") => false,
+        _ => !rdna2,
+    }
+}
+
+/// Programs whose every non-constant heap index is marked non-uniform (`NonUniformResourceIndex`)
+/// in [`super::shader::Shader::heap_handle`], by the 16-hex-digit hash the log names them by.
+///
+/// In these compute programs the lowering gives the lanes of one wave different indices (a
+/// scalar joined behind a per-lane branch) without the mark; on RDNA 2 the wave then samples a
+/// slot holding another kind of view, a page fault outside every resource. 3e28ebd6128bd351 is
+/// the first-cutscene and damage-effect crash (an RX 6650 XT ran it marked without the fault).
+/// Marking every index of non-pixel programs made amdxc64 crash on an RX 7800 XT, so it stays a
+/// short list. On by default on [`set_host_rdna2`] hosts. `MIVC_HEAP_NONUNIFORM`: unset, empty
+/// or `default` the host's default; `on`/`1` the default list on any host; `off`/`0`/`none`
+/// none; or hashes separated by commas (`0x` allowed), which replace the list (`default` among
+/// them adds the default list). A value with none of these keeps the default.
+pub fn heap_nonuniform_programs() -> Vec<u64> {
+    const RDNA2: &[u64] = &[0x3e28_ebd6_128b_d351];
+    let host = if host_is_amd() && host_rdna2() { RDNA2.to_vec() } else { Vec::new() };
+    parse_heap_nonuniform(&crate::env_var("LARP_HEAP_NONUNIFORM").unwrap_or_default(), host, RDNA2)
+}
+
+/// [`heap_nonuniform_programs`] of `value`, with `host` the host's default list and `forced` the
+/// list `on` gives.
+fn parse_heap_nonuniform(value: &str, host: Vec<u64>, forced: &[u64]) -> Vec<u64> {
+    let value = value.trim().to_ascii_lowercase();
+    match value.as_str() {
+        "" | "default" => host,
+        "off" | "0" | "none" | "false" | "no" => Vec::new(),
+        "on" | "1" | "true" | "yes" => forced.to_vec(),
+        list => {
+            let mut programs = Vec::new();
+            let mut understood = false;
+            for token in list.split(',').map(str::trim) {
+                if token == "default" {
+                    programs.extend(host.iter().copied());
+                    understood = true;
+                    continue;
+                }
+                let digits = token.strip_prefix("0x").unwrap_or(token);
+                if digits.len() == 16
+                    && let Ok(h) = u64::from_str_radix(digits, 16)
+                {
+                    programs.push(h);
+                    understood = true;
+                }
+            }
+            if understood { programs } else { host }
+        }
+    }
+}
+
+/// Whether the program being emitted ([`super::by_hash::current_hash`]) is one of
+/// [`heap_nonuniform_programs`].
+pub(super) fn heap_nonuniform_here() -> bool {
+    let hash = super::by_hash::current_hash();
+    hash != 0 && heap_nonuniform_programs().contains(&hash)
 }
 
 #[cfg(test)]
-mod quad_live_tests {
-    use super::quad_live_for;
+mod rdna2_tests {
+    use super::{parse_heap_nonuniform as parse, quad_live_for};
+    const A: u64 = 0x3e28_ebd6_128b_d351;
+    const B: u64 = 0x3e7c_51f5_a390_d0f0;
 
     #[test]
-    fn the_live_quad_test_is_on_unless_asked_off() {
-        assert!(quad_live_for(None));
-        assert!(quad_live_for(Some("1")));
-        assert!(!quad_live_for(Some(" 0 ")));
+    fn the_live_quad_test_is_off_on_rx_6000_unless_asked() {
+        assert!(quad_live_for(None, false));
+        assert!(!quad_live_for(None, true));
+        assert!(quad_live_for(Some("1"), true));
+        assert!(!quad_live_for(Some(" 0 "), false));
+        assert!(!quad_live_for(Some("maybe"), true));
+    }
+
+    #[test]
+    fn heap_nonuniform_default_and_off() {
+        assert_eq!(parse("", vec![A], &[A]), vec![A]);
+        assert_eq!(parse(" Default ", vec![A], &[A]), vec![A]);
+        assert_eq!(parse("", vec![], &[A]), Vec::<u64>::new());
+        for off in ["off", "0", "NONE", "false", "no"] {
+            assert!(parse(off, vec![A], &[A]).is_empty(), "{off}");
+        }
+        for on in ["on", "1", "TRUE", "yes"] {
+            assert_eq!(parse(on, vec![], &[A]), vec![A], "{on}");
+        }
+    }
+
+    #[test]
+    fn heap_nonuniform_lists_and_junk() {
+        assert_eq!(parse("3e28ebd6128bd351,3e7c51f5a390d0f0", vec![A], &[A]), vec![A, B]);
+        assert_eq!(parse("0x3E7C51F5A390D0F0", vec![A], &[A]), vec![B]);
+        assert_eq!(parse("default, 3e7c51f5a390d0f0", vec![A], &[A]), vec![A, B]);
+        assert_eq!(parse("compute", vec![A], &[A]), vec![A]);
+        assert_eq!(parse("3e28ebd6", vec![A], &[A]), vec![A]);
     }
 }
 
