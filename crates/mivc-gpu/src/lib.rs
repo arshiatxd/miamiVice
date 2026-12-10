@@ -20,6 +20,9 @@ pub mod framewaits;
 #[cfg(feature = "aftermath")]
 mod aftermath;
 mod allocators;
+// The RX 6000 rule and the old-driver check are for the RDNA 2 shader workarounds still to come.
+#[allow(dead_code)]
+mod amdgen;
 mod askwhy;
 mod texheap;
 mod barriers;

@@ -2217,7 +2217,23 @@ fn create() -> windows::core::Result<Host> {
             .ok();
         // NVIDIA's graphics stages read user data at rows the driver cannot know
         // (`mivc_shader::emit::USER_ZERO`), whichever way the device was chosen.
-        let vendor = adapter.as_ref().and_then(|a| a.GetDesc1().ok()).map(|d| d.VendorId);
+        let ids = adapter.as_ref().and_then(|a| a.GetDesc1().ok()).map(|d| (d.VendorId, d.DeviceId));
+        let vendor = ids.map(|(v, _)| v);
+        if let Some((0x1002, device)) = ids {
+            // The card's generation by its PCI device id (`crate::amdgen`), not by its driver.
+            let generation = crate::amdgen::generation(device);
+            let driver = adapter
+                .as_ref()
+                .and_then(|a| a.CheckInterfaceSupport(&IDXGIDevice::IID).ok())
+                .map(crate::amdgen::driver_version)
+                .unwrap_or_else(|| "unknown".to_owned());
+            tracing::info!(
+                card = %format!("1002:{device:04x}"),
+                generation = generation.map_or("not in the table", crate::amdgen::AmdGen::name),
+                driver = %driver,
+                "host device: AMD GPU detected (AMD workarounds active; NVIDIA unaffected)"
+            );
+        }
         mivc_shader::emit::set_host_nvidia(vendor == Some(0x10de));
         // AMD's translations take the AMD-only workarounds (first-lane heap index, live quads).
         mivc_shader::emit::set_host_amd(vendor == Some(0x1002));
@@ -14841,6 +14857,14 @@ impl Host {
             .as_ref()
             .and_then(|a| unsafe { a.GetDesc1() }.ok())
             .map_or(0, |d| d.DedicatedVideoMemory as u64)
+    }
+
+    /// The host adapter's PCI vendor and device id, if the adapter can say.
+    pub(crate) fn adapter_ids(&self) -> Option<(u32, u32)> {
+        self.adapter
+            .as_ref()
+            .and_then(|a| unsafe { a.GetDesc1() }.ok())
+            .map(|d| (d.VendorId, d.DeviceId))
     }
 
     /// Whether the host GPU adapter is an AMD GPU (`VendorId == 0x1002`).
