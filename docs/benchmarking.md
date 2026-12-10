@@ -25,6 +25,8 @@ log, followed by details per log. The columns are:
 | Peak refusals/60 s | The largest count in one "in the last 60 s" refusal line (used for the 80% target) |
 | Stalls (longest s) | Distinct "no frame begun" stalls, and the longest one |
 | Pipeline waits (max ms) | Draws that waited for their pipeline during play, and the longest wait |
+| Audio underruns (decoder/title) | Times the game's mixer took more sound than was decoded: in all (our decoder late / the game late to refill its input). Read from the once-a-minute audio line; n/a in logs from before it existed |
+| Audio gap max (ms) | The longest wait between two passes of the sound decoder; past 20 ms the sound can crackle |
 | Seq. warm | Whether the HDD sequential warm read ran at startup |
 | Notes | Device removed, low commit headroom, cache writes paused, no clean end |
 
@@ -70,7 +72,9 @@ Play three cutscenes in a row and note any missing textures or models.
 
 ### 2.4 Audio with HDD sequential order on
 
-Play 30 minutes with the switch on and note any crackle or lag in sound.
+Play 30 minutes with the switch on and note any crackle or lag in sound, with
+the minute it happened. Then run the parser over the log: the audio columns and
+the "audio:" detail line show whether our decoder or the game fell behind.
 
 ## 3. Comparing
 
