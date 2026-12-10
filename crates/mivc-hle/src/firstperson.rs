@@ -58,13 +58,16 @@ pub unsafe fn selecting(mode: *mut u32) {
         if now != FIRST_PERSON {
             if !HELD.swap(true, Ordering::Relaxed) {
                 SAVED.store(now, Ordering::Relaxed);
+                tracing::info!("first person: view mode held at {FIRST_PERSON} (the title's was {now})");
             }
             // SAFETY: as above.
             unsafe { mode.write_unaligned(FIRST_PERSON) };
         }
     } else if HELD.swap(false, Ordering::Relaxed) {
+        let saved = SAVED.load(Ordering::Relaxed);
+        tracing::info!("first person: the title's view mode {saved} given back (it was {now})");
         // SAFETY: as above.
-        unsafe { mode.write_unaligned(SAVED.load(Ordering::Relaxed)) };
+        unsafe { mode.write_unaligned(saved) };
     }
 }
 
