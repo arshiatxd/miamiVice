@@ -38,7 +38,7 @@ use std::ffi::c_void;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 
-use windows::Win32::Graphics::Direct3D12::{ID3D12GraphicsCommandList, ID3D12Resource};
+use windows::Win32::Graphics::Direct3D12::{D3D12_VIEWPORT, ID3D12GraphicsCommandList, ID3D12Resource};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_R16G16B16A16_FLOAT};
 use windows::core::Interface;
 
@@ -228,6 +228,25 @@ fn hdr(picture: DXGI_FORMAT) -> bool {
     picture == DXGI_FORMAT_R16G16B16A16_FLOAT
 }
 
+/// The FSR input size and the scene's rectangle in it. Under AMD's swap
+/// chain the input is the composited back buffer (`proxy_display`), which
+/// may be larger than the title's picture and hold bars beside the scene
+/// (`viewport`); a context sized to the picture there showed black frames.
+pub(crate) fn frame_geometry(
+    picture: [u32; 2],
+    proxy_display: Option<[u32; 2]>,
+    viewport: Option<D3D12_VIEWPORT>,
+) -> ([u32; 2], [i32; 4]) {
+    let display = proxy_display.unwrap_or(picture);
+    let [width, height] = display.map(|extent| extent as i32);
+    let (Some(_), Some(vp)) = (proxy_display, viewport) else { return (display, [0, 0, width, height]) };
+    let x = (vp.TopLeftX.round() as i32).clamp(0, width);
+    let y = (vp.TopLeftY.round() as i32).clamp(0, height);
+    let right = ((vp.TopLeftX + vp.Width).round() as i32).clamp(x, width);
+    let bottom = ((vp.TopLeftY + vp.Height).round() as i32).clamp(y, height);
+    (display, [x, y, right - x, bottom - y])
+}
+
 /// `ffxCreateContextDescFrameGenerationSwapChainWrapDX12`.
 #[repr(C)]
 struct WrapDx12 {
@@ -355,6 +374,8 @@ pub(crate) struct UiPlanes {
     pub planes: Vec<(ID3D12Resource, DXGI_FORMAT)>,
     pub size: [u32; 2],
     pub format: DXGI_FORMAT,
+    /// The scene's viewport in the back buffer the planes were prepared for.
+    pub viewport: Option<D3D12_VIEWPORT>,
 }
 
 static INTERFACE: std::sync::Mutex<Option<UiPlanes>> = std::sync::Mutex::new(None);
@@ -362,7 +383,32 @@ static INTERFACE: std::sync::Mutex<Option<UiPlanes>> = std::sync::Mutex::new(Non
 /// The interface drawn over AMD's swap chain's pictures from now on (none:
 /// the pictures as they are).
 pub(crate) fn set_interface(interface: Option<UiPlanes>) {
-    *INTERFACE.lock().unwrap_or_else(|e| e.into_inner()) = interface;
+    *INTERFACE.lock().unwrap_or_else(|e| e.into_inner()) = interface.filter(|ui| !ui.planes.is_empty());
+}
+
+/// Waits until AMD's swap chain has finished the presents it has queued.
+fn wait_for_presents() -> Result<(), u32> {
+    let mut swap = SWAP_CONTEXT.load(Relaxed) as ffx::Context;
+    if swap.is_null() {
+        return Ok(());
+    }
+    let Some(api) = ffx::api(ffx::Library::Amd) else { return Err(ffx::ERROR) };
+    let wait = WaitForPresents { header: Header::new(ffx::DISPATCH_FGSWAPCHAIN_WAIT_FOR_PRESENTS_DX12) };
+    // SAFETY: the swap chain's context, kept for the run.
+    let result = unsafe { (api.dispatch)(&mut swap, &wait.header) };
+    if result == OK { Ok(()) } else { Err(result) }
+}
+
+/// Before the title's planes are copied again: the present callback may
+/// still read the last copies (a generated frame is shown after the real
+/// one), so its presents are waited for and the interface cleared first.
+pub(crate) fn finish_interface() -> Result<(), u32> {
+    let in_use = INTERFACE.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+    if in_use {
+        wait_for_presents()?;
+        set_interface(None);
+    }
+    Ok(())
 }
 
 /// `ffxCallbackDescFrameGenerationPresent`.
@@ -475,7 +521,7 @@ unsafe extern "C" fn present_callback(params: *mut PresentParams, _context: *mut
         unsafe { host.device.CreateRenderTargetView(output, None, target) };
         let _ = &views.heap;
         for (plane, viewed) in &interface.planes {
-            crate::planes::record_to(host, list, target, interface.size, interface.format, plane, *viewed, true);
+            crate::planes::record_to(host, list, target, interface.size, interface.format, plane, *viewed, true, interface.viewport);
         }
     }
     to(output, last, output_state);
@@ -503,39 +549,51 @@ unsafe impl Send for Context {}
 // SAFETY: as above.
 unsafe impl Sync for Context {}
 
+impl Context {
+    /// Takes this context off AMD's swap chain (generation off, its presents
+    /// waited for), before a frame is presented without prepared inputs,
+    /// another context goes onto the swap chain, or this one is destroyed.
+    pub(crate) fn pause_proxy(&self) {
+        let onto = self.configured_onto.load(Relaxed);
+        if onto == 0 {
+            return;
+        }
+        let Some(api) = ffx::api(self.library) else { return };
+        let off = Configure {
+            header: Header::new(ffx::CONFIGURE_FRAMEGENERATION),
+            swap_chain: onto as *mut c_void,
+            present_callback: std::ptr::null(),
+            present_callback_context: std::ptr::null_mut(),
+            generation_callback: std::ptr::null(),
+            generation_callback_context: std::ptr::null_mut(),
+            enabled: false,
+            allow_async: false,
+            hudless: Resource::NONE,
+            flags: 0,
+            only_generated: false,
+            rect: [0; 4],
+            frame: self.next.load(Relaxed),
+        };
+        let mut handle = self.handle;
+        // SAFETY: a context the runtime made and its swap chain, used under
+        // `crate::dlssfg`'s lock; the description lives until the call returns.
+        let result = unsafe { (api.configure)(&mut handle, &off.header) };
+        if result == OK {
+            self.configured_onto.store(0, Relaxed);
+        } else {
+            tracing::warn!(result, "FSR frame generation: AMD's swap chain could not be told off");
+        }
+        match wait_for_presents() {
+            Ok(()) => set_interface(None),
+            Err(result) => tracing::warn!(result, "FSR frame generation: AMD's presents could not be waited for"),
+        }
+    }
+}
+
 impl Drop for Context {
     fn drop(&mut self) {
+        self.pause_proxy();
         let Some(api) = ffx::api(self.library) else { return };
-        // Under AMD's swap chain: generation off first, and its presents
-        // waited for, so it calls this context no more.
-        let onto = self.configured_onto.load(Relaxed);
-        if onto != 0 {
-            set_interface(None);
-            let off = Configure {
-                header: Header::new(ffx::CONFIGURE_FRAMEGENERATION),
-                swap_chain: onto as *mut c_void,
-                present_callback: std::ptr::null(),
-                present_callback_context: std::ptr::null_mut(),
-                generation_callback: std::ptr::null(),
-                generation_callback_context: std::ptr::null_mut(),
-                enabled: false,
-                allow_async: false,
-                hudless: Resource::NONE,
-                flags: 0,
-                only_generated: false,
-                rect: [0; 4],
-                frame: self.next.load(Relaxed),
-            };
-            // SAFETY: a context the runtime made; the description lives
-            // until the call returns.
-            unsafe { (api.configure)(&mut self.handle, &off.header) };
-            let mut swap: ffx::Context = SWAP_CONTEXT.load(Relaxed) as ffx::Context;
-            if !swap.is_null() {
-                let wait = WaitForPresents { header: Header::new(ffx::DISPATCH_FGSWAPCHAIN_WAIT_FOR_PRESENTS_DX12) };
-                // SAFETY: the swap chain's context, kept for the run.
-                unsafe { (api.dispatch)(&mut swap, &wait.header) };
-            }
-        }
         // Every list of ours that named the context has run (as for NGX's
         // feature, `crate::dlssfg`). The SDK's shutdown configures the
         // context off first to flush its replacement swap chain's work,
@@ -559,8 +617,10 @@ pub(crate) struct Frame<'a> {
     /// The title's picture, in the same state; and the generated one's
     /// texture, in the state of unordered access. Each is left as it was.
     pub picture: &'a ID3D12Resource,
-    pub output: &'a ID3D12Resource,
-    pub size: [u32; 2],
+    /// None under AMD's swap chain, which supplies its own.
+    pub output: Option<&'a ID3D12Resource>,
+    /// The scene's rectangle within the colour input, in display pixels.
+    pub rect: [i32; 4],
     pub format: DXGI_FORMAT,
     pub render: [u32; 2],
     /// As the title gives them to its upscaler: jitter in render pixels,
@@ -647,7 +707,7 @@ impl Context {
     pub(crate) fn generate(&self, list: &ID3D12GraphicsCommandList, f: &Frame) -> Result<(), String> {
         let api = ffx::api(self.library).ok_or("no FidelityFX runtime")?;
         let frame = self.next.fetch_add(1, Relaxed);
-        let rect = [0, 0, f.size[0] as i32, f.size[1] as i32];
+        let rect = f.rect;
         let mut handle = self.handle;
         // Under AMD's swap chain it generates and shows the frame itself: the
         // context goes onto it, with the callback that records the
@@ -715,8 +775,9 @@ impl Context {
         if onto {
             return Ok(());
         }
+        let output = f.output.ok_or("no output texture")?;
         let mut outputs = [Resource::NONE; 4];
-        outputs[0] = ffx::resource(f.output, ffx::STATE_UNORDERED_ACCESS);
+        outputs[0] = ffx::resource(output, ffx::STATE_UNORDERED_ACCESS);
         let hdr = hdr(f.format);
         let generate = Generate {
             header: Header::new(ffx::DISPATCH_FRAMEGENERATION),
@@ -782,5 +843,26 @@ mod proxy_tests {
             D3D12_RESOURCE_STATES(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE.0 | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE.0)
         );
         assert!(!super::proxy());
+    }
+}
+
+#[cfg(test)]
+mod geometry_tests {
+    use super::frame_geometry;
+    use windows::Win32::Graphics::Direct3D12::D3D12_VIEWPORT;
+
+    #[test]
+    fn proxy_uses_the_composited_4k_buffer_for_a_1440p_scene() {
+        let picture = [2560, 1440];
+        let back_buffer = [3840, 2160];
+        assert_eq!(frame_geometry(picture, Some(back_buffer), None), (back_buffer, [0, 0, 3840, 2160]));
+        assert_eq!(frame_geometry(picture, None, None), (picture, [0, 0, 2560, 1440]));
+    }
+
+    #[test]
+    fn proxy_rect_leaves_out_the_bars() {
+        let viewport = D3D12_VIEWPORT { TopLeftX: 491.5, TopLeftY: 0.0, Width: 2857.0, Height: 2160.0, MinDepth: 0.0, MaxDepth: 1.0 };
+        assert_eq!(frame_geometry([2560, 1440], Some([3840, 2160]), Some(viewport)), ([3840, 2160], [492, 0, 2857, 2160]));
+        assert_eq!(frame_geometry([2560, 1440], None, Some(viewport)), ([2560, 1440], [0, 0, 2560, 1440]));
     }
 }
