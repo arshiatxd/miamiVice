@@ -84,6 +84,8 @@ fn build() -> &'static [u8; 32] {
         // And whether heap indices are read as one value for the wave (on by
         // default on AMD; `MIVC_HEAP_FIRST_LANE` overrides).
         hash.update(&[u8::from(mivc_shader::emit::heap_first_lane())]);
+        // And whether pixel programs get their live-quad test (`MIVC_QUAD_LIVE`).
+        hash.update(&[u8::from(mivc_shader::emit::quad_live_on())]);
         // So are the switches a translation reads: without them here a
         // run with a translator switch set is served the translations an
         // earlier run of the same executable cached with the switch unset.

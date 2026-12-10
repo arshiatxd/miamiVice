@@ -2075,6 +2075,32 @@ mod bvh_fence_tests {
     }
 }
 
+/// Whether a pixel program's live-quad test (`quad_live`: helper lanes and quad reads ahead of
+/// a discard) is made: on by default; `MIVC_QUAD_LIVE=0` (or `LARP_QUAD_LIVE`) turns it off,
+/// and the quad then counts as live (as where the test cannot be made). Upstream turns it off
+/// by default on AMD RDNA 2 under Windows, where `createHandleFromHeap` inside the divergent
+/// code the test makes faulted even with heap indices read as one value (RX 6750 XT, RX 6800 XT);
+/// without RDNA 2 detection here it is a switch for those cards.
+pub fn quad_live_on() -> bool {
+    quad_live_for(crate::env_var("LARP_QUAD_LIVE").as_deref())
+}
+
+fn quad_live_for(asked: Option<&str>) -> bool {
+    asked.is_none_or(|v| v.trim() != "0")
+}
+
+#[cfg(test)]
+mod quad_live_tests {
+    use super::quad_live_for;
+
+    #[test]
+    fn the_live_quad_test_is_on_unless_asked_off() {
+        assert!(quad_live_for(None));
+        assert!(quad_live_for(Some("1")));
+        assert!(!quad_live_for(Some(" 0 ")));
+    }
+}
+
 /// Whether a heap index that is not marked non-uniform is read as one value for the wave
 /// (`WaveReadLaneFirst`) before its handle is made: on by default on every AMD host, else off;
 /// `MIVC_HEAP_FIRST_LANE=0|1` (or `LARP_HEAP_FIRST_LANE`) overrides.
@@ -6641,7 +6667,7 @@ impl<'a> Lower<'a> {
         }
         let t = self.s.m.bool(true);
         let at = self.def_block.get(&v).copied();
-        if !self.s.pixel || at != Some(self.cur_ir) {
+        if !self.s.pixel || at != Some(self.cur_ir) || !quad_live_on() {
             return Ok(t);
         }
         let whole = self.quad_whole.get_or_insert_with(|| quad_blocks(self.x.st));
