@@ -101,13 +101,30 @@ All runtime variables accept `MIVC_*` (primary), `MIAMIVICE_*`, `LARP_*`, and `V
 | `MIVC_FRAME_GENERATION` | `1` / `0` & `MIVC_FRAME_GENERATOR` (`dlss`/`fsr3`/`mvfg`) | Enables HUD-isolated Frame Generation and multiplier (`2`–`8`). |
 | `MIVC_UPSCALER` / `MIVC_UPSCALER_SCALE` | `dlss`/`fsr`/`none`, `0.50`–`1.0` | Selects host super-resolution backend and internal scale. |
 | `MIVC_TRAINER` / `MIVC_MOD_MENU` | `1` / `0` | Enables the `F2` in-game Mod Menu overlay. |
+| `MIVC_COMPILER_GUARD` | `1` (default on AMD) / `0` | Catches a fault in the driver's shader compiler while a pipeline is made, logs it and refuses that pipeline instead of ending the game. `MIVC_LOG_PIPELINE_COMPILE` names each pipeline before its compile. |
+| `MIVC_ANTILAG2` | `1` / `0` (default) | AMD Radeon Anti-Lag 2 on AMD drivers; turned off by itself while frame generation runs. |
+| `MIVC_FSR_FG_PROXY` | `1` / `0` (default) | FSR frame generation through AMD's own frame-generation swap chain, which generates and paces the frames. `MIVC_FSR_SWAPCHAIN_VERSION` / `MIVC_FSR_FG_VERSION` pin its versions (3.1 by default under it). |
+| `MIVC_FSR_VERSION` / `MIVC_FSR_FG_VERSION` | `3`, `3.1`, `4.0`, `3.1.4` ... | Pins the FSR upscaler / frame-generation version the AMD runtime offers; an unknown version keeps the runtime's pick. |
+| `MIVC_ROOT_CONSTANTS_FIRST` / `MIVC_ROOT_DENY_UNUSED` | `1` (default on AMD) / `0` | AMD root-signature layout: per-draw constants first and unused stages denied. `0` turns each off for an A/B. |
+| `MIVC_BVH_FENCES` | `1` (default on AMD) / `0` | Memory fence before the ray-tracing structure builder's atomics. |
+| `MIVC_HEAP_FIRST_LANE` / `MIVC_QUAD_LIVE` / `MIVC_HEAP_NONUNIFORM` / `MIVC_NO_LIVE_QUADS` | see notes | AMD shader workarounds; RX 6000 cards are recognised by device id and get the live-quad test off and one compute program's heap indices marked non-uniform by default. `0` turns each off. |
+| `MIVC_DSP_GAIN` / `MIVC_DSP_CONVOLVE` | `0`–`4` (default `1`) / `0` | Scales (or with `0` silences) the computed in-world speaker audio (TVs, phone calls) against clipping or crackle. |
 
 ---
 
 ## Hardware Requirements
 
-- **Minimum (~10 - 15 raw fps):** Windows 10/11 64-bit, 6C/12T AVX2 CPU (Ryzen 5 3600 / Core i5-10400), 16 GB RAM, 6–8 GB DX12 GPU (RTX 4050 Laptop with Series S + `2048` texture cap / RTX 2060 / RX 5700), SATA SSD (HDD works with longer loads).
-- **Recommended (20 - 30+ raw fps):** High-IPC AVX2 CPU (Ryzen 5 5600X / Ryzen 7 7800X3D / Core i5-12400HX / Core i5-12600K+), 24–32 GB RAM, 6–16 GB VRAM DX12 GPU (RTX 4050 Laptop 6 GB on Series S / RTX 3080 / 4070 / RX 6800 XT / RX 9070 XT), NVMe SSD.
+| Tier | CPU | RAM | GPU | Storage | Preset and expected result |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Minimum** | 6C/12T AVX2 (Ryzen 5 3600 / Core i5-10400) | 16 GB | 6–8 GB DX12 (RTX 2060 / RTX 4050 Laptop / RX 5700) | SATA SSD; an HDD works with the HDD layout and longer loads | Xbox Series S or Low, 1080p upscaled, `2048` texture cap: about 10–15 raw fps, roughly double with 2x frame generation |
+| **Recommended** | Core i5-12400HX / Ryzen 5 5600X or newer | 24 GB | RTX 4050 Laptop 6 GB, RTX 3080 10 GB or similar | NVMe SSD | Xbox Series S, 1080p DLSS Quality/Balanced. Measured: RTX 4050 Laptop + i5-12400HX + 24 GB 30+ raw / 55–68 fps with 2x FG; RTX 3080 + Ryzen 5 3600X 26.5–28.2 raw / ~56 fps with 2x FG |
+| **High** | Ryzen 7 7800X3D / Core i5-12600K or newer | 32 GB | 12–16 GB (RTX 4070 or above / RX 6800 XT / RX 9070 XT) | NVMe SSD | Xbox Series X, High or Ultra; ray tracing on Ultra needs 12 GB VRAM. Not yet measured for v1.1.1 |
+
+Windows 10/11 64-bit and a DX12 GPU are required on every tier.
+
+- **Page file:** keep a page file of at least 8–16 GB on an SSD (16 GB with 16 GB RAM). With none, the game can stop with too little memory free while textures stream.
+- **Free space:** MiamiVice itself takes about 0.2 GB. Keep at least 15 GB free on the drive that holds the cache folder: below 15 GB the launcher warns, and below 6 GB the texture store stops writing. The launcher's texture store suggestion is 2 GB on an HDD, and on an SSD the largest step within half of the space above 6 GB. The HDD layout copies the streamed game data in read order to the cache drive; the launcher shows its size before it is built.
+- **Low VRAM (6–8 GB):** use Xbox Series S or Low with the `2048` texture cap; leave ray tracing off.
 
 ---
 
@@ -156,6 +173,15 @@ Achieves **30+ raw fps**, **55–68 fps** in open-world free roam with 2x Frame 
 
 ---
 
+## What's Changed (v1.1.1)
+
+- **AMD Radeon support pass (from larp-amd):** a driver shader-compiler fault while a pipeline is made is caught and the pipeline refused instead of the game ending (`MIVC_COMPILER_GUARD`); AMD cards are named by PCI device id (RDNA 1 to 4) with the driver version in the start line, an RX 9000 mesh program that loses the device is left out by default, and RX 7000/9000 cards with a driver older than tested get a warning; AMD root signatures put per-draw constants first and deny unused stages; the ray-tracing structure builder's atomics are fenced; heap indices are read once for the wave on AMD, RX 6000 cards get the live-quad test off and one compute program (the first-cutscene and damage-effect crash) marked non-uniform; two more pixel programs join the default safer-form list after device removals on RX 7000 and RX 9000; the shadow-ray replacements trace a light's slot only when it shows a ray-tracing structure (the RDNA 2 world-entry crash).
+- **FSR frame generation on AMD:** optional AMD frame-generation swap chain (`MIVC_FSR_FG_PROXY=1`), sized to the composited back buffer and generating in the scene's rectangle (no black frames when the scene is scaled into a larger buffer), FSR 3.1 by default under it, and version pins for the upscaler and frame generation (`MIVC_FSR_VERSION`, `MIVC_FSR_FG_VERSION`).
+- **AMD Radeon Anti-Lag 2** (`MIVC_ANTILAG2=1`, off by default), paced at the start of each game tick and turned off while frames are generated.
+- **Audio:** in-world speaker convolution gain and off switch (`MIVC_DSP_GAIN`, `MIVC_DSP_CONVOLVE=0`) against crackling or clipping TVs and phone calls; spatial audio falls back to a working endpoint when the virtual one fails.
+- **NVIDIA and general:** NVIDIA user-data rows zeroed where the driver cannot know them; fence waits through `WaitOnAddress` (`MIVC_OPT_FENCE_WAIT`); an AMD pipeline-worker cap of 8; the shader cache key now includes every translator switch that changes output, so a changed switch never serves stale translations.
+- **How to use:** every switch above is off or at the tested default unless listed as on by default; set it in the launcher's advanced options or as an environment variable (see Runtime Variables). Each `0` value turns a default-on workaround off for comparison.
+
 ## What's Changed (v1.1.0)
 
 - **6 GB VRAM Stream Pool & Keylento Deadlock Fix (`pager.rs`, `mips.rs`, `config.rs`, `runner.rs`):** Raised the 6 GB VRAM `auto_stream_budget()` floor from `1,717 MiB` to `2,240 MiB`, added a bounded `512 MiB` emergency streaming-pause loan paired with immediate lock-free kept-mip trimming to prevent `0x80000003` pressure deadlocks (`card_room_mb == 0`), switched launcher Auto-Optimize on 6 GB + >=16 GB RAM PCs to keep Xbox Series S `1080p` / `2048` textures (`MIVC_KEPT_MIPS_MB=192`) instead of downgrading to `1024`, and recovered cleanly from stale `.tmp-*` shader/pipeline cache files (`#2161`). *(Note: a clean full shader compile contains ~27k files — `25,753` precompiled DXIL entries plus ~1–2k runtime shaders; 50k+ folder counts come from prior-build hashes retained across updates.)*
@@ -189,6 +215,8 @@ MiamiVice builds on the work of these projects:
 - [ToLIManl/VIctory-Hydra](https://github.com/ToLIManl/VIctory-Hydra)
 - [bymsec/victory-rx580](https://github.com/bymsec/victory-rx580)
 - [arshiatxd/Drift-Lift](https://github.com/arshiatxd/Drift-Lift)
+
+The AMD Radeon Anti-Lag 2 integration came to larp-amd from eikkapine/jaxe via RedHex, and the DSP gain switch is an idea from the Gimzzy build (GPL-3.0).
 
 Third-party mods offered in the Mod Manager keep their authors' credits and license files in their install folders.
 
