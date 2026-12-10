@@ -33,6 +33,9 @@ pub fn describe_setting(
                 HardwarePreset::XboxSeriesX => "Full-detail Xbox Series X graphics profile (1080p Quality upscaling, dense crowds, and high shadows/reflections).".into(),
                 HardwarePreset::XboxSeriesS => "Lighter Xbox Series S profile (720p Balanced, reduced vegetation/crowds) for lower VRAM and steady 30 FPS.".into(),
                 HardwarePreset::LowMaxFps => "Stripped CPU/GPU profile (720p Performance, draw-call reduction ON) maximizing raw frame rate on older hardware.".into(),
+                HardwarePreset::Medium => "1080p Balanced upscaling, medium shadows and reflections, reduced crowds, textures capped at 2048. Runs the title as Series X.".into(),
+                HardwarePreset::High => "1080p Quality upscaling, high shadows and reflections, near-full crowds and 16x filtering. Runs the title as Series X.".into(),
+                HardwarePreset::Ultra => "Up to 1440p Quality upscaling, high water, longer detail distance, full crowds; ray tracing on 12 GB cards and up.".into(),
                 HardwarePreset::Custom => "Modified manually beyond stock console presets; individual toggles and sliders override console defaults.".into(),
             },
             warning: None,
@@ -615,6 +618,19 @@ pub fn describe_setting(
             },
             warning: None,
             preview_kind: "workload",
+        },
+        "preset_family" => SettingDoc {
+            title: "Preset Family".into(),
+            summary: "Chooses which presets the Graphics Preset row offers: the consoles (Xbox Series X, Xbox Series S) or PC presets (Low, Medium, High, Ultra).".into(),
+            value_name: if cfg.pc_presets { "PC" } else { "Console" }.into(),
+            value_detail: if cfg.pc_presets {
+                "Low to Ultra, every value from one table. Medium and up run the title as Series X."
+            } else {
+                "The settings the title uses on each console."
+            }
+            .into(),
+            warning: None,
+            preview_kind: "none",
         },
         "graphics_advanced" => SettingDoc {
             title: "Advanced Mode".into(),

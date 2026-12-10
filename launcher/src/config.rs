@@ -32,22 +32,40 @@ pub enum HardwarePreset {
     XboxSeriesS,
     #[serde(alias = "MaxFps")]
     LowMaxFps,
+    Medium,
+    High,
+    Ultra,
     Custom,
 }
 
 impl HardwarePreset {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 7] = [
         Self::XboxSeriesX,
         Self::XboxSeriesS,
         Self::LowMaxFps,
+        Self::Medium,
+        Self::High,
+        Self::Ultra,
         Self::Custom,
     ];
+    /// What the Graphics Preset row offers with the console presets.
+    pub const CONSOLE: [Self; 3] = [Self::XboxSeriesX, Self::XboxSeriesS, Self::Custom];
+    /// What it offers with the PC presets.
+    pub const PC: [Self; 5] = [Self::LowMaxFps, Self::Medium, Self::High, Self::Ultra, Self::Custom];
+
+    /// One of the PC presets (Low to Ultra).
+    pub fn is_pc(self) -> bool {
+        matches!(self, Self::LowMaxFps | Self::Medium | Self::High | Self::Ultra)
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             Self::XboxSeriesX => "Xbox Series X",
             Self::XboxSeriesS => "Xbox Series S",
-            Self::LowMaxFps => "Low / Max FPS",
+            Self::LowMaxFps => "Low",
+            Self::Medium => "Medium",
+            Self::High => "High",
+            Self::Ultra => "Ultra",
             Self::Custom => "Custom",
         }
     }
@@ -674,6 +692,9 @@ pub struct LauncherConfig {
     pub hdd_layout_enabled: bool,
     /// The Graphics tab shows every in-game option (`settings-options.txt`).
     pub graphics_advanced: bool,
+    /// The Graphics Preset row offers the PC presets (Low to Ultra) instead
+    /// of the console ones.
+    pub pc_presets: bool,
     /// In-game options set in Advanced mode: `section.key` to the choice
     /// text, written to settings.ini after the preset's values.
     pub advanced_options: BTreeMap<String, String>,
@@ -833,6 +854,7 @@ impl Default for LauncherConfig {
             texture_store_cap_gb: 0,
             hdd_layout_enabled: true,
             graphics_advanced: false,
+            pc_presets: false,
             advanced_options: BTreeMap::new(),
             controls_mode: ControlsMode::Auto,
             use_both_inputs: true,
@@ -1046,121 +1068,7 @@ impl LauncherConfig {
 
     pub fn apply_preset(&mut self, preset: HardwarePreset, hw: &HardwareInfo) {
         self.preset = preset;
-        match preset {
-            HardwarePreset::XboxSeriesX => {
-                let constrained = hw.vram_mb <= 11_000 || hw.is_16gb_or_less();
-                self.custom_console_series_x = true;
-                self.resolution = DisplayResolution::new(1920, 1080);
-                self.frame_lock = FRAME_LOCK_UNLIMITED;
-                self.upscaler = UpscalerChoice::Auto;
-                self.upscale_quality = UpscaleQuality::Quality;
-                self.sharpening = 0.10;
-                self.frame_gen = FrameGenChoice::Auto;
-                self.frame_gen_multiplier = 2;
-                self.hudless_fg = true;
-                self.ray_tracing = hw.dxr_supported;
-                self.ambient_light = true;
-                self.ambient_specular = true;
-                self.early_depth = true;
-                self.shader_replace_enabled = true;
-                self.shadow_quality = 3;
-                self.reflection_quality = 3;
-                self.water_quality = 1;
-                self.motion_blur = true;
-                self.cpu_draw_boost = false;
-                self.population_density = 1.0;
-                self.vehicle_density = 1.0;
-                self.lod_scale = 1.0;
-                self.grass_lod = 0.85;
-                self.small_cull_threshold = 1.0;
-                self.texture_max_dim = if hw.vram_mb >= 10_000 { 0 } else if constrained { 2048 } else { 0 };
-                self.mip_lod_bias = -1.5;
-                self.anisotropic = 16;
-                self.levels_on_demand = "0".into();
-                self.skip_mips = 0;
-                self.dstorage_hdd_io = hw.game_is_hdd;
-                self.dstorage_staging_mb = if constrained { 256 } else { 512 };
-                self.texture_stage_ms = 16;
-                self.texture_catchup = false;
-                self.thin_threads = 0;
-                self.pipeline_workers = if hw.logical_cpus >= 16 { 6 } else if hw.logical_cpus >= 12 { 4 } else { 2 };
-            }
-            HardwarePreset::XboxSeriesS => {
-                self.custom_console_series_x = false;
-                self.resolution = DisplayResolution::new(1280, 720);
-                self.frame_lock = 30;
-                self.upscaler = UpscalerChoice::Auto;
-                self.upscale_quality = UpscaleQuality::Balanced;
-                self.sharpening = 0.10;
-                self.frame_gen = FrameGenChoice::Auto;
-                self.frame_gen_multiplier = 2;
-                self.hudless_fg = true;
-                self.ray_tracing = false;
-                self.ambient_light = true;
-                self.ambient_specular = true;
-                self.early_depth = true;
-                self.shader_replace_enabled = true;
-                self.shadow_quality = 2;
-                self.reflection_quality = 2;
-                self.water_quality = 1;
-                self.motion_blur = true;
-                self.cpu_draw_boost = false;
-                self.population_density = 0.75;
-                self.vehicle_density = 0.75;
-                self.lod_scale = 0.75;
-                self.grass_lod = 0.55;
-                self.small_cull_threshold = 1.25;
-                self.texture_max_dim = 2048;
-                self.mip_lod_bias = -1.5;
-                self.anisotropic = 8;
-                self.levels_on_demand = "0".into();
-                self.skip_mips = 0;
-                self.dstorage_hdd_io = hw.game_is_hdd;
-                self.dstorage_staging_mb = 128;
-                self.texture_stage_ms = 16;
-                self.texture_catchup = false;
-                self.thin_threads = 0;
-                self.pipeline_workers = if hw.logical_cpus >= 8 { 4 } else { 2 };
-            }
-            HardwarePreset::LowMaxFps => {
-                self.custom_console_series_x = false;
-                self.resolution = DisplayResolution::new(1280, 720);
-                self.frame_lock = FRAME_LOCK_UNLIMITED;
-                self.upscaler = UpscalerChoice::Auto;
-                self.upscale_quality = UpscaleQuality::Performance;
-                self.sharpening = 0.15;
-                self.frame_gen = FrameGenChoice::Auto;
-                self.frame_gen_multiplier = 2;
-                self.hudless_fg = true;
-                self.ray_tracing = false;
-                self.ambient_light = true;
-                self.ambient_specular = false;
-                self.early_depth = true;
-                self.shader_replace_enabled = true;
-                self.shadow_quality = 1;
-                self.reflection_quality = 1;
-                self.water_quality = 0;
-                self.motion_blur = false;
-                self.cpu_draw_boost = true;
-                self.population_density = 0.35;
-                self.vehicle_density = 0.35;
-                self.lod_scale = 0.45;
-                self.grass_lod = 0.15;
-                self.small_cull_threshold = 3.5;
-                self.texture_max_dim = 1024;
-                self.mip_lod_bias = -1.0;
-                self.anisotropic = 4;
-                self.levels_on_demand = "0".into();
-                self.skip_mips = 0;
-                self.dstorage_hdd_io = hw.game_is_hdd;
-                self.dstorage_staging_mb = 128;
-                self.texture_stage_ms = 16;
-                self.texture_catchup = false;
-                self.thin_threads = 0;
-                self.pipeline_workers = 2;
-            }
-            HardwarePreset::Custom => {}
-        }
+        self.apply_preset_values(preset, hw);
         if !hw.dxr_supported {
             self.ray_tracing = false;
         }
@@ -1440,6 +1348,7 @@ impl LauncherConfig {
         match self.preset {
             HardwarePreset::XboxSeriesX => true,
             HardwarePreset::XboxSeriesS | HardwarePreset::LowMaxFps => false,
+            HardwarePreset::Medium | HardwarePreset::High | HardwarePreset::Ultra => true,
             HardwarePreset::Custom => self.custom_console_series_x,
         }
     }
@@ -2182,6 +2091,156 @@ impl LauncherConfig {
     }
 }
 
+/// Every value a preset sets, in one table ([`PRESETS`]) for the presets,
+/// their tests and the benchmarks. Values that depend on the hardware are
+/// adjusted in `LauncherConfig::apply_preset_values`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PresetValues {
+    pub preset: HardwarePreset,
+    /// The console the title sees.
+    pub series_x: bool,
+    /// Output size; a PC preset takes the largest the display offers up to it.
+    pub resolution: (u32, u32),
+    pub frame_lock: u32,
+    pub upscale_quality: UpscaleQuality,
+    pub sharpening: f32,
+    /// Ray tracing where DXR is there and the card has `rt_min_vram_mb` or more.
+    pub ray_tracing: bool,
+    pub rt_min_vram_mb: u64,
+    pub ambient_specular: bool,
+    pub shadow_quality: u8,
+    pub reflection_quality: u8,
+    pub water_quality: u8,
+    pub motion_blur: bool,
+    pub cpu_draw_boost: bool,
+    pub population_density: f32,
+    pub vehicle_density: f32,
+    pub lod_scale: f32,
+    pub grass_lod: f32,
+    pub small_cull_threshold: f32,
+    /// 0: no cap, which becomes 2048 on a card under 10 GB in a constrained system.
+    pub texture_max_dim: u32,
+    pub mip_lod_bias: f32,
+    pub anisotropic: u32,
+    /// 512 becomes 256 in a constrained system.
+    pub dstorage_staging_mb: u32,
+    /// PSO workers with under 8, 8 to 11, 12 to 15 and 16 or more threads.
+    pub pipeline_workers: [u32; 4],
+}
+
+pub const PRESETS: [PresetValues; 6] = [
+    PresetValues {
+        preset: HardwarePreset::XboxSeriesX, series_x: true, resolution: (1920, 1080), frame_lock: FRAME_LOCK_UNLIMITED,
+        upscale_quality: UpscaleQuality::Quality, sharpening: 0.10, ray_tracing: true, rt_min_vram_mb: 0, ambient_specular: true,
+        shadow_quality: 3, reflection_quality: 3, water_quality: 1, motion_blur: true, cpu_draw_boost: false,
+        population_density: 1.0, vehicle_density: 1.0, lod_scale: 1.0, grass_lod: 0.85, small_cull_threshold: 1.0,
+        texture_max_dim: 0, mip_lod_bias: -1.5, anisotropic: 16, dstorage_staging_mb: 512, pipeline_workers: [2, 2, 4, 6],
+    },
+    PresetValues {
+        preset: HardwarePreset::XboxSeriesS, series_x: false, resolution: (1280, 720), frame_lock: 30,
+        upscale_quality: UpscaleQuality::Balanced, sharpening: 0.10, ray_tracing: false, rt_min_vram_mb: 0, ambient_specular: true,
+        shadow_quality: 2, reflection_quality: 2, water_quality: 1, motion_blur: true, cpu_draw_boost: false,
+        population_density: 0.75, vehicle_density: 0.75, lod_scale: 0.75, grass_lod: 0.55, small_cull_threshold: 1.25,
+        texture_max_dim: 2048, mip_lod_bias: -1.5, anisotropic: 8, dstorage_staging_mb: 128, pipeline_workers: [2, 4, 4, 4],
+    },
+    PresetValues {
+        preset: HardwarePreset::LowMaxFps, series_x: false, resolution: (1280, 720), frame_lock: FRAME_LOCK_UNLIMITED,
+        upscale_quality: UpscaleQuality::Performance, sharpening: 0.15, ray_tracing: false, rt_min_vram_mb: 0, ambient_specular: false,
+        shadow_quality: 1, reflection_quality: 1, water_quality: 0, motion_blur: false, cpu_draw_boost: true,
+        population_density: 0.35, vehicle_density: 0.35, lod_scale: 0.45, grass_lod: 0.15, small_cull_threshold: 3.5,
+        texture_max_dim: 1024, mip_lod_bias: -1.0, anisotropic: 4, dstorage_staging_mb: 128, pipeline_workers: [2, 2, 2, 2],
+    },
+    PresetValues {
+        preset: HardwarePreset::Medium, series_x: true, resolution: (1920, 1080), frame_lock: FRAME_LOCK_UNLIMITED,
+        upscale_quality: UpscaleQuality::Balanced, sharpening: 0.10, ray_tracing: false, rt_min_vram_mb: 0, ambient_specular: true,
+        shadow_quality: 2, reflection_quality: 2, water_quality: 1, motion_blur: true, cpu_draw_boost: false,
+        population_density: 0.75, vehicle_density: 0.75, lod_scale: 0.8, grass_lod: 0.55, small_cull_threshold: 1.25,
+        texture_max_dim: 2048, mip_lod_bias: -1.5, anisotropic: 8, dstorage_staging_mb: 256, pipeline_workers: [2, 4, 4, 4],
+    },
+    PresetValues {
+        preset: HardwarePreset::High, series_x: true, resolution: (1920, 1080), frame_lock: FRAME_LOCK_UNLIMITED,
+        upscale_quality: UpscaleQuality::Quality, sharpening: 0.10, ray_tracing: false, rt_min_vram_mb: 0, ambient_specular: true,
+        shadow_quality: 3, reflection_quality: 3, water_quality: 1, motion_blur: true, cpu_draw_boost: false,
+        population_density: 0.9, vehicle_density: 0.9, lod_scale: 1.0, grass_lod: 0.75, small_cull_threshold: 1.0,
+        texture_max_dim: 0, mip_lod_bias: -1.5, anisotropic: 16, dstorage_staging_mb: 512, pipeline_workers: [2, 4, 4, 6],
+    },
+    PresetValues {
+        preset: HardwarePreset::Ultra, series_x: true, resolution: (2560, 1440), frame_lock: FRAME_LOCK_UNLIMITED,
+        upscale_quality: UpscaleQuality::Quality, sharpening: 0.10, ray_tracing: true, rt_min_vram_mb: 12_000, ambient_specular: true,
+        shadow_quality: 3, reflection_quality: 3, water_quality: 2, motion_blur: true, cpu_draw_boost: false,
+        population_density: 1.0, vehicle_density: 1.0, lod_scale: 1.5, grass_lod: 1.0, small_cull_threshold: 0.75,
+        texture_max_dim: 0, mip_lod_bias: -1.5, anisotropic: 16, dstorage_staging_mb: 512, pipeline_workers: [2, 4, 6, 8],
+    },
+];
+
+/// The table's values for `preset` (none for Custom).
+pub fn preset_values(preset: HardwarePreset) -> Option<&'static PresetValues> {
+    PRESETS.iter().find(|v| v.preset == preset)
+}
+
+/// The largest size the display offers up to `(w, h)`, else `(w, h)`.
+fn fit_resolution(hw: &HardwareInfo, (w, h): (u32, u32)) -> DisplayResolution {
+    hw.available_resolutions
+        .iter()
+        .copied()
+        .filter(|&(aw, ah)| aw <= w && ah <= h)
+        .max_by_key(|&(aw, ah)| u64::from(aw) * u64::from(ah))
+        .map_or(DisplayResolution::new(w, h), |(aw, ah)| DisplayResolution::new(aw, ah))
+}
+
+impl LauncherConfig {
+    /// The preset's row of [`PRESETS`], adjusted to the hardware.
+    fn apply_preset_values(&mut self, preset: HardwarePreset, hw: &HardwareInfo) {
+        let Some(v) = preset_values(preset) else { return };
+        let constrained = hw.vram_mb <= 11_000 || hw.is_16gb_or_less();
+        self.custom_console_series_x = v.series_x;
+        self.resolution = if preset.is_pc() {
+            fit_resolution(hw, v.resolution)
+        } else {
+            DisplayResolution::new(v.resolution.0, v.resolution.1)
+        };
+        self.frame_lock = v.frame_lock;
+        self.upscaler = UpscalerChoice::Auto;
+        self.upscale_quality = v.upscale_quality;
+        self.sharpening = v.sharpening;
+        self.frame_gen = FrameGenChoice::Auto;
+        self.frame_gen_multiplier = 2;
+        self.hudless_fg = true;
+        self.ray_tracing = v.ray_tracing && hw.dxr_supported && hw.vram_mb >= v.rt_min_vram_mb;
+        self.ambient_light = true;
+        self.ambient_specular = v.ambient_specular;
+        self.early_depth = true;
+        self.shader_replace_enabled = true;
+        self.shadow_quality = v.shadow_quality;
+        self.reflection_quality = v.reflection_quality;
+        self.water_quality = v.water_quality;
+        self.motion_blur = v.motion_blur;
+        self.cpu_draw_boost = v.cpu_draw_boost;
+        self.population_density = v.population_density;
+        self.vehicle_density = v.vehicle_density;
+        self.lod_scale = v.lod_scale;
+        self.grass_lod = v.grass_lod;
+        self.small_cull_threshold = v.small_cull_threshold;
+        self.texture_max_dim = if v.texture_max_dim == 0 && hw.vram_mb < 10_000 && constrained { 2048 } else { v.texture_max_dim };
+        self.mip_lod_bias = v.mip_lod_bias;
+        self.anisotropic = v.anisotropic;
+        self.levels_on_demand = "0".into();
+        self.skip_mips = 0;
+        self.dstorage_hdd_io = hw.game_is_hdd;
+        self.dstorage_staging_mb = if v.dstorage_staging_mb == 512 && constrained { 256 } else { v.dstorage_staging_mb };
+        self.texture_stage_ms = 16;
+        self.texture_catchup = false;
+        self.thin_threads = 0;
+        let tier = match hw.logical_cpus {
+            0..=7 => 0,
+            8..=11 => 1,
+            12..=15 => 2,
+            _ => 3,
+        };
+        self.pipeline_workers = v.pipeline_workers[tier];
+    }
+}
+
 /// One in-game option as the runtime lists it in `settings-options.txt`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GameOption {
@@ -2642,6 +2701,82 @@ mod tests {
         assert_eq!(cfg.texture_stage_ms, 32);
         assert!(!cfg.texture_catchup);
         assert_eq!(cfg.pipeline_workers, 8);
+    }
+
+    #[test]
+    fn preset_table_covers_every_preset_and_rises_from_low_to_ultra() {
+        for p in HardwarePreset::ALL {
+            assert_eq!(preset_values(p).is_some(), p != HardwarePreset::Custom, "{p:?}");
+        }
+        assert!(HardwarePreset::CONSOLE.iter().all(|p| !p.is_pc()));
+        assert!(HardwarePreset::PC.iter().filter(|p| **p != HardwarePreset::Custom).all(|p| p.is_pc()));
+        let hw = HardwareInfo::default();
+        let mut last = 0u32;
+        for p in [HardwarePreset::LowMaxFps, HardwarePreset::Medium, HardwarePreset::High, HardwarePreset::Ultra] {
+            let mut cfg = LauncherConfig::default();
+            cfg.apply_preset(p, &hw);
+            assert_eq!(cfg.preset, p);
+            let score = u32::from(cfg.shadow_quality) + u32::from(cfg.reflection_quality) + cfg.anisotropic;
+            assert!(score >= last, "{p:?}");
+            last = score;
+        }
+    }
+
+    #[test]
+    fn console_presets_keep_their_values_from_the_table() {
+        let mut hw = HardwareInfo::default();
+        hw.vram_mb = 10_240;
+        hw.logical_cpus = 12;
+        hw.dxr_supported = true;
+        let mut cfg = LauncherConfig::default();
+        cfg.apply_preset(HardwarePreset::XboxSeriesX, &hw);
+        assert!(cfg.custom_console_series_x);
+        assert_eq!(cfg.resolution, DisplayResolution::new(1920, 1080));
+        assert_eq!(cfg.texture_max_dim, 0);
+        assert_eq!(cfg.dstorage_staging_mb, 256);
+        assert_eq!(cfg.pipeline_workers, 4);
+        assert!(cfg.ray_tracing);
+        cfg.apply_preset(HardwarePreset::XboxSeriesS, &hw);
+        assert!(!cfg.custom_console_series_x);
+        assert_eq!(cfg.frame_lock, 30);
+        assert_eq!(cfg.texture_max_dim, 2048);
+        assert_eq!(cfg.dstorage_staging_mb, 128);
+        assert!(!cfg.ray_tracing);
+        cfg.apply_preset(HardwarePreset::Ultra, &hw);
+        assert!(!cfg.ray_tracing, "Ultra keeps ray tracing for 12 GB cards and up");
+    }
+
+    #[test]
+    fn auto_optimize_profiles_stay_within_the_card_and_system() {
+        for vram in [4096u64, 6144, 8192, 10_240, 12_288, 16_384] {
+            for ram in [16_384u64, 24_576, 32_768] {
+                for (hdd, label) in [(true, "HDD"), (false, "SATA SSD"), (false, "NVMe")] {
+                    let mut hw = HardwareInfo::default();
+                    hw.vram_mb = vram;
+                    hw.total_ram_mb = ram;
+                    hw.commit_limit_mb = ram * 2;
+                    hw.game_is_hdd = hdd;
+                    hw.game_drive_label = label.into();
+                    hw.dxr_supported = true;
+                    hw.logical_cpus = 12;
+                    hw.gpu_tier = if vram < 6_000 { GpuTier::Entry } else if vram < 11_000 { GpuTier::Mid } else { GpuTier::High };
+                    let mut cfg = LauncherConfig::default();
+                    let msg = cfg.apply_auto_optimize(&hw, true, true);
+                    let case = format!("{vram} MB VRAM, {ram} MB RAM, {label}");
+                    assert!(!msg.is_empty(), "{case}");
+                    if vram < 12_000 {
+                        assert!(!cfg.ray_tracing, "{case}");
+                    }
+                    if vram < 10_000 {
+                        assert!(cfg.texture_max_dim != 0 && cfg.texture_max_dim <= 2048, "{case}");
+                    }
+                    if vram < 5_500 {
+                        assert_eq!(cfg.texture_max_dim, 1024, "{case}");
+                    }
+                    assert_eq!(cfg.dstorage_hdd_io, hdd, "{case}");
+                }
+            }
+        }
     }
 
     #[test]

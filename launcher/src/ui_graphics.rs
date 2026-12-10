@@ -156,7 +156,23 @@ fn draw_display_tab(
 ) {
     console_section_label(ui, pal, "Hardware Profile & Display");
 
-    let p_idx = HardwarePreset::ALL.iter().position(|p| *p == cfg.preset).unwrap_or(0);
+    let (c_fam, f_fam) = console_toggle_row(
+        ui,
+        pal,
+        focus_key == "preset_family",
+        false,
+        "PC Presets (off: Console)",
+        &mut cfg.pc_presets,
+    );
+    if f_fam {
+        *focus_key = "preset_family".into();
+    }
+    if c_fam {
+        let first = if cfg.pc_presets { HardwarePreset::High } else { HardwarePreset::XboxSeriesX };
+        cfg.apply_preset(first, hw);
+    }
+    let family: &[HardwarePreset] = if cfg.pc_presets { &HardwarePreset::PC } else { &HardwarePreset::CONSOLE };
+    let p_idx = family.iter().position(|p| *p == cfg.preset).unwrap_or(0);
     let (d_pre, f_pre) = console_stepper_row(
         ui,
         pal,
@@ -165,14 +181,14 @@ fn draw_display_tab(
         "Graphics Preset",
         cfg.preset.label(),
         p_idx,
-        HardwarePreset::ALL.len(),
+        family.len(),
     );
     if f_pre {
         *focus_key = "preset".into();
     }
     if d_pre != 0 {
-        let next = (p_idx as i32 + d_pre).rem_euclid(HardwarePreset::ALL.len() as i32) as usize;
-        cfg.apply_preset(HardwarePreset::ALL[next], hw);
+        let next = (p_idx as i32 + d_pre).rem_euclid(family.len() as i32) as usize;
+        cfg.apply_preset(family[next], hw);
     }
 
     let (_, f_adv) = console_toggle_row(

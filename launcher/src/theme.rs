@@ -894,6 +894,9 @@ fn paint_setting_preview(
                 HardwarePreset::XboxSeriesX => ("XSX PROFILE", 1.0_f32, if cfg.ray_tracing { "RT ON" } else { "HIGH" }),
                 HardwarePreset::XboxSeriesS => ("XSS PROFILE", 0.68_f32, "MED"),
                 HardwarePreset::LowMaxFps => ("LOW FPS BOOST", 0.42_f32, "FAST"),
+                HardwarePreset::Medium => ("PC MEDIUM", 0.62_f32, "MED"),
+                HardwarePreset::High => ("PC HIGH", 0.85_f32, "HIGH"),
+                HardwarePreset::Ultra => ("PC ULTRA", 1.0_f32, if cfg.ray_tracing { "RT ON" } else { "ULTRA" }),
                 HardwarePreset::Custom => (
                     if cfg.custom_console_series_x { "CUSTOM · XSX" } else { "CUSTOM · XSS" },
                     cfg.lod_scale.clamp(0.35, 1.0),
