@@ -564,6 +564,7 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
             host_path,
             id,
             trace_path_id,
+            readers: Readers::default(),
         },
     );
     put(out, file)
@@ -703,6 +704,54 @@ struct File {
     /// time could not be read; nothing of it is stored).
     id: Option<store::FileId>,
     trace_path_id: u32,
+    /// Handles the workers read through on a drive that does not seek.
+    readers: Readers,
+}
+
+/// Handles reopened from a file's own (`ReOpenFile`, read-only: separate
+/// file objects) and given back after each read. A synchronous handle runs
+/// one read at a time, so workers sharing it waited for each other's reads.
+/// Only for files on a drive that does not seek: a rotational file keeps
+/// its one handle and the sorted order (port of larpcity/larp 447b9cb).
+#[derive(Default)]
+struct Readers {
+    pool: Mutex<Vec<std::fs::File>>,
+    /// The host refused to reopen the file: reads go through its own handle.
+    off: AtomicBool,
+}
+
+impl File {
+    /// A handle of its own for one read, or `None` (read through `file`).
+    fn reader(&self) -> Option<std::fs::File> {
+        if self.rotational || self.readers.off.load(Ordering::Relaxed) {
+            return None;
+        }
+        if let Some(r) = self.readers.pool.lock().unwrap_or_else(|e| e.into_inner()).pop() {
+            return Some(r);
+        }
+        let reopened = reopen_for_read(&self.file);
+        if reopened.is_none() {
+            self.readers.off.store(true, Ordering::Relaxed);
+        }
+        reopened
+    }
+
+    fn give_back(&self, reader: std::fs::File) {
+        self.readers.pool.lock().unwrap_or_else(|e| e.into_inner()).push(reader);
+    }
+}
+
+/// `file` reopened read-only as a separate file object, if the host allows it.
+fn reopen_for_read(file: &std::fs::File) -> Option<std::fs::File> {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, ReOpenFile};
+    const GENERIC_READ: u32 = 0x8000_0000;
+    // SAFETY: a handle `file` owns, open for the call.
+    let h = unsafe { ReOpenFile(file.as_raw_handle(), GENERIC_READ, FILE_SHARE_READ, 0) };
+    if h.is_null() || h as isize == -1 {
+        return None;
+    }
+    // SAFETY: a handle just opened and owned by nobody else.
+    Some(unsafe { std::fs::File::from_raw_handle(h) })
 }
 
 enum MergedState {
@@ -2214,17 +2263,23 @@ fn read_raw_range(file: &File, offset: u64, out: &mut [u8], urgent: bool) -> Res
         ncq_read(ov_file.as_raw_handle() as usize, offset, out, ncq_tier(file.audio, urgent))
     } else {
         let _hdd_permit = HddIoPermit::acquire_for(file.rotational, file.audio);
+        let reader = file.reader();
+        let handle = reader.as_ref().unwrap_or(&file.file);
         let mut done = 0;
-        loop {
+        let read = loop {
             if done == out.len() {
                 break Ok(());
             }
-            match file.file.seek_read(&mut out[done..], offset + done as u64) {
+            match handle.seek_read(&mut out[done..], offset + done as u64) {
                 Ok(0) => break Err(END_OF_FILE),
                 Ok(n) => done += n,
                 Err(error) => break Err(from_win32(&error)),
             }
+        };
+        if let Some(r) = reader {
+            file.give_back(r);
         }
+        read
     };
     if res.is_ok() {
         prefetch::record_disk_read(&file.host_path, offset, out.len().min(u32::MAX as usize) as u32);
@@ -2852,6 +2907,7 @@ mod queue_tests {
             host_path: String::new(),
             id: None,
             trace_path_id: 0,
+            readers: Readers::default(),
         };
         let batch = MergedRead {
             source: 0x1234,
@@ -2980,6 +3036,7 @@ mod queue_tests {
                     host_path: String::new(),
                     id: None,
                     trace_path_id: 0,
+                    readers: Readers::default(),
                 },
             )
         };
@@ -3345,6 +3402,41 @@ mod queue_tests {
         assert_eq!(unpack(&req, 0, None, &ZLIB_BYTES.to_vec(), &mut out_cached), Ok(RAW_LEN));
         assert_eq!(out_direct, out_cached);
         assert_eq!(out_direct, b"miamivice-zlib-store-check-".repeat(12));
+    }
+
+    #[test]
+    fn ssd_reads_take_handles_of_their_own_and_hdd_reads_keep_one() {
+        let path = std::env::temp_dir().join(format!("mivc-dstorage-readers-{}", std::process::id()));
+        let bytes: Vec<u8> = (0..64u8).collect();
+        std::fs::write(&path, &bytes).unwrap();
+        let make = |rotational: bool| File {
+            file: std::fs::File::open(&path).unwrap(),
+            rotational,
+            audio: false,
+            overlapped: None,
+            host_path: String::new(),
+            id: None,
+            trace_path_id: 0,
+            readers: Readers::default(),
+        };
+        let ssd = make(false);
+        let (a, b) = (ssd.reader().unwrap(), ssd.reader().unwrap());
+        assert_ne!(a.as_raw_handle(), b.as_raw_handle());
+        assert_ne!(a.as_raw_handle(), ssd.file.as_raw_handle());
+        ssd.give_back(a);
+        ssd.give_back(b);
+        let mut out = [0u8; 16];
+        read_raw_range(&ssd, 40, &mut out, false).unwrap();
+        assert_eq!(out[..], bytes[40..56]);
+        assert_eq!(ssd.readers.pool.lock().unwrap().len(), 2, "the handle is kept for the next read");
+        let mut past = [0u8; 32];
+        assert_eq!(read_raw_range(&ssd, 40, &mut past, false), Err(END_OF_FILE));
+        let hdd = make(true);
+        assert!(hdd.reader().is_none());
+        read_raw_range(&hdd, 8, &mut out, false).unwrap();
+        assert_eq!(out[..], bytes[8..24]);
+        drop((ssd, hdd));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
