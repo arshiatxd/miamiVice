@@ -170,6 +170,7 @@ pub struct MiamiViceApp {
     save_job_result: Arc<Mutex<Option<Result<(SaveEditorDraft, Option<String>), String>>>>,
     last_dark_applied: Option<bool>,
     frame_tick: u32,
+    nv_heap: crate::nvheap::SharedHeap,
 }
 
 impl MiamiViceApp {
@@ -385,6 +386,10 @@ impl MiamiViceApp {
         let tour_dont_show = cfg.tour_dismissed;
         let external_mods = scan_external_mods(&cfg.runtime_dir);
         let ui_progress = demo_progress.unwrap_or(0.0);
+        let nv_heap: crate::nvheap::SharedHeap = Arc::new(Mutex::new(crate::nvheap::HeapStatus::Unchecked));
+        if hw.vendor == GpuVendor::Nvidia && preview_mode.is_none() {
+            crate::nvheap::spawn_check(runtime_exe_path(&cfg), nv_heap.clone());
+        }
 
         Self {
             last_dark_applied: Some(cfg.dark_mode),
@@ -439,6 +444,7 @@ impl MiamiViceApp {
             save_draft,
             save_job_result: Arc::new(Mutex::new(None)),
             frame_tick: 0,
+            nv_heap,
         }
     }
 
@@ -1073,12 +1079,16 @@ impl eframe::App for MiamiViceApp {
                                 }
                                 Tab::Game => {
                                     let (mut rg, mut rc, mut rs) = (false, false, false);
+                                    let heap_now = self.nv_heap.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                                    let mut fix_heap = false;
                                     draw_game_panel(
                                         ui,
                                         &pal,
                                         &mut self.cfg,
                                         &self.hw,
                                         &self.game_val,
+                                        &heap_now,
+                                        &mut fix_heap,
                                         &mut self.tour_anchors,
                                         &mut rg,
                                         &mut rc,
@@ -1086,6 +1096,9 @@ impl eframe::App for MiamiViceApp {
                                         &mut do_save,
                                         &mut toast_msg,
                                     );
+                                    if fix_heap {
+                                        crate::nvheap::spawn_fix(runtime_exe_path(&self.cfg), self.nv_heap.clone());
+                                    }
                                     if rg { self.refresh_game_validation(); }
                                     if rc { self.refresh_cache_stats(); }
                                     if rs { self.refresh_saves(); }

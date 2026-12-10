@@ -4,6 +4,7 @@ use egui::{Align, Color32, CornerRadius, Layout, Margin, Pos2, Rect, RichText, S
 
 use crate::config::LauncherConfig;
 use crate::gpu::{GameValidation, HardwareInfo, drive_space_gb, locate_game_exe_in_dir};
+use crate::nvheap::{FIX_MB, HeapStatus};
 use crate::runner::runtime_exe_path;
 use crate::theme::{Palette, helper_text, preflight_pill, primary_btn, rounded_card, save_apply_btn, soft_btn};
 use crate::tour::TourAnchors;
@@ -16,6 +17,8 @@ pub fn draw_game_panel(
     cfg: &mut LauncherConfig,
     hw: &HardwareInfo,
     game_val: &GameValidation,
+    heap: &HeapStatus,
+    on_fix_heap: &mut bool,
     anchors: &mut TourAnchors,
     on_refresh_game: &mut bool,
     on_refresh_cache: &mut bool,
@@ -124,8 +127,12 @@ pub fn draw_game_panel(
                 &mut cols[1],
                 pal,
                 "GPU & VRAM",
-                &format!("{} ({} GB)", hw.gpu_name, vram_gb),
-                hw.vram_mb >= 7_200,
+                &match heap {
+                    HeapStatus::Set(mb) => format!("{} ({} GB) · shader heap {mb} MiB", hw.gpu_name, vram_gb),
+                    HeapStatus::Default => format!("{} ({} GB) · shader heap 512 MiB", hw.gpu_name, vram_gb),
+                    _ => format!("{} ({} GB)", hw.gpu_name, vram_gb),
+                },
+                hw.vram_mb >= 7_200 && !heap.needs_fix(),
             );
             let ram_txt = if hw.commit_limit_mb == 0 {
                 format!("{ram_gb} GB")
@@ -150,6 +157,35 @@ pub fn draw_game_panel(
                 .size(12.0)
                 .color(pal.pink),
             );
+        }
+        if heap.needs_fix() || matches!(heap, HeapStatus::Fixing | HeapStatus::Failed(_)) {
+            ui.add_space(6.0);
+            let msg = match heap {
+                HeapStatus::Fixing => format!(
+                    "Raising the NVIDIA shader heap to {FIX_MB} MiB. Accept the Windows Administrator prompt to continue."
+                ),
+                HeapStatus::Failed(why) => format!(
+                    "The NVIDIA shader heap was not raised: {why}. You can try again, or run MiamiViceRuntime.exe nv-profile --mb {FIX_MB} from an Administrator PowerShell."
+                ),
+                HeapStatus::Set(mb) => format!(
+                    "The NVIDIA shader heap is {mb} MiB. Raise it to {FIX_MB} MiB to avoid device lost crashes (0x887A0005) in long sessions."
+                ),
+                _ => format!(
+                    "The NVIDIA shader heap is at the driver's default 512 MiB, which can end long sessions in a device lost crash (0x887A0005). Raise it to {FIX_MB} MiB (needs Administrator, applies from the next game start)."
+                ),
+            };
+            ui.label(RichText::new(msg).size(12.0).color(pal.pink));
+            if !matches!(heap, HeapStatus::Fixing) {
+                ui.add_space(4.0);
+                let label = if matches!(heap, HeapStatus::Failed(_)) { "Try Again".to_owned() } else { format!("Raise Shader Heap to {FIX_MB} MiB") };
+                if ui
+                    .add(soft_btn(&label, pal))
+                    .on_hover_text(format!("Runs MiamiViceRuntime.exe nv-profile --mb {FIX_MB} as Administrator"))
+                    .clicked()
+                {
+                    *on_fix_heap = true;
+                }
+            }
         }
         ui.add_space(6.0);
         ui.columns(3, |cols| {
