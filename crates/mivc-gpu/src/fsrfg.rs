@@ -98,19 +98,30 @@ fn pick_version(asked: &str, offered: &[(u64, String)]) -> Option<(u64, String)>
 /// The version id `MIVC_FSR_FG_VERSION` asks for of `library`, if it offers
 /// it. `None`: the runtime picks the newest, as without the switch.
 fn pinned_version(library: ffx::Library) -> Option<(u64, String)> {
-    let asked = mivc_core::env("MIVC_FSR_FG_VERSION").ok()?;
+    let asked = mivc_core::env("MIVC_FSR_FG_VERSION").ok().unwrap_or_default();
+    let asked = asked_pin(&asked, proxy_asked() && library == ffx::Library::Amd)?;
     let offered = ffx::versions(library, ffx::CREATE_FRAMEGENERATION);
     let found = pick_version(&asked, &offered);
     match &found {
-        Some((_, name)) => tracing::info!(asked, version = %name, "FSR frame generation: version pinned by MIVC_FSR_FG_VERSION"),
-        None if !asked.trim().is_empty() && !asked.trim().eq_ignore_ascii_case("default") => tracing::warn!(
+        Some((_, name)) => tracing::info!(asked, version = %name, "FSR frame generation: version pinned"),
+        None => tracing::warn!(
             asked,
             offered = ?offered.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>(),
-            "FSR frame generation: MIVC_FSR_FG_VERSION names no version the runtime offers; the newest is taken"
+            "FSR frame generation: the pinned version is not offered by the runtime; the newest is taken"
         ),
-        None => {}
     }
     found
+}
+
+/// The version to pin: `asked`, or where it is empty or `default`, 3.1 under
+/// AMD's swap chain (whose 4.0 frame generation took an RX 9070 XT down as
+/// its context was made) and none elsewhere.
+fn asked_pin(asked: &str, under_proxy: bool) -> Option<String> {
+    let asked = asked.trim();
+    if asked.is_empty() || asked.eq_ignore_ascii_case("default") {
+        return under_proxy.then(|| "3.1".to_owned());
+    }
+    Some(asked.to_owned())
 }
 
 /// `ffxConfigureDescFrameGeneration`.
@@ -257,32 +268,38 @@ pub(crate) fn proxy() -> bool {
     SWAP_CONTEXT.load(Relaxed) != 0
 }
 
-/// Wraps `swap_chain`, presenting on `queue`, in AMD's frame generation swap
-/// chain when it was asked for and AMD's runtime has one; the swap chain to
-/// present to from then on. `None`: the layer's own stays.
+/// Hands `swap_chain`, presenting on `queue`, to AMD's frame generation swap
+/// chain when it was asked for and AMD's runtime has one. AMD's runtime does
+/// not wrap: it releases the swap chain it is given and makes a new one for
+/// the same window (`ffxReplaceSwapchainForFrameinterpolationDX12`), which
+/// Windows allows only once no other swap chain of the window lives. So the
+/// layer keeps no reference of its own: `Ok` is AMD's swap chain;
+/// `Err(Some(_))` gives the layer's back untouched (not asked for, no
+/// runtime); `Err(None)`: the runtime took it and failed, and the caller
+/// makes its own again.
 pub(crate) fn wrap(
-    swap_chain: &windows::Win32::Graphics::Dxgi::IDXGISwapChain3,
+    swap_chain: windows::Win32::Graphics::Dxgi::IDXGISwapChain3,
     queue: &windows::Win32::Graphics::Direct3D12::ID3D12CommandQueue,
-) -> Option<windows::Win32::Graphics::Dxgi::IDXGISwapChain3> {
+) -> Result<windows::Win32::Graphics::Dxgi::IDXGISwapChain3, Option<windows::Win32::Graphics::Dxgi::IDXGISwapChain3>> {
     use windows::Win32::Graphics::Dxgi::{IDXGISwapChain3, IDXGISwapChain4};
     if !proxy_asked() || proxy() {
-        return None;
+        return Err(Some(swap_chain));
     }
     let Some(api) = ffx::api(ffx::Library::Amd) else {
         tracing::warn!("FSR frame generation: AMD's swap chain was asked for, but there is no FidelityFX runtime");
-        return None;
+        return Err(Some(swap_chain));
     };
-    let four: IDXGISwapChain4 = swap_chain.cast().ok()?;
-    // One reference of ours goes in; on success the runtime gives back its
-    // swap chain in its place, with one reference of ours.
-    let mut raw = four.into_raw();
+    let Ok(four) = swap_chain.cast::<IDXGISwapChain4>() else { return Err(Some(swap_chain)) };
+    drop(swap_chain);
     // The one named by `MIVC_FSR_SWAPCHAIN_VERSION` (a part of its name),
     // else the newest of FSR 4's, else the runtime's own pick.
     let offered = ffx::versions(ffx::Library::Amd, ffx::CREATE_FGSWAPCHAIN_WRAP_DX12);
     let wanted = mivc_core::env("MIVC_FSR_SWAPCHAIN_VERSION").ok().filter(|v| !v.trim().is_empty());
     let pick = match &wanted {
         Some(w) => offered.iter().find(|(_, name)| name.contains(w.trim())),
-        None => offered.iter().find(|(_, name)| name.starts_with('4')),
+        // 3.1 unless asked: on an RX 9070 XT the 4.0 swap chain took the card
+        // down as its frame generation context was made; 3.1.7 is the one tested.
+        None => offered.iter().find(|(_, name)| name.starts_with('3')),
     };
     tracing::info!(
         offered = ?offered.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>(),
@@ -293,6 +310,9 @@ pub(crate) fn wrap(
     let mut override_version =
         OverrideVersion { header: Header { kind: ffx::OVERRIDE_VERSION, next: &mut version.header }, id: pick.map_or(0, |(id, _)| *id) };
     let chained: *mut Header = if pick.is_some() { &mut override_version.header } else { &mut version.header };
+    // The layer's only reference goes in; the runtime releases it, and on
+    // success leaves its own swap chain there with one reference for us.
+    let mut raw = four.into_raw();
     let mut desc = WrapDx12 {
         header: Header { kind: ffx::CREATE_FGSWAPCHAIN_WRAP_DX12, next: chained },
         swap_chain: &mut raw,
@@ -302,16 +322,18 @@ pub(crate) fn wrap(
     // SAFETY: descriptions that live until the call returns; a live swap
     // chain and queue.
     let result = unsafe { (api.create)(&mut handle, &mut desc.header, std::ptr::null()) };
+    if result != OK || handle.is_null() || raw.is_null() {
+        // What `raw` holds now is not ours: the runtime released the layer's
+        // swap chain.
+        tracing::warn!(result, "FSR frame generation: AMD's swap chain could not be made; the layer makes its own again");
+        return Err(None);
+    }
     // SAFETY: the one reference of ours, to the swap chain the call left there.
     let back = unsafe { IDXGISwapChain4::from_raw(raw) };
-    if result != OK || handle.is_null() {
-        tracing::warn!(result, "FSR frame generation: AMD's swap chain could not be made; the layer's own stays");
-        return None;
-    }
     SWAP_CONTEXT.store(handle as usize, Relaxed);
     let provider = ffx::provider(ffx::Library::Amd, &mut handle).unwrap_or_else(|| "?".to_owned());
     tracing::info!(provider, "FSR frame generation: AMD's swap chain presents and paces the frames");
-    back.cast::<IDXGISwapChain3>().ok()
+    back.cast::<IDXGISwapChain3>().map_err(|_| None)
 }
 
 /// AMD's swap chain calls this from its own thread to record a frame's
@@ -721,7 +743,17 @@ impl Context {
 
 #[cfg(test)]
 mod version_tests {
-    use super::pick_version;
+    use super::{asked_pin, pick_version};
+
+    #[test]
+    fn amd_swap_chain_pins_3_1_unless_asked() {
+        assert_eq!(asked_pin("", false), None);
+        assert_eq!(asked_pin("default", false), None);
+        assert_eq!(asked_pin("", true), Some("3.1".to_owned()));
+        assert_eq!(asked_pin(" Default ", true), Some("3.1".to_owned()));
+        assert_eq!(asked_pin("4.0", true), Some("4.0".to_owned()));
+        assert_eq!(asked_pin(" 3.1.7 ", false), Some("3.1.7".to_owned()));
+    }
 
     #[test]
     fn a_pin_takes_the_first_offered_name_that_holds_it() {
