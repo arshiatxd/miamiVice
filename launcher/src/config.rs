@@ -722,6 +722,8 @@ pub struct LauncherConfig {
     pub dynamic_weather: String,
     /// The subtitle mod started beside the game (`modmanifest` id; empty: none).
     pub subtitle_mod: String,
+    /// The runtime's mods\ loader (the hook framework); off passes `MIVC_NO_MODS=1`.
+    pub mod_loader_enabled: bool,
     pub mod_first_person: bool,
     pub mod_direct_mouse: bool,
     pub mod_map_mouse: bool,
@@ -876,6 +878,7 @@ impl Default for LauncherConfig {
             enable_mod_menu: true,
             dynamic_weather: "auto".into(),
             subtitle_mod: String::new(),
+            mod_loader_enabled: true,
             mod_first_person: false,
             mod_direct_mouse: true,
             mod_map_mouse: true,

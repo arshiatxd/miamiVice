@@ -747,6 +747,9 @@ pub fn build_launch_env(
     env.insert("MIVC_TRAINER".into(), mm_flag.into());
     env.insert("LARP_TRAINER".into(), mm_flag.into());
     env.insert("MIVC_DYNAMIC_WEATHER".into(), dynamic_weather_value(&cfg.dynamic_weather).into());
+    if !cfg.mod_loader_enabled {
+        env.insert("MIVC_NO_MODS".into(), "1".into());
+    }
 
     let hold_flag = if cfg.skip_startup_pipeline_hold { "0" } else { "1" };
     let skip_hold = if cfg.skip_startup_pipeline_hold { "1" } else { "0" };

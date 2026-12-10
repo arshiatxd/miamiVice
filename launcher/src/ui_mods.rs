@@ -5,13 +5,16 @@ use crate::descriptions::describe_setting;
 use crate::gpu::HardwareInfo;
 use crate::runner::{ExternalMod, mods_dir, open_folder, scan_external_mods, toggle_external_mod};
 use crate::theme::{
-    Palette, console_detail_pane, console_section_label, console_stepper_row, console_toggle_row,
-    rounded_card, save_apply_btn, soft_btn,
+    Palette, console_detail_pane, console_section_label, console_stepper_row, console_subtabs,
+    console_toggle_row, rounded_card, save_apply_btn, soft_btn,
 };
 
 /// A subtitle mod install or uninstall is running; its result, for the notification.
 static SUB_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static SUB_RESULT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// The Mod Manager's category tab, and whether the mods folder changed.
+static MOD_TAB: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static LIB_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn run_subtitle_job(job: impl FnOnce() -> Result<String, String> + Send + 'static) {
     if SUB_BUSY.swap(true, std::sync::atomic::Ordering::AcqRel) {
@@ -23,6 +26,7 @@ fn run_subtitle_job(job: impl FnOnce() -> Result<String, String> + Send + 'stati
             Err(e) => e,
         };
         *SUB_RESULT.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg);
+        LIB_DIRTY.store(true, std::sync::atomic::Ordering::Release);
         SUB_BUSY.store(false, std::sync::atomic::Ordering::Release);
     });
 }
@@ -53,7 +57,7 @@ fn draw_subtitles(ui: &mut Ui, pal: &Palette, cfg: &mut LauncherConfig, toast_ou
         let installed = is_installed(&rt, m);
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(m.name).size(12.5).strong().color(pal.text));
-            ui.label(RichText::new(format!("{} - {}", m.version, m.license)).size(11.0).color(pal.text_muted));
+            ui.label(RichText::new(format!("{} - {} - {}", m.language, m.version, m.license)).size(11.0).color(pal.text_muted));
             ui.hyperlink_to("Source", m.source_url);
         });
         ui.label(RichText::new(format!("By {}. {}", m.author, m.scan)).size(11.0).color(pal.text_muted));
@@ -203,7 +207,7 @@ pub fn draw_mods_panel(
     ui.add_space(12.0);
     rounded_card(ui, pal, |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("External Plugins & ASI / DLL Mods").size(14.5).strong().color(pal.pink));
+            ui.label(RichText::new("Mod Library (.dll / .asi)").size(14.5).strong().color(pal.pink));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add(soft_btn("Open Mods Folder", pal)).clicked() {
                     let mdir = mods_dir(&cfg.runtime_dir);
@@ -213,8 +217,57 @@ pub fn draw_mods_panel(
                 if ui.add(soft_btn("Refresh List", pal)).clicked() {
                     *external_mods = scan_external_mods(&cfg.runtime_dir);
                 }
+                let busy = SUB_BUSY.load(std::sync::atomic::Ordering::Acquire);
+                let install = egui::Button::new(RichText::new("Install Mod...").color(egui::Color32::WHITE)).fill(pal.pink);
+                if ui.add_enabled(!busy, install).clicked()
+                    && let Some(src) = rfd::FileDialog::new()
+                        .set_title("Select a .dll or .asi mod")
+                        .add_filter("Mod", &["dll", "asi"])
+                        .pick_file()
+                {
+                    let rt = cfg.runtime_dir.clone();
+                    let tab = MOD_TAB.load(std::sync::atomic::Ordering::Relaxed);
+                    let cats = &crate::modlib::CATEGORIES;
+                    let cat: &'static str = match cats.get(tab).copied() {
+                        Some("All") | Some("Subtitles") | None => "Miscellaneous",
+                        Some(c) => c,
+                    };
+                    run_subtitle_job(move || crate::modlib::install(&rt, &src, cat));
+                }
             });
         });
+        if LIB_DIRTY.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            *external_mods = scan_external_mods(&cfg.runtime_dir);
+        }
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            let (txt, col) = if cfg.mod_loader_enabled {
+                ("Mod loader installed: the game loads the .dll and .asi files in mods\\.", pal.cyan)
+            } else {
+                ("Mod loader removed: the game loads no mods.", pal.text_muted)
+            };
+            ui.label(RichText::new(txt).size(11.5).color(col));
+            if cfg.mod_loader_enabled {
+                if ui.add(soft_btn("Uninstall Mod Loader", pal)).clicked() {
+                    cfg.mod_loader_enabled = false;
+                    *toast_out = Some("Mod loader removed: the game loads no mods from the next launch. Save to keep it.".into());
+                }
+            } else if ui.add(soft_btn("Install Mod Loader", pal)).clicked() {
+                cfg.mod_loader_enabled = true;
+                *toast_out = Some("Mod loader installed: the game loads the mods in mods\\ from the next launch. Save to keep it.".into());
+            }
+        });
+        ui.label(
+            RichText::new("Install Mod hashes the file (SHA-256) and scans it with Windows Defender first; a threat stops the install. New mods go into the open category.")
+                .size(11.0)
+                .color(pal.text_muted),
+        );
+        let mut tab = MOD_TAB.load(std::sync::atomic::Ordering::Relaxed).min(crate::modlib::CATEGORIES.len() - 1);
+        console_subtabs(ui, pal, &crate::modlib::CATEGORIES, &mut tab);
+        MOD_TAB.store(tab, std::sync::atomic::Ordering::Relaxed);
+        if crate::modlib::CATEGORIES[tab] == "Subtitles" {
+            ui.label(RichText::new("Subtitle mods are in the Subtitles card below.").size(11.5).color(pal.text_muted));
+        }
         ui.add_space(6.0);
         if external_mods.is_empty() {
             Frame::new()
@@ -231,11 +284,45 @@ pub fn draw_mods_panel(
                 });
         } else {
             let mut toggled: Option<ExternalMod> = None;
+            let lib = crate::modlib::load(&cfg.runtime_dir);
+            let busy = SUB_BUSY.load(std::sync::atomic::Ordering::Acquire);
+            let purple = egui::Color32::from_rgb(0x8E, 0x5C, 0xD9);
+            let mut shown = 0usize;
             for entry in external_mods.iter() {
-                let mut checked = entry.enabled;
-                if ui.checkbox(&mut checked, &entry.display_name).changed() {
-                    toggled = Some(entry.clone());
+                let cat = crate::modlib::category_of(&lib, &entry.display_name);
+                if tab != 0 && crate::modlib::CATEGORIES[tab] != cat {
+                    continue;
                 }
+                shown += 1;
+                let info = lib.mods.iter().find(|e| e.file.eq_ignore_ascii_case(&entry.display_name)).cloned();
+                ui.horizontal_wrapped(|ui| {
+                    let mut checked = entry.enabled;
+                    if ui.checkbox(&mut checked, &entry.display_name).changed() {
+                        toggled = Some(entry.clone());
+                    }
+                    ui.label(RichText::new(&cat).size(11.0).color(pal.text_muted));
+                    if let Some(i) = &info {
+                        if !i.version.is_empty() {
+                            ui.label(RichText::new(format!("v{}", i.version)).size(11.0).color(pal.text_muted));
+                        }
+                        if !i.scan.is_empty() {
+                            ui.label(RichText::new(&i.scan).size(11.0).color(pal.text_muted));
+                        }
+                    }
+                    let btn = egui::Button::new(RichText::new("Uninstall").color(egui::Color32::WHITE)).fill(purple);
+                    if ui.add_enabled(!busy, btn).clicked() {
+                        let (rt, file) = (cfg.runtime_dir.clone(), entry.display_name.clone());
+                        run_subtitle_job(move || crate::modlib::uninstall(&rt, &file));
+                    }
+                    if let Some(i) = info.filter(|i| !i.update_repo.trim().is_empty())
+                        && ui.add_enabled(!busy, soft_btn("Check for Updates", pal)).clicked()
+                    {
+                        run_subtitle_job(move || crate::modlib::check_update(&i));
+                    }
+                });
+            }
+            if shown == 0 {
+                ui.label(RichText::new("No mods in this category.").size(11.5).color(pal.text_muted));
             }
             if let Some(entry) = toggled {
                 match toggle_external_mod(&entry) {

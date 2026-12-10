@@ -279,6 +279,31 @@ pub fn stop(mut child: Child) {
     let _ = child.wait();
 }
 
+/// Scans `path` with Windows Defender. A threat is an error; a scan that could
+/// not run says so and is not one.
+pub fn defender_scan(path: &Path) -> Result<String, String> {
+    let exe = std::env::var_os("ProgramFiles")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"))
+        .join(r"Windows Defender\MpCmdRun.exe");
+    if !exe.is_file() {
+        return Ok("not scanned: Windows Defender's scanner was not found".into());
+    }
+    let win = path.to_string_lossy().replace('/', "\\");
+    let mut cmd = Command::new(&exe);
+    cmd.args(["-Scan", "-ScanType", "3", "-File"]).arg(&win).arg("-DisableRemediation");
+    quiet(&mut cmd);
+    let out = cmd.output().map_err(|e| format!("Running Windows Defender: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+    if text.contains("found no threats") {
+        Ok("Windows Defender: no threats".into())
+    } else if text.contains("threat") {
+        Err(format!("Windows Defender found a threat in {}. Nothing was installed.", path.display()))
+    } else {
+        Ok(format!("not scanned: Windows Defender exited with {}", out.status))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
