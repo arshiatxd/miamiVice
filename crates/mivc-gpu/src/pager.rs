@@ -299,27 +299,37 @@ fn budget_from(from: u8) -> &'static str {
 /// refused where the use equals the budget). Only lower: one at or above
 /// the title's leaves the title's.
 fn lower_budget() {
-    let asked = ASKED.load(Relaxed) & !0xFFFF;
-    let from = if asked != 0 { BUDGET_ASKED } else { BUDGET_AUTO };
-    let source = if asked != 0 { "--stream-budget" } else { "auto for this card's memory" };
+    let explicit = ASKED.load(Relaxed) & !0xFFFF;
+    let from = if explicit != 0 { BUDGET_ASKED } else { BUDGET_AUTO };
+    let source = if explicit != 0 { "--stream-budget" } else { "auto for this card's memory" };
     let physical = crate::host::host().map_or(0, |h| h.adapter_memory());
     let process = crate::cardmem::figures().map_or(0, |f| f.budget);
-    let asked = auto_stream_budget(asked, process, physical);
-    if asked == 0 {
-        return;
-    }
+    let picked = auto_stream_budget(explicit, process, physical);
     let t = title();
     // SAFETY: the title's pool budget, eight bytes in its mapped image.
     let own = unsafe { (t.budget as *const u64).read_volatile() };
-    if own == 0 || asked >= own {
-        tracing::warn!(
-            asked_mb = asked >> 20,
-            title_mb = own >> 20,
-            "streamed memory: the budget asked for ({}) is not below the title's, which stays",
-            source
-        );
+    if own == 0 {
         return;
     }
+    let arena = RESERVED.load(Relaxed) as u64;
+    let asked = if picked != 0 && picked < own {
+        picked
+    } else {
+        raised_budget(picked, own, process, physical, arena)
+    };
+    if asked == 0 {
+        if picked != 0 {
+            tracing::warn!(
+                asked_mb = picked >> 20,
+                title_mb = own >> 20,
+                arena_mb = arena >> 20,
+                "streamed memory: the budget asked for ({}) is not below the title's and cannot raise it, which stays",
+                source
+            );
+        }
+        return;
+    }
+    let raised = asked > own;
     let mut categories = [[0u64; 2]; CATEGORIES];
     for (i, c) in categories.iter_mut().enumerate() {
         let at = (t.categories + i * 8) as *mut u64;
@@ -335,17 +345,55 @@ fn lower_budget() {
     // SAFETY: the title's pool budget, as above.
     unsafe { (t.budget as *mut u64).write_volatile(asked) };
     BUDGET_FROM.store(from, Relaxed);
-    OWN.store(own, Relaxed);
+    // A raised budget may be lent past in a streaming pause up to the cap,
+    // as a lowered one up to the title's own.
+    let lend_to = if raised { asked.max(raise_cap(arena)) } else { own };
+    OWN.store(lend_to, Relaxed);
     LOWERED.store(asked, Relaxed);
     let mb = |i: usize| categories.iter().map(|c| format!("{:.1}", c[i] as f64 / 1048576.0)).collect::<Vec<_>>().join(", ");
     tracing::info!(
-        "streamed memory: the title's pool budget lowered from {} MB to {} MB ({}), its category budgets from {} MB to {} MB",
+        arena_mb = arena >> 20,
+        "streamed memory: the title's pool budget {} from {} MB to {} MB ({}), its category budgets from {} MB to {} MB",
+        if raised { "raised" } else { "lowered" },
         own >> 20,
         asked >> 20,
         source,
         mb(0),
         mb(1)
     );
+}
+
+/// The most [`raised_budget`] raises the title's pool budget to: the larger
+/// console's own pool budget, which a 10 GB card streams with in play
+/// without a refusal (baseline log 1796848707, 44 min, lowered to 4606 MB).
+const RAISE_CAP: u64 = 6_236 << 20;
+
+/// [`RAISE_CAP`], or less when the arena the title reserved is smaller.
+fn raise_cap(arena: u64) -> u64 {
+    (if arena == 0 { RAISE_CAP } else { RAISE_CAP.min(arena) }) & !0xFFFF
+}
+
+/// The pool budget to raise the title's `own` to, or 0 to leave it. The
+/// smaller console's budget (3977 MB) is far under what a 10 GB or larger
+/// card can stream: the title then refuses thousands of hand-outs a minute
+/// with the card half empty (baseline log 1796818651: 11394 refusals in
+/// 60 s), which shows as textures that never load. The target is the
+/// budget `picked` for this card ([`auto_stream_budget`], or the launch's
+/// `--stream-budget`), or for a card it does not lower (11.5 GB or more)
+/// the card's usable memory past the same fixed reserve; never past
+/// [`raise_cap`], and only above `own`. Without figures of the card, none.
+fn raised_budget(picked: u64, own: u64, process: u64, physical: u64, arena: u64) -> u64 {
+    let want = if picked != 0 {
+        picked
+    } else {
+        let usable = process.min(physical);
+        if usable == 0 {
+            return 0;
+        }
+        usable.saturating_sub((4_096 << 20) + usable / 16)
+    };
+    let to = want.min(raise_cap(arena)) & !0xFFFF;
+    if to > own { to } else { 0 }
 }
 
 /// The arena `[base, base + len)` was reserved (in place of
@@ -1537,6 +1585,37 @@ pub(crate) fn line(frames: f64) {
 mod tests {
     use std::sync::atomic::AtomicU8;
     use super::*;
+
+    #[test]
+    fn raised_budget_lifts_the_smaller_consoles_budget_where_the_card_has_room() {
+        const MIB: u64 = 1 << 20;
+        let series_s = 3_977 * MIB;
+        let series_x = 6_236 * MIB;
+        // 10 GB card: the same pick that lowers the larger console's budget
+        // raises the smaller one's.
+        let picked = auto_stream_budget(0, 9_282 * MIB, 10_240 * MIB);
+        assert!(picked > series_s && picked < series_x);
+        assert_eq!(raised_budget(picked, series_s, 9_282 * MIB, 10_240 * MIB, 0), picked);
+        // 12 GB card: not lowered, raised up to the cap.
+        assert_eq!(auto_stream_budget(0, 11_800 * MIB, 12_288 * MIB), 0);
+        assert_eq!(raised_budget(0, series_s, 11_800 * MIB, 12_288 * MIB, 0), RAISE_CAP);
+        // The larger console's budget on a big card stays the title's.
+        assert_eq!(raised_budget(0, series_x, 15_800 * MIB, 16_384 * MIB, 0), 0);
+        // An asked budget above the title's raises it.
+        assert_eq!(raised_budget(6_000 * MIB, series_s, 9_282 * MIB, 10_240 * MIB, 0), 6_000 * MIB);
+        // Never past the arena the title reserved.
+        assert_eq!(raised_budget(0, series_s, 11_800 * MIB, 12_288 * MIB, 4_500 * MIB), 4_500 * MIB);
+        // No figures of the card: nothing raised.
+        assert_eq!(raised_budget(0, series_s, 0, 0, 0), 0);
+    }
+
+    #[test]
+    fn the_six_gb_profile_still_lowers_and_keeps_its_floor() {
+        const MIB: u64 = 1 << 20;
+        let picked = auto_stream_budget(0, 5_152 * MIB, 5_920 * MIB);
+        assert!(picked >= 2_240 * MIB - 0xFFFF);
+        assert!(picked < 3_977 * MIB, "lowered, not raised, on 6 GB");
+    }
 
     #[test]
     fn auto_stream_budget_only_lowers_small_cards_without_an_asked_budget() {
