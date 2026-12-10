@@ -61,6 +61,30 @@ unsafe extern "C" fn audio_output_mode(regs: *mut mivc_loader::callhook::Regs) {
     }
 }
 
+/// Entered at the title's per-frame weather update (`mivc_hle::weather`).
+unsafe extern "C" fn weather_updating(_regs: *mut mivc_loader::callhook::Regs) {
+    mivc_hle::weather::updating();
+}
+
+/// Watches the title's weather update in the image at `base`, if it is a
+/// build we have the weather table for: the change log, the F2 World page
+/// and the local scheduler (`mivc_hle::weather`). On another build they are
+/// off and one line says so. Call before the title runs.
+pub fn weather(blake3_hex: &str, base: usize) {
+    let Some(w) = mivc_game::hooks::hooks(blake3_hex).and_then(|h| h.weather.as_ref()) else {
+        tracing::info!("weather: no hooks for this build; the F2 World page and the weather scheduler are off");
+        return;
+    };
+    // SAFETY: the table is for this exact image (its hash), mapped at
+    // `base`, and no title code runs yet; `hook_entry` checks the prologue,
+    // which is whole instructions without a relative operand.
+    if let Err(e) = unsafe { mivc_loader::callhook::hook_entry(base + w.update.rva, w.update.entry, weather_updating) } {
+        tracing::warn!("hook: weather update not watched: {e}");
+        return;
+    }
+    mivc_hle::weather::install(w, base);
+}
+
 /// Points the early return of the title's audio mix, taken when it has no
 /// output stream, at the function's own exit that gives the stream
 /// manager's lock back, and says when the title runs without an output

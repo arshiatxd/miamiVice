@@ -61,6 +61,12 @@ static MOD_STATE: Mutex<ModState> = Mutex::new(ModState {
 });
 
 const ITEMS: &[(&str, &str)] = &[
+    ("_w_type", "World: Weather"),
+    ("_w_cycle", "World: Weather Cycle"),
+    ("_w_hour", "World: Time of Day"),
+    ("_w_freeze", "World: Freeze Time"),
+    ("_w_speed", "World: Time Speed"),
+    ("_w_release", "World: Script Weather Lock"),
     ("first_person", "First-Person View (F7)"),
     ("frame_generation", "Frame Generation Multiplier"),
     ("frame_generator", "Frame Gen Engine"),
@@ -144,7 +150,9 @@ pub fn input(held: u32, anything: bool) -> bool {
     } else if act & (LEFT | RIGHT | CONFIRM) != 0 {
         let key = ITEMS[st.cursor].0;
         let forward = act & LEFT == 0;
-        if !key.starts_with('_') {
+        if key.starts_with("_w_") {
+            crate::weather::menu_step(key, forward);
+        } else if !key.starts_with('_') {
             super::step_by_key(key, forward);
         }
     }
@@ -181,7 +189,7 @@ fn render_with_cursor(cursor: usize) {
     });
     rows.push(Row {
         band: Band::Plain,
-        spans: vec![span(1, "Live Runtime & QoL Mod Controls", Tone::Dim)],
+        spans: vec![span(1, "World (this session only), Runtime & QoL Controls", Tone::Dim)],
     });
     rows.push(Row {
         band: Band::Rule,
@@ -217,6 +225,10 @@ fn render_with_cursor(cursor: usize) {
                 };
                 (text, if loaded_mods.is_empty() { Tone::Dim } else { Tone::Value })
             }
+            k if k.starts_with("_w_") => (
+                crate::weather::menu_value(k),
+                if crate::weather::installed() { Tone::Value } else { Tone::Dim },
+            ),
             _ => (super::value_label_by_key(key), Tone::Value),
         };
         let mut shown_val = val;

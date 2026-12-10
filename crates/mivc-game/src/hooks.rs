@@ -1265,6 +1265,7 @@ pub struct Hooks {
     pub speech: Option<Speech>,
     pub audio_mix_unlock: Option<AudioMixUnlock>,
     pub first_person: Option<FirstPerson>,
+    pub weather: Option<Weather>,
     /// Offsets in the image of `mov r8d, 10h` (`41 B8 10 00 00 00`), the
     /// alignment each function that uploads a constant buffer passes to
     /// the transient pool's allocator for it: the deferred uploads
@@ -1972,6 +1973,33 @@ const HOOKS: &[Hooks] = &[Hooks {
         view_state: 0x507_3C20,
         view_mode_at: 0x98,
     }),
+    weather: Some(Weather {
+        // push rsi; sub rsp, 50h.
+        update: Function { rva: 0x237_0F50, entry: &[0x56, 0x48, 0x83, 0xEC, 0x50], rip_relative: &[] },
+        transition: 0x237_0DB0,
+        clear_script: 0x237_0E70,
+        release_persist: 0x237_2030,
+        count_at: 0xAB4_5E80,
+        table_at: 0xAB4_5EB8,
+        entry_size: 0x38,
+        props_at: 0x28,
+        sun_at: 0x4,
+        rain_at: 0x18,
+        fog_at: 0x20,
+        prev_at: 0xAB4_6190,
+        next_at: 0xAB4_6194,
+        blend_at: 0xAB4_6198,
+        script_at: 0xAB4_61CC,
+        persist_at: 0xAB4_6418,
+        freeze_at: 0xAB4_61D0,
+        skip_at: 0x751_B110,
+        from_at: 0xAB4_61E8,
+        to_at: 0xAB4_61EC,
+        schedule_at: 0xAB4_6538,
+        schedule_len_at: 0xAB4_6540,
+        hour_at: 0xAB5_CDD0,
+        minute_at: 0xAB5_CDD4,
+    }),
 }];
 
 /// The title's first-person view, which no control of its reaches
@@ -2006,6 +2034,58 @@ pub struct FirstPerson {
     /// that holds the view mode, a u32 at `view_mode_at` in it.
     pub view_state: usize,
     pub view_mode_at: usize,
+}
+
+/// The title's weather state, its per-frame weather update and the
+/// functions it changes the weather with (`mivc_hle::weather`). Offsets in
+/// the image; the `*_at` of the state are of globals unless said.
+#[derive(Debug, Clone, Copy)]
+pub struct Weather {
+    /// `weather_update_q()`, per frame from the world update (title+0xB0_C990)
+    /// unless the title is paused or loading. It skips everything while
+    /// `skip_at` or `freeze_at` is set, steps the transition, evaluates the
+    /// schedule while no script type is set, and pins both types to the
+    /// persisted type while one is set.
+    pub update: Function,
+    /// `weather_transition_start_q(from, to, blend, freeze)`, a leaf taking
+    /// ecx, edx, xmm2 and r9b: the transition's types, its blend and a 60 s
+    /// duration. At a transition's end the title starts the next one from
+    /// its schedule.
+    pub transition: usize,
+    /// `weather_script_clear_q()`: the script's type back to none.
+    pub clear_script: usize,
+    /// `weather_persist_release_q()`: the persisted type back to none.
+    pub release_persist: usize,
+    /// The number of types (u32) and the table of types (a pointer to
+    /// `entry_size`-byte entries: a name hash first, at `props_at` a pointer
+    /// to the type's properties, with sun, rain and fog floats at `sun_at`,
+    /// `rain_at` and `fog_at`).
+    pub count_at: usize,
+    pub table_at: usize,
+    pub entry_size: usize,
+    pub props_at: usize,
+    pub sun_at: usize,
+    pub rain_at: usize,
+    pub fog_at: usize,
+    /// The previous and the next type (i32) and the blend (f32, 0 previous, 1 next).
+    pub prev_at: usize,
+    pub next_at: usize,
+    pub blend_at: usize,
+    /// The script's type and the persisted type (i32, -1 none).
+    pub script_at: usize,
+    pub persist_at: usize,
+    /// What makes the update skip: the transition's freeze (u8) and an outer skip (u32).
+    pub freeze_at: usize,
+    pub skip_at: usize,
+    /// The transition's types (i32, from -1 while none runs).
+    pub from_at: usize,
+    pub to_at: usize,
+    /// The schedule list (a pointer) and the word written with it.
+    pub schedule_at: usize,
+    pub schedule_len_at: usize,
+    /// The game clock's hour and minute (u32).
+    pub hour_at: usize,
+    pub minute_at: usize,
 }
 
 /// The hooks of the build with this BLAKE3 hash, if we have any for it.
