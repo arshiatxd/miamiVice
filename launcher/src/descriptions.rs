@@ -616,6 +616,43 @@ pub fn describe_setting(
             warning: None,
             preview_kind: "workload",
         },
+        "graphics_advanced" => SettingDoc {
+            title: "Advanced Mode".into(),
+            summary: "Shows an All Game Options tab with every option of the in-game F1 menu.".into(),
+            value_name: if cfg.graphics_advanced { "On" } else { "Off" }.into(),
+            value_detail: "An option left at Preset keeps the value the preset writes. A choice made there is written to the game's settings.ini after the preset, at the next launch.".into(),
+            warning: None,
+            preview_kind: "none",
+        },
+        k if k.starts_with("adv:") => {
+            let id = &k[4..];
+            let value = cfg.advanced_options.get(id).cloned().unwrap_or_else(|| "Preset".into());
+            match crate::config::game_options(&cfg.data_root).into_iter().find(|o| o.id() == id) {
+                Some(o) => SettingDoc {
+                    title: o.label.clone(),
+                    summary: o.about.clone(),
+                    value_name: value,
+                    value_detail: format!(
+                        "Set here, it applies at the next launch. In the F1 menu it applies {}.",
+                        match o.applies.as_str() {
+                            "now" => "while the game runs",
+                            "reset" => "at the game's next frame reset, while it runs",
+                            _ => "after restarting the game",
+                        }
+                    ),
+                    warning: (o.section == "untested").then(|| "Its effect on PC has not been confirmed.".into()),
+                    preview_kind: "none",
+                },
+                None => SettingDoc {
+                    title: "Game Option".into(),
+                    summary: "An option of the in-game F1 menu.".into(),
+                    value_name: value,
+                    value_detail: String::new(),
+                    warning: None,
+                    preview_kind: "none",
+                },
+            }
+        }
         "dynamic_weather" => SettingDoc {
             title: "Dynamic Weather".into(),
             summary: "Changes the weather in free roam when the game's own cycle does not. Each change goes through the game's own transition, so rain and wetness blend in as usual. Applies after restarting the game.".into(),

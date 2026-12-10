@@ -672,6 +672,11 @@ pub struct LauncherConfig {
     /// Read a built HDD optimized layout (`<cache>/hdd-layout`); off passes
     /// `MIVC_HDD_LAYOUT=0`.
     pub hdd_layout_enabled: bool,
+    /// The Graphics tab shows every in-game option (`settings-options.txt`).
+    pub graphics_advanced: bool,
+    /// In-game options set in Advanced mode: `section.key` to the choice
+    /// text, written to settings.ini after the preset's values.
+    pub advanced_options: BTreeMap<String, String>,
 
     pub controls_mode: ControlsMode,
     pub use_both_inputs: bool,
@@ -827,6 +832,8 @@ impl Default for LauncherConfig {
             kept_mips_mb: 0,
             texture_store_cap_gb: 0,
             hdd_layout_enabled: true,
+            graphics_advanced: false,
+            advanced_options: BTreeMap::new(),
             controls_mode: ControlsMode::Auto,
             use_both_inputs: true,
             keybinds: KeybindConfig::defaults(),
@@ -2151,6 +2158,19 @@ impl LauncherConfig {
         for (k, v) in low_extra {
             upsert_ini_key(&mut lines, "untested", k, v);
         }
+        // Advanced mode's choices go last; only options and choices the
+        // runtime lists are written.
+        let options = game_options(&self.data_root);
+        for (id, value) in &self.advanced_options {
+            let Some((section, key)) = id.split_once('.') else { continue };
+            let ok = options
+                .iter()
+                .find(|o| o.section == section && o.key == key)
+                .is_some_and(|o| value == "default" || o.choices.iter().any(|c| c == value));
+            if ok {
+                upsert_ini_key(&mut lines, section, key, value);
+            }
+        }
 
         let mut out = String::with_capacity(existing.len() + 1024);
         if had_bom {
@@ -2160,6 +2180,64 @@ impl LauncherConfig {
         out.push_str(line_ending);
         let _ = std::fs::write(&ini_path, out);
     }
+}
+
+/// One in-game option as the runtime lists it in `settings-options.txt`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameOption {
+    pub key: String,
+    pub section: String,
+    /// `now`, `reset` or `start`: when a change from the F1 menu applies.
+    pub applies: String,
+    pub label: String,
+    pub choices: Vec<String>,
+    pub about: String,
+}
+
+impl GameOption {
+    pub fn id(&self) -> String {
+        format!("{}.{}", self.section, self.key)
+    }
+}
+
+pub fn parse_game_options(text: &str) -> Vec<GameOption> {
+    let valid = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    text.lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            if f.len() < 6 || !valid(f[0].trim()) || !valid(f[1].trim()) {
+                return None;
+            }
+            Some(GameOption {
+                key: f[0].trim().into(),
+                section: f[1].trim().into(),
+                applies: f[2].trim().into(),
+                label: f[3].trim().into(),
+                choices: f[4].split('|').map(|c| c.trim().to_owned()).filter(|c| !c.is_empty()).collect(),
+                about: f[5].trim().into(),
+            })
+        })
+        .collect()
+}
+
+type GameOptionsCache = (PathBuf, std::time::SystemTime, Vec<GameOption>);
+static GAME_OPTIONS: std::sync::Mutex<Option<GameOptionsCache>> = std::sync::Mutex::new(None);
+
+/// The runtime's option list for `data_root`, read again when the file changes.
+pub fn game_options(data_root: &str) -> Vec<GameOption> {
+    let path = Path::new(data_root).join("7952987A").join("settings-options.txt");
+    let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+    let mut guard = GAME_OPTIONS.lock().unwrap_or_else(|e| e.into_inner());
+    if let (Some((p, t, v)), Some(m)) = (guard.as_ref(), mtime)
+        && *p == path
+        && *t == m
+    {
+        return v.clone();
+    }
+    let v = parse_game_options(&std::fs::read_to_string(&path).unwrap_or_default());
+    *guard = mtime.map(|m| (path, m, v.clone()));
+    v
 }
 
 /// The kept mip cap for a card of `vram_mb` MiB (0: none, the runtime's own
@@ -2564,6 +2642,33 @@ mod tests {
         assert_eq!(cfg.texture_stage_ms, 32);
         assert!(!cfg.texture_catchup);
         assert_eq!(cfg.pipeline_workers, 8);
+    }
+
+    #[test]
+    fn advanced_options_are_written_after_the_preset_and_validated() {
+        let root = std::env::temp_dir().join(format!("mivc-adv-{}", std::process::id()));
+        let title = root.join("7952987A");
+        std::fs::create_dir_all(&title).unwrap();
+        std::fs::write(
+            title.join("settings-options.txt"),
+            "# header\nlod_scale\tuntested\tnow\tObject detail distance\t0.25|0.5|1|2|4\tDistance scale.\nbad key\tuntested\tnow\tX\ta\tb\n",
+        )
+        .unwrap();
+        let opts = parse_game_options(&std::fs::read_to_string(title.join("settings-options.txt")).unwrap());
+        assert_eq!(opts.len(), 1);
+        assert_eq!(opts[0].id(), "untested.lod_scale");
+        assert_eq!(opts[0].choices.len(), 5);
+        let mut cfg = LauncherConfig::default();
+        cfg.data_root = root.to_string_lossy().into_owned();
+        cfg.advanced_options.insert("untested.lod_scale".into(), "2".into());
+        cfg.advanced_options.insert("untested.unknown".into(), "1".into());
+        cfg.advanced_options.insert("picture.x".into(), "evil\n[layer]".into());
+        cfg.sync_engine_settings_ini();
+        let ini = std::fs::read_to_string(title.join("settings.ini")).unwrap();
+        assert!(ini.lines().any(|l| l.trim() == "lod_scale = 2"), "{ini}");
+        assert!(!ini.contains("unknown"));
+        assert!(!ini.contains("evil"));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

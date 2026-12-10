@@ -31,12 +31,17 @@ pub fn draw_graphics_panel(
 
     rounded_card(ui, pal, |ui| {
         ui.horizontal_wrapped(|ui| {
-            let sub_names = [
+            let mut sub_names = vec![
                 "PRESETS & DISPLAY",
                 "UPSCALING & FG",
                 "WORLD & LIGHTING",
                 "CPU & TEXTURES",
             ];
+            if cfg.graphics_advanced {
+                sub_names.push("ALL GAME OPTIONS");
+            } else if *sub_tab > 3 {
+                *sub_tab = 0;
+            }
             console_subtabs(ui, pal, &sub_names, sub_tab);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add(save_apply_btn(pal)).clicked() {
@@ -68,7 +73,8 @@ pub fn draw_graphics_panel(
                         0 => draw_display_tab(ui, pal, cfg, hw, focus_key),
                         1 => draw_upscaling_tab(ui, pal, cfg, hw, sl_ok, fsr_ok, focus_key),
                         2 => draw_lighting_tab(ui, pal, cfg, hw, focus_key),
-                        _ => draw_cpu_textures_tab(ui, pal, cfg, focus_key),
+                        3 => draw_cpu_textures_tab(ui, pal, cfg, focus_key),
+                        _ => draw_all_options_tab(ui, pal, cfg, focus_key),
                     }
                 },
             );
@@ -86,6 +92,57 @@ pub fn draw_graphics_panel(
                 },
             );
         });
+    });
+}
+
+/// Every in-game option the runtime lists (Advanced mode): Preset leaves the
+/// value to the preset, default is the game's own.
+fn draw_all_options_tab(ui: &mut Ui, pal: &Palette, cfg: &mut LauncherConfig, focus_key: &mut String) {
+    console_section_label(ui, pal, "All Game Options (F1 menu)");
+    let options = crate::config::game_options(&cfg.data_root);
+    if options.is_empty() {
+        ui.label(
+            RichText::new("The list appears after the game has started once with this data folder.")
+                .size(11.5)
+                .color(pal.text_muted),
+        );
+        return;
+    }
+    ui.label(
+        RichText::new("Preset: the value the preset writes. default: the game's own.")
+            .size(11.0)
+            .color(pal.text_muted),
+    );
+    egui::ScrollArea::vertical().max_height(330.0).auto_shrink([false, false]).show(ui, |ui| {
+        let mut section = String::new();
+        for o in &options {
+            if o.section != section {
+                section = o.section.clone();
+                let title = if section == "picture" { "Picture" } else { "Untested (effect on PC not confirmed)" };
+                console_section_label(ui, pal, title);
+            }
+            let id = o.id();
+            let mut values: Vec<&str> = vec!["Preset", "default"];
+            values.extend(o.choices.iter().map(String::as_str));
+            let cur = cfg
+                .advanced_options
+                .get(&id)
+                .and_then(|v| values.iter().skip(1).position(|c| c == v).map(|i| i + 1))
+                .unwrap_or(0);
+            let fk = format!("adv:{id}");
+            let (d, f) = console_stepper_row(ui, pal, *focus_key == fk, false, &o.label, values[cur], cur, values.len());
+            if f {
+                *focus_key = fk.clone();
+            }
+            if d != 0 {
+                let next = (cur as i32 + d).rem_euclid(values.len() as i32) as usize;
+                if next == 0 {
+                    cfg.advanced_options.remove(&id);
+                } else {
+                    cfg.advanced_options.insert(id.clone(), values[next].to_owned());
+                }
+            }
+        }
     });
 }
 
@@ -116,6 +173,18 @@ fn draw_display_tab(
     if d_pre != 0 {
         let next = (p_idx as i32 + d_pre).rem_euclid(HardwarePreset::ALL.len() as i32) as usize;
         cfg.apply_preset(HardwarePreset::ALL[next], hw);
+    }
+
+    let (_, f_adv) = console_toggle_row(
+        ui,
+        pal,
+        focus_key == "graphics_advanced",
+        false,
+        "Advanced Mode",
+        &mut cfg.graphics_advanced,
+    );
+    if f_adv {
+        *focus_key = "graphics_advanced".into();
     }
 
     if cfg.preset == HardwarePreset::Custom {
@@ -515,6 +584,7 @@ fn draw_lighting_tab(
     if c_rt {
         cfg.preset = HardwarePreset::Custom;
     }
+    ui.label(RichText::new("Not fully optimized yet; may cause visual artifacts.").size(11.0).color(pal.peach));
 
     let (c_sr, f_sr) = console_toggle_row(
         ui,
