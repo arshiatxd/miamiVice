@@ -872,7 +872,7 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
             }
             .to_owned()
         }
-        When::Start(why) => format!("at the next start ({why})"),
+        When::Start(why) => format!("after restarting the game ({why})"),
     };
     mivc_core::safe_println!(
         "settings       menu: {} {} -> {}, {when}; {saved}",

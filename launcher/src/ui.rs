@@ -36,6 +36,12 @@ use crate::updater::{
     spawn_update_check, spawn_update_download,
 };
 
+/// Shown on the Graphics and Performance tabs while the game runs: the
+/// launcher writes its settings for the next launch, never into the running
+/// game, and nothing here needs Windows restarted.
+const SETTINGS_WHILE_RUNNING_NOTE: &str = "The game is running. Changes saved here apply after restarting the game. \
+     To change graphics now, use the in-game F1 menu: most settings apply at once there.";
+
 // --- Navigation Tabs ---
 /// Identifies top-level sections in the sidebar and collapsed header strip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1041,18 +1047,26 @@ impl eframe::App for MiamiViceApp {
                             let mut toast_msg = None;
                             match self.tab {
                                 Tab::Home => {}
-                                Tab::Graphics => draw_graphics_panel(
-                                    ui,
-                                    &pal,
-                                    &mut self.cfg,
-                                    &self.hw,
-                                    &mut self.gfx_subtab,
-                                    &mut self.gfx_focus_key,
-                                    &mut self.tour_anchors,
-                                    &mut do_save,
-                                    &mut toast_msg,
-                                ),
+                                Tab::Graphics => {
+                                    if self.game_running() {
+                                        crate::theme::helper_text(ui, &pal, SETTINGS_WHILE_RUNNING_NOTE);
+                                    }
+                                    draw_graphics_panel(
+                                        ui,
+                                        &pal,
+                                        &mut self.cfg,
+                                        &self.hw,
+                                        &mut self.gfx_subtab,
+                                        &mut self.gfx_focus_key,
+                                        &mut self.tour_anchors,
+                                        &mut do_save,
+                                        &mut toast_msg,
+                                    )
+                                }
                                 Tab::Performance => {
+                                    if self.game_running() {
+                                        crate::theme::helper_text(ui, &pal, SETTINGS_WHILE_RUNNING_NOTE);
+                                    }
                                     let mut start_task = None;
                                     draw_performance_panel(
                                         ui,

@@ -793,8 +793,8 @@ fn view(s: &State) -> View {
                 t("controls.keyboard_driving.label").to_owned(),
                 t("controls.about.keyboard_driving").to_owned(),
                 cur,
-                format!("Applies at next start ({})", if crate::vehicle::keyboard_driving() { "currently on" } else { "currently off" }),
-                Some(("NEXT START".to_owned(), false)),
+                format!("Applies after restarting the game ({})", if crate::vehicle::keyboard_driving() { "currently on" } else { "currently off" }),
+                Some(("ON RESTART".to_owned(), false)),
                 vec![(t("menu.choice.off").to_owned(), !on), (t("menu.choice.on").to_owned(), on)],
                 Vec::new(),
             )
@@ -826,7 +826,7 @@ fn view(s: &State) -> View {
                 t("look.heap.about").to_owned(),
                 cur.clone(),
                 format!("Current driver heap: {cur}"),
-                Some(("NEXT START".to_owned(), false)),
+                Some(("ON RESTART".to_owned(), false)),
                 super::extra::HEAPS.iter().map(|&mb| (heap_name(Some(mb)), read == Some(Some(mb)))).collect(),
                 notes,
             )
@@ -887,7 +887,7 @@ fn view(s: &State) -> View {
             } else if immediate {
                 ("TAKES EFFECT NOW".to_owned(), true)
             } else {
-                ("NEXT START".to_owned(), false)
+                ("ON RESTART".to_owned(), false)
             };
             (
                 t(&format!("look.start.{}.label", o.key)).to_owned(),
@@ -925,7 +925,7 @@ fn view(s: &State) -> View {
                 t("look.console.about").to_owned(),
                 cur,
                 mivc_core::i18n::format("menu.status.this_run", &[&console_name(running)]),
-                Some((if fixed { "ENV LOCKED" } else { "NEXT START" }.to_owned(), false)),
+                Some((if fixed { "ENV LOCKED" } else { "ON RESTART" }.to_owned(), false)),
                 vec![(console_words[0].clone(), !chosen), (console_words[1].clone(), chosen)],
                 notes,
             )
@@ -983,7 +983,7 @@ fn view(s: &State) -> View {
                         running
                     };
                     let badge = with_size(s, opt, opt.wanted, opt.display_text(opt.wanted));
-                    let tag = (if soon { "TAKES EFFECT NOW" } else { "NEXT START" }.to_owned(), soon);
+                    let tag = (if soon { "TAKES EFFECT NOW" } else { "ON RESTART" }.to_owned(), soon);
                     (badge, summary, Some(tag))
                 }
             };
