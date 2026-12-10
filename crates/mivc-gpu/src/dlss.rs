@@ -323,8 +323,27 @@ const DLSS_MV_LOW_RES: i32 = 1 << 1;
 const DLSS_MV_JITTERED: i32 = 1 << 2;
 const DLSS_DEPTH_INVERTED: i32 = 1 << 3;
 const DLSS_AUTO_EXPOSURE: i32 = 1 << 6;
-/// `NVSDK_NGX_DLSS_Hint_Render_Preset_M`: the preset requested by default.
+/// `NVSDK_NGX_DLSS_Hint_Render_Preset_K` / `_L` / `_M`. With no preset asked
+/// ([`AUTO`]), each mode gets the one NVIDIA tunes for it: K from DLAA to
+/// Balanced, M at Performance, L at Ultra Performance ([`preset_for`]).
+const PRESET_K: u32 = 11;
+const PRESET_L: u32 = 12;
 const PRESET_M: u32 = 13;
+/// No preset asked: each mode's own ([`preset_for`]).
+const AUTO: u32 = 0;
+
+/// The preset a feature of perf-quality `quality` is given: `asked` when one
+/// was asked, else that mode's own.
+fn preset_for(quality: i32, asked: u32) -> u32 {
+    if asked != AUTO {
+        return asked;
+    }
+    match quality {
+        0 => PRESET_M,
+        3 => PRESET_L,
+        _ => PRESET_K,
+    }
+}
 
 /// `NVSDK_NGX_SUCCEED`.
 pub(crate) fn succeeded(result: u32) -> bool {
@@ -865,7 +884,8 @@ fn probe(allocate: GetParams, destroy: DestroyParams) -> Option<Layout> {
     None
 }
 
-/// The preset asked (`LARP_DLSS_PRESET`: a letter or the number), else M.
+/// The preset asked (`LARP_DLSS_PRESET`: a letter or the number), else
+/// [`AUTO`] (each mode's own preset).
 fn preset() -> u32 {
     match mivc_core::env("MIVC_DLSS_PRESET") {
         Ok(v) => {
@@ -874,18 +894,39 @@ fn preset() -> u32 {
                 Ok(n) => n,
                 Err(_) => match v.to_ascii_uppercase().as_bytes() {
                     [c @ b'A'..=b'O'] => u32::from(c - b'A') + 1,
-                    _ => PRESET_M,
+                    _ => AUTO,
                 },
             }
         }
-        Err(_) => PRESET_M,
+        Err(_) => AUTO,
     }
 }
 
 fn preset_name(preset: u32) -> String {
     match preset {
+        AUTO => "auto (K up to Balanced, M at Performance, L at Ultra Performance)".to_owned(),
         1..=15 => char::from(b'A' + (preset - 1) as u8).to_string(),
         n => n.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod preset_tests {
+    use super::{preset_for, preset_name, AUTO, PRESET_K, PRESET_L, PRESET_M};
+
+    #[test]
+    fn auto_gives_each_mode_its_own_preset_and_an_asked_one_wins() {
+        // DLAA, Quality, Balanced, Ultra Quality: K.
+        for q in [5, 2, 1, 4] {
+            assert_eq!(preset_for(q, AUTO), PRESET_K);
+        }
+        assert_eq!(preset_for(0, AUTO), PRESET_M);
+        assert_eq!(preset_for(3, AUTO), PRESET_L);
+        // An asked preset applies to every mode.
+        assert_eq!(preset_for(5, PRESET_M), PRESET_M);
+        assert_eq!(preset_for(3, 10), 10);
+        assert_eq!(preset_name(PRESET_K), "K");
+        assert!(preset_name(AUTO).starts_with("auto"));
     }
 }
 
@@ -1423,15 +1464,15 @@ fn make_feature(
     map.set_i32(c"DLSS.Feature.Create.Flags", flags);
     map.set_i32(c"DLSS.Enable.Output.Subrects", 0);
     map.set_i32(c"FreeMemOnReleaseFeature", 1);
-    for hint in [
-        c"DLSS.Hint.Render.Preset.DLAA",
-        c"DLSS.Hint.Render.Preset.Quality",
-        c"DLSS.Hint.Render.Preset.Balanced",
-        c"DLSS.Hint.Render.Preset.Performance",
-        c"DLSS.Hint.Render.Preset.UltraPerformance",
-        c"DLSS.Hint.Render.Preset.UltraQuality",
+    for (hint, mode) in [
+        (c"DLSS.Hint.Render.Preset.DLAA", 5),
+        (c"DLSS.Hint.Render.Preset.Quality", 2),
+        (c"DLSS.Hint.Render.Preset.Balanced", 1),
+        (c"DLSS.Hint.Render.Preset.Performance", 0),
+        (c"DLSS.Hint.Render.Preset.UltraPerformance", 3),
+        (c"DLSS.Hint.Render.Preset.UltraQuality", 4),
     ] {
-        map.set_u32(hint, ngx.preset);
+        map.set_u32(hint, preset_for(mode, ngx.preset));
     }
     let mut handle = std::ptr::null_mut();
     // (What the feature takes of the card is in no pool of the account:
@@ -1456,7 +1497,7 @@ fn make_feature(
         render = format_args!("{}x{}", render[0], render[1]),
         output = format_args!("{}x{}", output[0], output[1]),
         perf_quality = quality,
-        preset = preset_name(ngx.preset),
+        preset = preset_name(preset_for(quality, ngx.preset)),
         flags = format_args!("{flags:#x}"),
         "DLSS: feature made"
     );

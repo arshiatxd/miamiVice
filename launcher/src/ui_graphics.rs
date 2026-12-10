@@ -292,6 +292,41 @@ fn draw_upscaling_tab(
         cfg.preset = HardwarePreset::Custom;
     }
 
+    // DLSS render preset: Auto gives each mode NVIDIA's own (K up to
+    // Balanced, M at Performance, L at Ultra Performance).
+    const DLSS_PRESETS: [(&str, &str); 6] = [
+        ("auto", "Auto (per quality mode)"),
+        ("K", "K (sharpest, DLAA to Balanced)"),
+        ("M", "M (Performance)"),
+        ("L", "L (Ultra Performance)"),
+        ("J", "J"),
+        ("E", "E (older, softer)"),
+    ];
+    let dp_locked = matches!(cfg.upscaler, UpscalerChoice::Native | UpscalerChoice::AmdFsr);
+    let dp_idx = DLSS_PRESETS
+        .iter()
+        .position(|(k, _)| k.eq_ignore_ascii_case(cfg.dlss_preset.trim()))
+        .unwrap_or(0);
+    let dp_lbl = if dp_locked { "DLSS only" } else { DLSS_PRESETS[dp_idx].1 };
+    let (d_dp, f_dp) = console_stepper_row(
+        ui,
+        pal,
+        focus_key == "dlss_preset",
+        dp_locked,
+        "DLSS Preset",
+        dp_lbl,
+        dp_idx,
+        DLSS_PRESETS.len(),
+    );
+    if f_dp {
+        *focus_key = "dlss_preset".into();
+    }
+    if d_dp != 0 && !dp_locked {
+        let next = (dp_idx as i32 + d_dp).rem_euclid(DLSS_PRESETS.len() as i32) as usize;
+        cfg.dlss_preset = DLSS_PRESETS[next].0.to_owned();
+        cfg.preset = HardwarePreset::Custom;
+    }
+
     let fg_resolved = cfg.resolve_frame_gen(hw, sl_ok, fsr_ok);
     let vsync_locks = cfg.frame_lock == FRAME_LOCK_VSYNC;
     let fg_idx = FrameGenChoice::ALL.iter().position(|f| *f == cfg.frame_gen).unwrap_or(0);

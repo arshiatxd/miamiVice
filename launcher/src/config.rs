@@ -620,6 +620,9 @@ pub struct LauncherConfig {
     pub upscaler: UpscalerChoice,
     pub upscale_quality: UpscaleQuality,
     pub sharpening: f32,
+    /// DLSS render preset: `auto` (each mode its own: K up to Balanced, M at
+    /// Performance, L at Ultra Performance) or a letter the runtime forces.
+    pub dlss_preset: String,
     pub frame_gen: FrameGenChoice,
     pub frame_gen_multiplier: u32,
     pub hudless_fg: bool,
@@ -769,6 +772,7 @@ impl Default for LauncherConfig {
             upscaler: UpscalerChoice::Auto,
             upscale_quality: UpscaleQuality::Quality,
             sharpening: 0.10,
+            dlss_preset: "auto".into(),
             frame_gen: FrameGenChoice::Auto,
             frame_gen_multiplier: 2,
             hudless_fg: true,

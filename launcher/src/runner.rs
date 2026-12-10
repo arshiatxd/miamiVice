@@ -653,6 +653,11 @@ pub fn build_launch_env(
         );
     }
     env.insert("LARP_SHARPENING".into(), format!("{:.2}", cfg.sharpening));
+    // DLSS render preset: unset means each mode's own (runtime `dlss::preset_for`).
+    let dlss_preset = cfg.dlss_preset.trim();
+    if !dlss_preset.is_empty() && !dlss_preset.eq_ignore_ascii_case("auto") {
+        env.insert("MIVC_DLSS_PRESET".into(), dlss_preset.to_ascii_uppercase());
+    }
     env.insert("LARP_REFLEX".into(), cfg.reflex_mode.clone());
     env.insert(
         "LARP_TEXTURE_DETAIL".into(),
