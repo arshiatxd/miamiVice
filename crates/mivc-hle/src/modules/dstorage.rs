@@ -29,7 +29,7 @@ use std::ffi::{CStr, c_char, c_void};
 use std::fs::OpenOptions;
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 
 use mivc_formats::bcpack::{self, Tables};
@@ -480,10 +480,10 @@ impl HddIoPermit {
         if !rotational {
             return None;
         }
-        let limit = permit_limit(hdd_concurrency(), audio);
+        let limit = || permit_limit(hdd_concurrency(), audio, audio_streaming());
         let (mtx, cv) = HDD_IO_LOCK.get_or_init(|| (Mutex::new(0), Condvar::new()));
         let mut active = mtx.lock().unwrap_or_else(|e| e.into_inner());
-        while *active >= limit {
+        while *active >= limit() {
             active = cv.wait(active).unwrap_or_else(|e| e.into_inner());
         }
         *active += 1;
@@ -503,9 +503,101 @@ impl Drop for HddIoPermit {
     }
 }
 
-/// Slots [`HddIoPermit`] allows: one more for an audio archive read.
-fn permit_limit(concurrency: usize, audio: bool) -> usize {
-    concurrency + usize::from(audio)
+/// Slots [`HddIoPermit`] allows: one more for an audio archive read, and
+/// no more than [`OTHER_READS_DURING_AUDIO`] for other reads while sound
+/// streams.
+fn permit_limit(concurrency: usize, audio: bool, sound_streaming: bool) -> usize {
+    if audio {
+        concurrency + 1
+    } else if sound_streaming {
+        concurrency.min(OTHER_READS_DURING_AUDIO)
+    } else {
+        concurrency
+    }
+}
+
+/// Whether other HDD reads hold back while sound streams. On unless
+/// `MIVC_HDD_AUDIO_GUARD` (or `LARP_HDD_AUDIO_GUARD`) is 0/off.
+fn hdd_audio_guard() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let raw = ["MIVC_HDD_AUDIO_GUARD", "LARP_HDD_AUDIO_GUARD"]
+            .into_iter()
+            .filter_map(|k| std::env::var(k).ok())
+            .next();
+        !matches!(
+            raw.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+            Some("0" | "off" | "false" | "no")
+        )
+    })
+}
+
+/// Audio archive reads under way (the title's own and ours), and the
+/// runtime millisecond the last one ended, plus one (0: none yet).
+static AUDIO_READS: AtomicUsize = AtomicUsize::new(0);
+static AUDIO_LAST_END: AtomicU64 = AtomicU64::new(0);
+
+/// How long after an audio read other reads stay held back. The title
+/// reads the next block of a playing sound well within this. The title's
+/// own sound reads are synchronous and never pass our queue, so on an HDD
+/// they waited behind every texture read already sent to the disk (up to
+/// the overlapped queue depth), heard as noise and crackle.
+const AUDIO_QUIET_MS: u64 = 400;
+/// HDD reads other than audio allowed at once while sound streams.
+const OTHER_READS_DURING_AUDIO: usize = 2;
+/// An audio read that took this long is logged (at each power of two).
+const SLOW_AUDIO_READ_MS: u64 = 30;
+
+fn runtime_ms() -> u64 {
+    static T0: OnceLock<std::time::Instant> = OnceLock::new();
+    T0.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
+
+/// Whether sound is streaming: an audio read under way, or one that ended
+/// (`last_end` is its end plus one) less than [`AUDIO_QUIET_MS`] ago.
+fn audio_window_open(active: usize, last_end: u64, now: u64) -> bool {
+    active > 0 || (last_end != 0 && now.saturating_add(1).saturating_sub(last_end) < AUDIO_QUIET_MS)
+}
+
+pub(crate) fn audio_streaming() -> bool {
+    hdd_audio_guard()
+        && audio_window_open(
+            AUDIO_READS.load(Ordering::Acquire),
+            AUDIO_LAST_END.load(Ordering::Acquire),
+            runtime_ms(),
+        )
+}
+
+/// One audio archive read on an HDD, from start to end.
+pub(crate) struct AudioRead(std::time::Instant);
+impl AudioRead {
+    pub(crate) fn begin() -> Self {
+        static SEEN: AtomicBool = AtomicBool::new(false);
+        if !SEEN.swap(true, Ordering::Relaxed) && hdd_audio_guard() {
+            tracing::info!(
+                other_reads = OTHER_READS_DURING_AUDIO,
+                quiet_ms = AUDIO_QUIET_MS,
+                "hdd mode: audio reads seen; other disk reads are held to a few at a time while sound streams"
+            );
+        }
+        runtime_ms();
+        AUDIO_READS.fetch_add(1, Ordering::AcqRel);
+        Self(std::time::Instant::now())
+    }
+}
+impl Drop for AudioRead {
+    fn drop(&mut self) {
+        AUDIO_LAST_END.store(runtime_ms() + 1, Ordering::Release);
+        AUDIO_READS.fetch_sub(1, Ordering::AcqRel);
+        let ms = self.0.elapsed().as_millis() as u64;
+        if ms >= SLOW_AUDIO_READ_MS {
+            static SLOW: AtomicU64 = AtomicU64::new(0);
+            let n = SLOW.fetch_add(1, Ordering::Relaxed) + 1;
+            if n.is_power_of_two() {
+                tracing::warn!(n, ms, "hdd mode: a slow audio archive read (sound may crackle)");
+            }
+        }
+    }
 }
 
 /// Opens `path` for reading; the file object owns the handle.
@@ -2265,6 +2357,7 @@ fn read_into(
 }
 
 fn read_raw_range(file: &File, offset: u64, out: &mut [u8], urgent: bool) -> Result<(), HRESULT> {
+    let _audio_read = (file.audio && file.rotational).then(AudioRead::begin);
     // The HDD layout holds the load's ranges in one file read front to back.
     if layout::active() {
         let _hdd_permit = HddIoPermit::acquire_for(file.rotational, file.audio);
@@ -2341,8 +2434,19 @@ const NCQ_AUDIO: u8 = 2;
 const NCQ_RESERVED: usize = 2;
 
 /// Whether a read of `tier` may take a slot with `in_flight` of `qd` taken.
-fn ncq_may_issue(tier: u8, in_flight: usize, qd: usize) -> bool {
-    let limit = if tier == NCQ_NORMAL && qd > NCQ_RESERVED * 2 { qd - NCQ_RESERVED } else { qd };
+/// While sound streams, texture and world reads keep at most
+/// [`OTHER_READS_DURING_AUDIO`] in flight, so the title's own sound reads
+/// (which never pass this queue) find the disk nearly free.
+fn ncq_may_issue(tier: u8, in_flight: usize, qd: usize, sound_streaming: bool) -> bool {
+    let limit = if tier != NCQ_NORMAL {
+        qd
+    } else if sound_streaming {
+        qd.min(OTHER_READS_DURING_AUDIO)
+    } else if qd > NCQ_RESERVED * 2 {
+        qd - NCQ_RESERVED
+    } else {
+        qd
+    };
     in_flight < limit
 }
 
@@ -2520,12 +2624,13 @@ fn ncq_dispatcher_loop(wake_event: usize, max_qd: usize, pending: Arc<Mutex<Vec<
 
         // 4. Issue up to `effective_qd` overlapped reads concurrently for HDD NCQ;
         //    texture and world reads leave the last slots to audio and urgent ones.
+        let sound_streaming = audio_streaming();
         let mut held_back = false;
         while in_flight.len() < effective_qd {
             let Some(job) = backlog.pop() else {
                 break;
             };
-            if !ncq_may_issue(job.tier, in_flight.len(), effective_qd) {
+            if !ncq_may_issue(job.tier, in_flight.len(), effective_qd, sound_streaming) {
                 // The backlog pops its highest tier first: what is left is all normal.
                 backlog.push(job);
                 held_back = true;
@@ -3026,8 +3131,26 @@ mod queue_tests {
         assert_eq!(ncq_tier(true, true), NCQ_AUDIO);
         assert_eq!(ncq_tier(false, true), NCQ_URGENT);
         assert_eq!(ncq_tier(false, false), NCQ_NORMAL);
-        assert_eq!(permit_limit(4, false), 4);
-        assert_eq!(permit_limit(4, true), 5);
+        assert_eq!(permit_limit(4, false, false), 4);
+        assert_eq!(permit_limit(4, true, false), 5);
+        assert_eq!(permit_limit(4, true, true), 5);
+        assert_eq!(permit_limit(4, false, true), 2);
+        assert_eq!(permit_limit(1, false, true), 1);
+    }
+
+    #[test]
+    fn other_reads_hold_back_while_sound_streams() {
+        assert!(!audio_window_open(0, 0, 10));
+        assert!(audio_window_open(1, 0, 10));
+        // Ended at 1000 ms: still open 200 ms later, closed after the quiet time.
+        assert!(audio_window_open(0, 1001, 1200));
+        assert!(!audio_window_open(0, 1001, 1000 + AUDIO_QUIET_MS));
+        assert!(ncq_may_issue(NCQ_NORMAL, 13, 16, false));
+        assert!(!ncq_may_issue(NCQ_NORMAL, 14, 16, false));
+        assert!(ncq_may_issue(NCQ_NORMAL, 1, 16, true));
+        assert!(!ncq_may_issue(NCQ_NORMAL, 2, 16, true));
+        assert!(ncq_may_issue(NCQ_AUDIO, 15, 16, true));
+        assert!(ncq_may_issue(NCQ_URGENT, 15, 16, true));
     }
 
     #[test]
@@ -3497,13 +3620,13 @@ mod queue_tests {
 
     #[test]
     fn ncq_normal_reads_leave_slots_for_audio_and_urgent() {
-        assert!(ncq_may_issue(NCQ_NORMAL, 13, 16));
-        assert!(!ncq_may_issue(NCQ_NORMAL, 14, 16));
-        assert!(ncq_may_issue(NCQ_URGENT, 14, 16));
-        assert!(ncq_may_issue(NCQ_AUDIO, 15, 16));
-        assert!(!ncq_may_issue(NCQ_AUDIO, 16, 16));
+        assert!(ncq_may_issue(NCQ_NORMAL, 13, 16, false));
+        assert!(!ncq_may_issue(NCQ_NORMAL, 14, 16, false));
+        assert!(ncq_may_issue(NCQ_URGENT, 14, 16, false));
+        assert!(ncq_may_issue(NCQ_AUDIO, 15, 16, false));
+        assert!(!ncq_may_issue(NCQ_AUDIO, 16, 16, false));
         // A small queue keeps every slot for every read.
-        assert!(ncq_may_issue(NCQ_NORMAL, 3, 4));
+        assert!(ncq_may_issue(NCQ_NORMAL, 3, 4, false));
     }
 
     #[test]

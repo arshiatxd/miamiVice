@@ -112,6 +112,38 @@ const WARM_ARCHIVE_MAX_BYTES: u64 = 512 << 20;
 static GAME_DIR_LOWER: OnceLock<String> = OnceLock::new();
 static WARMED_ARCHIVES: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 
+/// Handles the title opened on an audio archive (0: empty), written round
+/// robin: there is no close hook, so an old entry stays until overwritten
+/// or its value is opened again on another file.
+static AUDIO_HANDLES: [std::sync::atomic::AtomicUsize; 16] =
+    [const { std::sync::atomic::AtomicUsize::new(0) }; 16];
+static AUDIO_HANDLE_NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn note_audio_handle(handle: usize, audio: bool) {
+    use std::sync::atomic::Ordering;
+    if handle == 0 {
+        return;
+    }
+    if audio {
+        if !is_audio_handle(handle) {
+            let i = AUDIO_HANDLE_NEXT.fetch_add(1, Ordering::Relaxed) % AUDIO_HANDLES.len();
+            AUDIO_HANDLES[i].store(handle, Ordering::Release);
+        }
+    } else {
+        // A reused handle value no longer names the audio archive.
+        for slot in &AUDIO_HANDLES {
+            let _ = slot.compare_exchange(handle, 0, Ordering::AcqRel, Ordering::Relaxed);
+        }
+    }
+}
+
+fn is_audio_handle(handle: usize) -> bool {
+    handle != 0
+        && AUDIO_HANDLES
+            .iter()
+            .any(|s| s.load(std::sync::atomic::Ordering::Acquire) == handle)
+}
+
 fn normalize_lower_path(path: &Path) -> String {
     let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let s = abs.to_string_lossy().replace('/', "\\");
@@ -282,6 +314,9 @@ fn prepare_open_wide(path: *const u16, access: u32, disposition: u32, flags: u32
 fn record_game_handle(handle: Handle, warm_candidate: bool, norm: &str) {
     if handle as isize == -1 || handle.is_null() {
         return;
+    }
+    if !norm.is_empty() {
+        note_audio_handle(handle as usize, super::dstorage::is_audio_archive(norm));
     }
     if warm_candidate {
         warm_archive_sequential(Path::new(norm));
@@ -804,6 +839,10 @@ pub extern "system" fn ReadFile(
     };
     let trace_t0 = tracing_io.then(std::time::Instant::now);
 
+    // A sound read on an HDD: other disk reads hold back while it and the
+    // next ones run.
+    let _audio_read = (super::dstorage::hdd_mode() && is_audio_handle(file as usize))
+        .then(super::dstorage::AudioRead::begin);
     // Opened before the read; the consumers of the bytes are told once they
     // are in, whether the read succeeded or failed (part may be written).
     mivc_gpu::kernel_write_begins(buffer as usize, len as usize);
@@ -1191,7 +1230,19 @@ mod fread_tests {
 
 #[cfg(test)]
 mod audio_open_tests {
-    use super::keeps_os_cache;
+    use super::{is_audio_handle, keeps_os_cache, note_audio_handle};
+
+    #[test]
+    fn audio_handles_are_tracked_until_reused() {
+        note_audio_handle(0x7a40, true);
+        note_audio_handle(0x7a44, true);
+        assert!(is_audio_handle(0x7a40));
+        assert!(is_audio_handle(0x7a44));
+        note_audio_handle(0x7a40, false);
+        assert!(!is_audio_handle(0x7a40));
+        assert!(is_audio_handle(0x7a44));
+        assert!(!is_audio_handle(0));
+    }
 
     #[test]
     fn audio_archives_keep_the_titles_no_buffering() {
