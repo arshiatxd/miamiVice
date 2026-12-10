@@ -458,6 +458,15 @@ fn run_sdk_script(
     stream_command(cmd, worker, "SDK", range, None).is_some_and(|s| s.success())
 }
 
+/// Toast shown once a run when the runtime stops writing the texture store.
+const STORE_PAUSED_TOAST: &str =
+    "Texture store paused: the cache drive has under 6 GB free. Free some space or move the Cache Folder.";
+
+/// The runtime's log line for texture store writes paused at the free-space floor.
+fn is_store_paused_line(line: &str) -> bool {
+    line.contains("dstorage store") && line.contains("writes paused")
+}
+
 pub fn build_launch_env(
     cfg: &LauncherConfig,
     hw: &HardwareInfo,
@@ -571,10 +580,13 @@ pub fn build_launch_env(
     let kept_mips = if cfg.kept_mips_mb > 0 {
         cfg.kept_mips_mb
     } else {
-        crate::config::auto_kept_mips_mb(u64::from(hw.vram_mb))
+        crate::config::auto_kept_mips_mb(hw.vram_mb)
     };
     if kept_mips > 0 {
         env.insert("MIVC_KEPT_MIPS_MB".into(), kept_mips.to_string());
+    }
+    if cfg.texture_store_cap_gb > 0 {
+        env.insert("MIVC_DSTORAGE_CACHE_GB".into(), cfg.texture_store_cap_gb.to_string());
     }
     if cfg.shader_replace_enabled {
         let sr_dir = Path::new(&cfg.runtime_dir).join("shader-replace");
@@ -1749,6 +1761,7 @@ fn run_game_with_log_tail(
                 let stop = Arc::clone(&done);
                 std::thread::spawn(move || {
                     let mut offset = initial_offset;
+                    let mut store_paused_noted = false;
                     let mut buf = Vec::with_capacity(512);
                     loop {
                         let finished = stop.load(Ordering::Acquire);
@@ -1766,9 +1779,12 @@ fn run_game_with_log_tail(
                                             offset += n as u64;
                                             let line = String::from_utf8_lossy(&buf);
                                             let trimmed = line.trim_end_matches(['\r', '\n']);
-                                            w.lock()
-                                                .unwrap_or_else(|e| e.into_inner())
-                                                .push_log(format!("[Game] {trimmed}"));
+                                            let mut st = w.lock().unwrap_or_else(|e| e.into_inner());
+                                            if !store_paused_noted && is_store_paused_line(trimmed) {
+                                                store_paused_noted = true;
+                                                st.toast_pending = Some(STORE_PAUSED_TOAST.into());
+                                            }
+                                            st.push_log(format!("[Game] {trimmed}"));
                                         }
                                     }
                                 }
@@ -2099,6 +2115,25 @@ mod tests {
         hw.vram_mb = 5_920;
         let env_6g = build_launch_env(&cfg, &hw, Some(GpuVendor::Nvidia));
         assert_eq!(env_6g.get("MIVC_KEPT_MIPS_MB").map(String::as_str), Some("192"));
+    }
+
+    #[test]
+    fn build_launch_env_passes_texture_store_cap_only_when_set() {
+        let mut cfg = LauncherConfig::default();
+        let hw = HardwareInfo::default();
+        let auto = build_launch_env(&cfg, &hw, Some(GpuVendor::Nvidia));
+        assert!(!auto.contains_key("MIVC_DSTORAGE_CACHE_GB"));
+        cfg.texture_store_cap_gb = 16;
+        let set = build_launch_env(&cfg, &hw, Some(GpuVendor::Nvidia));
+        assert_eq!(set.get("MIVC_DSTORAGE_CACHE_GB").map(String::as_str), Some("16"));
+    }
+
+    #[test]
+    fn store_paused_line_matches_the_runtime_warning() {
+        assert!(is_store_paused_line(
+            "2026-12-10T04:12:01.123Z  WARN mivc_hle::modules::dstorage::store: dstorage store: cache volume below free-space floor; writes paused min_free_gb=6"
+        ));
+        assert!(!is_store_paused_line("dstorage store: a write failed; nothing more is stored in this run"));
     }
 
     #[test]

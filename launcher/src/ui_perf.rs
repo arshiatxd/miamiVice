@@ -9,7 +9,10 @@ use egui::{
 
 use crate::config::{LauncherConfig, VendorCacheMode};
 use crate::descriptions::describe_setting;
-use crate::gpu::{GpuVendor, HardwareInfo, detect_storage_type};
+use crate::gpu::{
+    CACHE_FREE_FLOOR_GB, CacheFree, DriveInfo, GpuVendor, HardwareInfo, STORE_CAP_STEPS_GB, cache_free_status,
+    detect_storage_type, drive_space_gb, recommended_store_cap_gb, scan_fixed_drives,
+};
 use crate::runner::{
     CacheStats, WorkerState, effective_compiler_exe, effective_compiler_target, open_folder,
     spawn_preload, spawn_sdk_fetch, stop_worker_process,
@@ -394,6 +397,68 @@ fn draw_compiler_subtab(
             || clear_vendor_cache(&Path::new(&cfg.cache_root).join("amd"), worker),
         );
     });
+
+    ui.add_space(10.0);
+    console_section_label(ui, pal, "Cache Drives");
+    let (drives, _) = cached_drive_scan(&cfg.cache_root);
+    let cache_letter = cfg.cache_root.trim().chars().next().map(|c| c.to_ascii_uppercase());
+    if drives.is_empty() {
+        ui.label(RichText::new("No fixed drives found.").size(11.5).color(pal.text_muted));
+    }
+    for d in &drives {
+        let current = cache_letter == Some(d.letter);
+        let status = cache_free_status(d.free_gb);
+        let floor = match status {
+            CacheFree::Paused => " · under the 6 GB floor, store writes pause",
+            CacheFree::Low => " · close to the 6 GB floor",
+            CacheFree::Ok => "",
+        };
+        let txt = format!(
+            "{}: {} · {:.0} of {:.0} GB free · suggested store cap {} GB{}{floor}",
+            d.letter,
+            d.label,
+            d.free_gb,
+            d.total_gb,
+            recommended_store_cap_gb(d.is_hdd, d.free_gb),
+            if current { " · cache folder" } else { "" },
+        );
+        let col = match status {
+            CacheFree::Paused => pal.pink,
+            CacheFree::Low => pal.peach,
+            CacheFree::Ok if current => pal.cyan,
+            CacheFree::Ok => pal.text_muted,
+        };
+        ui.label(RichText::new(txt).size(11.5).color(col));
+    }
+    ui.label(
+        RichText::new("An SSD with the most free space suits the cache. The texture store stops writing on a drive with under 6 GB free.")
+            .size(11.0)
+            .color(pal.text_muted),
+    );
+}
+
+/// Cache folder path, scan time, fixed drives and the cache drive's free space.
+type DriveScan = (String, std::time::Instant, Vec<DriveInfo>, Option<f64>);
+
+/// Drive scan reused for 30 seconds, or until the cache folder changes.
+static DRIVE_SCAN_CACHE: Mutex<Option<DriveScan>> = Mutex::new(None);
+
+fn cached_drive_scan(cache_root: &str) -> (Vec<DriveInfo>, Option<f64>) {
+    let mut guard = DRIVE_SCAN_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((root, at, drives, free)) = guard.as_ref()
+        && root.as_str() == cache_root
+        && at.elapsed() < std::time::Duration::from_secs(30)
+    {
+        return (drives.clone(), *free);
+    }
+    let drives = scan_fixed_drives();
+    let free = if cache_root.trim().is_empty() {
+        None
+    } else {
+        drive_space_gb(cache_root).map(|(f, _)| f)
+    };
+    *guard = Some((cache_root.to_owned(), std::time::Instant::now(), drives.clone(), free));
+    (drives, free)
 }
 
 /// Caches detected folder drive labels so Win32 storage queries only run when paths change.
@@ -446,7 +511,7 @@ fn draw_streaming_subtab(
     if !focus_key.starts_with("dstorage")
         && !matches!(
             focus_key.as_str(),
-            "staging_mb" | "stage_budget" | "texture_catchup" | "stream_budget" | "kept_mips" | "pipeline_workers" | "vendor_cache" | "binary_cache" | "preload_launch" | "skip_pipeline_hold"
+            "staging_mb" | "stage_budget" | "texture_catchup" | "store_cap" | "stream_budget" | "kept_mips" | "pipeline_workers" | "vendor_cache" | "binary_cache" | "preload_launch" | "skip_pipeline_hold"
         )
     {
         *focus_key = "dstorage_hdd".into();
@@ -476,7 +541,7 @@ fn draw_streaming_subtab(
 
     ui.horizontal_top(|ui| {
         ui.allocate_ui_with_layout(
-            Vec2::new(left_w, 480.0),
+            Vec2::new(left_w, 540.0),
             Layout::top_down(Align::LEFT),
             |ui| {
                 ui.set_min_width(left_w);
@@ -545,6 +610,52 @@ fn draw_streaming_subtab(
             );
             if f_tc {
                 *focus_key = "texture_catchup".into();
+            }
+
+            let caps = STORE_CAP_STEPS_GB;
+            let sc_idx = caps.iter().position(|c| *c == cfg.texture_store_cap_gb).unwrap_or(0);
+            let sc_label = if caps[sc_idx] == 0 {
+                "Auto".to_owned()
+            } else {
+                format!("{} GB", caps[sc_idx])
+            };
+            let (d_sc, f_sc) = console_stepper_row(
+                ui,
+                pal,
+                focus_key == "store_cap",
+                false,
+                "Texture Store Cap",
+                &sc_label,
+                sc_idx,
+                caps.len(),
+            );
+            if f_sc {
+                *focus_key = "store_cap".into();
+            }
+            if d_sc != 0 {
+                let next = (sc_idx as i32 + d_sc).rem_euclid(caps.len() as i32) as usize;
+                cfg.texture_store_cap_gb = caps[next];
+            }
+            let (_, cache_free) = cached_drive_scan(&cfg.cache_root);
+            if let Some(free) = cache_free {
+                let cap_over_room = cfg.texture_store_cap_gb > 0
+                    && f64::from(cfg.texture_store_cap_gb) > free - CACHE_FREE_FLOOR_GB;
+                let (txt, col) = match cache_free_status(free) {
+                    CacheFree::Paused => (
+                        format!("Cache drive: {free:.1} GB free, under the {CACHE_FREE_FLOOR_GB:.0} GB floor. The texture store stops writing until space is freed."),
+                        pal.pink,
+                    ),
+                    CacheFree::Low => (
+                        format!("Cache drive: {free:.1} GB free, close to the {CACHE_FREE_FLOOR_GB:.0} GB floor where the texture store stops writing."),
+                        pal.peach,
+                    ),
+                    CacheFree::Ok if cap_over_room => (
+                        format!("Cache drive: {free:.1} GB free. The cap is above the space over the {CACHE_FREE_FLOOR_GB:.0} GB floor, so the floor stops the store first."),
+                        pal.peach,
+                    ),
+                    CacheFree::Ok => (format!("Cache drive: {free:.1} GB free."), pal.text_muted),
+                };
+                ui.label(RichText::new(txt).size(11.5).color(col));
             }
 
             console_section_label(ui, pal, "Memory");
@@ -702,7 +813,7 @@ fn draw_streaming_subtab(
 
         ui.add_space(14.0);
         ui.allocate_ui_with_layout(
-            Vec2::new(right_w, 480.0),
+            Vec2::new(right_w, 540.0),
             Layout::top_down(Align::LEFT),
             |ui| {
                 ui.set_min_width(right_w);

@@ -505,6 +505,21 @@ pub fn describe_setting(
                 .then(|| "A large cap on a card with 8 GB or less leaves less room for the stream pool.".into()),
             preview_kind: "workload",
         },
+        "store_cap" => SettingDoc {
+            title: "Texture Store Cap".into(),
+            summary: "Caps the disk space for decoded textures kept in the cache folder between runs, so they load without being decoded again. Applies after restarting the game.".into(),
+            value_name: if cfg.texture_store_cap_gb == 0 { "Auto".into() } else { format!("{} GB", cfg.texture_store_cap_gb) },
+            value_detail: if cfg.texture_store_cap_gb == 0 {
+                "2.5 GB with the HDD Sequential I/O Reader on, 256 GB otherwise. Writes pause while the cache drive has under 6 GB free.".into()
+            } else {
+                format!(
+                    "Keeps at most {} GB of decoded textures. Writes pause while the cache drive has under 6 GB free.",
+                    cfg.texture_store_cap_gb
+                )
+            },
+            warning: None,
+            preview_kind: "workload",
+        },
         "stage_budget" => SettingDoc {
             title: "Per-Frame Texture Stage Budget".into(),
             summary: "Caps milliseconds spent uploading newly streamed textures each frame.".into(),

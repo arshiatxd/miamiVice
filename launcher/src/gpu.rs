@@ -602,13 +602,64 @@ pub fn enumerate_display_resolutions() -> (Vec<(u32, u32)>, (u32, u32)) {
     (list, native)
 }
 
-/// Selects the fixed SSD volume with the largest free space for caches and saves.
-pub fn detect_fastest_ssd() -> Option<char> {
+/// The runtime stops writing the texture store while the cache drive has less
+/// free space than this (`MIN_FREE_BYTES` in the dstorage store).
+pub const CACHE_FREE_FLOOR_GB: f64 = 6.0;
+/// Free space on the cache drive under this is reported as close to the floor.
+pub const CACHE_FREE_LOW_GB: f64 = 15.0;
+/// Texture store cap choices in GB (0: the runtime's default).
+pub const STORE_CAP_STEPS_GB: [u32; 8] = [0, 2, 4, 8, 16, 32, 64, 128];
+
+/// A fixed drive with its storage kind and space.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DriveInfo {
+    pub letter: char,
+    pub is_hdd: bool,
+    pub label: String,
+    pub free_gb: f64,
+    pub total_gb: f64,
+}
+
+/// How the free space on a cache drive stands against the store's floor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheFree {
+    Ok,
+    Low,
+    Paused,
+}
+
+pub fn cache_free_status(free_gb: f64) -> CacheFree {
+    if free_gb < CACHE_FREE_FLOOR_GB {
+        CacheFree::Paused
+    } else if free_gb < CACHE_FREE_LOW_GB {
+        CacheFree::Low
+    } else {
+        CacheFree::Ok
+    }
+}
+
+/// Texture store cap to suggest for a cache drive: 2 GB on a hard drive,
+/// otherwise the largest step within half the space above the floor.
+pub fn recommended_store_cap_gb(is_hdd: bool, free_gb: f64) -> u32 {
+    if is_hdd {
+        return 2;
+    }
+    let half = (free_gb - CACHE_FREE_FLOOR_GB).max(0.0) / 2.0;
+    STORE_CAP_STEPS_GB
+        .iter()
+        .copied()
+        .filter(|s| *s > 0 && f64::from(*s) <= half)
+        .max()
+        .unwrap_or(2)
+}
+
+/// Lists the fixed drives C: to Z: with their storage kind and space.
+pub fn scan_fixed_drives() -> Vec<DriveInfo> {
     use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
     const DRIVE_FIXED: u32 = 3;
 
     let mask = unsafe { GetLogicalDrives() };
-    let mut best_ssd: Option<(char, f64)> = None;
+    let mut drives = Vec::new();
     for bit in 2..26u32 {
         if (mask & (1u32 << bit)) == 0 {
             continue;
@@ -620,16 +671,23 @@ pub fn detect_fastest_ssd() -> Option<char> {
         if dtype != DRIVE_FIXED {
             continue;
         }
-        let (is_hdd, _) = detect_storage_type(&root);
-        if is_hdd {
-            continue;
-        }
-        let free_gb = drive_space_gb(&root).map_or(0.0, |(f, _)| f);
-        if best_ssd.is_none_or(|(_, bf)| free_gb > bf) {
-            best_ssd = Some((letter, free_gb));
-        }
+        let (is_hdd, label) = detect_storage_type(&root);
+        let (free_gb, total_gb) = drive_space_gb(&root).unwrap_or((0.0, 0.0));
+        drives.push(DriveInfo { letter, is_hdd, label, free_gb, total_gb });
     }
-    best_ssd.map(|(c, _)| c)
+    drives
+}
+
+/// Selects the fixed SSD volume with the largest free space for caches and saves.
+pub fn detect_fastest_ssd() -> Option<char> {
+    scan_fixed_drives()
+        .into_iter()
+        .filter(|d| !d.is_hdd)
+        .fold(None::<DriveInfo>, |best, d| match best {
+            Some(b) if b.free_gb >= d.free_gb => Some(b),
+            _ => Some(d),
+        })
+        .map(|d| d.letter)
 }
 
 #[cfg(test)]
@@ -638,6 +696,23 @@ mod tests {
 
     fn with(ram_mb: u64, commit_limit_mb: u64) -> HardwareInfo {
         HardwareInfo { total_ram_mb: ram_mb, commit_limit_mb, ..HardwareInfo::default() }
+    }
+
+    #[test]
+    fn store_cap_suggestion_leaves_room_above_the_floor() {
+        assert_eq!(recommended_store_cap_gb(false, 100.0), 32);
+        assert_eq!(recommended_store_cap_gb(false, 500.0), 128);
+        assert_eq!(recommended_store_cap_gb(false, 40.0), 16);
+        assert_eq!(recommended_store_cap_gb(false, 8.0), 2);
+        assert_eq!(recommended_store_cap_gb(true, 900.0), 2);
+    }
+
+    #[test]
+    fn cache_free_status_follows_the_store_floor() {
+        assert_eq!(cache_free_status(5.9), CacheFree::Paused);
+        assert_eq!(cache_free_status(6.0), CacheFree::Low);
+        assert_eq!(cache_free_status(14.9), CacheFree::Low);
+        assert_eq!(cache_free_status(15.0), CacheFree::Ok);
     }
 
     #[test]

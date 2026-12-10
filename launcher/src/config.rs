@@ -666,6 +666,9 @@ pub struct LauncherConfig {
     /// Cap in MB on the mip levels kept after the title lets them go
     /// (`MIVC_KEPT_MIPS_MB`; 0: picked by the card's memory).
     pub kept_mips_mb: u32,
+    /// Cap in GB on the texture store in the cache folder
+    /// (`MIVC_DSTORAGE_CACHE_GB`; 0: the runtime's default).
+    pub texture_store_cap_gb: u32,
 
     pub controls_mode: ControlsMode,
     pub use_both_inputs: bool,
@@ -816,6 +819,7 @@ impl Default for LauncherConfig {
             skip_startup_pipeline_hold: false,
             stream_budget_mb: 0,
             kept_mips_mb: 0,
+            texture_store_cap_gb: 0,
             controls_mode: ControlsMode::Auto,
             use_both_inputs: true,
             keybinds: KeybindConfig::defaults(),
@@ -1388,7 +1392,9 @@ impl LauncherConfig {
         self.preload_before_launch = false;
         self.skip_startup_pipeline_hold = false;
         self.stream_budget_mb = 0;
-        self.kept_mips_mb = auto_kept_mips_mb(u64::from(hw.vram_mb));
+        self.kept_mips_mb = auto_kept_mips_mb(hw.vram_mb);
+        self.texture_store_cap_gb =
+            cache_free_gb.map_or(0, |free| crate::gpu::recommended_store_cap_gb(cache_is_hdd, free));
 
         let tip = if cache_is_hdd {
             " — tip: move Cache Folder to an SSD"
@@ -1396,13 +1402,14 @@ impl LauncherConfig {
             ""
         };
         format!(
-            "Streaming Auto-Optimized (Game: {game_drive} · Cache: {cache_drive}): HDD Reader {}, {} MB staging, {} ms budget, {} PSO workers, stream budget {}, kept mips {}{tip}",
+            "Streaming Auto-Optimized (Game: {game_drive} · Cache: {cache_drive}): HDD Reader {}, {} MB staging, {} ms budget, {} PSO workers, stream budget {}, kept mips {}, store cap {}{tip}",
             if self.dstorage_hdd_io { "On" } else { "Off" },
             self.dstorage_staging_mb,
             self.texture_stage_ms,
             self.pipeline_workers,
             if self.stream_budget_mb == 0 { "auto".to_owned() } else { format!("{} MB", self.stream_budget_mb) },
             if self.kept_mips_mb == 0 { "auto".to_owned() } else { format!("{} MB", self.kept_mips_mb) },
+            if self.texture_store_cap_gb == 0 { "auto".to_owned() } else { format!("{} GB", self.texture_store_cap_gb) },
         )
     }
 
@@ -2552,19 +2559,27 @@ mod tests {
     }
 
     #[test]
+    fn streaming_auto_optimize_sets_texture_store_cap_from_cache_drive() {
+        let hw = HardwareInfo::default();
+        let mut cfg = LauncherConfig::default();
+        cfg.apply_streaming_auto_optimize_with(&hw, false, "SSD", false, "SSD", Some(100.0));
+        assert_eq!(cfg.texture_store_cap_gb, 32);
+        cfg.apply_streaming_auto_optimize_with(&hw, true, "HDD", true, "HDD", Some(900.0));
+        assert_eq!(cfg.texture_store_cap_gb, 2);
+        cfg.texture_store_cap_gb = 64;
+        cfg.apply_streaming_auto_optimize_with(&hw, false, "SSD", false, "SSD", None);
+        assert_eq!(cfg.texture_store_cap_gb, 0);
+    }
+
+    #[test]
     fn streaming_auto_optimize_sets_memory_settings_by_card() {
         assert_eq!(auto_kept_mips_mb(0), 0);
         assert_eq!(auto_kept_mips_mb(5_920), 192);
         assert_eq!(auto_kept_mips_mb(8_192), 256);
         assert_eq!(auto_kept_mips_mb(10_240), 0);
         for (vram, kept) in [(5_920, 192), (8_192, 256), (10_240, 0)] {
-            let mut cfg = LauncherConfig::default();
-            cfg.stream_budget_mb = 4000;
-            cfg.kept_mips_mb = 768;
-            let mut hw = HardwareInfo::default();
-            hw.vram_mb = vram;
-            hw.logical_cpus = 12;
-            hw.total_ram_mb = 24_576;
+            let mut cfg = LauncherConfig { stream_budget_mb: 4000, kept_mips_mb: 768, ..LauncherConfig::default() };
+            let hw = HardwareInfo { vram_mb: vram, logical_cpus: 12, total_ram_mb: 24_576, ..HardwareInfo::default() };
             let msg = cfg.apply_streaming_auto_optimize_with(&hw, false, "D:", false, "C:", Some(200.0));
             assert_eq!(cfg.stream_budget_mb, 0, "auto budget for {vram}");
             assert_eq!(cfg.kept_mips_mb, kept, "kept mips for {vram}");
