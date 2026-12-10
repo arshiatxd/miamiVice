@@ -2263,6 +2263,17 @@ const NCQ_NORMAL: u8 = 0;
 const NCQ_URGENT: u8 = 1;
 const NCQ_AUDIO: u8 = 2;
 
+/// Slots of the HDD queue that texture and world reads leave to audio and
+/// urgent reads. With every slot full of long texture reads, a sound bank
+/// read waited for one of them to finish, heard as crackle and lag.
+const NCQ_RESERVED: usize = 2;
+
+/// Whether a read of `tier` may take a slot with `in_flight` of `qd` taken.
+fn ncq_may_issue(tier: u8, in_flight: usize, qd: usize) -> bool {
+    let limit = if tier == NCQ_NORMAL && qd > NCQ_RESERVED * 2 { qd - NCQ_RESERVED } else { qd };
+    in_flight < limit
+}
+
 fn ncq_tier(audio: bool, urgent: bool) -> u8 {
     if audio {
         NCQ_AUDIO
@@ -2435,11 +2446,19 @@ fn ncq_dispatcher_loop(wake_event: usize, max_qd: usize, pending: Arc<Mutex<Vec<
             sort_ncq_backlog(&mut backlog);
         }
 
-        // 4. Issue up to `effective_qd` overlapped reads concurrently for HDD NCQ.
+        // 4. Issue up to `effective_qd` overlapped reads concurrently for HDD NCQ;
+        //    texture and world reads leave the last slots to audio and urgent ones.
+        let mut held_back = false;
         while in_flight.len() < effective_qd {
             let Some(job) = backlog.pop() else {
                 break;
             };
+            if !ncq_may_issue(job.tier, in_flight.len(), effective_qd) {
+                // The backlog pops its highest tier first: what is left is all normal.
+                backlog.push(job);
+                held_back = true;
+                break;
+            }
             let Some(ev) = free_events.pop() else {
                 backlog.push(job);
                 break;
@@ -2493,7 +2512,7 @@ fn ncq_dispatcher_loop(wake_event: usize, max_qd: usize, pending: Arc<Mutex<Vec<
         }
 
         // 5. Wait for either new pending work or any in-flight overlapped completion.
-        let need_wait = backlog.is_empty() || in_flight.len() >= effective_qd;
+        let need_wait = backlog.is_empty() || in_flight.len() >= effective_qd || held_back;
         if need_wait {
             let mut handles = Vec::with_capacity(1 + in_flight.len());
             handles.push(wake_event as HANDLE);
@@ -3326,6 +3345,17 @@ mod queue_tests {
         assert_eq!(unpack(&req, 0, None, &ZLIB_BYTES.to_vec(), &mut out_cached), Ok(RAW_LEN));
         assert_eq!(out_direct, out_cached);
         assert_eq!(out_direct, b"miamivice-zlib-store-check-".repeat(12));
+    }
+
+    #[test]
+    fn ncq_normal_reads_leave_slots_for_audio_and_urgent() {
+        assert!(ncq_may_issue(NCQ_NORMAL, 13, 16));
+        assert!(!ncq_may_issue(NCQ_NORMAL, 14, 16));
+        assert!(ncq_may_issue(NCQ_URGENT, 14, 16));
+        assert!(ncq_may_issue(NCQ_AUDIO, 15, 16));
+        assert!(!ncq_may_issue(NCQ_AUDIO, 16, 16));
+        // A small queue keeps every slot for every read.
+        assert!(ncq_may_issue(NCQ_NORMAL, 3, 4));
     }
 
     #[test]
