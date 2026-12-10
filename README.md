@@ -40,7 +40,7 @@ Playable in the open world on Windows 10/11 (64-bit) with DirectX 12. Performanc
 
 ## Quick Start
 
-1. **Install or extract MiamiVice** from the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (`MiamiVice-Setup-v1.1.0.exe` or `MiamiVice-v1.1.0-win64.zip`) into a local folder, preferably on an SSD. Both packages include `MiamiViceUninstall.exe` in the install folder (and Windows Installed Apps) with checkboxes to selectively keep or delete caches and saves when uninstalling.
+1. **Install or extract MiamiVice** from the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (`MiamiVice-Setup-v1.1.1.exe` or `MiamiVice-v1.1.1-win64.zip`) into a local folder, preferably on an SSD. Both packages include `MiamiViceUninstall.exe` in the install folder (and Windows Installed Apps) with checkboxes to selectively keep or delete caches and saves when uninstalling.
 2. **Launch `MiamiVice.exe`**: On first launch, an interactive product tour highlights where every essential setting lives.
 3. **Select your game folder**: Click **Play** (which opens a folder picker automatically if no game path is set yet) or open **Game & Paths** -> **Select Game Folder (Auto-Detect)** and pick your local `game_scarlett_master.exe` folder. Cache and Save folders automatically route to your fastest SSD unless customized.
 4. *(Optional)* **Install Upscaler SDKs**: In **Performance** -> **Upscaler SDKs**, click **NVIDIA DLSS** or **AMD FSR** to download official binaries locally (`Get-NVIDIA-DLSS.cmd` / `Get-AMD-FSR.cmd`).
