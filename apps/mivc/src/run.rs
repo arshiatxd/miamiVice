@@ -106,7 +106,7 @@ pub fn run(
     if let Some(heartbeat) = mivc_loader::watchdog_heartbeat(image.base(), &prepared.original_hash) {
         mivc_hle::modules::d3d12x::feed_watchdog_at(heartbeat);
     }
-    quiet_title_watchdog(image.base(), &prepared.original_hash);
+    let title_watchdog = quiet_title_watchdog(image.base(), &prepared.original_hash);
     // The program is mapped from the copy `load` wrote: the file's bytes
     // and their patched copy are not read again, and were held for the
     // whole run (two blocks of 114.7 MB each for the title, in
@@ -330,6 +330,9 @@ pub fn run(
     let code = main
         .join()
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
+    // The thread that keeps the watchdog's flag set writes into the image:
+    // stopped and waited for before the image goes.
+    drop(title_watchdog);
     if mivc_hle::modules::gameinput::stop_playstation_rumble() {
         std::thread::sleep(std::time::Duration::from_millis(40));
     }
@@ -796,23 +799,78 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
 /// `+0x23cf683` had stood 30 s with its frames stopped first. The flag is
 /// set again every half second, as the title may clear it while it starts.
 /// Off by default: with it a real hang stays a hang instead of ending.
-fn quiet_title_watchdog(base: usize, hash: &blake3::Hash) {
+fn quiet_title_watchdog(base: usize, hash: &blake3::Hash) -> Option<QuietTitleWatchdog> {
     if !mivc_core::env("MIVC_TITLE_WATCHDOG").is_ok_and(|v| v.trim() == "0") {
-        return;
+        return None;
     }
     let Some(flag) = mivc_loader::watchdog_quit_flag(base, hash) else {
-        mivc_core::safe_eprintln!("LARP_TITLE_WATCHDOG=0: the title's watchdog is not where it is in 1.0.2.1; left alone");
-        return;
+        mivc_core::safe_eprintln!("mivc: MIVC_TITLE_WATCHDOG=0: the title's watchdog is not where it is in 1.0.2.1; left alone");
+        return None;
     };
-    mivc_core::safe_eprintln!("LARP_TITLE_WATCHDOG=0: the title's 30 s watchdog is told to quit");
-    let started = std::thread::Builder::new().name("mivc-watchdog-off".to_owned()).spawn(move || loop {
-        // SAFETY: a byte of the image's writable data (the flag the
-        // watchdog reads), found by `watchdog_quit_flag`.
-        let byte = unsafe { &*(flag as *const std::sync::atomic::AtomicU8) };
-        byte.fetch_or(1, std::sync::atomic::Ordering::SeqCst);
-        std::thread::sleep(std::time::Duration::from_millis(500));
-    });
-    if let Err(error) = started {
-        mivc_core::safe_eprintln!("LARP_TITLE_WATCHDOG=0: the title's watchdog could not be told to quit: {error}");
+    mivc_core::safe_eprintln!("mivc: MIVC_TITLE_WATCHDOG=0: the title's 30 s watchdog is told to quit");
+    let guard = keep_flag_set(flag);
+    if guard.is_none() {
+        mivc_core::safe_eprintln!("mivc: MIVC_TITLE_WATCHDOG=0: the title's watchdog could not be told to quit");
+    }
+    guard
+}
+
+/// The thread that sets the watchdog's quit flag every half second. Dropped,
+/// it is stopped and waited for, so it no longer writes to the image.
+struct QuietTitleWatchdog {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for QuietTitleWatchdog {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            worker.thread().unpark();
+            let _ = worker.join();
+        }
+    }
+}
+
+/// Sets the byte at `flag` to 1 every half second until the guard is dropped.
+fn keep_flag_set(flag: usize) -> Option<QuietTitleWatchdog> {
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = stop.clone();
+    let worker = std::thread::Builder::new()
+        .name("mivc-watchdog-off".to_owned())
+        .spawn(move || {
+            while !seen.load(std::sync::atomic::Ordering::Acquire) {
+                // SAFETY: a byte of the image's writable data (the flag the
+                // watchdog reads), found by `watchdog_quit_flag`; the image
+                // outlives this thread (`QuietTitleWatchdog`'s drop joins it).
+                let byte = unsafe { &*(flag as *const std::sync::atomic::AtomicU8) };
+                byte.fetch_or(1, std::sync::atomic::Ordering::SeqCst);
+                std::thread::park_timeout(std::time::Duration::from_millis(500));
+            }
+        })
+        .ok()?;
+    Some(QuietTitleWatchdog { stop, worker: Some(worker) })
+}
+
+#[cfg(test)]
+mod watchdog_tests {
+    use std::sync::atomic::{AtomicU8, Ordering::SeqCst};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn the_quit_flag_is_no_longer_written_once_the_guard_is_dropped() {
+        static FLAG: AtomicU8 = AtomicU8::new(0);
+        let guard = super::keep_flag_set(&FLAG as *const AtomicU8 as usize).expect("the thread starts");
+        let t0 = Instant::now();
+        while FLAG.load(SeqCst) == 0 && t0.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(FLAG.load(SeqCst), 1);
+        let dropped = Instant::now();
+        drop(guard);
+        assert!(dropped.elapsed() < Duration::from_millis(400), "the drop wakes the thread instead of waiting out its sleep");
+        FLAG.store(0, SeqCst);
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(FLAG.load(SeqCst), 0);
     }
 }
