@@ -78,6 +78,12 @@ fn build() -> &'static [u8; 32] {
         // data at rows the driver cannot know (`mivc_shader::emit::USER_ZERO`).
         hash.update(&[u8::from(mivc_shader::emit::host_nvidia())]);
         hash.update(&[u8::from(mivc_shader::emit::host_is_amd())]);
+        // And whether the BVH builder's atomics are fenced (on by default on
+        // AMD; `MIVC_BVH_FENCES` is not one of the `LARP_` names below).
+        hash.update(&[u8::from(mivc_shader::emit::bvh_fences_enabled())]);
+        // And whether heap indices are read as one value for the wave (on by
+        // default on AMD; `MIVC_HEAP_FIRST_LANE` overrides).
+        hash.update(&[u8::from(mivc_shader::emit::heap_first_lane())]);
         // So are the switches a translation reads: without them here a
         // run with a translator switch set is served the translations an
         // earlier run of the same executable cached with the switch unset.

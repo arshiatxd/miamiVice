@@ -2030,6 +2030,51 @@ pub fn host_is_amd() -> bool {
     HOST_IS_AMD.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether the BVH builder's (`crate::spill::is_spilled`) buffer and global atomics are
+/// preceded by a UAV device memory fence (`dx.op.barrier` mode 2), so leaf and node writes
+/// before an atomic are seen across thread groups: on by default on AMD hosts, off
+/// elsewhere; `MIVC_BVH_FENCES=0|1` (or `LARP_BVH_FENCES`) overrides.
+pub fn bvh_fences_enabled() -> bool {
+    bvh_fences_for(crate::env_var("LARP_BVH_FENCES").as_deref(), host_is_amd())
+}
+
+fn bvh_fences_for(asked: Option<&str>, amd: bool) -> bool {
+    match asked.map(str::trim) {
+        Some("1") => true,
+        Some("0") => false,
+        _ => amd,
+    }
+}
+
+impl Lower<'_> {
+    /// The UAV device memory fence [`bvh_fences_enabled`] asks for before a BVH builder's
+    /// atomic `name`.
+    fn bvh_fence(&mut self, name: &str) {
+        if (name.starts_with("buffer_atomic") || name.starts_with("global_atomic"))
+            && crate::spill::is_spilled(self.x.native)
+            && bvh_fences_enabled()
+        {
+            let mode = self.s.m.i32(2);
+            let void = self.s.t.void;
+            self.s.op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[mode]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod bvh_fence_tests {
+    use super::bvh_fences_for;
+
+    #[test]
+    fn bvh_fences_are_on_for_amd_unless_asked() {
+        assert!(bvh_fences_for(None, true));
+        assert!(!bvh_fences_for(None, false));
+        assert!(!bvh_fences_for(Some(" 0 "), true));
+        assert!(bvh_fences_for(Some("1"), false));
+        assert!(bvh_fences_for(Some("yes"), true));
+    }
+}
+
 /// Whether a heap index that is not marked non-uniform is read as one value for the wave
 /// (`WaveReadLaneFirst`) before its handle is made: on by default on every AMD host, else off;
 /// `MIVC_HEAP_FIRST_LANE=0|1` (or `LARP_HEAP_FIRST_LANE`) overrides.
@@ -7417,6 +7462,7 @@ impl<'a> Lower<'a> {
             self.s.op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[mode]);
         }
         if let Some(live) = live {
+            self.bvh_fence(name);
             let r = match &inst.fields {
                 Fields::Image { .. } if name.starts_with("image_bvh") => {
                     self.spanned(inst, live, |l| l.bvh(inst, b, i)).map_err(|why| unsupported(offset, why))?;
@@ -7439,6 +7485,7 @@ impl<'a> Lower<'a> {
         if let Some(s) = super::sites::Synthetic::of(&inst.machine) {
             return self.synthetic(inst, b, i, s).map_err(|why| unsupported(offset, why));
         }
+        self.bvh_fence(name);
         let r = match &inst.fields {
             _ if self.made_of.evals.contains(&(b, i)) => self.make(inst, b, i),
             Fields::Sop { .. } => self.sop(inst),

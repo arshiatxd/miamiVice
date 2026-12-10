@@ -253,6 +253,21 @@ fn title_version(desc: *const u8) -> Option<u32> {
     None
 }
 
+/// `ffxOverrideVersion`: pins the upscaler to one version id of
+/// [`ffx::versions`] (`MIVC_FSR_VERSION`).
+#[repr(C)]
+struct OverrideVersion {
+    header: Header,
+    id: u64,
+}
+
+/// Whether the runtime's version `name` (`3.1.4`, or `FSR 3.1.4`) is the one
+/// `want` asks for: the same, or one of its line (`3`, `3.1`).
+fn upscaler_version_matches(name: &str, want: &str) -> bool {
+    let version = name.rsplit(' ').next().unwrap_or(name);
+    version == want || version.starts_with(&format!("{want}."))
+}
+
 /// The title's `ffxCreateContextDescUpscale` made on the PC runtime: its
 /// flags and sizes, its version description, the host device's backend in
 /// place of its console's, and a message callback of ours (the title gives
@@ -275,10 +290,29 @@ pub(crate) fn create(library: ffx::Library, desc: *const u8) -> (Context, u32) {
     let Some(api) = ffx::api(library) else { return refused("no FidelityFX runtime", ffx::ERROR) };
     let Some(mut backend) = ffx::backend() else { return refused("no host device", ffx::ERROR) };
     let version = title_version(desc);
-    let mut version_desc = UpscaleVersion { header: Header::new(ffx::CREATE_UPSCALE_VERSION), version: version.unwrap_or(0) };
-    if version.is_some() {
-        backend.header.next = &mut version_desc.header;
-    }
+    // `MIVC_FSR_VERSION` (`3`, `3.1`, `3.1.4`): the first version the runtime
+    // offers of that line, e.g. FSR 3.1 on an RX 9000 card.
+    let mut override_desc = mivc_core::env("MIVC_FSR_VERSION")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .and_then(|want| {
+            let found = ffx::versions(library, ffx::CREATE_UPSCALE).into_iter().find(|(_, name)| upscaler_version_matches(name, &want));
+            if found.is_none() {
+                tracing::warn!(requested = %want, "{name}: MIVC_FSR_VERSION names no version the runtime offers; its own pick is taken");
+            }
+            found.map(|(id, version)| {
+                tracing::info!(requested = %want, selected = %version, id = format_args!("{id:#x}"), "{name}: upscaler version pinned (MIVC_FSR_VERSION)");
+                OverrideVersion { header: Header::new(ffx::OVERRIDE_VERSION), id }
+            })
+        });
+    // The chain: backend, then the title's version if it gave one, then the pin.
+    let over: *mut Header = override_desc.as_mut().map_or(std::ptr::null_mut(), |o| &mut o.header);
+    let mut version_desc = UpscaleVersion {
+        header: Header { kind: ffx::CREATE_UPSCALE_VERSION, next: over },
+        version: version.unwrap_or(0),
+    };
+    backend.header.next = if version.is_some() { &mut version_desc.header } else { over };
     let mut create = CreateUpscale {
         header: Header { kind: ffx::CREATE_UPSCALE, next: &mut backend.header },
         flags: if library == ffx::Library::Amd && without_auto_exposure() {
@@ -537,5 +571,19 @@ mod tests {
         assert_eq!(parse_pre_exposure(Some("NaN")), None);
         assert_eq!(parse_pre_exposure(Some("inf")), None);
         assert_eq!(parse_pre_exposure(Some("invalid")), None);
+    }
+}
+
+#[cfg(test)]
+mod version_pin_tests {
+    use super::upscaler_version_matches;
+
+    #[test]
+    fn a_pin_names_a_version_or_its_line() {
+        assert!(upscaler_version_matches("3.1.4", "3"));
+        assert!(upscaler_version_matches("FSR 3.1.4", "3.1"));
+        assert!(upscaler_version_matches("3.1.4", "3.1.4"));
+        assert!(!upscaler_version_matches("4.0.3", "3"));
+        assert!(!upscaler_version_matches("3.10.0", "3.1"));
     }
 }
