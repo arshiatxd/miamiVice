@@ -177,7 +177,7 @@ pub(crate) fn hdd_mode() -> bool {
 /// or with HDD sequential order on: a sound bank read sorted behind a long
 /// batch of other files' reads leaves the audio ring empty, which is heard
 /// as crackle and lag.
-fn is_audio_archive(path: &str) -> bool {
+pub(crate) fn is_audio_archive(path: &str) -> bool {
     let name = path.rsplit(['\\', '/']).next().unwrap_or(path).to_ascii_lowercase();
     name.starts_with("audio") && name.ends_with(".rpf")
 }

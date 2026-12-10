@@ -234,6 +234,31 @@ pub(crate) fn warm_archive_sequential(path: &Path) {
         });
 }
 
+/// Whether an open of one of the title's archives drops
+/// `FILE_FLAG_NO_BUFFERING` in HDD mode, so its reads go through the OS
+/// cache. Not the audio archives: the title streams sound from them with
+/// overlapped reads, and through the cache a read that misses can complete
+/// synchronously, holding the title's streaming thread for a whole HDD
+/// seek behind the other reads. That was heard as noise and lag with HDD
+/// sequential order on, and not with it off.
+fn keeps_os_cache(in_game_dir: bool, is_archive: bool, read_only: bool, norm: &str, flags: u32) -> bool {
+    if !(in_game_dir && is_archive && read_only) {
+        return false;
+    }
+    if super::dstorage::is_audio_archive(norm) {
+        static SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !SEEN.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            tracing::info!(
+                path = norm,
+                flags = format_args!("{flags:#x}"),
+                "hdd mode: audio archive opened with the title's own flags (not through the OS cache)"
+            );
+        }
+        return false;
+    }
+    true
+}
+
 fn prepare_open_wide(path: *const u16, access: u32, disposition: u32, flags: u32) -> (u32, bool, String) {
     if !super::dstorage::hdd_mode() || path.is_null() {
         return (flags, false, String::new());
@@ -244,7 +269,7 @@ fn prepare_open_wide(path: *const u16, access: u32, disposition: u32, flags: u32
     };
     let (in_game_dir, is_archive, norm) = classify_game_path(&s);
     let read_only = (access & GENERIC_WRITE_ACCESS) == 0 && disposition == OPEN_EXISTING_DISP;
-    let strip_no_buffering = in_game_dir && is_archive && read_only;
+    let strip_no_buffering = keeps_os_cache(in_game_dir, is_archive, read_only, &norm, flags);
     let out_flags = if strip_no_buffering {
         flags & !FILE_FLAG_NO_BUFFERING
     } else {
@@ -477,7 +502,7 @@ pub extern "system" fn CreateFileA(
                 let s = unsafe { CStr::from_ptr(path) }.to_string_lossy();
                 let (ig, isa, n) = classify_game_path(&s);
                 let ro = (access & GENERIC_WRITE_ACCESS) == 0 && disposition == OPEN_EXISTING_DISP;
-                let strip_no_buffering = ig && isa && ro;
+                let strip_no_buffering = keeps_os_cache(ig, isa, ro, &n, flags);
                 warm_candidate = strip_no_buffering && n.ends_with("\\shaders.rpf");
                 norm = n;
                 if strip_no_buffering {
@@ -1161,5 +1186,20 @@ mod fread_tests {
         assert_eq!(super::fread_total(0, usize::MAX), Some(0));
         assert_eq!(super::fread_total(usize::MAX, 2), None);
         assert_eq!(super::fread_total(usize::MAX / 2 + 1, 2), None);
+    }
+}
+
+#[cfg(test)]
+mod audio_open_tests {
+    use super::keeps_os_cache;
+
+    #[test]
+    fn audio_archives_keep_the_titles_no_buffering() {
+        assert!(keeps_os_cache(true, true, true, "f:\\game\\x64a.rpf", 0x2000_0000));
+        assert!(!keeps_os_cache(true, true, true, "f:\\game\\audio.rpf", 0x2000_0000));
+        assert!(!keeps_os_cache(true, true, true, "f:\\game\\update\\audio_rel.rpf", 0));
+        assert!(!keeps_os_cache(false, true, true, "f:\\other\\x64a.rpf", 0));
+        assert!(!keeps_os_cache(true, true, false, "f:\\game\\x64a.rpf", 0));
+        assert!(!keeps_os_cache(true, false, true, "f:\\game\\settings.ini", 0));
     }
 }
