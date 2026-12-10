@@ -28,7 +28,7 @@ pub enum Target {
     /// A field of the title's settings block, at this offset.
     Field { at: usize, kind: Kind },
     /// The render size while an upscaler of ours answers the title's, as
-    /// a part of the output size (`apps/larp` `fsr_render_size`).
+    /// a part of the output size (`apps/mivc` `fsr_render_size`).
     UpscalerScale,
     /// The driver's low latency mode (`mivc_gpu::reflex`): 0 off, 1 on,
     /// 2 on with boost.

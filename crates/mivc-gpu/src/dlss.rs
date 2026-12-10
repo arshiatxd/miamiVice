@@ -2,7 +2,7 @@
 //! (on by default; `LARP_UPSCALER=off` leaves the title as it is).
 //!
 //! The title calls FidelityFX through four imports of
-//! `amd_fidelityfx_loader_xbox.dll`; `apps/larp` puts [`create_context`],
+//! `amd_fidelityfx_loader_xbox.dll`; `apps/mivc` puts [`create_context`],
 //! [`destroy_context`], [`query`] and [`dispatch`] in their slots, so the
 //! console's FidelityFX code never runs. The descriptions are FidelityFX's
 //! public API (`ffx_api.h`, `ffx_upscale.h`): a context is an object of
@@ -11,7 +11,7 @@
 //! answered as FSR answers them, and a dispatch is a DLSS evaluation
 //! recorded into the title's host list where the dispatch stands; on an
 //! FSR context both are AMD's runtime's. The title picks the FidelityFX path
-//! only on a Series S; `apps/larp` detours its pick, after [`prepare`]
+//! only on a Series S; `apps/mivc` detours its pick, after [`prepare`]
 //! or [`crate::fsr::prepare`] said one of the two is ready.
 //!
 //! DittoSR ([`DITTO`]) is a third answer, on the FSR path with its own

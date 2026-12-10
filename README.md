@@ -178,10 +178,19 @@ Achieves **30+ raw fps**, **55–68 fps** in open-world free roam with 2x Frame 
 
 ## Credits
 
-- **[arshiatxd/miamiVice](https://github.com/arshiatxd/miamiVice)** -- MiamiVice fork, `mivc-*` runtime crate architecture, AVX2 hot-path optimizations, native desktop launcher, single-click setup installer, interactive save editor, and multi-context controls
-- **[Marvisak/VIctory](https://github.com/Marvisak/VIctory)** -- original D3D12.X runtime, loader, HLE, and shader translator foundation
-- **[gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)** -- upstream runtime compatibility improvements, shader replacements, frame generation, and overlay enhancements
-- **[arshiatxd/Drift-Lift](https://github.com/arshiatxd/Drift-Lift)** -- PlayStation and Xbox controller diagram image assets
+MiamiVice builds on the work of these projects:
+
+- [arshiatxd/miamiVice](https://github.com/arshiatxd/miamiVice)
+- [Marvisak/VIctory](https://github.com/Marvisak/VIctory)
+- [larpcity/larp](https://github.com/larpcity/larp)
+- [gamingwithhomie/larp](https://github.com/gamingwithhomie/larp)
+- [iceboerg00/larp-amd](https://github.com/iceboerg00/larp-amd)
+- [lobomfz/VIctory-xmem](https://github.com/lobomfz/VIctory-xmem)
+- [ToLIManl/VIctory-Hydra](https://github.com/ToLIManl/VIctory-Hydra)
+- [bymsec/victory-rx580](https://github.com/bymsec/victory-rx580)
+- [arshiatxd/Drift-Lift](https://github.com/arshiatxd/Drift-Lift)
+
+Third-party mods offered in the Mod Manager keep their authors' credits and license files in their install folders.
 
 ---
 

@@ -3,7 +3,7 @@
 //! The title's mip streaming kept the address of a range of its memory in a
 //! texture's memory field (+0x18) and in a job entry, read the levels' bytes
 //! into that range and made its views at the address. Its functions that did
-//! so are replaced whole (`apps/larp` `mips.rs`) and ask this module for a
+//! so are replaced whole (`apps/mivc` `mips.rs`) and ask this module for a
 //! handle where they asked the pager for a range: the levels' bytes pass
 //! through a buffer of this module's for the time of their read, are detiled
 //! into upload memory and copied into a host texture, and the title's views
@@ -2380,7 +2380,7 @@ pub fn placed_row_prefix(handle: u64, len: usize) -> Option<Arc<[u8]>> {
 
 /// The first `len` bytes of loaded handle `handle`'s memory as the title
 /// placed them (fewer where the texture is smaller), for title code that
-/// reads a texture's memory itself, with no layout object (`apps/larp`
+/// reads a texture's memory itself, with no layout object (`apps/mivc`
 /// `mips.rs` `rows_from_memory`): the plain images ([`level_image`]) of the
 /// levels that begin there, each put back by the layout the bytes came in
 /// (`mivc_formats::texture::Layout::tile`). What the layout leaves

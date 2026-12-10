@@ -96,7 +96,7 @@ pub fn dump_stacks() {
     }
     // SAFETY: we opened it.
     unsafe { CloseHandle(snapshot) };
-    mivc_core::safe_eprintln!("larp: stacks of {} threads", ids.len());
+    mivc_core::safe_eprintln!("mivc: stacks of {} threads", ids.len());
     for id in ids {
         // SAFETY: opens a thread of our own process.
         let thread = unsafe {

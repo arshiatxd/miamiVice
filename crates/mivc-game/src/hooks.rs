@@ -17,7 +17,7 @@ pub struct Function {
 }
 
 /// Streamed buffers on the card as pieces of the layer's buffers
-/// (`mivc_gpu` `pieces`, `apps/larp` `pieces.rs`): the title functions
+/// (`mivc_gpu` `pieces`, `apps/mivc` `pieces.rs`): the title functions
 /// that give a buffer object its GPU address or read one, replaced whole
 /// (each with its first instructions, compared before the replacement's
 /// jump is written over them), the loads of +0x18 as a GPU address
@@ -364,7 +364,7 @@ pub struct UpscalerMode {
 
 /// The textures the card writes and the title's CPU reads by address
 /// (`mivc_gpu` `copyback::buffers`): the title functions
-/// `apps/larp` `copyback.rs` replaces whole (each with its first
+/// `apps/mivc` `copyback.rs` replaces whole (each with its first
 /// instructions, compared before the replacement's jump is written), the
 /// query step's call it retargets, the title functions and globals the
 /// replacements use, and the points where the diagnostics check judges the
@@ -1102,7 +1102,7 @@ pub struct RecordPool {
 
 /// TEMPORARY (phone audio): the title's speech functions, detoured in a
 /// diagnostics build to log each line played and each change of a speech
-/// sound's prepare result (`apps/larp` `hooks.rs` `speech`).
+/// sound's prepare result (`apps/mivc` `hooks.rs` `speech`).
 #[derive(Debug, Clone, Copy)]
 pub struct Speech {
     /// `aud_speech_line_play_q(line, params) -> byte`: `line+48` points at
@@ -1118,7 +1118,7 @@ pub struct Speech {
 }
 
 /// The audio mixer's lock leak, and the title's mode without an audio
-/// output (`apps/larp` `hooks.rs` `audio_mix_unlock`).
+/// output (`apps/mivc` `hooks.rs` `audio_mix_unlock`).
 ///
 /// `aud_mix_output_streams_q(manager, params)` (title+0x526_7720) takes
 /// the stream manager's lock (`manager+0`, a recursive lock of the title's)
@@ -1253,7 +1253,7 @@ pub struct Hooks {
     /// A leaf, and the one place every streamed texture's band is chosen:
     /// its five callers are the entity, sized, type-2 and drawable request
     /// paths, which cap the result by the view afterwards.
-    /// Replaced whole (`apps/larp` `hooks.rs`
+    /// Replaced whole (`apps/mivc` `hooks.rs`
     /// `stream_band`).
     pub stream_band: Option<Function>,
     pub settings: Option<SettingsManager>,
