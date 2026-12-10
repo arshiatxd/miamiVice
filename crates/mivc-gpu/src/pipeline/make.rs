@@ -380,14 +380,40 @@ fn drawn_commit_headroom_low(headroom_bytes: u64) -> bool {
     headroom_bytes < DRAWN_LOW_COMMIT_HEADROOM_BYTES
 }
 
+/// Retention paused at [`DRAWN_LOW_COMMIT_HEADROOM_BYTES`] resumes once the
+/// headroom is back above this, so it does not flap around the floor.
+/// Before, the pause lasted for the rest of the run: variants released
+/// while it held were made again at each first draw, and drawn with their
+/// base pipeline until then (pixelated outlines) even after the commit
+/// was freed.
+const DRAWN_RESUME_COMMIT_HEADROOM_BYTES: u64 = 6 << 30;
+
+/// Whether retention is paused after a sample of `headroom_bytes`, given
+/// whether it was paused (`low`).
+fn next_drawn_commit_low(low: bool, headroom_bytes: u64) -> bool {
+    if low {
+        headroom_bytes < DRAWN_RESUME_COMMIT_HEADROOM_BYTES
+    } else {
+        drawn_commit_headroom_low(headroom_bytes)
+    }
+}
+
 fn refresh_drawn_commit_guard() {
-    if DRAWN_COMMIT_LOW.load(Ordering::Relaxed) {
+    if let Some(commit) = SystemCommit::sample() {
+        apply_drawn_commit_guard(&commit);
+    }
+}
+
+/// Pauses or resumes drawn-pipeline and quad mask variant retention after
+/// a sample of the Windows commit.
+fn apply_drawn_commit_guard(commit: &SystemCommit) {
+    let was = DRAWN_COMMIT_LOW.load(Ordering::Relaxed);
+    let low = next_drawn_commit_low(was, commit.headroom());
+    if low == was {
         return;
     }
-    if let Some(commit) = SystemCommit::sample()
-        && drawn_commit_headroom_low(commit.headroom())
-    {
-        DRAWN_COMMIT_LOW.store(true, Ordering::Relaxed);
+    DRAWN_COMMIT_LOW.store(low, Ordering::Relaxed);
+    if low {
         if !DRAWN_COMMIT_WARNED.swap(true, Ordering::Relaxed) {
             tracing::warn!(
                 used_mib = commit.used >> 20,
@@ -396,7 +422,20 @@ fn refresh_drawn_commit_guard() {
                 floor_mib = DRAWN_LOW_COMMIT_HEADROOM_BYTES >> 20,
                 "pipelines: Windows commit headroom fell below 4 GiB; pausing drawn-pipeline and quad mask variant retention to avoid OOM"
             );
+        } else {
+            tracing::info!(
+                headroom_mib = commit.headroom() >> 20,
+                "pipelines: Windows commit headroom fell below 4 GiB again; retention paused"
+            );
         }
+    } else {
+        tracing::info!(
+            used_mib = commit.used >> 20,
+            limit_mib = commit.limit >> 20,
+            headroom_mib = commit.headroom() >> 20,
+            resume_mib = DRAWN_RESUME_COMMIT_HEADROOM_BYTES >> 20,
+            "pipelines: Windows commit headroom is back; resuming drawn-pipeline and quad mask variant retention"
+        );
     }
 }
 
@@ -1483,7 +1522,8 @@ fn progress() {
         let mut commit_warning_active = false;
         loop {
             std::thread::sleep(Duration::from_millis(250));
-            if (keep_graphics_pipelines() || keep_drawn_pipelines_enabled())
+            // Sampled whenever retention is on or paused, so a pause can end.
+            if (keep_graphics_pipelines() || keep_drawn_pipelines_enabled() || DRAWN_COMMIT_LOW.load(Ordering::Relaxed))
                 && last_commit_sample.elapsed() >= COMMIT_SAMPLE_INTERVAL
             {
                 last_commit_sample = Instant::now();
@@ -1495,9 +1535,7 @@ fn progress() {
                         }
                         commit_warning_active = low;
                     }
-                    if keep_drawn_pipelines_enabled() && drawn_commit_headroom_low(commit.headroom()) {
-                        refresh_drawn_commit_guard();
-                    }
+                    apply_drawn_commit_guard(&commit);
                 }
             }
             let waiting = WAITING.load(Ordering::Relaxed);
@@ -2276,6 +2314,20 @@ mod tests {
         // Compute dispatches only wait in full when hold mode is on.
         assert_eq!(wait_policy(false, true, false, true, true), WaitPolicy::BudgetedThenLasting);
         assert_eq!(wait_policy(false, true, true, false, true), WaitPolicy::WaitFor);
+    }
+
+    #[test]
+    fn commit_guard_pauses_at_the_floor_and_resumes_past_the_margin() {
+        const GIB: u64 = 1 << 30;
+        // Not paused: pauses only below the 4 GiB floor.
+        assert!(!next_drawn_commit_low(false, 5 * GIB));
+        assert!(!next_drawn_commit_low(false, 4 * GIB));
+        assert!(next_drawn_commit_low(false, 4 * GIB - 1));
+        // Paused: stays paused between the floor and 6 GiB, resumes at 6 GiB.
+        assert!(next_drawn_commit_low(true, 3 * GIB));
+        assert!(next_drawn_commit_low(true, 5 * GIB));
+        assert!(!next_drawn_commit_low(true, 6 * GIB));
+        assert!(!next_drawn_commit_low(true, 20 * GIB));
     }
 
     #[test]

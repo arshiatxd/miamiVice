@@ -127,8 +127,30 @@ pub fn draw_game_panel(
                 &format!("{} ({} GB)", hw.gpu_name, vram_gb),
                 hw.vram_mb >= 7_200,
             );
-            preflight_pill(&mut cols[2], pal, "System RAM", &format!("{ram_gb} GB"), hw.total_ram_mb >= 14_000);
+            let ram_txt = if hw.commit_limit_mb == 0 {
+                format!("{ram_gb} GB")
+            } else {
+                format!("{ram_gb} GB · page file {:.1} GB", hw.page_file_mb() as f64 / 1024.0)
+            };
+            preflight_pill(
+                &mut cols[2],
+                pal,
+                "System RAM",
+                &ram_txt,
+                hw.total_ram_mb >= 14_000 && !hw.page_file_short(),
+            );
         });
+        if hw.page_file_short() {
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(format!(
+                    "The Windows page file is {:.1} GB. Set it to at least 8 to 16 GB on an SSD (System > About > Advanced system settings > Performance > Advanced > Virtual memory). With less, long sessions run out of commit headroom and graphics changes can show outlines or smearing until the game is restarted.",
+                    hw.page_file_mb() as f64 / 1024.0
+                ))
+                .size(12.0)
+                .color(pal.pink),
+            );
+        }
         ui.add_space(6.0);
         ui.columns(3, |cols| {
             preflight_pill(

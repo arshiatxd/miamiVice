@@ -74,6 +74,8 @@ pub struct HardwareInfo {
     pub dxr_supported: bool,
     pub avx2_supported: bool,
     pub total_ram_mb: u64,
+    /// Windows commit limit (RAM plus page file) in MiB, 0 when unknown.
+    pub commit_limit_mb: u64,
     pub logical_cpus: usize,
     pub game_is_hdd: bool,
     pub game_drive_label: String,
@@ -92,6 +94,7 @@ impl Default for HardwareInfo {
             dxr_supported: false,
             avx2_supported: detect_avx2(),
             total_ram_mb: 16384,
+            commit_limit_mb: 0,
             logical_cpus: 12,
             game_is_hdd: true,
             game_drive_label: "HDD".into(),
@@ -114,6 +117,7 @@ impl Default for HardwareInfo {
 impl HardwareInfo {
     pub fn detect(game_path_hint: Option<&str>) -> Self {
         let total_ram_mb = detect_ram_mb();
+        let commit_limit_mb = detect_commit_limit_mb();
         let logical_cpus = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(8);
@@ -184,6 +188,7 @@ impl HardwareInfo {
                     dxr_supported,
                     avx2_supported,
                     total_ram_mb,
+                    commit_limit_mb,
                     logical_cpus,
                     game_is_hdd,
                     game_drive_label,
@@ -196,6 +201,7 @@ impl HardwareInfo {
             None => Self {
                 avx2_supported,
                 total_ram_mb,
+                commit_limit_mb,
                 logical_cpus,
                 game_is_hdd,
                 game_drive_label,
@@ -211,6 +217,22 @@ impl HardwareInfo {
         let (is_hdd, label) = detect_storage_type(game_path);
         self.game_is_hdd = is_hdd;
         self.game_drive_label = label;
+    }
+
+    /// The page file size implied by the commit limit, in MiB (0 when the
+    /// commit limit is unknown).
+    pub fn page_file_mb(&self) -> u64 {
+        if self.commit_limit_mb == 0 {
+            return 0;
+        }
+        self.commit_limit_mb.saturating_sub(self.total_ram_mb)
+    }
+
+    /// Whether the page file is below the 8 GB the runtime needs: with
+    /// less, Windows commit headroom runs out in long sessions and the
+    /// runtime pauses pipeline and quad mask variant retention.
+    pub fn page_file_short(&self) -> bool {
+        self.commit_limit_mb != 0 && self.page_file_mb() < PAGE_FILE_MIN_MB
     }
 
     pub fn is_8gb_tier(&self) -> bool {
@@ -458,6 +480,22 @@ pub fn locate_game_exe_in_dir(dir: &Path) -> Option<std::path::PathBuf> {
     None
 }
 
+/// The smallest page file the launcher does not warn about.
+pub const PAGE_FILE_MIN_MB: u64 = 8 * 1024;
+
+fn detect_commit_limit_mb() -> u64 {
+    unsafe {
+        let mut status: MEMORYSTATUSEX = std::mem::zeroed();
+        status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        if GlobalMemoryStatusEx(&mut status).is_ok() {
+            // ullTotalPageFile is the system commit limit: RAM plus page files.
+            status.ullTotalPageFile >> 20
+        } else {
+            0
+        }
+    }
+}
+
 fn detect_ram_mb() -> u64 {
     unsafe {
         let mut status: MEMORYSTATUSEX = std::mem::zeroed();
@@ -592,4 +630,34 @@ pub fn detect_fastest_ssd() -> Option<char> {
         }
     }
     best_ssd.map(|(c, _)| c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with(ram_mb: u64, commit_limit_mb: u64) -> HardwareInfo {
+        HardwareInfo { total_ram_mb: ram_mb, commit_limit_mb, ..HardwareInfo::default() }
+    }
+
+    #[test]
+    fn page_file_is_the_commit_limit_past_ram() {
+        // The 6 GB laptop profile: 24 GB RAM, commit limit 25,819 MiB.
+        let laptop = with(24_284, 25_819);
+        assert_eq!(laptop.page_file_mb(), 1_535);
+        assert!(laptop.page_file_short());
+        // 16 GB RAM with a 16 GB page file is fine.
+        let ok = with(16_384, 32_768);
+        assert_eq!(ok.page_file_mb(), 16_384);
+        assert!(!ok.page_file_short());
+        // Exactly 8 GB is enough.
+        assert!(!with(16_384, 16_384 + PAGE_FILE_MIN_MB).page_file_short());
+    }
+
+    #[test]
+    fn an_unknown_commit_limit_never_warns() {
+        let unknown = with(16_384, 0);
+        assert_eq!(unknown.page_file_mb(), 0);
+        assert!(!unknown.page_file_short());
+    }
 }
