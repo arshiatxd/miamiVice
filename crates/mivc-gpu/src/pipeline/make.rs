@@ -1896,8 +1896,35 @@ fn worker_count() -> (usize, usize) {
         None => None,
     };
     let (workers, while_held) = resolve_worker_counts(logical, ram_gib, asked, hold_pipelines_enabled());
-    tracing::info!(workers, while_held, logical, ram_gib = ?ram_gib, "host pipeline workers: started");
+    let amd = asked.is_none() && crate::host::host().is_some_and(|h| h.is_amd());
+    let (workers, while_held) = amd_worker_cap(workers, while_held, amd);
+    tracing::info!(workers, while_held, logical, ram_gib = ?ram_gib, amd, "host pipeline workers: started");
     (workers, while_held)
+}
+
+/// The most pipeline workers an AMD host gets by default: its driver's compiler
+/// (`amdxc64`) crashes more often with many pipelines compiled at once. A count
+/// asked for (`MIVC_PRELOAD_THREADS`) is not capped.
+const AMD_WORKER_CAP: usize = 8;
+
+fn amd_worker_cap(workers: usize, while_held: usize, amd: bool) -> (usize, usize) {
+    if amd {
+        (workers.min(AMD_WORKER_CAP), while_held.min(AMD_WORKER_CAP))
+    } else {
+        (workers, while_held)
+    }
+}
+
+#[cfg(test)]
+mod amd_worker_cap_tests {
+    use super::amd_worker_cap;
+
+    #[test]
+    fn amd_hosts_get_at_most_eight_workers_by_default() {
+        assert_eq!(amd_worker_cap(18, 24, true), (8, 8));
+        assert_eq!(amd_worker_cap(4, 6, true), (4, 6));
+        assert_eq!(amd_worker_cap(18, 24, false), (18, 24));
+    }
 }
 
 static ENTERED_3D: AtomicBool = AtomicBool::new(false);
