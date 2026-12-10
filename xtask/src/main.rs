@@ -1,5 +1,6 @@
 //! Repository maintenance. Run with `cargo xtask <command>`.
 
+mod logstats;
 mod policy;
 
 use std::path::{Path, PathBuf};
@@ -26,12 +27,20 @@ enum Cmd {
     },
     /// Point git at .githooks/ so every commit runs the policy check.
     InstallHooks,
+    /// Benchmark numbers from runtime logs (FPS, 1% low, stream refusals,
+    /// stalls, pipeline waits, loading time) as a Markdown table.
+    Logstats {
+        /// Log files to read (miamivice-<n>.log).
+        #[arg(required = true)]
+        logs: Vec<PathBuf>,
+    },
 }
 
 fn main() -> Result<()> {
     let root = workspace_root();
     match Cli::parse().command {
         Cmd::Policy { staged } => policy::run(&root, staged),
+        Cmd::Logstats { logs } => logstats::run(&logs),
         Cmd::InstallHooks => {
             let status = Command::new("git")
                 .args(["config", "core.hooksPath", ".githooks"])
