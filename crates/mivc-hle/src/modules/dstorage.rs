@@ -36,6 +36,7 @@ use mivc_formats::bcpack::{self, Tables};
 use mivc_gpu::mips::Destination;
 
 mod destinations;
+pub mod layout;
 mod prefetch;
 mod stats;
 mod store;
@@ -1028,6 +1029,7 @@ pub fn use_cache(dir: std::path::PathBuf) {
             super::files::warm_archive_sequential(&gd.join("shaders.rpf"));
         }
     }
+    layout::open(dir.parent().unwrap_or(&dir));
     prefetch::start(&dir);
     store::open(dir);
 }
@@ -2197,6 +2199,14 @@ fn read_into(
 }
 
 fn read_raw_range(file: &File, offset: u64, out: &mut [u8], urgent: bool) -> Result<(), HRESULT> {
+    // The HDD layout holds the load's ranges in one file read front to back.
+    if layout::active() {
+        let _hdd_permit = HddIoPermit::acquire_for(file.rotational, file.audio);
+        if layout::read(&file.host_path, offset, out) {
+            prefetch::record_disk_read(&file.host_path, offset, out.len().min(u32::MAX as usize) as u32);
+            return Ok(());
+        }
+    }
     let res = if file.rotational
         && hdd_overlapped_qd() > 0
         && let Some(ov_file) = file.overlapped.as_ref()

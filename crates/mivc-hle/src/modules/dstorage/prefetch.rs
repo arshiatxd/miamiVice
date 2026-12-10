@@ -10,7 +10,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -26,6 +26,50 @@ const DEFAULT_RAM_FLOOR_MB: u64 = 768;
 static CACHE_ROOT: OnceLock<PathBuf> = OnceLock::new();
 static ENTERED_3D: AtomicBool = AtomicBool::new(false);
 static RECORDED: Mutex<Vec<(String, u64, u32)>> = Mutex::new(Vec::new());
+static STARTED: OnceLock<Instant> = OnceLock::new();
+static LOAD_READ_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// The time from the runtime's start to the world's first frame, with the
+/// DirectStorage bytes read from disk on the way, to compare loads with the
+/// HDD sequential order and the HDD layout on and off.
+fn log_load_time() {
+    let Some(t0) = STARTED.get() else {
+        return;
+    };
+    tracing::info!(
+        ms = t0.elapsed().as_millis() as u64,
+        hdd = super::hdd_mode(),
+        layout = super::layout::active(),
+        read_mb = LOAD_READ_BYTES.load(Ordering::Relaxed) >> 20,
+        "load: world entered"
+    );
+    if let Some(root) = CACHE_ROOT.get() {
+        append_load_time(
+            &root.join(LOAD_TIMES),
+            t0.elapsed().as_millis() as u64,
+            super::hdd_mode(),
+            super::layout::active(),
+            LOAD_READ_BYTES.load(Ordering::Relaxed) >> 20,
+        );
+    }
+}
+
+/// `<cache>/load-times.txt`: one line per load, the last 50, for the launcher.
+const LOAD_TIMES: &str = "load-times.txt";
+const LOAD_TIMES_KEPT: usize = 50;
+
+fn append_load_time(path: &Path, ms: u64, hdd: bool, layout: bool, read_mb: u64) {
+    let when = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let old = std::fs::read_to_string(path).unwrap_or_default();
+    let mut lines: Vec<&str> = old.lines().filter(|l| !l.trim().is_empty()).collect();
+    let line = format!("{when} ms={ms} hdd={} layout={} read_mb={read_mb}", u8::from(hdd), u8::from(layout));
+    lines.push(&line);
+    let skip = lines.len().saturating_sub(LOAD_TIMES_KEPT);
+    let text: String = lines[skip..].iter().map(|l| format!("{l}\n")).collect();
+    let _ = std::fs::write(path, text);
+}
 
 pub(crate) fn enabled() -> bool {
     if !super::hdd_mode() {
@@ -42,7 +86,11 @@ pub(crate) fn enabled() -> bool {
 
 #[inline]
 pub(crate) fn record_disk_read(path: &str, offset: u64, length: u32) {
-    if !super::hdd_mode() || ENTERED_3D.load(Ordering::Relaxed) || length == 0 || path.is_empty() {
+    if ENTERED_3D.load(Ordering::Relaxed) {
+        return;
+    }
+    LOAD_READ_BYTES.fetch_add(u64::from(length), Ordering::Relaxed);
+    if !super::hdd_mode() || length == 0 || path.is_empty() {
         return;
     }
     let lower = path.to_ascii_lowercase();
@@ -57,7 +105,11 @@ pub(crate) fn record_disk_read(path: &str, offset: u64, length: u32) {
 
 /// Signals first 3D world entry and flushes `<cache>\load-prefetch.bin` asynchronously.
 pub fn mark_3d_entered() {
-    if ENTERED_3D.swap(true, Ordering::AcqRel) || !super::hdd_mode() {
+    if ENTERED_3D.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    log_load_time();
+    if !super::hdd_mode() {
         return;
     }
     let Some(cache_root) = CACHE_ROOT.get().cloned() else {
@@ -87,6 +139,7 @@ pub fn mark_3d_entered() {
 
 pub(crate) fn start(dstorage_dir: &Path) {
     let root = dstorage_dir.parent().unwrap_or(dstorage_dir).to_path_buf();
+    let _ = STARTED.set(Instant::now());
     let _ = CACHE_ROOT.set(root.clone());
     mivc_gpu::on_3d_entry(mark_3d_entered);
     if !enabled() {
@@ -98,10 +151,10 @@ pub(crate) fn start(dstorage_dir: &Path) {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct RangeEntry {
-    path_idx: u32,
-    offset: u64,
-    length: u32,
+pub(super) struct RangeEntry {
+    pub(super) path_idx: u32,
+    pub(super) offset: u64,
+    pub(super) length: u32,
 }
 
 fn coalesce_ranges(
@@ -168,7 +221,7 @@ fn encode_prefetch(paths: &[String], ranges: &[RangeEntry]) -> Vec<u8> {
     buf
 }
 
-fn decode_prefetch(data: &[u8]) -> Option<(Vec<String>, Vec<RangeEntry>)> {
+pub(super) fn decode_prefetch(data: &[u8]) -> Option<(Vec<String>, Vec<RangeEntry>)> {
     if data.len() < 20 || &data[..8] != PREFETCH_MAGIC {
         return None;
     }
@@ -212,7 +265,7 @@ fn decode_prefetch(data: &[u8]) -> Option<(Vec<String>, Vec<RangeEntry>)> {
     Some((paths, ranges))
 }
 
-fn write_prefetch_file(path: &Path, paths: &[String], ranges: &[RangeEntry]) -> std::io::Result<()> {
+pub(super) fn write_prefetch_file(path: &Path, paths: &[String], ranges: &[RangeEntry]) -> std::io::Result<()> {
     let tmp = path.with_extension("bin.tmp");
     let encoded = encode_prefetch(paths, ranges);
     let mut file = File::create(&tmp)?;

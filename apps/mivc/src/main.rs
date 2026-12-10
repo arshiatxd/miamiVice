@@ -207,6 +207,14 @@ enum Command {
         #[arg(long = "exe", value_name = "EXE")]
         exes: Vec<String>,
     },
+    /// The HDD optimized layout: the last recorded load copied into one
+    /// file in the cache, read front to back. `plan` shows the space it
+    /// needs, `build` makes or resumes it, `verify` checks its hashes,
+    /// `undo` deletes it. The game's files are never changed.
+    HddLayout {
+        #[arg(value_enum)]
+        action: LayoutAction,
+    },
     /// Decrypt, verify, inspect, or edit ASAV story save files.
     SaveTool {
         #[command(subcommand)]
@@ -224,6 +232,14 @@ enum Unimplemented {
 enum Console {
     SeriesX,
     SeriesS,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum LayoutAction {
+    Plan,
+    Build,
+    Verify,
+    Undo,
 }
 
 const MAX_BUDGET_MB: u64 = 1_048_576;
@@ -354,6 +370,20 @@ fn main() -> Result<()> {
             }
         }
         Command::SaveTool { action } => savetool::run(action),
+        Command::HddLayout { action } => {
+            use mivc_hle::modules::dstorage::layout::{self, Action};
+            let cfg = mivc_core::Config::load()?;
+            let action = match action {
+                LayoutAction::Plan => Action::Plan,
+                LayoutAction::Build => Action::Build,
+                LayoutAction::Verify => Action::Verify,
+                LayoutAction::Undo => Action::Undo,
+            };
+            let summary = layout::run(&cfg.cache_dir, action, &mut |line| println!("{line}"))
+                .map_err(anyhow::Error::msg)?;
+            println!("{summary}");
+            Ok(())
+        }
     }
 }
 
