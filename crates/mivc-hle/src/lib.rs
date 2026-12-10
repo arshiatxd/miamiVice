@@ -56,6 +56,7 @@ pub use mivc_gpu::console;
 pub use mivc_gpu::copyback;
 pub use mivc_gpu::descriptor::translate_as_host;
 pub use mivc_gpu::reflex;
+pub use mivc_gpu::{fence::wait_on_address, opt_fence_wait};
 pub use modules::xmem::alias_pool_pages;
 pub use mivc_gpu::title_wc_heap;
 pub use mivc_gpu::wcdemand;
