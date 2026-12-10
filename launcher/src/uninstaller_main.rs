@@ -354,7 +354,15 @@ fn vendor_cache_dirs(cache_roots: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 const SHADER_ENTRIES: &[&str] = &["pipelines", "shaders", "images", "failed_shaders.txt"];
-const DSTORAGE_ENTRIES: &[&str] = &["dstorage", "textures", "dstorage_toc.bin", "io-trace.bin"];
+const DSTORAGE_ENTRIES: &[&str] = &[
+    "dstorage",
+    "textures",
+    "dstorage_toc.bin",
+    "io-trace.bin",
+    "hdd-layout",
+    "load-prefetch.bin",
+    "load-times.txt",
+];
 
 fn entry_size(path: &Path) -> u64 {
     let Ok(meta) = std::fs::symlink_metadata(path) else {

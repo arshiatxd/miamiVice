@@ -669,6 +669,9 @@ pub struct LauncherConfig {
     /// Cap in GB on the texture store in the cache folder
     /// (`MIVC_DSTORAGE_CACHE_GB`; 0: the runtime's default).
     pub texture_store_cap_gb: u32,
+    /// Read a built HDD optimized layout (`<cache>/hdd-layout`); off passes
+    /// `MIVC_HDD_LAYOUT=0`.
+    pub hdd_layout_enabled: bool,
 
     pub controls_mode: ControlsMode,
     pub use_both_inputs: bool,
@@ -820,6 +823,7 @@ impl Default for LauncherConfig {
             stream_budget_mb: 0,
             kept_mips_mb: 0,
             texture_store_cap_gb: 0,
+            hdd_layout_enabled: true,
             controls_mode: ControlsMode::Auto,
             use_both_inputs: true,
             keybinds: KeybindConfig::defaults(),

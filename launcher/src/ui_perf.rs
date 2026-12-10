@@ -14,7 +14,8 @@ use crate::gpu::{
     detect_storage_type, drive_space_gb, recommended_store_cap_gb, scan_fixed_drives,
 };
 use crate::runner::{
-    CacheStats, WorkerState, effective_compiler_exe, effective_compiler_target, open_folder,
+    CacheStats, LayoutStatus, LoadTime, WorkerState, effective_compiler_exe, effective_compiler_target,
+    launcher_cache_dir, load_time_summary, open_folder, read_layout_status, read_load_times, spawn_hdd_layout,
     spawn_preload, spawn_sdk_fetch, stop_worker_process,
 };
 use crate::theme::{
@@ -176,7 +177,7 @@ pub fn draw_performance_panel(
                 anchors,
                 on_start_task,
             ),
-            1 => draw_streaming_subtab(ui, pal, cfg, hw, focus_key),
+            1 => draw_streaming_subtab(ui, pal, cfg, hw, worker, focus_key),
             _ => draw_sdk_subtab(ui, pal, cfg, hw, worker),
         }
     });
@@ -461,6 +462,50 @@ fn cached_drive_scan(cache_root: &str) -> (Vec<DriveInfo>, Option<f64>) {
     (drives, free)
 }
 
+/// Layout status and load times, read again every 2 seconds or after an action.
+static LAYOUT_STATUS_CACHE: Mutex<Option<(std::path::PathBuf, std::time::Instant, LayoutStatus, Vec<LoadTime>)>> =
+    Mutex::new(None);
+
+fn cached_layout_status(cache_dir: &Path) -> (LayoutStatus, Vec<LoadTime>) {
+    let mut guard = LAYOUT_STATUS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((dir, at, s, t)) = guard.as_ref()
+        && dir.as_path() == cache_dir
+        && at.elapsed() < Duration::from_secs(2)
+    {
+        return (s.clone(), t.clone());
+    }
+    let s = read_layout_status(cache_dir);
+    let t = read_load_times(cache_dir);
+    *guard = Some((cache_dir.to_path_buf(), std::time::Instant::now(), s.clone(), t.clone()));
+    (s, t)
+}
+
+fn layout_status_line(s: &LayoutStatus, pal: &Palette) -> (String, Color32) {
+    let size = format!("{} MB in {} ranges from {} files", s.total_mb, s.ranges, s.files);
+    match s.state.as_str() {
+        "none" => (
+            "No load recorded yet. Play once to the world with the HDD Sequential I/O Reader on.".into(),
+            pal.text_muted,
+        ),
+        "recorded" => ("A load is recorded. Check Space shows what the layout needs.".into(), pal.text_muted),
+        "planned" => {
+            let short = s.note.contains("not enough space");
+            (
+                format!("{size}, {} MB to write. {}.", s.needed_mb, s.note),
+                if short { pal.pink } else { pal.text },
+            )
+        }
+        "building" | "partial" => (
+            format!("Built {} of {} MB. Resume Build continues from the last checkpoint.", s.built_mb, s.total_mb),
+            pal.peach,
+        ),
+        "built" | "checked" => (format!("{size}. {}. Used from the next start.", s.note), pal.cyan),
+        "outdated" => (format!("{size}. {}.", s.note), pal.peach),
+        "off" => ("Off after a failed hash check. Build again to use it.".into(), pal.pink),
+        _ => (format!("Last action failed: {}.", s.note), pal.pink),
+    }
+}
+
 /// Caches detected folder drive labels so Win32 storage queries only run when paths change.
 static STREAMING_DRIVE_CACHE: Mutex<Option<(String, String, String, String, String, String)>> = Mutex::new(None);
 
@@ -505,13 +550,14 @@ fn draw_streaming_subtab(
     pal: &Palette,
     cfg: &mut LauncherConfig,
     hw: &HardwareInfo,
+    worker: &Arc<Mutex<WorkerState>>,
     focus_key: &mut String,
 ) {
     let (sl_ok, fsr_ok) = cfg.sdk_presence();
     if !focus_key.starts_with("dstorage")
         && !matches!(
             focus_key.as_str(),
-            "staging_mb" | "stage_budget" | "texture_catchup" | "store_cap" | "stream_budget" | "kept_mips" | "pipeline_workers" | "vendor_cache" | "binary_cache" | "preload_launch" | "skip_pipeline_hold"
+            "staging_mb" | "stage_budget" | "texture_catchup" | "store_cap" | "hdd_layout" | "stream_budget" | "kept_mips" | "pipeline_workers" | "vendor_cache" | "binary_cache" | "preload_launch" | "skip_pipeline_hold"
         )
     {
         *focus_key = "dstorage_hdd".into();
@@ -657,6 +703,55 @@ fn draw_streaming_subtab(
                 };
                 ui.label(RichText::new(txt).size(11.5).color(col));
             }
+
+            console_section_label(ui, pal, "HDD Optimized Layout");
+            let (_, f_hl) = console_toggle_row(
+                ui,
+                pal,
+                focus_key == "hdd_layout",
+                false,
+                "Use HDD Layout",
+                &mut cfg.hdd_layout_enabled,
+            );
+            if f_hl {
+                *focus_key = "hdd_layout".into();
+            }
+            let layout_cache = launcher_cache_dir(cfg, hw);
+            let (lst, times) = cached_layout_status(&layout_cache);
+            let (ltxt, lcol) = layout_status_line(&lst, pal);
+            ui.label(RichText::new(ltxt).size(11.5).color(lcol));
+            let busy = worker.lock().unwrap_or_else(|e| e.into_inner()).busy;
+            let mut layout_action: Option<&'static str> = None;
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(!busy, soft_btn("Check Space", pal)).clicked() {
+                    layout_action = Some("plan");
+                }
+                let build_lbl = if lst.state == "partial" || (lst.state == "failed" && lst.built_mb > 0) {
+                    "Resume Build"
+                } else if matches!(lst.state.as_str(), "built" | "checked") {
+                    "Rebuild"
+                } else {
+                    "Build"
+                };
+                if ui.add_enabled(!busy && lst.state != "none", soft_btn(build_lbl, pal)).clicked() {
+                    layout_action = Some("build");
+                }
+                let built = matches!(lst.state.as_str(), "built" | "checked" | "outdated");
+                if ui.add_enabled(!busy && built, soft_btn("Hash Check", pal)).clicked() {
+                    layout_action = Some("verify");
+                }
+                if ui.add_enabled(!busy && lst.exists, soft_btn("Undo", pal)).clicked() {
+                    layout_action = Some("undo");
+                }
+            });
+            if let Some(action) = layout_action {
+                *LAYOUT_STATUS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                spawn_hdd_layout(cfg.clone(), hw.clone(), action, Arc::clone(worker));
+            }
+            let load_txt = load_time_summary(&times).unwrap_or_else(|| {
+                "Load times show here after a run reaches the world. Turn the HDD Sequential I/O Reader off for a run to compare.".into()
+            });
+            ui.label(RichText::new(load_txt).size(11.0).color(pal.text_muted));
 
             console_section_label(ui, pal, "Memory");
             let stream_budgets = [0u32, 2000, 3000, 4000, 5000, 6000];

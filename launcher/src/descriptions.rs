@@ -505,6 +505,18 @@ pub fn describe_setting(
                 .then(|| "A large cap on a card with 8 GB or less leaves less room for the stream pool.".into()),
             preview_kind: "workload",
         },
+        "hdd_layout" => SettingDoc {
+            title: "HDD Optimized Layout".into(),
+            summary: "Copies the ranges the game read during the last recorded load into one file in the cache folder, in read order, so the next load reads it front to back instead of seeking between archives. The game files are not changed.".into(),
+            value_name: if cfg.hdd_layout_enabled { "On" } else { "Off" }.into(),
+            value_detail: if cfg.hdd_layout_enabled {
+                "A built layout is used from the next start. Ranges from a game file that changed since the build are read from the archive. Check Space shows the size, Build makes or resumes it, Hash Check compares it with the game files, Undo deletes it.".into()
+            } else {
+                "Loads read the archives directly, even when a layout is built.".into()
+            },
+            warning: None,
+            preview_kind: "workload",
+        },
         "store_cap" => SettingDoc {
             title: "Texture Store Cap".into(),
             summary: "Caps the disk space for decoded textures kept in the cache folder between runs, so they load without being decoded again. Applies after restarting the game.".into(),

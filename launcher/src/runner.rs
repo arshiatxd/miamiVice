@@ -54,6 +54,7 @@ pub enum ActiveTask {
     CompilingShaders,
     WarmingPsos,
     InstallingSdk,
+    BuildingLayout,
 }
 
 /// Indicates whether a stop request pauses or cancels the active worker.
@@ -587,6 +588,9 @@ pub fn build_launch_env(
     }
     if cfg.texture_store_cap_gb > 0 {
         env.insert("MIVC_DSTORAGE_CACHE_GB".into(), cfg.texture_store_cap_gb.to_string());
+    }
+    if !cfg.hdd_layout_enabled {
+        env.insert("MIVC_HDD_LAYOUT".into(), "0".into());
     }
     if cfg.shader_replace_enabled {
         let sr_dir = Path::new(&cfg.runtime_dir).join("shader-replace");
@@ -1533,6 +1537,180 @@ pub fn spawn_game(cfg: LauncherConfig, hw: HardwareInfo, worker: Arc<Mutex<Worke
     });
 }
 
+/// The cache folder the runtime uses for the active GPU vendor.
+pub fn launcher_cache_dir(cfg: &LauncherConfig, hw: &HardwareInfo) -> PathBuf {
+    Path::new(&cfg.cache_root).join(cfg.effective_vendor(hw).cache_subdir())
+}
+
+/// What `<cache>/hdd-layout/status.txt` says about the HDD layout.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LayoutStatus {
+    /// `none` (no load recorded), `recorded`, `planned`, `building`, `partial`,
+    /// `built`, `checked`, `outdated`, `off` or `failed`.
+    pub state: String,
+    pub total_mb: u64,
+    pub needed_mb: u64,
+    pub built_mb: u64,
+    pub ranges: u64,
+    pub files: u64,
+    pub note: String,
+    /// Whether the layout folder exists (Undo has something to remove).
+    pub exists: bool,
+}
+
+pub fn parse_layout_status(text: &str) -> LayoutStatus {
+    let mut s = LayoutStatus::default();
+    for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
+        let n = || v.trim().parse::<u64>().unwrap_or(0);
+        match k.trim() {
+            "state" => s.state = v.trim().to_owned(),
+            "total_mb" => s.total_mb = n(),
+            "needed_mb" => s.needed_mb = n(),
+            "built_mb" => s.built_mb = n(),
+            "ranges" => s.ranges = n(),
+            "files" => s.files = n(),
+            "note" => s.note = v.trim().to_owned(),
+            _ => {}
+        }
+    }
+    s
+}
+
+pub fn read_layout_status(cache_dir: &Path) -> LayoutStatus {
+    let dir = cache_dir.join("hdd-layout");
+    let mut s = parse_layout_status(&std::fs::read_to_string(dir.join("status.txt")).unwrap_or_default());
+    s.exists = dir.is_dir();
+    if s.state.is_empty() {
+        s.state = if cache_dir.join("load-prefetch.bin").is_file() { "recorded" } else { "none" }.into();
+    }
+    s
+}
+
+/// One line of `<cache>/load-times.txt`: a run's time to the world's first frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoadTime {
+    pub ms: u64,
+    pub hdd: bool,
+    pub layout: bool,
+    pub read_mb: u64,
+}
+
+pub fn parse_load_times(text: &str) -> Vec<LoadTime> {
+    text.lines()
+        .filter_map(|l| {
+            let (mut ms, mut hdd, mut layout, mut read_mb) = (None, None, false, 0);
+            for tok in l.split_whitespace() {
+                match tok.split_once('=') {
+                    Some(("ms", v)) => ms = v.parse().ok(),
+                    Some(("hdd", v)) => hdd = Some(v == "1"),
+                    Some(("layout", v)) => layout = v == "1",
+                    Some(("read_mb", v)) => read_mb = v.parse().unwrap_or(0),
+                    _ => {}
+                }
+            }
+            Some(LoadTime {
+                ms: ms?,
+                hdd: hdd?,
+                layout,
+                read_mb,
+            })
+        })
+        .collect()
+}
+
+pub fn read_load_times(cache_dir: &Path) -> Vec<LoadTime> {
+    parse_load_times(&std::fs::read_to_string(cache_dir.join("load-times.txt")).unwrap_or_default())
+}
+
+fn avg_load_secs(times: &[LoadTime], pick: impl Fn(&LoadTime) -> bool) -> Option<(f64, usize)> {
+    let picked: Vec<u64> = times.iter().filter(|t| pick(t)).map(|t| t.ms).collect();
+    (!picked.is_empty()).then(|| (picked.iter().sum::<u64>() as f64 / picked.len() as f64 / 1000.0, picked.len()))
+}
+
+/// Average load to the world over the last 20 runs, by HDD order and layout.
+pub fn load_time_summary(times: &[LoadTime]) -> Option<String> {
+    let recent = &times[times.len().saturating_sub(20)..];
+    let parts: Vec<String> = [
+        ("HDD order on", avg_load_secs(recent, |t| t.hdd && !t.layout)),
+        ("HDD order off", avg_load_secs(recent, |t| !t.hdd && !t.layout)),
+        ("with layout", avg_load_secs(recent, |t| t.layout)),
+    ]
+    .into_iter()
+    .filter_map(|(name, avg)| avg.map(|(secs, n)| format!("{name} {secs:.1} s ({n} runs)")))
+    .collect();
+    (!parts.is_empty()).then(|| format!("Load to world, average: {}", parts.join(" · ")))
+}
+
+const LAYOUT_TAG: &str = "HDD Layout";
+
+/// The runtime's last result line for a layout action (stdout summary or stderr error).
+fn last_layout_line(logs: &[String]) -> Option<String> {
+    logs.iter().rev().take(80).find_map(|l| {
+        let rest = l
+            .strip_prefix("[HDD Layout] ")
+            .or_else(|| l.strip_prefix("[HDD Layout!] "))?;
+        (rest.starts_with("hdd layout") || rest.starts_with("Error")).then(|| rest.to_owned())
+    })
+}
+
+/// Runs `MiamiViceRuntime hdd-layout <action>` (`plan`, `build`, `verify`, `undo`).
+pub fn spawn_hdd_layout(
+    cfg: LauncherConfig,
+    hw: HardwareInfo,
+    action: &'static str,
+    worker: Arc<Mutex<WorkerState>>,
+) {
+    {
+        let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
+        if st.busy {
+            return;
+        }
+        st.busy = true;
+        st.paused = false;
+        st.stop_mode = StopMode::None;
+        st.active_task = ActiveTask::BuildingLayout;
+        st.progress = 0.02;
+        st.status = match action {
+            "build" => "Building HDD layout...",
+            "verify" => "Checking HDD layout hashes...",
+            "undo" => "Removing HDD layout...",
+            _ => "Checking space for the HDD layout...",
+        }
+        .into();
+        st.push_log(format!("=== HDD Layout: {action} ==="));
+    }
+    std::thread::spawn(move || {
+        let exe = runtime_exe_path(&cfg);
+        let summary = if exe.is_file() {
+            let env = build_launch_env(&cfg, &hw, None);
+            let mut cmd = Command::new(&exe);
+            cmd.current_dir(&cfg.runtime_dir)
+                .arg("hdd-layout")
+                .arg(action)
+                .envs(&env)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            hide_window(&mut cmd);
+            let status = stream_command(cmd, &worker, LAYOUT_TAG, (0.02, 0.99), None);
+            let st = worker.lock().unwrap_or_else(|e| e.into_inner());
+            last_layout_line(&st.logs).unwrap_or_else(|| match status {
+                Some(s) if s.success() => "HDD layout: done.".into(),
+                _ => "HDD layout: the runtime stopped with an error.".into(),
+            })
+        } else {
+            format!("Missing runtime binary: {}", exe.display())
+        };
+        let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
+        st.busy = false;
+        st.paused = false;
+        st.active_task = ActiveTask::Idle;
+        st.progress = 0.0;
+        st.stats_dirty = true;
+        st.status = summary.clone();
+        st.toast_pending = Some(summary);
+    });
+}
+
 pub fn spawn_sdk_fetch(runtime_dir: String, is_nvidia: bool, worker: Arc<Mutex<WorkerState>>) {
     {
         let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
@@ -1587,6 +1765,19 @@ fn format_eta(cur: f32, total: f32, tail: &str) -> String {
 /// Parses shader translation, PSO warming, and preload milestones into progress fraction and status.
 fn parse_progress_fraction(line: &str) -> Option<(f32, String)> {
     let trimmed = line.trim();
+    if let Some(rest) = trimmed
+        .strip_prefix("hdd layout: building ")
+        .or_else(|| trimmed.strip_prefix("hdd layout: checking "))
+        && let Some((cur, tot)) = rest.trim_end_matches(" MB").split_once(" of ")
+        && let (Ok(cur), Ok(tot)) = (cur.trim().parse::<f32>(), tot.trim().parse::<f32>())
+        && tot > 0.0
+    {
+        let verb = if trimmed.contains("checking") { "Checking" } else { "Building" };
+        return Some((
+            (cur / tot).clamp(0.0, 1.0),
+            format!("{verb} HDD layout: {} / {} MB", cur as u32, tot as u32),
+        ));
+    }
     if let Some((num_part, rest)) = trimmed.split_once(" shaders in the cache")
         && let Ok(n) = num_part.trim().parse::<f32>()
     {
@@ -2126,6 +2317,42 @@ mod tests {
         cfg.texture_store_cap_gb = 16;
         let set = build_launch_env(&cfg, &hw, Some(GpuVendor::Nvidia));
         assert_eq!(set.get("MIVC_DSTORAGE_CACHE_GB").map(String::as_str), Some("16"));
+    }
+
+    #[test]
+    fn layout_and_load_time_files_parse() {
+        let s = parse_layout_status("state=partial\ntotal_mb=900\nneeded_mb=400\nbuilt_mb=500\nranges=12\nfiles=3\nnote=a build stopped part way\n");
+        assert_eq!(s.state, "partial");
+        assert_eq!((s.total_mb, s.needed_mb, s.built_mb, s.ranges, s.files), (900, 400, 500, 12, 3));
+        assert_eq!(s.note, "a build stopped part way");
+
+        let t = parse_load_times(
+            "1 ms=40000 hdd=1 layout=0 read_mb=900\n2 ms=60000 hdd=0 layout=0 read_mb=900\n3 ms=44000 hdd=1 layout=0\n4 ms=20000 hdd=1 layout=1\nbroken\n",
+        );
+        assert_eq!(t.len(), 4);
+        let summary = load_time_summary(&t).unwrap();
+        assert!(summary.contains("HDD order on 42.0 s (2 runs)"), "{summary}");
+        assert!(summary.contains("HDD order off 60.0 s (1 runs)"), "{summary}");
+        assert!(summary.contains("with layout 20.0 s (1 runs)"), "{summary}");
+        assert!(load_time_summary(&[]).is_none());
+
+        let (frac, status) = parse_progress_fraction("hdd layout: building 250 of 1000 MB").unwrap();
+        assert!((frac - 0.25).abs() < 1e-6);
+        assert_eq!(status, "Building HDD layout: 250 / 1000 MB");
+
+        let logs = vec![
+            "[HDD Layout] hdd layout: building 10 of 20 MB".to_owned(),
+            "[HDD Layout!] Error: not enough space".to_owned(),
+            "[HDD Layout] exited with exit code: 1".to_owned(),
+        ];
+        assert_eq!(last_layout_line(&logs).as_deref(), Some("Error: not enough space"));
+
+        let hw = HardwareInfo::default();
+        let mut cfg = LauncherConfig::default();
+        assert!(!build_launch_env(&cfg, &hw, Some(GpuVendor::Nvidia)).contains_key("MIVC_HDD_LAYOUT"));
+        cfg.hdd_layout_enabled = false;
+        let env = build_launch_env(&cfg, &hw, Some(GpuVendor::Nvidia));
+        assert_eq!(env.get("MIVC_HDD_LAYOUT").map(String::as_str), Some("0"));
     }
 
     #[test]
