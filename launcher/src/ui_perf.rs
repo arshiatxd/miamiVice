@@ -446,7 +446,7 @@ fn draw_streaming_subtab(
     if !focus_key.starts_with("dstorage")
         && !matches!(
             focus_key.as_str(),
-            "staging_mb" | "stage_budget" | "texture_catchup" | "pipeline_workers" | "vendor_cache" | "binary_cache" | "preload_launch" | "skip_pipeline_hold"
+            "staging_mb" | "stage_budget" | "texture_catchup" | "stream_budget" | "kept_mips" | "pipeline_workers" | "vendor_cache" | "binary_cache" | "preload_launch" | "skip_pipeline_hold"
         )
     {
         *focus_key = "dstorage_hdd".into();
@@ -476,7 +476,7 @@ fn draw_streaming_subtab(
 
     ui.horizontal_top(|ui| {
         ui.allocate_ui_with_layout(
-            Vec2::new(left_w, 360.0),
+            Vec2::new(left_w, 480.0),
             Layout::top_down(Align::LEFT),
             |ui| {
                 ui.set_min_width(left_w);
@@ -545,6 +545,80 @@ fn draw_streaming_subtab(
             );
             if f_tc {
                 *focus_key = "texture_catchup".into();
+            }
+
+            console_section_label(ui, pal, "Memory");
+            let stream_budgets = [0u32, 2000, 3000, 4000, 5000, 6000];
+            let sb_idx = stream_budgets.iter().position(|b| *b == cfg.stream_budget_mb).unwrap_or(0);
+            let sb_label = if stream_budgets[sb_idx] == 0 {
+                "Auto".to_owned()
+            } else {
+                format!("{} MB", stream_budgets[sb_idx])
+            };
+            let (d_sb, f_sb) = console_stepper_row(
+                ui,
+                pal,
+                focus_key == "stream_budget",
+                false,
+                "Stream Budget",
+                &sb_label,
+                sb_idx,
+                stream_budgets.len(),
+            );
+            if f_sb {
+                *focus_key = "stream_budget".into();
+            }
+            if d_sb != 0 {
+                let next = (sb_idx as i32 + d_sb).rem_euclid(stream_budgets.len() as i32) as usize;
+                cfg.stream_budget_mb = stream_budgets[next];
+            }
+
+            let kept_caps = [0u32, 128, 192, 256, 384, 512, 768];
+            let km_idx = kept_caps.iter().position(|k| *k == cfg.kept_mips_mb).unwrap_or(0);
+            let km_label = if kept_caps[km_idx] == 0 {
+                "Auto".to_owned()
+            } else {
+                format!("{} MB", kept_caps[km_idx])
+            };
+            let (d_km, f_km) = console_stepper_row(
+                ui,
+                pal,
+                focus_key == "kept_mips",
+                false,
+                "Kept Mip Cap",
+                &km_label,
+                km_idx,
+                kept_caps.len(),
+            );
+            if f_km {
+                *focus_key = "kept_mips".into();
+            }
+            if d_km != 0 {
+                let next = (km_idx as i32 + d_km).rem_euclid(kept_caps.len() as i32) as usize;
+                cfg.kept_mips_mb = kept_caps[next];
+            }
+
+            let commit_txt = if hw.commit_limit_mb == 0 {
+                "Commit limit: unknown".to_owned()
+            } else {
+                format!(
+                    "Commit limit {:.1} GB (RAM {:.1} GB + page file {:.1} GB)",
+                    hw.commit_limit_mb as f64 / 1024.0,
+                    hw.total_ram_mb as f64 / 1024.0,
+                    hw.page_file_mb() as f64 / 1024.0
+                )
+            };
+            ui.label(
+                RichText::new(commit_txt)
+                    .size(11.5)
+                    .color(if hw.page_file_short() { pal.pink } else { pal.text_muted }),
+            );
+            if hw.page_file_short() {
+                ui.label(
+                    RichText::new("Page file under 8 GB: long sessions can run out of commit headroom. Set it to 8 to 16 GB on an SSD.")
+                        .size(11.5)
+                        .color(pal.pink),
+                );
             }
 
             console_section_label(ui, pal, "Shader Caches & Workers");
@@ -628,7 +702,7 @@ fn draw_streaming_subtab(
 
         ui.add_space(14.0);
         ui.allocate_ui_with_layout(
-            Vec2::new(right_w, 360.0),
+            Vec2::new(right_w, 480.0),
             Layout::top_down(Align::LEFT),
             |ui| {
                 ui.set_min_width(right_w);

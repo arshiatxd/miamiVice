@@ -660,6 +660,12 @@ pub struct LauncherConfig {
     pub disk_texture_store: bool,
     pub preload_before_launch: bool,
     pub skip_startup_pipeline_hold: bool,
+    /// The title's stream budget in MB, passed as `--stream-budget` (0: the
+    /// runtime picks it for the card).
+    pub stream_budget_mb: u32,
+    /// Cap in MB on the mip levels kept after the title lets them go
+    /// (`MIVC_KEPT_MIPS_MB`; 0: picked by the card's memory).
+    pub kept_mips_mb: u32,
 
     pub controls_mode: ControlsMode,
     pub use_both_inputs: bool,
@@ -808,6 +814,8 @@ impl Default for LauncherConfig {
             disk_texture_store: true,
             preload_before_launch: false,
             skip_startup_pipeline_hold: false,
+            stream_budget_mb: 0,
+            kept_mips_mb: 0,
             controls_mode: ControlsMode::Auto,
             use_both_inputs: true,
             keybinds: KeybindConfig::defaults(),
@@ -1379,6 +1387,8 @@ impl LauncherConfig {
         self.thin_threads = 0;
         self.preload_before_launch = false;
         self.skip_startup_pipeline_hold = false;
+        self.stream_budget_mb = 0;
+        self.kept_mips_mb = auto_kept_mips_mb(u64::from(hw.vram_mb));
 
         let tip = if cache_is_hdd {
             " — tip: move Cache Folder to an SSD"
@@ -1386,11 +1396,13 @@ impl LauncherConfig {
             ""
         };
         format!(
-            "Streaming Auto-Optimized (Game: {game_drive} · Cache: {cache_drive}): HDD Reader {}, {} MB staging, {} ms budget, {} PSO workers{tip}",
+            "Streaming Auto-Optimized (Game: {game_drive} · Cache: {cache_drive}): HDD Reader {}, {} MB staging, {} ms budget, {} PSO workers, stream budget {}, kept mips {}{tip}",
             if self.dstorage_hdd_io { "On" } else { "Off" },
             self.dstorage_staging_mb,
             self.texture_stage_ms,
             self.pipeline_workers,
+            if self.stream_budget_mb == 0 { "auto".to_owned() } else { format!("{} MB", self.stream_budget_mb) },
+            if self.kept_mips_mb == 0 { "auto".to_owned() } else { format!("{} MB", self.kept_mips_mb) },
         )
     }
 
@@ -2135,6 +2147,20 @@ impl LauncherConfig {
     }
 }
 
+/// The kept mip cap for a card of `vram_mb` MiB (0: none, the runtime's own
+/// limit from the card's budget).
+pub fn auto_kept_mips_mb(vram_mb: u64) -> u32 {
+    if vram_mb == 0 {
+        0
+    } else if vram_mb <= 6_500 {
+        192
+    } else if vram_mb <= 8_500 {
+        256
+    } else {
+        0
+    }
+}
+
 fn nearest_choice<'a>(val: f32, choices: &[(f32, &'a str)]) -> &'a str {
     choices
         .iter()
@@ -2523,6 +2549,27 @@ mod tests {
         assert_eq!(cfg.texture_stage_ms, 32);
         assert!(!cfg.texture_catchup);
         assert_eq!(cfg.pipeline_workers, 8);
+    }
+
+    #[test]
+    fn streaming_auto_optimize_sets_memory_settings_by_card() {
+        assert_eq!(auto_kept_mips_mb(0), 0);
+        assert_eq!(auto_kept_mips_mb(5_920), 192);
+        assert_eq!(auto_kept_mips_mb(8_192), 256);
+        assert_eq!(auto_kept_mips_mb(10_240), 0);
+        for (vram, kept) in [(5_920, 192), (8_192, 256), (10_240, 0)] {
+            let mut cfg = LauncherConfig::default();
+            cfg.stream_budget_mb = 4000;
+            cfg.kept_mips_mb = 768;
+            let mut hw = HardwareInfo::default();
+            hw.vram_mb = vram;
+            hw.logical_cpus = 12;
+            hw.total_ram_mb = 24_576;
+            let msg = cfg.apply_streaming_auto_optimize_with(&hw, false, "D:", false, "C:", Some(200.0));
+            assert_eq!(cfg.stream_budget_mb, 0, "auto budget for {vram}");
+            assert_eq!(cfg.kept_mips_mb, kept, "kept mips for {vram}");
+            assert!(msg.contains("stream budget auto"), "{msg}");
+        }
     }
 
     #[test]

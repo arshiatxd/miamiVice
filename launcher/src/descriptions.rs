@@ -476,6 +476,35 @@ pub fn describe_setting(
             warning: None,
             preview_kind: "workload",
         },
+        "stream_budget" => SettingDoc {
+            title: "Stream Budget".into(),
+            summary: "The memory the game streams texture levels and geometry into. Applies after restarting the game.".into(),
+            value_name: if cfg.stream_budget_mb == 0 { "Auto".into() } else { format!("{} MB", cfg.stream_budget_mb) },
+            value_detail: if cfg.stream_budget_mb == 0 {
+                "The runtime picks the budget from the card's memory: lowered on 6 and 8 GB cards, raised above the console's where the card has room.".into()
+            } else {
+                format!(
+                    "The game streams into {} MB. Lower values drop texture detail sooner; higher values need more video memory.",
+                    cfg.stream_budget_mb
+                )
+            },
+            warning: (cfg.stream_budget_mb >= 5000 && hw.vram_mb < 10_000)
+                .then(|| "This budget is high for this card's memory. Textures can be refused once the card is full; Auto is safer.".into()),
+            preview_kind: "workload",
+        },
+        "kept_mips" => SettingDoc {
+            title: "Kept Mip Cap".into(),
+            summary: "Caps the memory kept for detail levels the game has let go, so they come back without a disk read. Applies after restarting the game.".into(),
+            value_name: if cfg.kept_mips_mb == 0 { "Auto".into() } else { format!("{} MB", cfg.kept_mips_mb) },
+            value_detail: if cfg.kept_mips_mb == 0 {
+                "192 MB on 6 GB cards, 256 MB on 8 GB cards, and the runtime's own limit from the card's budget on larger cards.".into()
+            } else {
+                format!("Keeps at most {} MB of released detail levels in video memory.", cfg.kept_mips_mb)
+            },
+            warning: (cfg.kept_mips_mb >= 512 && hw.vram_mb < 8_500)
+                .then(|| "A large cap on a card with 8 GB or less leaves less room for the stream pool.".into()),
+            preview_kind: "workload",
+        },
         "stage_budget" => SettingDoc {
             title: "Per-Frame Texture Stage Budget".into(),
             summary: "Caps milliseconds spent uploading newly streamed textures each frame.".into(),

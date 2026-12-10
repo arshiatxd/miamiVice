@@ -568,10 +568,13 @@ pub fn build_launch_env(
     if hw.is_16gb_or_less() {
         env.insert("MIVC_HOST_RAM_FLOOR_MB".into(), "768".into());
     }
-    if hw.vram_mb <= 6_500 {
-        env.insert("MIVC_KEPT_MIPS_MB".into(), "192".into());
-    } else if hw.vram_mb <= 8_500 {
-        env.insert("MIVC_KEPT_MIPS_MB".into(), "256".into());
+    let kept_mips = if cfg.kept_mips_mb > 0 {
+        cfg.kept_mips_mb
+    } else {
+        crate::config::auto_kept_mips_mb(u64::from(hw.vram_mb))
+    };
+    if kept_mips > 0 {
+        env.insert("MIVC_KEPT_MIPS_MB".into(), kept_mips.to_string());
     }
     if cfg.shader_replace_enabled {
         let sr_dir = Path::new(&cfg.runtime_dir).join("shader-replace");
@@ -1493,6 +1496,9 @@ pub fn spawn_game(cfg: LauncherConfig, hw: HardwareInfo, worker: Arc<Mutex<Worke
             .arg("--console")
             .arg(console_arg)
             .arg("--execute");
+        if cfg.stream_budget_mb > 0 {
+            cmd.arg("--stream-budget").arg(cfg.stream_budget_mb.to_string());
+        }
         if cfg.mod_skip_intro {
             cmd.arg("--").arg("-skipToIIS");
         }
