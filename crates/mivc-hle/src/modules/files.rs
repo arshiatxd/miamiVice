@@ -287,7 +287,7 @@ fn keeps_os_cache(in_game_dir: bool, is_archive: bool, read_only: bool, norm: &s
             tracing::info!(
                 path = norm,
                 flags = format_args!("{flags:#x}"),
-                "hdd mode: audio archive opened with the title's own flags (not through the OS cache)"
+                "hdd mode: audio archive opened with its flags kept (not through the OS cache)"
             );
         }
         return false;

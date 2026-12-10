@@ -220,6 +220,22 @@ pub(crate) fn is_audio_archive(path: &str) -> bool {
     name.starts_with("audio") && name.ends_with(".rpf")
 }
 
+/// Whether HDD mode leaves the audio archives alone: our DirectStorage
+/// opens of them get no read-ahead flag, are not treated as HDD files (no
+/// drive queue, sorted or merged reads) and are not kept in the store, as
+/// with HDD mode off. With HDD mode on, sound read that way was heard as
+/// hiss, crackle and lag; with it off, sound was clean. On unless
+/// `MIVC_HDD_AUDIO_PLAIN=0` (or `LARP_HDD_AUDIO_PLAIN=0`).
+fn hdd_audio_plain() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| parse_load_only(mivc_core::env("MIVC_HDD_AUDIO_PLAIN").ok().as_deref()))
+}
+
+/// Whether a file opened through DirectStorage gets the HDD-off handling.
+fn audio_reads_plain(audio: bool, plain: bool) -> bool {
+    audio && plain
+}
+
 fn request_is_audio(request: &Request) -> bool {
     if request.options & (MEMORY_SOURCE | PAGE_DESTINATION) != 0 || request.source.is_null() {
         return false;
@@ -649,7 +665,14 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
     if path.is_null() {
         return E_INVALIDARG;
     }
-    let flags = if hdd_override() == Some(true) {
+    // SAFETY: the title passes a NUL-terminated path.
+    let name = unsafe {
+        let len = (0..).take_while(|&i| *path.add(i) != 0).count();
+        String::from_utf16_lossy(std::slice::from_raw_parts(path, len))
+    };
+    let audio = is_audio_archive(&name);
+    let plain_audio = audio_reads_plain(audio, hdd_audio_plain());
+    let flags = if hdd_override() == Some(true) && !plain_audio {
         hdd_open_flags()
     } else {
         0
@@ -664,11 +687,6 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
         flags,
         std::ptr::null_mut(),
     );
-    // SAFETY: the title passes a NUL-terminated path.
-    let name = unsafe {
-        let len = (0..).take_while(|&i| *path.add(i) != 0).count();
-        String::from_utf16_lossy(std::slice::from_raw_parts(path, len))
-    };
     if handle as isize == -1 {
         let error = std::io::Error::last_os_error();
         tracing::warn!(path = name, %error, "dstorage: opening a file failed");
@@ -679,8 +697,18 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
     // SAFETY: a handle we just opened and nobody else owns.
     let file = unsafe { std::fs::File::from_raw_handle(handle) };
     let (rotational, overlapped) = configure_hdd_on_open(&file, &host_path, &name);
-    let audio = is_audio_archive(&name);
-    let id = store::FileId::of(&name, &file);
+    let hdd_plain_audio = plain_audio && (rotational || hdd_mode());
+    let (rotational, overlapped) = if hdd_plain_audio { (false, None) } else { (rotational, overlapped) };
+    let id = if hdd_plain_audio { None } else { store::FileId::of(&name, &file) };
+    if hdd_plain_audio {
+        static SEEN: AtomicBool = AtomicBool::new(false);
+        if !SEEN.swap(true, Ordering::Relaxed) {
+            tracing::info!(
+                path = name,
+                "mivc: hdd mode: audio archive read as with HDD mode off (no read-ahead, no HDD queue, not stored; MIVC_HDD_AUDIO_PLAIN=0 turns this off)"
+            );
+        }
+    }
     let trace_path_id = if super::io_trace::enabled() {
         let tid = super::io_trace::lookup_handle(handle as usize);
         if tid != 0 { tid } else { super::io_trace::intern_path(&name) }
@@ -2398,7 +2426,7 @@ fn read_into(
 }
 
 fn read_raw_range(file: &File, offset: u64, out: &mut [u8], urgent: bool) -> Result<(), HRESULT> {
-    let _audio_read = (file.audio && file.rotational).then(AudioRead::begin);
+    let _audio_read = (file.audio && hdd_mode()).then(AudioRead::begin);
     // The HDD layout holds the load's ranges in one file read front to back.
     if layout::active() {
         let _hdd_permit = HddIoPermit::acquire_for(file.rotational, file.audio);
@@ -2862,6 +2890,15 @@ pub(crate) fn module() -> HleModule {
 
 #[cfg(test)]
 mod queue_tests {
+    #[test]
+    fn only_audio_archives_get_the_hdd_off_handling() {
+        use super::audio_reads_plain;
+        assert!(audio_reads_plain(true, true));
+        assert!(!audio_reads_plain(true, false));
+        assert!(!audio_reads_plain(false, true));
+        assert!(!audio_reads_plain(false, false));
+    }
+
     #[test]
     fn hdd_load_only_is_on_unless_turned_off() {
         use super::parse_load_only;
