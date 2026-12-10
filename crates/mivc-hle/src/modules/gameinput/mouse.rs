@@ -2225,6 +2225,7 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     MAP_OPEN_HINT.store(crate::mapmouse::is_map_active(), Ordering::Relaxed);
     LAST_MAP_POLL_US.store(super::now(), Ordering::Release);
     let wheel_open = crate::mousehook::refresh_radial_wheel_cache();
+    crate::mousehook::trace_hud();
 
     let mb = if captured {
         MOUSE_BUTTONS.load(Ordering::Relaxed)

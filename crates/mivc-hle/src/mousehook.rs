@@ -331,6 +331,69 @@ pub fn is_radial_wheel_active() -> bool {
     false
 }
 
+/// HUD trace (`MIVC_HUD_TRACE`, on unless `0` / `off`): logs the HUD components
+/// that appear or disappear, at most every 250 ms and 400 lines a session, so a
+/// screen (the phone, a garage tab) can be told apart by its hash.
+static HUD_TRACE_WANTED: LazyLock<bool> = LazyLock::new(|| {
+    !matches!(
+        mivc_core::env("MIVC_HUD_TRACE").ok().map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "off" | "false" | "no")
+    )
+});
+static HUD_TRACE_LAST_US: AtomicU64 = AtomicU64::new(0);
+static HUD_TRACE_LINES: AtomicUsize = AtomicUsize::new(0);
+static HUD_TRACE_SHOWN: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+const HUD_TRACE_PERIOD_US: u64 = 250_000;
+const HUD_TRACE_MAX_LINES: usize = 400;
+
+fn hud_name(hash: u32) -> String {
+    match hash {
+        HUD_QUICK_SELECT => "hud_quick_select".to_owned(),
+        HUD_PAUSE_MENU => "pause_menu".to_owned(),
+        HUD_SHOP_MENU => "shop_menu".to_owned(),
+        h => format!("{h:#010x}"),
+    }
+}
+
+/// Logs the HUD components shown or hidden since the last call (see
+/// [`HUD_TRACE_WANTED`]). Called from the 8 ms input poll.
+pub fn trace_hud() {
+    if !*HUD_TRACE_WANTED || HUD_TRACE_LINES.load(Ordering::Relaxed) >= HUD_TRACE_MAX_LINES {
+        return;
+    }
+    let base = BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return;
+    }
+    let now = now_us();
+    let last = HUD_TRACE_LAST_US.load(Ordering::Relaxed);
+    if last != 0 && now.saturating_sub(last) < HUD_TRACE_PERIOD_US {
+        return;
+    }
+    HUD_TRACE_LAST_US.store(now, Ordering::Relaxed);
+    // SAFETY: `BASE` is set only for the known build; `hud_table` checks the
+    // manager and `entries` before the table's `count` entries are read.
+    let shown: Vec<u32> = unsafe {
+        let Some((entries, count)) = hud_table(base) else {
+            return;
+        };
+        (0..count)
+            .filter_map(|i| {
+                let hash = ((entries + (i * 16) as u64) as *const u32).read_unaligned();
+                hud_comp_visible(base, entries, count, hash).then_some(hash)
+            })
+            .collect()
+    };
+    let mut prev = HUD_TRACE_SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let added: Vec<String> = shown.iter().filter(|h| !prev.contains(h)).map(|&h| hud_name(h)).collect();
+    let removed: Vec<String> = prev.iter().filter(|h| !shown.contains(h)).map(|&h| hud_name(h)).collect();
+    if !added.is_empty() || !removed.is_empty() {
+        HUD_TRACE_LINES.fetch_add(1, Ordering::Relaxed);
+        tracing::info!(shown = ?added, hidden = ?removed, "hud trace: components changed");
+    }
+    *prev = shown;
+}
+
 /// Whether the title shows a shop or garage menu (`shop_menu`) and no pause menu.
 pub fn is_shop_menu_active() -> bool {
     let base = BASE.load(Ordering::Acquire);
