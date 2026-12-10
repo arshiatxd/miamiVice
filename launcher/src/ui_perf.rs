@@ -463,8 +463,8 @@ fn cached_drive_scan(cache_root: &str) -> (Vec<DriveInfo>, Option<f64>) {
 }
 
 /// Layout status and load times, read again every 2 seconds or after an action.
-static LAYOUT_STATUS_CACHE: Mutex<Option<(std::path::PathBuf, std::time::Instant, LayoutStatus, Vec<LoadTime>)>> =
-    Mutex::new(None);
+type LayoutScan = (std::path::PathBuf, std::time::Instant, LayoutStatus, Vec<LoadTime>);
+static LAYOUT_STATUS_CACHE: Mutex<Option<LayoutScan>> = Mutex::new(None);
 
 fn cached_layout_status(cache_dir: &Path) -> (LayoutStatus, Vec<LoadTime>) {
     let mut guard = LAYOUT_STATUS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
