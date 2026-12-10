@@ -22,6 +22,9 @@ pub struct UpdateRelease {
     pub download_url: Option<String>,
     pub asset_name: Option<String>,
     pub asset_size: u64,
+    /// The asset's SHA-256 as the release publishes it (GitHub's asset
+    /// digest, else a line of the notes naming the file); `None`: none.
+    pub sha256: Option<String>,
     pub notes: String,
 }
 
@@ -73,6 +76,85 @@ struct GhAsset {
     browser_download_url: String,
     #[serde(default)]
     size: u64,
+    /// `sha256:<hex>`, which GitHub publishes for release assets.
+    #[serde(default)]
+    digest: Option<String>,
+}
+
+/// The largest update archive the launcher unpacks (all entries together).
+const MAX_UNPACKED_BYTES: u64 = 4 << 30;
+
+fn is_hex64(s: &str) -> bool {
+    s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// The asset's published SHA-256: GitHub's digest, else a notes line that
+/// names the file and carries a 64-digit hex hash.
+fn published_sha256(asset: &GhAsset, notes: &str) -> Option<String> {
+    if let Some(d) = asset.digest.as_deref().and_then(|d| d.trim().strip_prefix("sha256:"))
+        && is_hex64(d)
+    {
+        return Some(d.to_ascii_uppercase());
+    }
+    notes
+        .lines()
+        .filter(|l| l.contains(asset.name.as_str()))
+        .find_map(|l| l.split(|c: char| !c.is_ascii_hexdigit()).find(|w| is_hex64(w)).map(str::to_ascii_uppercase))
+}
+
+/// Only files of this project's GitHub releases, over HTTPS.
+pub fn allowed_download_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix(GITHUB_REPO_URL).and_then(|r| r.strip_prefix("/releases/download/")) else {
+        return false;
+    };
+    !rest.is_empty() && !rest.contains("..") && !rest.contains(['?', '#', '\\'])
+}
+
+/// GitHub's error message in an API answer (no release in it), in plain words.
+fn api_error(body: &[u8]) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    if v.get("tag_name").is_some() {
+        return None;
+    }
+    let msg = v.get("message")?.as_str()?.to_owned();
+    Some(if msg.to_ascii_lowercase().contains("rate limit") {
+        "GitHub's limit for update checks was reached. The launcher checks again later; nothing else is affected.".into()
+    } else {
+        format!("GitHub: {msg}")
+    })
+}
+
+/// The downloaded file's SHA-256 against the release's; nothing runs without a match.
+fn verify_download(path: &Path, want: Option<&str>) -> Result<(), String> {
+    let Some(want) = want else {
+        return Err("The release publishes no SHA-256 for this file, so it was not run. Its release page was opened instead.".into());
+    };
+    let got = crate::modmanifest::sha256_file(path).map_err(|e| format!("Reading the download: {e}"))?;
+    if got.eq_ignore_ascii_case(want) {
+        Ok(())
+    } else {
+        Err(format!("The download's SHA-256 ({got}) is not the release's ({want}); it was deleted and not run."))
+    }
+}
+
+/// Every entry of the update zip stays inside the folder it is unpacked to,
+/// and all of them together are at most [`MAX_UNPACKED_BYTES`].
+fn check_zip(path: &Path) -> Result<(), String> {
+    let p = path.display().to_string().replace('\'', "''");
+    let ps = format!(
+        "Add-Type -AssemblyName System.IO.Compression.FileSystem; $z = [IO.Compression.ZipFile]::OpenRead('{p}'); try {{ $bad = @($z.Entries | Where-Object {{ $_.FullName -match '(^|[\\\\/])\\.\\.([\\\\/]|$)' -or $_.FullName -match '^[\\\\/]' -or $_.FullName -match ':' }}).Count; $sum = ($z.Entries | Measure-Object Length -Sum).Sum; if ($bad -gt 0) {{ exit 3 }}; if ($sum -gt {MAX_UNPACKED_BYTES}) {{ exit 4 }}; exit 0 }} finally {{ $z.Dispose() }}"
+    );
+    let status = Command::new("powershell")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map_err(|e| format!("Checking the update archive: {e}"))?;
+    match status.code() {
+        Some(0) => Ok(()),
+        Some(3) => Err("The update archive has paths that leave its folder; it was not unpacked.".into()),
+        Some(4) => Err("The update archive unpacks to more than 4 GB; it was not unpacked.".into()),
+        _ => Err("The update archive could not be read; it was not unpacked.".into()),
+    }
 }
 
 // --- Version & Browser Helpers ---
@@ -136,6 +218,10 @@ pub fn spawn_update_check(
         let output = Command::new("curl.exe")
             .args([
                 "-sSL",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
                 "--max-time",
                 "8",
                 "-H",
@@ -168,6 +254,14 @@ pub fn spawn_update_check(
             } else {
                 UpdateStatus::Idle
             };
+            drop(st);
+            wake(&ctx);
+            return;
+        }
+        if let Some(msg) = api_error(&out.stdout) {
+            let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            st.popup_open = false;
+            st.status = if manual { UpdateStatus::Failed(msg) } else { UpdateStatus::Idle };
             drop(st);
             wake(&ctx);
             return;
@@ -209,6 +303,7 @@ pub fn spawn_update_check(
                         .iter()
                         .find(|a| a.name.to_ascii_lowercase().ends_with(".zip"))
                 });
+            let sha256 = best_asset.and_then(|a| published_sha256(a, &rel.body));
             let html_url = if rel.html_url.is_empty() {
                 format!("{GITHUB_REPO_URL}/releases/latest")
             } else {
@@ -221,6 +316,7 @@ pub fn spawn_update_check(
                 download_url: best_asset.map(|a| a.browser_download_url.clone()),
                 asset_name: best_asset.map(|a| a.name.clone()),
                 asset_size: best_asset.map_or(0, |a| a.size),
+                sha256,
                 notes: rel.body,
             });
         } else {
@@ -355,6 +451,11 @@ pub fn spawn_update_download(
         open_url(&release.html_url);
         return;
     };
+    if !allowed_download_url(&url) {
+        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+        st.status = UpdateStatus::Failed("The update's download address is not a file of this project's GitHub releases, so it was not downloaded.".into());
+        return;
+    }
     let asset_name = release
         .asset_name
         .clone()
@@ -388,6 +489,10 @@ pub fn spawn_update_download(
         let mut child = match Command::new("curl.exe")
             .args([
                 "-sSL",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
                 "--fail",
                 "--max-time",
                 "300",
@@ -461,6 +566,17 @@ pub fn spawn_update_download(
             }
         }
 
+        if let Err(why) = verify_download(&dest, release.sha256.as_deref()) {
+            let _ = std::fs::remove_file(&dest);
+            if release.html_url.starts_with("https://github.com/") {
+                open_url(&release.html_url);
+            }
+            let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            st.status = UpdateStatus::Failed(why);
+            drop(st);
+            wake(&ctx);
+            return;
+        }
         let lower = asset_name.to_ascii_lowercase();
         let current_exe_opt = std::env::current_exe().ok();
         let install_dir = resolve_install_dir(current_exe_opt.as_deref(), &runtime_dir);
@@ -488,6 +604,13 @@ pub fn spawn_update_download(
                 return;
             }
         } else if lower.ends_with(".zip") {
+            if let Err(why) = check_zip(&dest) {
+                let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+                st.status = UpdateStatus::Failed(why);
+                drop(st);
+                wake(&ctx);
+                return;
+            }
             let extract_dir = cache_dir.join("extracted");
             let _ = std::fs::create_dir_all(&extract_dir);
             let ps = format!(
@@ -591,6 +714,29 @@ mod tests {
         assert_eq!(resolved, rt_dir);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn downloads_are_checked_before_they_run() {
+        assert!(allowed_download_url("https://github.com/arshiatxd/miamiVice/releases/download/v1.1.1/MiamiVice-Setup-v1.1.1.exe"));
+        assert!(!allowed_download_url("http://github.com/arshiatxd/miamiVice/releases/download/v1.1.1/a.exe"));
+        assert!(!allowed_download_url("https://github.com/someone/else/releases/download/v1/a.exe"));
+        assert!(!allowed_download_url("https://evil.example/arshiatxd/miamiVice/releases/download/v1/a.exe"));
+        assert!(!allowed_download_url("https://github.com/arshiatxd/miamiVice/releases/download/../x"));
+        let h = "ab".repeat(32);
+        let asset = GhAsset { name: "Setup.exe".into(), browser_download_url: String::new(), size: 0, digest: Some(format!("sha256:{h}")) };
+        assert_eq!(published_sha256(&asset, ""), Some(h.to_ascii_uppercase()));
+        let plain = GhAsset { digest: None, ..asset };
+        assert_eq!(published_sha256(&plain, &format!("SHA-256 Setup.exe: {h}")), Some(h.to_ascii_uppercase()));
+        assert_eq!(published_sha256(&plain, "no hash here"), None);
+        assert!(api_error(br#"{"message":"API rate limit exceeded for 1.2.3.4"}"#).unwrap().contains("limit"));
+        assert!(api_error(br#"{"tag_name":"v1"}"#).is_none());
+        let f = std::env::temp_dir().join(format!("mivc-upd-{}", std::process::id()));
+        std::fs::write(&f, b"abc").unwrap();
+        assert!(verify_download(&f, Some("BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD")).is_ok());
+        assert!(verify_download(&f, Some(&h)).is_err());
+        assert!(verify_download(&f, None).is_err());
+        let _ = std::fs::remove_file(&f);
     }
 
     #[test]
