@@ -49,7 +49,7 @@ impl Cache {
         let looking = mivc_tracy::zone!("cache: look up");
         let key = CacheKey::new(converter, input);
         let path = self.path_for(&key);
-        let found = path.is_file();
+        let found = is_usable(&path);
         drop(looking);
         if found {
             tracing::trace!(converter = converter.id(), key = %key.to_hex(), "cache: hit");
@@ -61,6 +61,12 @@ impl Cache {
         let _zone = mivc_tracy::zone!("cache: write");
         let dir = path.parent().expect("hashed path has a parent");
         std::fs::create_dir_all(dir)?;
+        // A zero-length entry can only be torn: output is renamed into place
+        // after a full write and is never empty. Drop it so the rename below
+        // publishes fresh output instead of the empty file staying a hit.
+        if is_empty_file(&path) {
+            let _ = std::fs::remove_file(&path);
+        }
         // Write-then-rename so readers never see partial output. A stale
         // `.tmp-*` leftover from a previously crashed process must not
         // poison the conversion: retry with a fresh name on AlreadyExists.
@@ -80,20 +86,32 @@ impl Cache {
                 Err(e) => return Err(e.into()),
             }
         };
-        let written = file.write_all(&output);
+        // Synced before it is published, so a crash cannot leave a renamed
+        // entry whose bytes never reached the disk.
+        let written = file.write_all(&output).and_then(|()| file.sync_all());
         drop(file);
         let published = written.and_then(|()| std::fs::rename(&tmp, &path));
         if published.is_err() {
             let _ = std::fs::remove_file(&tmp);
             // Another process may have published the same key while this one
             // converted: the file it left is the same output, so it is a hit.
-            if path.is_file() {
+            if is_usable(&path) {
                 return Ok(path);
             }
         }
         published?;
         Ok(path)
     }
+}
+
+/// Whether `path` holds usable output: an existing file that is not empty.
+/// A zero-length file is torn output, so it is not a hit.
+fn is_usable(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0)
+}
+
+fn is_empty_file(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == 0)
 }
 
 static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -140,6 +158,19 @@ mod tests {
             .get_or_convert(&EchoConverter, b"stale-tmp")
             .expect("stale .tmp file must not fail conversion");
         assert_eq!(std::fs::read(&published).unwrap(), b"stale-tmp");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_zero_length_entry_is_converted_again() {
+        let dir = std::env::temp_dir().join(format!("mivc-cache-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = Cache::open(&dir).expect("cache open");
+        let path = cache.path_for(&CacheKey::new(&EchoConverter, b"torn"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"").unwrap();
+        let published = cache.get_or_convert(&EchoConverter, b"torn").expect("an empty entry is converted again");
+        assert_eq!(std::fs::read(&published).unwrap(), b"torn");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
