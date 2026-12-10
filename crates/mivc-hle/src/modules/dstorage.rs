@@ -888,7 +888,8 @@ struct Scheduler {
 
 /// Priority weights per class (low, normal, high and real-time), as the
 /// console's: about 10x per level, counted against request sizes.
-const COST: [u64; 3] = [100, 10, 1];
+const PRIORITY_CLASSES: usize = 4;
+const COST: [u64; PRIORITY_CLASSES] = [1000, 100, 10, 1];
 /// The console's default staging buffer.
 const STAGING: u64 = 32 << 20;
 /// Maximum smaller requests that may bypass a blocked minimum-virtual-time
@@ -918,9 +919,9 @@ struct Lanes {
     /// Weighted round robin: each class's virtual time (bytes × cost), and
     /// the time of the last start; within a class, the lane clock of the
     /// last start.
-    clock: [u64; 3],
+    clock: [u64; PRIORITY_CLASSES],
     now: u64,
-    lane_now: [u64; 3],
+    lane_now: [u64; PRIORITY_CLASSES],
     hdd_urgent_streak: u8,
 }
 
@@ -1025,9 +1026,9 @@ fn scheduler() -> Option<&'static Scheduler> {
                     staging: staging_override().unwrap_or(STAGING),
                     starved: false,
                     blocked: None,
-                    clock: [0; 3],
+                    clock: [0; PRIORITY_CLASSES],
                     now: 0,
-                    lane_now: [0; 3],
+                    lane_now: [0; PRIORITY_CLASSES],
                     hdd_urgent_streak: 0,
                 }),
                 work: Condvar::new(),
@@ -1109,10 +1110,10 @@ fn stall_lines() -> Vec<String> {
             return vec!["dstorage: the scheduler's lock is held, its queues not read".to_owned()];
         }
     };
-    let mut by_class = [(0usize, 0usize, 0usize); 3];
+    let mut by_class = [(0usize, 0usize, 0usize); PRIORITY_CLASSES];
     let mut unsubmitted = 0;
     for lane in lanes.lanes.values() {
-        let c = &mut by_class[lane.class.min(2)];
+        let c = &mut by_class[lane.class.min(PRIORITY_CLASSES - 1)];
         c.0 += 1;
         c.1 += lane.reads.len();
         c.2 += lane.running.len();
@@ -1128,17 +1129,17 @@ fn stall_lines() -> Vec<String> {
     )]
 }
 
-/// The stall report's line: per class (low, normal, high) the queues, reads
-/// waiting and reads running.
+/// The stall report's line: per class (low, normal, high, realtime) the
+/// queues, reads waiting and reads running.
 fn stall_line(
-    by_class: [(usize, usize, usize); 3],
+    by_class: [(usize, usize, usize); PRIORITY_CLASSES],
     unsubmitted: usize,
     staged: u64,
     staging: u64,
     starved: bool,
     blocked: Option<(u64, usize)>,
 ) -> String {
-    let classes = ["low", "normal", "high"]
+    let classes = ["low", "normal", "high", "realtime"]
         .iter()
         .zip(by_class)
         .map(|(name, (q, w, r))| format!("{name} {q} queues {w} waiting {r} running"))
@@ -1155,18 +1156,20 @@ fn stall_line(
 
 #[cfg(test)]
 mod stall_line_tests {
-    use super::stall_line;
+    use super::{PRIORITY_CLASSES, stall_line};
 
     #[test]
     fn stall_line_says_each_class_staging_and_blocked_winner() {
-        let line = stall_line([(1, 0, 0), (3, 12, 4), (1, 2, 1)], 5, 30 << 20, 32 << 20, true, Some((7, 4)));
+        let line =
+            stall_line([(1, 0, 0), (3, 12, 4), (1, 2, 1), (1, 1, 0)], 5, 30 << 20, 32 << 20, true, Some((7, 4)));
         assert_eq!(
             line,
             "dstorage: low 1 queues 0 waiting 0 running, normal 3 queues 12 waiting 4 running, high 1 queues 2 \
-             waiting 1 running; 5 enqueued not submitted; staging 30 of 32 MB held, a start waited for it; \
+             waiting 1 running, realtime 1 queues 1 waiting 0 running; 5 enqueued not submitted; staging 30 of 32 \
+             MB held, a start waited for it; \
              blocked winner queue 7 after 4 bypasses"
         );
-        let idle = stall_line([(0, 0, 0); 3], 0, 0, 32 << 20, false, None);
+        let idle = stall_line([(0, 0, 0); PRIORITY_CLASSES], 0, 0, 32 << 20, false, None);
         assert!(idle.ends_with("staging 0 of 32 MB held; blocked winner none"));
     }
 }
@@ -1222,13 +1225,13 @@ const HDD_URGENT_STREAK_MAX: u8 = 6;
 
 fn lane_has_urgent_hdd_read(lane: &Lane) -> bool {
     lane.reads.front().is_some_and(|r| {
-        r.rotational && (r.audio || lane.class == 2 || matches!(r.into, Some(Destination::Buffer(_))))
+        r.rotational && (r.audio || lane.class >= 2 || matches!(r.into, Some(Destination::Buffer(_))))
     })
 }
 
 fn pick_lane_id(
     lanes: &HashMap<u64, Lane>,
-    clock: &[u64; 3],
+    clock: &[u64; PRIORITY_CLASSES],
     streak: &mut u8,
 ) -> Option<u64> {
     let busy = || lanes.iter().filter(|(_, l)| !l.reads.is_empty());
@@ -1575,7 +1578,7 @@ impl Lanes {
 impl Lane {
     fn new(priority: i8, capacity: u16) -> Lane {
         Lane {
-            class: priority.clamp(-1, 1).wrapping_add(1) as usize,
+            class: priority.clamp(-1, 2).wrapping_add(1) as usize,
             capacity: usize::from(capacity),
             clock: 0,
             unsubmitted: Vec::new(),
@@ -2972,7 +2975,7 @@ mod queue_tests {
         urgent.reads.push_back(queued_read(2, req, Stamp::now(), Some(Destination::Title), true));
         lanes.insert(10, bg);
         lanes.insert(20, urgent);
-        let mut clock = [0u64; 3];
+        let mut clock = [0u64; PRIORITY_CLASSES];
         clock[2] = 1_000_000;
         let mut streak = 0;
         for expected_streak in 1..=HDD_URGENT_STREAK_MAX {
@@ -3203,6 +3206,34 @@ mod queue_tests {
         assert_eq!(dstorage_workers_for(Some(16), 0), 1);
     }
 
+    #[test]
+    fn queue_priority_preserves_all_four_console_classes() {
+        let classes = [-1, 0, 1, 2].map(|priority| Lane::new(priority, 8).class);
+        assert_eq!(classes, [0, 1, 2, 3]);
+        assert_eq!(Lane::new(i8::MIN, 8).class, 0);
+        assert_eq!(Lane::new(i8::MAX, 8).class, 3);
+    }
+
+    #[test]
+    fn realtime_lane_has_its_own_virtual_clock_after_high_starts() {
+        let mut lanes = test_lanes(32 << 20);
+        lanes.lanes.insert(1, Lane::new(1, 8));
+        lanes.lanes.insert(2, Lane::new(1, 8));
+        lanes.lanes.insert(3, Lane::new(2, 8));
+        push_read(&mut lanes, 1, 1 << 20);
+        push_read(&mut lanes, 2, 1 << 20);
+        push_read(&mut lanes, 3, 1 << 20);
+        // The first high request ties at virtual time zero and starts before
+        // real-time; once high's clock has moved, real-time goes before the
+        // other high lane (the three-class clamp merged the two).
+        let high = lanes.start().expect("a high-priority request starts");
+        assert_eq!(high.lane, 1);
+        lanes.finish(&high, Ok(()));
+        let realtime = lanes.start().expect("the real-time request starts next");
+        assert_eq!(realtime.lane, 3);
+        lanes.finish(&realtime, Ok(()));
+    }
+
     fn test_lanes(staging: u64) -> Lanes {
         Lanes {
             lanes: HashMap::new(),
@@ -3213,9 +3244,9 @@ mod queue_tests {
             staging,
             starved: false,
             blocked: None,
-            clock: [0; 3],
+            clock: [0; PRIORITY_CLASSES],
             now: 0,
-            lane_now: [0; 3],
+            lane_now: [0; PRIORITY_CLASSES],
             hdd_urgent_streak: 0,
         }
     }
