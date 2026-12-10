@@ -16,6 +16,8 @@ use mivc_loader::UnimplementedPolicy;
 use windows_sys::Win32::System::Memory::{GetProcessHeap, HEAP_ZERO_MEMORY, HeapAlloc, HeapFree};
 use windows_sys::Win32::System::Threading::{CRITICAL_SECTION, InitializeCriticalSection};
 
+mod feat;
+
 #[derive(Subcommand)]
 pub(crate) enum SaveToolCmd {
     /// Verify MAC + header JOAAT checksum of an ASAV save file.
@@ -96,6 +98,21 @@ pub(crate) enum SaveToolCmd {
         clock_day: Option<i64>,
         #[arg(long)]
         unlock_outfits: Option<bool>,
+        /// Raise the ammo each character carries to a full load.
+        #[arg(long)]
+        refill_ammo: bool,
+        /// Raise the pocket consumables each character carries to the most it holds.
+        #[arg(long)]
+        max_consumables: bool,
+        /// Fill the armour on both characters' saved outfits.
+        #[arg(long)]
+        full_armour: bool,
+        /// Unlock the 62 story-mode cheats.
+        #[arg(long)]
+        unlock_cheats: bool,
+        /// Let cheats be used before the story ends (the story unlock marker).
+        #[arg(long)]
+        cheats_before_story_end: bool,
     },
 }
 
@@ -131,6 +148,11 @@ pub(crate) fn run(cmd: SaveToolCmd) -> Result<()> {
             clock_min,
             clock_day,
             unlock_outfits,
+            refill_ammo,
+            max_consumables,
+            full_armour,
+            unlock_cheats,
+            cheats_before_story_end,
         } => cmd_apply_stats(
             &exe,
             &input,
@@ -152,6 +174,13 @@ pub(crate) fn run(cmd: SaveToolCmd) -> Result<()> {
                 clock_min,
                 clock_day,
                 unlock_outfits,
+                extras: feat::Extras {
+                    refill_ammo,
+                    max_consumables,
+                    full_armour,
+                    unlock_cheats,
+                    cheats_early: cheats_before_story_end,
+                },
             },
         ),
     }
@@ -1190,6 +1219,7 @@ struct StatEdits {
     clock_min: Option<i64>,
     clock_day: Option<i64>,
     unlock_outfits: Option<bool>,
+    extras: feat::Extras,
 }
 
 fn cmd_verify(exe: &Path, input: &Path) -> Result<()> {
@@ -1332,10 +1362,11 @@ fn cmd_inspect_stats(exe: &Path, input: &Path) -> Result<()> {
 
     if let Some(idx) = doc.find_by_hash(0xe528fe31) {
         let s = doc.chunk_str(idx)?;
-        if let Some(v) = read_json_f64(&s, "$0x4802abf7", 0) {
+        // fHealth is the health the game uses; fMaxHealth stays 100.
+        if let Some(v) = read_json_f64(&s, "$0x0834e1d0", 0) {
             println!("health={v:.6}");
         }
-        if let Some(v) = read_json_f64(&s, "$0x0834e1d0", 0) {
+        if let Some(v) = read_json_f64(&s, "$0x4802abf7", 0) {
             println!("secondary_stat={v:.6}");
         }
         if let Some(p) = s.find("\"$0x0c928991\"") {
@@ -1380,6 +1411,9 @@ fn cmd_inspect_stats(exe: &Path, input: &Path) -> Result<()> {
         }
         println!("outfits_total={total}");
         println!("outfits_unlocked={unlocked}");
+    }
+    for line in feat::inspect(&doc) {
+        println!("{line}");
     }
     Ok(())
 }
@@ -1499,22 +1533,23 @@ fn cmd_apply_stats(
         doc.replace_chunk(idx, &s)?;
     }
 
-    if let Some(h) = edits.health {
-        let idx = doc.find_by_hash(0xe528fe31).context("player state chunk 0xe528fe31 not found")?;
-        let mut s = doc.chunk_str(idx)?;
-        splice_json_key_once(&mut s, "$0x4802abf7", 0, &format!("{h:.6}"));
-        doc.replace_chunk(idx, &s)?;
+    if let Some(h) = edits.health
+        && let Some(l) = feat::set_health(&mut doc, h)?
+    {
+        println!("edit: {l}");
     }
 
-    if edits.clock_hour.is_some() || edits.clock_min.is_some() || edits.clock_day.is_some() {
+    if edits.clock_hour.is_some() || edits.clock_min.is_some() {
+        // The clock, its Persistence copy and LastTimeOfDay, kept equal.
+        let h = edits.clock_hour.map(|h| h.clamp(0, 23));
+        let m = edits.clock_min.map(|m| m.clamp(0, 59));
+        if let Some(l) = feat::set_time(&mut doc, h, m)? {
+            println!("edit: {l}");
+        }
+    }
+    if edits.clock_day.is_some() {
         let idx = doc.find_by_hash(0x765fb4e3).context("clock chunk 0x765fb4e3 not found")?;
         let mut s = doc.chunk_str(idx)?;
-        if let Some(h) = edits.clock_hour {
-            splice_json_key_once(&mut s, "$0xc8893d05", 0, &h.clamp(0, 23).to_string());
-        }
-        if let Some(m) = edits.clock_min {
-            splice_json_key_once(&mut s, "$0xfb8c5018", 0, &m.clamp(0, 59).to_string());
-        }
         if let Some(d) = edits.clock_day {
             splice_json_key_once(&mut s, "$0xdbcb068b", 0, &d.to_string());
         }
@@ -1527,6 +1562,9 @@ fn cmd_apply_stats(
         let val = if unlock { "true" } else { "false" };
         splice_all_key_values(&mut s, "$0x232757ed", val);
         doc.replace_chunk(idx, &s)?;
+    }
+    for l in feat::apply_extras(&mut doc, &edits.extras)? {
+        println!("edit: {l}");
     }
 
     let out_path = output.unwrap_or(input);

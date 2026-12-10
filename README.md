@@ -215,10 +215,15 @@ MiamiVice builds on the work of these projects:
 - [ToLIManl/VIctory-Hydra](https://github.com/ToLIManl/VIctory-Hydra)
 - [bymsec/victory-rx580](https://github.com/bymsec/victory-rx580)
 - [arshiatxd/Drift-Lift](https://github.com/arshiatxd/Drift-Lift)
+- [NotHGM/save-garage](https://github.com/NotHGM/save-garage) (GPL-3.0 with the additional terms in [docs/notices/save-garage-NOTICE.txt](docs/notices/save-garage-NOTICE.txt))
 
 The AMD Radeon Anti-Lag 2 integration came to larp-amd from eikkapine/jaxe via RedHex, and the DSP gain switch is an idea from the Gimzzy build (GPL-3.0).
 
 Third-party mods offered in the Mod Manager keep their authors' credits and license files in their install folders.
+
+Based on Save Garage by NotHGM (https://github.com/NotHGM/save-garage)
+
+The Save Editor's time of day, health, armour, ammo, consumable and cheat edits (`apps/mivc/src/savetool/feat.rs`) are ported from Save Garage 1.56.0. They are a modified version made for MiamiVice, not the official Save Garage, and NotHGM does not make, check or support them. Save Garage's cheat table comes from EizoVoid's [GTA-VI-61-CheatCodes-Unlocker](https://github.com/Eizovoid/GTA-VI-61-CheatCodes-Unlocker) (GPL-3.0). To support the original: https://savegarage.dev/support
 
 ---
 

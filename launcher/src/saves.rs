@@ -83,8 +83,53 @@ pub struct SaveEditorDraft {
     pub outfits_unlocked: usize,
     pub unlock_outfits: bool,
     pub max_lucia_jason_attrs: bool,
+    /// The in-game date (year-month-day), read only.
+    pub game_date: String,
+    /// Armour on both characters' saved outfits, and its most.
+    pub armour: f64,
+    pub armour_max: f64,
+    pub ammo: Vec<CarriedItem>,
+    pub consumables: Vec<CarriedItem>,
+    pub cheats: Vec<CheatEntry>,
+    pub cheats_found: usize,
+    pub cheats_unlocked: usize,
+    pub cheats_before_story_end: bool,
+    pub refill_ammo: bool,
+    pub max_consumables: bool,
+    pub full_armour: bool,
+    pub unlock_cheats: bool,
+    pub cheats_early: bool,
     pub status_message: String,
     pub error_message: Option<String>,
+}
+
+/// An item a character carries, as save-tool reports it (`who|label|qty|most`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CarriedItem {
+    pub who: String,
+    pub label: String,
+    pub qty: i64,
+    pub most: i64,
+}
+
+/// One story-mode cheat (`name|buttons|on`, `off` or `missing`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheatEntry {
+    pub name: String,
+    pub buttons: String,
+    pub state: String,
+}
+
+fn parse_carried(v: &str) -> Option<CarriedItem> {
+    let mut p = v.split('|');
+    let (who, label, qty, most) = (p.next()?, p.next()?, p.next()?, p.next()?);
+    Some(CarriedItem { who: who.into(), label: label.into(), qty: qty.parse().ok()?, most: most.parse().ok()? })
+}
+
+fn parse_cheat(v: &str) -> Option<CheatEntry> {
+    let mut p = v.rsplitn(3, '|');
+    let (state, buttons, name) = (p.next()?, p.next()?, p.next()?);
+    Some(CheatEntry { name: name.into(), buttons: buttons.into(), state: state.into() })
 }
 
 impl Default for SaveEditorDraft {
@@ -118,6 +163,20 @@ impl Default for SaveEditorDraft {
             outfits_unlocked: 0,
             unlock_outfits: false,
             max_lucia_jason_attrs: false,
+            game_date: String::new(),
+            armour: 0.0,
+            armour_max: 0.0,
+            ammo: Vec::new(),
+            consumables: Vec::new(),
+            cheats: Vec::new(),
+            cheats_found: 0,
+            cheats_unlocked: 0,
+            cheats_before_story_end: false,
+            refill_ammo: false,
+            max_consumables: false,
+            full_armour: false,
+            unlock_cheats: false,
+            cheats_early: false,
             status_message: "Select a save slot to decrypt and inspect live stats.".into(),
             error_message: None,
         }
@@ -623,6 +682,31 @@ pub fn parse_inspect_output(stdout: &str, slot: &SaveSlot) -> SaveEditorDraft {
                     d.unlock_outfits = d.outfits_total > 0 && x >= d.outfits_total;
                 }
             }
+            "game_date" => d.game_date = v.to_owned(),
+            "armour" => {
+                if let Ok(x) = v.parse::<f64>() {
+                    d.armour = x;
+                }
+            }
+            "armour_max" => {
+                if let Ok(x) = v.parse::<f64>() {
+                    d.armour_max = x;
+                }
+            }
+            "ammo" => d.ammo.extend(parse_carried(v)),
+            "consumable" => d.consumables.extend(parse_carried(v)),
+            "cheats_found" => {
+                if let Ok(x) = v.parse::<usize>() {
+                    d.cheats_found = x;
+                }
+            }
+            "cheats_unlocked" => {
+                if let Ok(x) = v.parse::<usize>() {
+                    d.cheats_unlocked = x;
+                }
+            }
+            "cheats_before_story_end" => d.cheats_before_story_end = v == "true",
+            "cheat" => d.cheats.extend(parse_cheat(v)),
             _ => {}
         }
     }
@@ -747,7 +831,8 @@ pub fn apply_save_stats(
     cmd.args(["--status-flags", &draft.status_flags_raw.to_string()]);
     cmd.args(["--lucia-meter", &format!("{:.6}", draft.lucia_meter)]);
     cmd.args(["--jason-meter", &format!("{:.6}", draft.jason_meter)]);
-    cmd.args(["--health", &format!("{:.6}", draft.health)]);
+    // fHealth: the game writes up to 250.
+    cmd.args(["--health", &format!("{:.6}", draft.health.clamp(1.0, 250.0))]);
     cmd.args(["--clock-hour", &draft.clock_hour.clamp(0, 23).to_string()]);
     cmd.args(["--clock-min", &draft.clock_min.clamp(0, 59).to_string()]);
     cmd.args(["--clock-day", &draft.clock_day.to_string()]);
@@ -755,6 +840,18 @@ pub fn apply_save_stats(
         "--unlock-outfits",
         if draft.unlock_outfits { "true" } else { "false" },
     ]);
+
+    for (on, flag) in [
+        (draft.refill_ammo, "--refill-ammo"),
+        (draft.max_consumables, "--max-consumables"),
+        (draft.full_armour, "--full-armour"),
+        (draft.unlock_cheats, "--unlock-cheats"),
+        (draft.cheats_early, "--cheats-before-story-end"),
+    ] {
+        if on {
+            cmd.arg(flag);
+        }
+    }
 
     let l_attrs = if draft.max_lucia_jason_attrs {
         max_attr_list(&draft.lucia_attrs)
@@ -823,4 +920,37 @@ pub fn apply_save_stats(
     }
 
     inspect_save_slot(runtime_exe, game_exe, slot)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inspect_output_reads_the_new_fields() {
+        let slot = SaveSlot {
+            slot_id: "SARC1".into(),
+            mission_name: "Test".into(),
+            progress_pct: 0.0,
+            is_autosave: false,
+            timestamp: 0,
+            file_size: 0,
+            version_num: 1,
+            is_encrypted: true,
+            container_dir: PathBuf::from("slot"),
+        };
+        let out = "account0_cents=100\nhealth=180.000000\ngame_date=2026-01-02\narmour=10.000000\narmour_max=50.000000\nammo=Lucia|Pistol ammo|40|100\nconsumable=Jason|Zombix|2|5\ncheats_found=62\ncheats_unlocked=3\ncheats_before_story_end=true\ncheat=$250,000|URDLULDR|on\ncheat=Drunk|ULRUULRULR|off\n";
+        let d = parse_inspect_output(out, &slot);
+        assert!(d.stats_loaded);
+        assert!((d.health - 180.0).abs() < 1e-9);
+        assert_eq!(d.game_date, "2026-01-02");
+        assert!((d.armour_max - 50.0).abs() < 1e-9);
+        assert_eq!(d.ammo, vec![CarriedItem { who: "Lucia".into(), label: "Pistol ammo".into(), qty: 40, most: 100 }]);
+        assert_eq!(d.consumables[0].most, 5);
+        assert_eq!((d.cheats_found, d.cheats_unlocked, d.cheats_before_story_end), (62, 3, true));
+        assert_eq!(d.cheats.len(), 2);
+        assert_eq!(d.cheats[0].name, "$250,000");
+        assert_eq!(d.cheats[1].state, "off");
+        assert!(!d.refill_ammo && !d.unlock_cheats);
+    }
 }

@@ -8,7 +8,7 @@ use egui::{
 use crate::config::LauncherConfig;
 use crate::runner::open_folder;
 use crate::saves::{
-    SaveEditorDraft, SaveInventory, archive_and_delete_slot, backup_all_saves, backup_single_slot,
+    CarriedItem, SaveEditorDraft, SaveInventory, archive_and_delete_slot, backup_all_saves, backup_single_slot,
     restore_backup,
 };
 use crate::theme::{Palette, helper_text, primary_btn, rounded_card, section_header, soft_btn};
@@ -339,7 +339,7 @@ pub fn draw_saves_panel(
                             ui.add_space(6.0);
                             egui::Grid::new("save_edit_right").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                                 ui.label(RichText::new("Player Health").color(pal.text_muted));
-                                ui.add(egui::Slider::new(&mut save_draft.health, 1.0..=500.0).max_decimals(1));
+                                ui.add(egui::Slider::new(&mut save_draft.health, 1.0..=250.0).max_decimals(1));
                                 ui.end_row();
                                 ui.label(RichText::new("Lucia Meter").color(pal.text_muted));
                                 ui.add(egui::Slider::new(&mut save_draft.lucia_meter, -100.0..=100.0).max_decimals(1));
@@ -357,6 +357,11 @@ pub fn draw_saves_panel(
                                     ui.add(egui::DragValue::new(&mut save_draft.clock_day).range(0..=9999).prefix("Day "));
                                 });
                                 ui.end_row();
+                                if !save_draft.game_date.is_empty() {
+                                    ui.label(RichText::new("Game Date").color(pal.text_muted));
+                                    ui.label(RichText::new(&save_draft.game_date).color(pal.text));
+                                    ui.end_row();
+                                }
                             });
                             ui.add_space(6.0);
                             ui.checkbox(
@@ -369,7 +374,10 @@ pub fn draw_saves_panel(
                                 if ui.add(soft_btn("Unlock & Max All", pal)).clicked() {
                                     save_draft.unlock_outfits = true;
                                     save_draft.max_lucia_jason_attrs = true;
-                                    save_draft.health = 200.0;
+                                    save_draft.health = 250.0;
+                                    save_draft.full_armour = true;
+                                    save_draft.refill_ammo = true;
+                                    save_draft.max_consumables = true;
                                     save_draft.relationship_raw = 100;
                                     save_draft.lucia_meter = 100.0;
                                     save_draft.jason_meter = 100.0;
@@ -382,6 +390,7 @@ pub fn draw_saves_panel(
                         });
                 });
 
+                draw_save_extras(ui, pal, save_draft);
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     ui.label(
@@ -506,4 +515,128 @@ fn draw_glow_icon_row(
         }
     });
     picked
+}
+
+const SAVE_GARAGE_URL: &str = "https://github.com/NotHGM/save-garage";
+
+fn extras_frame(pal: &Palette) -> Frame {
+    Frame::new()
+        .fill(pal.card_alt.gamma_multiply(0.55))
+        .stroke(Stroke::new(1.0_f32, pal.border.gamma_multiply(0.45)))
+        .corner_radius(CornerRadius::same(7))
+        .inner_margin(Margin::same(12))
+}
+
+fn muted_note(ui: &mut Ui, pal: &Palette, text: &str) {
+    ui.add(egui::Label::new(RichText::new(text).size(11.0).color(pal.text_muted)).wrap());
+}
+
+/// The items a character carries: who, what, how many of the most.
+fn carried_list(ui: &mut Ui, pal: &Palette, id: &str, rows: &[CarriedItem], empty: &str) {
+    if rows.is_empty() {
+        muted_note(ui, pal, empty);
+        return;
+    }
+    egui::ScrollArea::vertical().id_salt(id).max_height(120.0).show(ui, |ui| {
+        egui::Grid::new(format!("{id}_grid")).num_columns(3).spacing([12.0, 4.0]).show(ui, |ui| {
+            for r in rows {
+                ui.label(RichText::new(&r.who).size(11.5).color(pal.text_muted));
+                ui.label(RichText::new(&r.label).size(11.5).color(pal.text));
+                let col = if r.qty < r.most { pal.peach } else { pal.cyan };
+                ui.label(RichText::new(format!("{} / {}", r.qty, r.most)).size(11.5).color(col));
+                ui.end_row();
+            }
+        });
+    });
+}
+
+/// `URDL` as `U R D L`.
+fn spaced(buttons: &str) -> String {
+    buttons.chars().map(String::from).collect::<Vec<_>>().join(" ")
+}
+
+/// Armour, ammo, consumables and cheats, from Save Garage's save research.
+fn draw_save_extras(ui: &mut Ui, pal: &Palette, d: &mut SaveEditorDraft) {
+    ui.add_space(10.0);
+    ui.columns(2, |cols| {
+        extras_frame(pal).show(&mut cols[0], |ui| {
+            ui.label(RichText::new("Armour, Ammo & Consumables").size(13.0).strong().color(pal.cyan));
+            ui.add_space(6.0);
+            if d.armour_max > 0.0 {
+                ui.label(
+                    RichText::new(format!("Outfit armour {:.0} / {:.0}", d.armour, d.armour_max))
+                        .size(12.0)
+                        .color(pal.text),
+                );
+            }
+            ui.checkbox(&mut d.full_armour, "Fill armour on both characters' saved outfits");
+            ui.add_space(8.0);
+            ui.label(RichText::new("Ammo").size(12.0).strong().color(pal.text));
+            carried_list(ui, pal, "save_ammo_list", &d.ammo, "No ammo carried in this save.");
+            ui.checkbox(&mut d.refill_ammo, "Refill carried ammo to a full load");
+            ui.add_space(8.0);
+            ui.label(RichText::new("Consumables").size(12.0).strong().color(pal.text));
+            carried_list(ui, pal, "save_consumable_list", &d.consumables, "No consumables carried in this save.");
+            ui.checkbox(&mut d.max_consumables, "Raise carried consumables to the most a character holds");
+            ui.add_space(4.0);
+            muted_note(
+                ui,
+                pal,
+                "Only items a character already carries are raised; nothing new is added to the inventory. The game cuts ammo above a full load back when it loads.",
+            );
+        });
+        extras_frame(pal).show(&mut cols[1], |ui| {
+            ui.label(RichText::new("Cheats").size(13.0).strong().color(pal.peach));
+            ui.add_space(6.0);
+            let found = if d.stats_loaded && d.cheats_found < 62 {
+                format!(" ({} found in this save)", d.cheats_found)
+            } else {
+                String::new()
+            };
+            ui.label(RichText::new(format!("{} of 62 unlocked{found}", d.cheats_unlocked)).size(12.0).color(pal.text));
+            ui.checkbox(&mut d.unlock_cheats, "Unlock all 62 cheats");
+            if d.cheats_before_story_end {
+                muted_note(ui, pal, "Cheats can already be used before the story ends.");
+            } else {
+                ui.checkbox(&mut d.cheats_early, "Allow cheats before the story ends");
+            }
+            ui.add_space(4.0);
+            muted_note(
+                ui,
+                pal,
+                "In the game: press up for the phone, hold LB + RB (L1 + R1) and press the D-pad sequence (U up, D down, L left, R right). Using a cheat turns off trophies and saving for that session.",
+            );
+            ui.add_space(6.0);
+            if d.cheats.is_empty() {
+                muted_note(ui, pal, "No cheat list read from this save.");
+            }
+            egui::ScrollArea::vertical().id_salt("save_cheat_list").max_height(190.0).show(ui, |ui| {
+                egui::Grid::new("save_cheat_grid").num_columns(3).spacing([10.0, 3.0]).striped(true).show(ui, |ui| {
+                    for c in &d.cheats {
+                        ui.label(RichText::new(&c.name).size(11.5).color(pal.text));
+                        ui.label(RichText::new(spaced(&c.buttons)).size(11.0).color(pal.text_muted));
+                        let (txt, col) = match c.state.as_str() {
+                            "on" => ("Unlocked", pal.cyan),
+                            "off" => ("Locked", pal.text_muted),
+                            _ => ("Not in save", pal.coral),
+                        };
+                        ui.label(RichText::new(txt).size(11.0).color(col));
+                        ui.end_row();
+                    }
+                });
+            });
+        });
+    });
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new("Time of day, health, armour, ammo, consumables and cheats follow Save Garage's save research. This is a modified version, not the official Save Garage.")
+                .size(11.0)
+                .color(pal.text_muted),
+        );
+        ui.hyperlink_to(
+            RichText::new("Based on Save Garage by NotHGM (https://github.com/NotHGM/save-garage)").size(11.0),
+            SAVE_GARAGE_URL,
+        );
+    });
 }
