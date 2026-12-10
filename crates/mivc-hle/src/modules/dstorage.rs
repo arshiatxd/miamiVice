@@ -171,6 +171,47 @@ pub(crate) fn hdd_mode() -> bool {
     hdd_override().unwrap_or_else(|| ROTATIONAL_VOLUME_SEEN.load(Ordering::Relaxed))
 }
 
+/// Whether `path` names one of the title's audio archives (`audio*.rpf` in
+/// any folder). Their reads go ahead of texture and world reads on an HDD,
+/// or with HDD sequential order on: a sound bank read sorted behind a long
+/// batch of other files' reads leaves the audio ring empty, which is heard
+/// as crackle and lag.
+fn is_audio_archive(path: &str) -> bool {
+    let name = path.rsplit(['\\', '/']).next().unwrap_or(path).to_ascii_lowercase();
+    name.starts_with("audio") && name.ends_with(".rpf")
+}
+
+fn request_is_audio(request: &Request) -> bool {
+    if request.options & (MEMORY_SOURCE | PAGE_DESTINATION) != 0 || request.source.is_null() {
+        return false;
+    }
+    // SAFETY: a file object we created; the title keeps it open until completion.
+    unsafe { &*request.source.cast::<Instance<File>>() }.state.audio
+}
+
+/// Gives `file`'s reads the low I/O priority hint. For background reads
+/// (the startup warm read and the prefetcher) that must not hold up the
+/// title's own reads from the same disk.
+pub(crate) fn lower_io_priority(file: &std::fs::File) {
+    #[repr(C)]
+    struct PriorityHint {
+        priority: i32,
+    }
+    /// `FileIoPriorityHintInfo` and `IoPriorityHintLow`.
+    const FILE_IO_PRIORITY_HINT_INFO: i32 = 12;
+    const IO_PRIORITY_HINT_LOW: i32 = 1;
+    let hint = PriorityHint { priority: IO_PRIORITY_HINT_LOW };
+    // SAFETY: `file` is an open handle; `hint` is a FILE_IO_PRIORITY_HINT_INFO of the size passed.
+    unsafe {
+        windows_sys::Win32::Storage::FileSystem::SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FILE_IO_PRIORITY_HINT_INFO,
+            std::ptr::from_ref(&hint).cast(),
+            size_of::<PriorityHint>() as u32,
+        );
+    }
+}
+
 fn request_is_rotational(request: &Request) -> bool {
     if request.options & (MEMORY_SOURCE | PAGE_DESTINATION) != 0 || request.source.is_null() {
         return false;
@@ -428,10 +469,17 @@ impl HddIoPermit {
     }
 
     pub(crate) fn acquire_rotational(rotational: bool) -> Option<Self> {
+        Self::acquire_for(rotational, false)
+    }
+
+    /// As [`Self::acquire_rotational`]; an audio archive read may take one
+    /// slot past the limit, so the startup warm read, the prefetcher and
+    /// texture reads holding every slot never hold up a sound bank read.
+    pub(crate) fn acquire_for(rotational: bool, audio: bool) -> Option<Self> {
         if !rotational {
             return None;
         }
-        let limit = hdd_concurrency();
+        let limit = permit_limit(hdd_concurrency(), audio);
         let (mtx, cv) = HDD_IO_LOCK.get_or_init(|| (Mutex::new(0), Condvar::new()));
         let mut active = mtx.lock().unwrap_or_else(|e| e.into_inner());
         while *active >= limit {
@@ -448,9 +496,15 @@ impl Drop for HddIoPermit {
         if let Some((mtx, cv)) = HDD_IO_LOCK.get() {
             let mut active = mtx.lock().unwrap_or_else(|e| e.into_inner());
             *active = active.saturating_sub(1);
-            cv.notify_one();
+            // All: an audio read may go where a waiting other read may not.
+            cv.notify_all();
         }
     }
+}
+
+/// Slots [`HddIoPermit`] allows: one more for an audio archive read.
+fn permit_limit(concurrency: usize, audio: bool) -> usize {
+    concurrency + usize::from(audio)
 }
 
 /// Opens `path` for reading; the file object owns the handle.
@@ -491,6 +545,7 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
     // SAFETY: a handle we just opened and nobody else owns.
     let file = unsafe { std::fs::File::from_raw_handle(handle) };
     let (rotational, overlapped) = configure_hdd_on_open(&file, &host_path, &name);
+    let audio = is_audio_archive(&name);
     let id = store::FileId::of(&name, &file);
     let trace_path_id = if super::io_trace::enabled() {
         let tid = super::io_trace::lookup_handle(handle as usize);
@@ -503,6 +558,7 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
         File {
             file,
             rotational,
+            audio,
             overlapped,
             host_path,
             id,
@@ -638,6 +694,8 @@ struct File {
     /// (per-volume classification; non-rotational files stay on the default
     /// SSD/NVMe path even when another open archive resides on an HDD).
     rotational: bool,
+    /// One of the title's audio archives ([`is_audio_archive`]).
+    audio: bool,
     overlapped: Option<std::fs::File>,
     host_path: String,
     /// What the decoded-result store knows it by (`None`: its size and
@@ -823,6 +881,8 @@ struct QueuedRead {
     into: Option<Destination>,
     merged: Option<Arc<MergedRead>>,
     rotational: bool,
+    /// From an audio archive on an HDD: started ahead like an urgent read.
+    audio: bool,
 }
 
 /// A queue's requests in the scheduler.
@@ -1034,12 +1094,9 @@ fn work(scheduler: &'static Scheduler) {
 const HDD_URGENT_STREAK_MAX: u8 = 6;
 
 fn lane_has_urgent_hdd_read(lane: &Lane) -> bool {
-    lane.reads.front().is_some_and(|r| r.rotational)
-        && (lane.class == 2
-            || matches!(
-                lane.reads.front(),
-                Some(r) if matches!(r.into, Some(Destination::Buffer(_)))
-            ))
+    lane.reads.front().is_some_and(|r| {
+        r.rotational && (r.audio || lane.class == 2 || matches!(r.into, Some(Destination::Buffer(_))))
+    })
 }
 
 fn pick_lane_id(
@@ -1362,6 +1419,7 @@ impl Lanes {
             match command {
                 Command::Read(request, into, merged) => {
                     let rotational = request_is_rotational(&request);
+                    let audio = rotational && request_is_audio(&request);
                     saw_rotational |= rotational;
                     lane.reads.push_back(QueuedRead {
                         seq,
@@ -1370,6 +1428,7 @@ impl Lanes {
                         into,
                         merged,
                         rotational,
+                        audio,
                     });
                 }
                 Command::Status(mut status) => {
@@ -2066,9 +2125,9 @@ fn read_raw_range(file: &File, offset: u64, out: &mut [u8], urgent: bool) -> Res
         && hdd_overlapped_qd() > 0
         && let Some(ov_file) = file.overlapped.as_ref()
     {
-        ncq_read(ov_file.as_raw_handle() as usize, offset, out, urgent)
+        ncq_read(ov_file.as_raw_handle() as usize, offset, out, ncq_tier(file.audio, urgent))
     } else {
-        let _hdd_permit = HddIoPermit::acquire_rotational(file.rotational);
+        let _hdd_permit = HddIoPermit::acquire_for(file.rotational, file.audio);
         let mut done = 0;
         loop {
             if done == out.len() {
@@ -2110,18 +2169,36 @@ fn read_from(
 
 type NcqReply = Arc<(Mutex<Option<Result<Vec<u8>, HRESULT>>>, Condvar)>;
 
+/// NCQ issue order: an audio archive's reads first, then reads into
+/// buffers the title waits on, then the rest. Within a tier, by file and
+/// offset. Before, audio reads had no tier of their own and, sorted by
+/// file handle, could wait behind every other file's batch.
+const NCQ_NORMAL: u8 = 0;
+const NCQ_URGENT: u8 = 1;
+const NCQ_AUDIO: u8 = 2;
+
+fn ncq_tier(audio: bool, urgent: bool) -> u8 {
+    if audio {
+        NCQ_AUDIO
+    } else if urgent {
+        NCQ_URGENT
+    } else {
+        NCQ_NORMAL
+    }
+}
+
 struct NcqJob {
     file_handle: usize,
     offset: u64,
     len: u32,
-    urgent: bool,
+    tier: u8,
     reply: NcqReply,
 }
 
 fn sort_ncq_backlog(backlog: &mut [NcqJob]) {
     backlog.sort_unstable_by(|a, b| {
-        a.urgent
-            .cmp(&b.urgent)
+        a.tier
+            .cmp(&b.tier)
             .then_with(|| (b.file_handle, b.offset).cmp(&(a.file_handle, a.offset)))
     });
 }
@@ -2266,7 +2343,7 @@ fn ncq_dispatcher_loop(wake_event: usize, max_qd: usize, pending: Arc<Mutex<Vec<
             }
         }
 
-        // 3. Keep backlog ordered so `.pop()` issues urgent reads first,
+        // 3. Keep backlog ordered so `.pop()` issues audio, then urgent reads first,
         //    and ascending `(file_handle, offset)` within each priority tier.
         if !backlog.is_empty() {
             sort_ncq_backlog(&mut backlog);
@@ -2343,7 +2420,7 @@ fn ncq_dispatcher_loop(wake_event: usize, max_qd: usize, pending: Arc<Mutex<Vec<
     }
 }
 
-fn ncq_read(raw_handle: usize, offset: u64, out: &mut [u8], urgent: bool) -> Result<(), HRESULT> {
+fn ncq_read(raw_handle: usize, offset: u64, out: &mut [u8], tier: u8) -> Result<(), HRESULT> {
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::System::Threading::SetEvent;
     let Some(disp) = ncq_dispatcher() else {
@@ -2360,7 +2437,7 @@ fn ncq_read(raw_handle: usize, offset: u64, out: &mut [u8], urgent: bool) -> Res
                 file_handle: raw_handle,
                 offset: offset + done as u64,
                 len: want,
-                urgent,
+                tier,
                 reply: Arc::clone(&reply),
             });
         }
@@ -2547,6 +2624,7 @@ mod queue_tests {
             into,
             merged: None,
             rotational,
+            audio: false,
         }
     }
 
@@ -2664,6 +2742,7 @@ mod queue_tests {
         let file = File {
             file: std::fs::File::open(&path).unwrap(),
             rotational: true,
+            audio: false,
             overlapped: None,
             host_path: String::new(),
             id: None,
@@ -2719,6 +2798,50 @@ mod queue_tests {
     }
 
     #[test]
+    fn an_audio_read_on_an_hdd_counts_as_urgent_in_any_class() {
+        let req = Request {
+            options: MEMORY_SOURCE,
+            destination: std::ptr::null_mut(),
+            _page_offset: 0,
+            destination_size: 16,
+            source: std::ptr::null(),
+            offset: 0,
+            source_size: 16,
+            intermediate_size: 0,
+            tag: 0,
+            name: std::ptr::null(),
+        };
+        let mut with_audio = Lane::new(-1, 8);
+        let mut read = queued_read(1, req, Stamp::now(), Some(Destination::Title), true);
+        read.audio = true;
+        with_audio.reads.push_back(read);
+        assert!(lane_has_urgent_hdd_read(&with_audio));
+        let mut plain = Lane::new(-1, 8);
+        plain.reads.push_back(queued_read(2, req, Stamp::now(), Some(Destination::Title), true));
+        assert!(!lane_has_urgent_hdd_read(&plain));
+    }
+
+    #[test]
+    fn only_audio_archives_are_audio() {
+        assert!(is_audio_archive(r"F:\ggs\game\audio.rpf"));
+        assert!(is_audio_archive(r"\\?\F:\GAME\AUDIO.RPF"));
+        assert!(is_audio_archive("D:/game/x64/audio_sfx.rpf"));
+        assert!(!is_audio_archive(r"F:\game\textures.rpf"));
+        assert!(!is_audio_archive(r"F:\audio\textures.rpf"));
+        assert!(!is_audio_archive(r"F:\game\audio.rpf.bak"));
+    }
+
+    #[test]
+    fn audio_reads_get_their_own_tier_and_one_permit_past_the_limit() {
+        assert_eq!(ncq_tier(true, false), NCQ_AUDIO);
+        assert_eq!(ncq_tier(true, true), NCQ_AUDIO);
+        assert_eq!(ncq_tier(false, true), NCQ_URGENT);
+        assert_eq!(ncq_tier(false, false), NCQ_NORMAL);
+        assert_eq!(permit_limit(4, false), 4);
+        assert_eq!(permit_limit(4, true), 5);
+    }
+
+    #[test]
     fn mixed_volume_isolation_preserves_ssd_policy_in_both_open_orders() {
         let dir = std::env::temp_dir().join(format!(
             "mivc_dstorage_mixed_vol_test_{}",
@@ -2747,6 +2870,7 @@ mod queue_tests {
                 File {
                     file,
                     rotational,
+                    audio: false,
                     overlapped,
                     host_path: String::new(),
                     id: None,
@@ -3122,25 +3246,29 @@ mod queue_tests {
     fn ncq_backlog_pops_urgent_jobs_first_and_orders_offsets_ascending() {
         let reply = || Arc::new((Mutex::new(None), Condvar::new()));
         let mut backlog = vec![
-            NcqJob { file_handle: 1, offset: 500, len: 16, urgent: false, reply: reply() },
-            NcqJob { file_handle: 2, offset: 200, len: 16, urgent: true, reply: reply() },
-            NcqJob { file_handle: 1, offset: 100, len: 16, urgent: false, reply: reply() },
-            NcqJob { file_handle: 1, offset: 900, len: 16, urgent: true, reply: reply() },
-            NcqJob { file_handle: 1, offset: 300, len: 16, urgent: true, reply: reply() },
+            NcqJob { file_handle: 1, offset: 500, len: 16, tier: NCQ_NORMAL, reply: reply() },
+            NcqJob { file_handle: 2, offset: 200, len: 16, tier: NCQ_URGENT, reply: reply() },
+            NcqJob { file_handle: 1, offset: 100, len: 16, tier: NCQ_NORMAL, reply: reply() },
+            NcqJob { file_handle: 1, offset: 900, len: 16, tier: NCQ_URGENT, reply: reply() },
+            NcqJob { file_handle: 1, offset: 300, len: 16, tier: NCQ_URGENT, reply: reply() },
+            // The audio archive with the highest handle: sorted by handle
+            // alone it would go last.
+            NcqJob { file_handle: 9, offset: 700, len: 16, tier: NCQ_AUDIO, reply: reply() },
         ];
         sort_ncq_backlog(&mut backlog);
         let mut popped = Vec::new();
         while let Some(job) = backlog.pop() {
-            popped.push((job.urgent, job.file_handle, job.offset));
+            popped.push((job.tier, job.file_handle, job.offset));
         }
         assert_eq!(
             popped,
             [
-                (true, 1, 300),
-                (true, 1, 900),
-                (true, 2, 200),
-                (false, 1, 100),
-                (false, 1, 500),
+                (NCQ_AUDIO, 9, 700),
+                (NCQ_URGENT, 1, 300),
+                (NCQ_URGENT, 1, 900),
+                (NCQ_URGENT, 2, 200),
+                (NCQ_NORMAL, 1, 100),
+                (NCQ_NORMAL, 1, 500),
             ]
         );
     }

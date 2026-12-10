@@ -288,7 +288,11 @@ fn run_prefetch(cache_root: &Path) {
                 .share_mode(1 | 2 | 4)
                 .open(p)
                 .ok()
-                .map(|f| (r.path_idx, f));
+                .map(|f| {
+                    // Low I/O priority: the title's own reads go first.
+                    super::lower_io_priority(&f);
+                    (r.path_idx, f)
+                });
         }
         let Some((_, file)) = &open_idx else {
             continue;

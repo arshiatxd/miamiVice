@@ -207,6 +207,8 @@ pub(crate) fn warm_archive_sequential(path: &Path) {
             else {
                 return;
             };
+            // Low I/O priority: the title's own reads go first on the same disk.
+            super::dstorage::lower_io_priority(&file);
             let t0 = std::time::Instant::now();
             let mut buf = vec![0u8; 4 << 20];
             let mut total = 0u64;
