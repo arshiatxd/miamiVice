@@ -634,9 +634,17 @@ pub fn describe_setting(
         },
         "graphics_advanced" => SettingDoc {
             title: "Advanced Mode".into(),
-            summary: "Shows an All Game Options tab with every option of the in-game F1 menu.".into(),
+            summary: "Adds an Advanced dropdown at the end of each section, with the in-game F1 menu options that belong to it.".into(),
             value_name: if cfg.graphics_advanced { "On" } else { "Off" }.into(),
             value_detail: "An option left at Preset keeps the value the preset writes. A choice made there is written to the game's settings.ini after the preset, at the next launch.".into(),
+            warning: None,
+            preview_kind: "none",
+        },
+        k if k.starts_with("adv_group:") => SettingDoc {
+            title: "Advanced".into(),
+            summary: "The in-game F1 menu options that belong to this section. Click to open or close the list.".into(),
+            value_name: "Game options".into(),
+            value_detail: "An option left at Preset keeps the value the preset writes. A choice made here is written to the game's settings.ini after the preset, at the next launch.".into(),
             warning: None,
             preview_kind: "none",
         },

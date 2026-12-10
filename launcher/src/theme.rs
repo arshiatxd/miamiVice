@@ -459,6 +459,48 @@ pub fn console_stepper_row(
     (delta, focus)
 }
 
+/// Renders a dropdown header row (label, a note and an open/closed arrow);
+/// a click opens or closes it. Returns `(toggled, focused)`.
+pub fn console_dropdown_row(
+    ui: &mut Ui,
+    pal: &Palette,
+    selected: bool,
+    label: &str,
+    note: &str,
+    open: &mut bool,
+) -> (bool, bool) {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
+    let (lbl_col, val_col) = paint_console_row_bg(ui, pal, rect, selected, resp.hovered());
+    ui.painter().text(
+        Pos2::new(rect.left() + 10.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(13.0),
+        lbl_col,
+    );
+    let c = Pos2::new(rect.right() - 16.0, rect.center().y);
+    let pts = if *open {
+        vec![Pos2::new(c.x - 5.0, c.y - 3.0), Pos2::new(c.x + 5.0, c.y - 3.0), Pos2::new(c.x, c.y + 3.5)]
+    } else {
+        vec![Pos2::new(c.x - 3.0, c.y - 5.0), Pos2::new(c.x + 3.5, c.y), Pos2::new(c.x - 3.0, c.y + 5.0)]
+    };
+    let arrow_col = if resp.hovered() && !selected { pal.pink } else { lbl_col };
+    ui.painter().add(Shape::convex_polygon(pts, arrow_col, Stroke::NONE));
+    ui.painter().text(
+        Pos2::new(rect.right() - 32.0, rect.center().y),
+        egui::Align2::RIGHT_CENTER,
+        note,
+        FontId::proportional(12.0),
+        val_col,
+    );
+    let toggled = resp.clicked();
+    if toggled {
+        *open = !*open;
+    }
+    (toggled, resp.hovered() || toggled)
+}
+
 /// Renders an `Off / On` pink pill toggle setting row; returns `(changed, focused)`.
 pub fn console_toggle_row(
     ui: &mut Ui,

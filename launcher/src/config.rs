@@ -690,7 +690,8 @@ pub struct LauncherConfig {
     /// Read a built HDD optimized layout (`<cache>/hdd-layout`); off passes
     /// `MIVC_HDD_LAYOUT=0`.
     pub hdd_layout_enabled: bool,
-    /// The Graphics tab shows every in-game option (`settings-options.txt`).
+    /// Each Graphics section shows an Advanced dropdown with its in-game
+    /// options (`settings-options.txt`).
     pub graphics_advanced: bool,
     /// The Graphics Preset row offers the PC presets (Low to Ultra) instead
     /// of the console ones.
@@ -2263,6 +2264,36 @@ impl GameOption {
     pub fn id(&self) -> String {
         format!("{}.{}", self.section, self.key)
     }
+
+    /// The launcher section whose Advanced dropdown lists it: `display`,
+    /// `upscaling`, `lighting`, `world` or `textures`.
+    pub fn launcher_group(&self) -> &'static str {
+        let k = self.key.as_str();
+        match k {
+            "language" | "resolution" | "frame_rate" | "desired_fps" | "sync_interval" | "hud_placement"
+            | "hud_scale" | "exposure" | "gamma" | "graphics_quality_preset" | "map_msaa" => "display",
+            "upscaler" | "upscaler_mode" | "upscaler_sharpening" | "sharpen_intensity" | "scaling_mode"
+            | "taa" | "frame_generation" | "frame_generator" | "reflex" => "upscaling",
+            "texture_detail" | "nvapi_cvv" | "texture_quality" | "texture_streaming_quality"
+            | "max_tex_upgrades_per_frame" | "decal_quality" | "decoration_resolution_shift"
+            | "deepsurface_quality" | "pom_quality" | "manual_mip_bias" => "textures",
+            _ if k.starts_with("tex_lod_scale") || k.ends_with("max_texture_quality") => "textures",
+            "mirror_quality" | "subsurface_scatter_quality" | "alpha_transmission" | "bvh_quality"
+            | "lens_flares_screen_res_div_exponent" | "ssro_sample_count" | "timecycle_quality" => "lighting",
+            _ if k.starts_with("motion_blur")
+                || k.starts_with("rt_")
+                || k.starts_with("water_")
+                || k.starts_with("volumetrics")
+                || k.contains("shadow")
+                || k.contains("lighting")
+                || k.contains("illumination")
+                || k.contains("reflection") =>
+            {
+                "lighting"
+            }
+            _ => "world",
+        }
+    }
 }
 
 pub fn parse_game_options(text: &str) -> Vec<GameOption> {
@@ -2783,6 +2814,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn game_options_go_to_the_section_they_belong_to() {
+        let group = |key: &str, section: &str| {
+            GameOption {
+                key: key.into(),
+                section: section.into(),
+                applies: "now".into(),
+                label: key.into(),
+                choices: Vec::new(),
+                about: String::new(),
+            }
+            .launcher_group()
+        };
+        assert_eq!(group("resolution", "picture"), "display");
+        assert_eq!(group("exposure", "picture"), "display");
+        assert_eq!(group("upscaler_mode", "picture"), "upscaling");
+        assert_eq!(group("frame_generator", "picture"), "upscaling");
+        assert_eq!(group("motion_blur_scale", "picture"), "lighting");
+        assert_eq!(group("directional_shadow_quality", "untested"), "lighting");
+        assert_eq!(group("water_reflection_ssr", "untested"), "lighting");
+        assert_eq!(group("rt_local_shadows", "untested"), "lighting");
+        assert_eq!(group("tex_lod_scale_slod2", "untested"), "textures");
+        assert_eq!(group("ped_max_texture_quality", "untested"), "textures");
+        assert_eq!(group("texture_detail", "picture"), "textures");
+        assert_eq!(group("lod_scale", "untested"), "world");
+        assert_eq!(group("an_option_added_later", "untested"), "world");
     }
 
     #[test]

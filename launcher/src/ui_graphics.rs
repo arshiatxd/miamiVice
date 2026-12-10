@@ -3,14 +3,14 @@ use egui::{Align, Color32, Frame, Layout, RichText, Ui, Vec2};
 use crate::config::{
     DisplayMode, DisplayResolution, FRAME_LOCK_MAX_CAP, FRAME_LOCK_UNLIMITED, FRAME_LOCK_VSYNC,
     FrameGenChoice, HardwarePreset, LauncherConfig, UpscaleQuality, UpscalerChoice,
-    frame_lock_label,
+    GameOption, frame_lock_label,
 };
 use crate::descriptions::describe_setting;
 use crate::gpu::HardwareInfo;
 use crate::theme::{
     Palette, console_budget_pane, console_detail_pane, console_section_label, console_slider_row,
-    console_stepper_row, console_subtabs, console_toggle_row, primary_btn, rounded_card,
-    save_apply_btn,
+    console_dropdown_row, console_stepper_row, console_subtabs, console_toggle_row, primary_btn,
+    rounded_card, save_apply_btn,
 };
 use crate::tour::TourAnchors;
 
@@ -31,15 +31,13 @@ pub fn draw_graphics_panel(
 
     rounded_card(ui, pal, |ui| {
         ui.horizontal_wrapped(|ui| {
-            let mut sub_names = vec![
+            let sub_names = [
                 "PRESETS & DISPLAY",
                 "UPSCALING & FG",
                 "WORLD & LIGHTING",
                 "CPU & TEXTURES",
             ];
-            if cfg.graphics_advanced {
-                sub_names.push("ALL GAME OPTIONS");
-            } else if *sub_tab > 3 {
+            if *sub_tab > 3 {
                 *sub_tab = 0;
             }
             console_subtabs(ui, pal, &sub_names, sub_tab);
@@ -69,13 +67,17 @@ pub fn draw_graphics_panel(
                 |ui| {
                     ui.set_min_width(left_w);
                     ui.set_max_width(left_w);
-                    match *sub_tab {
-                        0 => draw_display_tab(ui, pal, cfg, hw, focus_key),
-                        1 => draw_upscaling_tab(ui, pal, cfg, hw, sl_ok, fsr_ok, focus_key),
-                        2 => draw_lighting_tab(ui, pal, cfg, hw, focus_key),
-                        3 => draw_cpu_textures_tab(ui, pal, cfg, focus_key),
-                        _ => draw_all_options_tab(ui, pal, cfg, focus_key),
-                    }
+                    // Scrolls when an open Advanced dropdown makes a tab taller.
+                    egui::ScrollArea::vertical()
+                        .id_salt(("graphics_left", *sub_tab))
+                        .max_height(390.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| match *sub_tab {
+                            0 => draw_display_tab(ui, pal, cfg, hw, focus_key),
+                            1 => draw_upscaling_tab(ui, pal, cfg, hw, sl_ok, fsr_ok, focus_key),
+                            2 => draw_lighting_tab(ui, pal, cfg, hw, focus_key),
+                            _ => draw_cpu_textures_tab(ui, pal, cfg, focus_key),
+                        });
                 },
             );
             ui.add_space(14.0);
@@ -95,32 +97,74 @@ pub fn draw_graphics_panel(
     });
 }
 
-/// Every in-game option the runtime lists (Advanced mode): Preset leaves the
-/// value to the preset, default is the game's own.
-fn draw_all_options_tab(ui: &mut Ui, pal: &Palette, cfg: &mut LauncherConfig, focus_key: &mut String) {
-    console_section_label(ui, pal, "All Game Options (F1 menu)");
-    let options = crate::config::game_options(&cfg.data_root);
-    if options.is_empty() {
-        ui.label(
-            RichText::new("The list appears after the game has started once with this data folder.")
-                .size(11.5)
-                .color(pal.text_muted),
-        );
+/// Advanced mode: the in-game options (F1 menu) that belong to `group`, in
+/// a dropdown at the end of its section. Preset leaves the value to the
+/// preset, default is the game's own.
+fn advanced_dropdown(
+    ui: &mut Ui,
+    pal: &Palette,
+    cfg: &mut LauncherConfig,
+    focus_key: &mut String,
+    group: &str,
+) {
+    if !cfg.graphics_advanced {
         return;
     }
-    ui.label(
-        RichText::new("Preset: the value the preset writes. default: the game's own.")
-            .size(11.0)
-            .color(pal.text_muted),
-    );
-    egui::ScrollArea::vertical().max_height(330.0).auto_shrink([false, false]).show(ui, |ui| {
-        let mut section = String::new();
+    let mut options: Vec<GameOption> = crate::config::game_options(&cfg.data_root)
+        .into_iter()
+        .filter(|o| o.launcher_group() == group)
+        .collect();
+    options.sort_by_key(|o| o.section != "picture");
+    let state_id = egui::Id::new(("mivc_adv_open", group));
+    let mut open = ui.ctx().data_mut(|d| d.get_temp::<bool>(state_id)).unwrap_or(false);
+    let changed = options.iter().filter(|o| cfg.advanced_options.contains_key(&o.id())).count();
+    let note = match (options.len(), changed) {
+        (0, _) => "No list yet".to_owned(),
+        (1, 0) => "1 option".to_owned(),
+        (n, 0) => format!("{n} options"),
+        (n, s) => format!("{s} of {n} changed"),
+    };
+    let fk = format!("adv_group:{group}");
+    let (toggled, focused) = console_dropdown_row(ui, pal, *focus_key == fk, "Advanced", &note, &mut open);
+    if focused {
+        *focus_key = fk;
+    }
+    if toggled {
+        ui.ctx().data_mut(|d| d.insert_temp(state_id, open));
+    }
+    if !open {
+        return;
+    }
+    ui.indent(state_id, |ui| {
+        if options.is_empty() {
+            ui.label(
+                RichText::new("The list appears after the game has started once with this data folder.")
+                    .size(11.5)
+                    .color(pal.text_muted),
+            );
+            return;
+        }
+        ui.label(
+            RichText::new("Preset: the value the preset writes. default: the game's own.")
+                .size(11.0)
+                .color(pal.text_muted),
+        );
+        let mut untested_shown = false;
         for o in &options {
-            if o.section != section {
-                section = o.section.clone();
-                let title = if section == "picture" { "Picture" } else { "Untested (effect on PC not confirmed)" };
-                console_section_label(ui, pal, title);
+            if o.section != "picture" && !untested_shown {
+                untested_shown = true;
+                ui.add_space(4.0);
+                ui.label(RichText::new("Untested (effect on PC not confirmed)").size(11.0).color(pal.peach));
             }
+            advanced_option_row(ui, pal, cfg, focus_key, o);
+        }
+    });
+}
+
+/// One in-game option as a stepper: Preset, default, then its choices.
+fn advanced_option_row(ui: &mut Ui, pal: &Palette, cfg: &mut LauncherConfig, focus_key: &mut String, o: &GameOption) {
+    {
+        {
             let id = o.id();
             let mut values: Vec<&str> = vec!["Preset", "default"];
             values.extend(o.choices.iter().map(String::as_str));
@@ -143,7 +187,7 @@ fn draw_all_options_tab(ui: &mut Ui, pal: &Palette, cfg: &mut LauncherConfig, fo
                 }
             }
         }
-    });
+    }
 }
 
 /// Renders hardware presets, SKU profile, display mode, monitor resolutions, and frame cap.
@@ -303,6 +347,7 @@ fn draw_display_tab(
     if c_tear {
         cfg.preset = HardwarePreset::Custom;
     }
+    advanced_dropdown(ui, pal, cfg, focus_key, "display");
 }
 
 /// Renders upscaling, quality (auto-locked under Native), sharpening, and conditional Frame Gen.
@@ -515,6 +560,7 @@ fn draw_upscaling_tab(
         cfg.reflex_mode = reflex_vals[next].to_owned();
         cfg.preset = HardwarePreset::Custom;
     }
+    advanced_dropdown(ui, pal, cfg, focus_key, "upscaling");
 }
 
 /// Renders world lighting, shadow cascades, reflections, water quality, and RT switches.
@@ -661,6 +707,7 @@ fn draw_lighting_tab(
     if c_mb {
         cfg.preset = HardwarePreset::Custom;
     }
+    advanced_dropdown(ui, pal, cfg, focus_key, "lighting");
 }
 
 /// Renders CPU-bound population/traffic sliders, LODs, culling, texture detail, and filtering.
@@ -777,6 +824,8 @@ fn draw_cpu_textures_tab(
         cfg.preset = HardwarePreset::Custom;
     }
 
+    advanced_dropdown(ui, pal, cfg, focus_key, "world");
+
     console_section_label(ui, pal, "Textures & Sampling");
     let tex_dims = [(0u32, "Native"), (4096, "Ultra 4K"), (2048, "High 2K"), (1024, "Med 1K")];
     let t_idx = tex_dims.iter().position(|(d, _)| *d == cfg.texture_max_dim).unwrap_or(0);
@@ -868,4 +917,5 @@ fn draw_cpu_textures_tab(
     if c_ed {
         cfg.preset = HardwarePreset::Custom;
     }
+    advanced_dropdown(ui, pal, cfg, focus_key, "textures");
 }
