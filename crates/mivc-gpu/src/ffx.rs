@@ -32,6 +32,9 @@ pub const OK: u32 = 0;
 pub const ERROR: u32 = 1;
 pub const UNKNOWN_DESCTYPE: u32 = 2;
 pub const PARAMETER: u32 = 6;
+/// `FFX_API_DESC_TYPE_OVERRIDE_VERSION` (`ffxOverrideVersion`): chained to a
+/// creation, it pins the effect to one version id of [`versions`].
+pub const OVERRIDE_VERSION: u64 = 5;
 
 /// Description types (`ffx_api.h`, `ffx_api_dx12.h`, `ffx_upscale.h`,
 /// `ffx_framegeneration.h`).
