@@ -729,8 +729,7 @@ pub struct LauncherConfig {
     /// When the runtime's weather scheduler runs (`MIVC_DYNAMIC_WEATHER`):
     /// `auto` (no natural change in the first 30 in-game minutes), `on`, `off`.
     pub dynamic_weather: String,
-    /// The subtitle mod started beside the game (`modmanifest` id; empty: none).
-    pub subtitle_mod: String,
+
     /// The runtime's mods\ loader (the hook framework); off passes `MIVC_NO_MODS=1`.
     pub mod_loader_enabled: bool,
     pub mod_first_person: bool,
@@ -889,7 +888,7 @@ impl Default for LauncherConfig {
             data_root_custom: false,
             enable_mod_menu: true,
             dynamic_weather: "auto".into(),
-            subtitle_mod: String::new(),
+
             mod_loader_enabled: true,
             mod_first_person: false,
             mod_direct_mouse: true,

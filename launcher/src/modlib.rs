@@ -15,9 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::modmanifest::{defender_scan, sha256_file};
 
-pub const CATEGORIES: [&str; 11] = [
+pub const CATEGORIES: [&str; 10] = [
     "All", "Vehicles", "Tools", "Player", "Scripts", "Paint jobs", "Maps", "Weapons", "Graphics", "Miscellaneous",
-    "Subtitles",
 ];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
