@@ -65,6 +65,12 @@ const QUOTA: u64 = 256 << 20;
 /// What one update may write in all, as documented.
 const MAX_UPDATE: usize = 16 << 20;
 const MANIFEST: &str = "manifest";
+/// The number of blob names in the version's manifest (u32 LE), written
+/// before it: a manifest cut at a string boundary still parses, with fewer
+/// names, and the count tells it from a whole one. Not a number, so no
+/// blob file has this name. Versions written before it have none and are
+/// read as before (port of larpcity/larp aa24b01).
+const BLOB_COUNT: &str = "blobs";
 /// Readable part of a container's folder name, at most.
 const READABLE: usize = 100;
 
@@ -213,6 +219,12 @@ fn current(dir: &Path) -> std::io::Result<Option<Version>> {
         let Some(mut names) = parse_manifest(&manifest) else { continue };
         let blobs = names.split_off(2);
         let Ok([name, display]) = <[String; 2]>::try_from(names) else { continue };
+        match std::fs::read(path.join(BLOB_COUNT)) {
+            Ok(count) if count == (blobs.len() as u32).to_le_bytes() => {}
+            Ok(_) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
         let expected = container_dir(Path::new(""), &name);
         if !dir.file_name().zip(expected.file_name()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b)) {
             continue;
@@ -279,6 +291,7 @@ fn commit(
         }
     }
     let names: Vec<&str> = blobs.iter().map(|(n, _)| *n).collect();
+    write(staged.join(BLOB_COUNT), &(names.len() as u32).to_le_bytes())?;
     write(staged.join(MANIFEST), &manifest(name, display, &names))?;
     std::fs::rename(&staged, dir.join(format!("v{number}")))?;
     Ok(())
@@ -577,6 +590,46 @@ impl Update {
         }
         S_OK
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_newer_version_with_a_torn_manifest_does_not_displace_the_last_complete_save() {
+    let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let base = std::env::temp_dir().join(format!("mivc-torn-{}-{unique}", std::process::id()));
+    let full = manifest("slot", "Slot", &["a", "b", "c"]);
+    let mut displaced = Vec::new();
+    for cut in 0..full.len() {
+        let root = base.join(cut.to_string());
+        let dir = container_dir(&root, "slot");
+        let old = [("a", Source::Data(b"old a")), ("b", Source::Data(b"old b")), ("c", Source::Data(b"old c"))];
+        commit(&dir, 1, "slot", "Slot", &old).unwrap();
+        let new = [("a", Source::Data(b"new a")), ("b", Source::Data(b"new b")), ("c", Source::Data(b"new c"))];
+        commit(&dir, 2, "slot", "Slot", &new).unwrap();
+        std::fs::write(dir.join("v2").join(MANIFEST), &full[..cut]).unwrap();
+        let c = Container { dir: dir.clone(), name: "slot".into() };
+        let got = read(&c, None);
+        if !dir.join("v1").is_dir() || got.as_ref().map_or(true, |b| b.len() != 3 || b[0].1 != b"old a") {
+            displaced.push(cut);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&base);
+    assert_eq!(displaced, [0_usize; 0], "cuts of {} bytes that displaced v1", full.len());
+}
+
+#[cfg(test)]
+#[test]
+fn a_version_without_a_blob_count_still_loads() {
+    let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let root = std::env::temp_dir().join(format!("mivc-count-{}-{unique}", std::process::id()));
+    let dir = container_dir(&root, "old");
+    commit(&dir, 1, "old", "", &[("a", Source::Data(b"kept"))]).unwrap();
+    std::fs::remove_file(dir.join("v1").join(BLOB_COUNT)).unwrap();
+    let c = Container { dir: dir.clone(), name: "old".into() };
+    let got = read(&c, None).unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].1, b"kept");
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[cfg(test)]
