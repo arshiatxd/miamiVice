@@ -14588,6 +14588,7 @@ impl Host {
                 proxy.CreateSwapChainForHwnd(&queue, hwnd, &desc, None, None).and_then(|s| s.cast::<IDXGISwapChain3>())
             });
             let present_queue = self.present_queue.as_ref().unwrap_or(&self.queues[crate::queues::GRAPHICS]);
+            let streamline = matches!(proxied, Some(Ok(_)));
             let (swap_chain, uses_present_queue) = match proxied {
                 Some(Ok(swap_chain)) => {
                     crate::slfg::swap_chain_made(true, None);
@@ -14608,6 +14609,14 @@ impl Host {
                         .cast::<IDXGISwapChain3>()?,
                     self.present_queue.is_some(),
                 ),
+            };
+            // AMD's frame generation swap chain over ours, when asked for
+            // (`crate::fsrfg::wrap`, never over Streamline's): FSR frame
+            // generation then shows and paces its frames itself.
+            let swap_chain = if streamline {
+                swap_chain
+            } else {
+                crate::fsrfg::wrap(&swap_chain, present_queue).unwrap_or(swap_chain)
             };
             crate::hdr::apply_swap_chain(&swap_chain, format);
             // DXGI's own Alt+Enter puts the swap chain into its full-screen

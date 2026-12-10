@@ -1421,6 +1421,14 @@ impl Presenting {
         let whole = [pictures.made_for.0, pictures.made_for.1] == size
             && !crate::planes::exposure_active()
             && crate::planes::aspect_viewport(size).is_none();
+        // Under AMD's swap chain the planes over the picture (the interface)
+        // are drawn by its present callback over every picture it shows
+        // (`crate::fsrfg::set_interface`), so they go through no
+        // generation: here only the picture.
+        let amd_ui = crate::fsrfg::proxy() && running() == Some(Generator::Fsr);
+        if amd_ui {
+            crate::fsrfg::set_interface(Some(crate::fsrfg::UiPlanes { planes: pictures.over.clone(), size, format }));
+        }
         // The layer's panel over the picture, if one shows: its buffer.
         let mut panel = None;
         let ran = self.run_show(host, wait_gen, |list| {
@@ -1440,13 +1448,15 @@ impl Presenting {
                     to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
                     list.CopyResource(&back, source);
                 }
-                if !whole || !pictures.over.is_empty() {
+                if !whole || (!amd_ui && !pictures.over.is_empty()) {
                     to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                     if !whole {
                         crate::planes::record(host, list, &back, size, format, source, DXGI_FORMAT(pictures.made_for.2), false);
                     }
-                    for (plane, viewed) in &pictures.over {
-                        crate::planes::record(host, list, &back, size, format, plane, *viewed, true);
+                    if !amd_ui {
+                        for (plane, viewed) in &pictures.over {
+                            crate::planes::record(host, list, &back, size, format, plane, *viewed, true);
+                        }
                     }
                 }
                 if crate::overlay::shown() {
@@ -2413,6 +2423,13 @@ pub(crate) fn present(
     p.earlier = Some(view);
     RESETS.fetch_add(u64::from(reset), Relaxed);
     GENERATED[generator.index()].fetch_add(u64::from(each), Relaxed);
+    // Under AMD's swap chain (`crate::fsrfg::proxy`) FSR's frame is
+    // generated and shown by it, paced by its own thread: the title's own
+    // picture is presented now and nothing waits for the pacer.
+    if generator == Generator::Fsr && crate::fsrfg::proxy() {
+        p.show_pictures(host, &pictures, p.window, Shown::Kept, Some(gen_value));
+        return true;
+    }
     // Hand the generated frame to `pacer`: as soon as `gen_fence` reaches
     // `gen_value`, `pacer` immediately shows `Generated(0)` on `present_queue`,
     // then spaces `Generated(1..each)` and `Kept` evenly across the measured
