@@ -1003,6 +1003,7 @@ fn scheduler() -> Option<&'static Scheduler> {
             })
             .count();
         tracing::debug!(workers = started, "dstorage: workers");
+        mivc_gpu::on_stall(stall_lines);
         #[cfg(feature = "diagnostics")]
         mivc_gpu::on_report(stats::report);
     });
@@ -1042,6 +1043,81 @@ fn depth_now() -> (usize, usize) {
         .lanes
         .values()
         .fold((0, 0), |(w, r), l| (w + l.reads.len(), r + l.running.len()))
+}
+
+/// For a stall report (`mivc_gpu::on_stall`): the queues' reads waiting
+/// and running by priority class, commands enqueued and not submitted, the
+/// staging held and its limit, and any blocked winner. Read with
+/// `try_lock`, so a report never waits for a scheduler that is stuck itself.
+fn stall_lines() -> Vec<String> {
+    let Some(scheduler) = scheduler() else { return Vec::new() };
+    let lanes = match scheduler.lanes.try_lock() {
+        Ok(lanes) => lanes,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            return vec!["dstorage: the scheduler's lock is held, its queues not read".to_owned()];
+        }
+    };
+    let mut by_class = [(0usize, 0usize, 0usize); 3];
+    let mut unsubmitted = 0;
+    for lane in lanes.lanes.values() {
+        let c = &mut by_class[lane.class.min(2)];
+        c.0 += 1;
+        c.1 += lane.reads.len();
+        c.2 += lane.running.len();
+        unsubmitted += lane.unsubmitted.len();
+    }
+    vec![stall_line(
+        by_class,
+        unsubmitted,
+        lanes.staged,
+        lanes.staging,
+        lanes.starved,
+        lanes.blocked.map(|b| (b.lane, b.bypasses)),
+    )]
+}
+
+/// The stall report's line: per class (low, normal, high) the queues, reads
+/// waiting and reads running.
+fn stall_line(
+    by_class: [(usize, usize, usize); 3],
+    unsubmitted: usize,
+    staged: u64,
+    staging: u64,
+    starved: bool,
+    blocked: Option<(u64, usize)>,
+) -> String {
+    let classes = ["low", "normal", "high"]
+        .iter()
+        .zip(by_class)
+        .map(|(name, (q, w, r))| format!("{name} {q} queues {w} waiting {r} running"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let blocked = blocked.map_or_else(|| "none".to_owned(), |(lane, n)| format!("queue {lane} after {n} bypasses"));
+    format!(
+        "dstorage: {classes}; {unsubmitted} enqueued not submitted; staging {} of {} MB held{}; blocked winner {blocked}",
+        staged >> 20,
+        staging >> 20,
+        if starved { ", a start waited for it" } else { "" }
+    )
+}
+
+#[cfg(test)]
+mod stall_line_tests {
+    use super::stall_line;
+
+    #[test]
+    fn stall_line_says_each_class_staging_and_blocked_winner() {
+        let line = stall_line([(1, 0, 0), (3, 12, 4), (1, 2, 1)], 5, 30 << 20, 32 << 20, true, Some((7, 4)));
+        assert_eq!(
+            line,
+            "dstorage: low 1 queues 0 waiting 0 running, normal 3 queues 12 waiting 4 running, high 1 queues 2 \
+             waiting 1 running; 5 enqueued not submitted; staging 30 of 32 MB held, a start waited for it; \
+             blocked winner queue 7 after 4 bypasses"
+        );
+        let idle = stall_line([(0, 0, 0); 3], 0, 0, 32 << 20, false, None);
+        assert!(idle.ends_with("staging 0 of 32 MB held; blocked winner none"));
+    }
 }
 
 /// A worker: runs the next read of the most deserving queue.

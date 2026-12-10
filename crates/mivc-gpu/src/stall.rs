@@ -308,6 +308,18 @@ pub(crate) fn stacks_with(dump: fn()) {
     let _ = STACKS.set(dump);
 }
 
+/// What another crate adds to each stall report (`mivc-hle`: the
+/// DirectStorage queues), lines read without waiting on any lock.
+static ON_STALL: std::sync::OnceLock<fn() -> Vec<String>> = std::sync::OnceLock::new();
+
+/// Adds lines to each stall report, in every build. Release builds log
+/// nothing else about the read queues, and one cutscene stopped for 36.8 s
+/// with no pipeline wait and the guards' lock last taken by a DirectStorage
+/// worker.
+pub fn on_stall(report: fn() -> Vec<String>) {
+    let _ = ON_STALL.set(report);
+}
+
 /// Every thread's stack, once per run: where each thread waits during a
 /// stall (at a lock of ours, the title's, or in the system). At the second
 /// report of a stall, three times `LARP_STALL_S` without a frame: a
@@ -380,6 +392,7 @@ pub(crate) fn say(why: &str) {
     // What waiting queues hold: a title thread may wait for a fence whose
     // signal a queue holds behind a wait (`crate::queue::held_report`).
     let queues = crate::queue::held_report();
+    let extra = ON_STALL.get().map_or_else(Vec::new, |report| report());
     let locks = crate::watch::locks_state();
     let taker = |w: usize| {
         let (t, at) = (TAKER[w][0].load(Relaxed), TAKER[w][1].load(Relaxed));
@@ -404,13 +417,13 @@ pub(crate) fn say(why: &str) {
             std::fs::OpenOptions::new().create(true).append(true).open(std::path::Path::new(&dir).join("stalls.log"))
         {
             let _ = writeln!(file, "{head}");
-            for line in lines.iter().chain(&queues) {
+            for line in lines.iter().chain(&queues).chain(&extra) {
                 let _ = writeln!(file, "  {line}");
             }
         }
     }
     tracing::warn!("{head}");
-    for line in lines.iter().chain(&queues) {
+    for line in lines.iter().chain(&queues).chain(&extra) {
         tracing::warn!("  stall: {line}");
     }
 }
