@@ -215,6 +215,25 @@ enum Command {
         #[arg(value_enum)]
         action: LayoutAction,
     },
+    /// Unpacked archives: the zlib reads recorded for the given archives,
+    /// inflated into `--out`, so a run with `MIVC_ZLIB_UNPACK_DIR` set to
+    /// that folder reads them with no inflate. `--shaders` also copies
+    /// shaders.rpf into the cache folder. `build` makes or updates them,
+    /// `delete` removes them (all of them with no `--archive`), `status`
+    /// rewrites the folder's status. The game's files are never changed.
+    ZlibUnpack {
+        #[arg(value_enum)]
+        action: UnpackAction,
+        /// The folder for the unpacked files.
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+        /// An archive to unpack or delete (repeatable).
+        #[arg(long = "archive", value_name = "RPF")]
+        archives: Vec<PathBuf>,
+        /// The game's shaders.rpf, to copy into (or remove from) the cache folder.
+        #[arg(long, value_name = "RPF")]
+        shaders: Option<PathBuf>,
+    },
     /// Decrypt, verify, inspect, or edit ASAV story save files.
     SaveTool {
         #[command(subcommand)]
@@ -232,6 +251,13 @@ enum Unimplemented {
 enum Console {
     SeriesX,
     SeriesS,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum UnpackAction {
+    Build,
+    Delete,
+    Status,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -370,6 +396,26 @@ fn main() -> Result<()> {
             }
         }
         Command::SaveTool { action } => savetool::run(action),
+        Command::ZlibUnpack { action, out, archives, shaders } => {
+            use mivc_hle::modules::dstorage::unpacked::{self, Action};
+            let cfg = mivc_core::Config::load()?;
+            let action = match action {
+                UnpackAction::Build => Action::Build,
+                UnpackAction::Delete => Action::Delete,
+                UnpackAction::Status => Action::Status,
+            };
+            let summary = unpacked::run(
+                &cfg.cache_dir,
+                out.as_deref(),
+                action,
+                &archives,
+                shaders.as_deref(),
+                &mut |line| println!("{line}"),
+            )
+            .map_err(anyhow::Error::msg)?;
+            println!("{summary}");
+            Ok(())
+        }
         Command::HddLayout { action } => {
             use mivc_hle::modules::dstorage::layout::{self, Action};
             let cfg = mivc_core::Config::load()?;

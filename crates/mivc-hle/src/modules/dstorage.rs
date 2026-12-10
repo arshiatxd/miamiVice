@@ -38,6 +38,7 @@ use mivc_gpu::mips::Destination;
 mod destinations;
 pub mod layout;
 mod prefetch;
+pub mod unpacked;
 mod stats;
 mod store;
 
@@ -696,7 +697,9 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
     let host_path = super::files::host_path_for_wide(path);
     // SAFETY: a handle we just opened and nobody else owns.
     let file = unsafe { std::fs::File::from_raw_handle(handle) };
-    let (rotational, overlapped) = configure_hdd_on_open(&file, &host_path, &name);
+    // The shader copy is on the cache drive: classify it by its own drive.
+    let drive_path = super::files::shader_copy_for(&host_path).unwrap_or_else(|| host_path.clone());
+    let (rotational, overlapped) = configure_hdd_on_open(&file, &drive_path, &name);
     let hdd_plain_audio = plain_audio && (rotational || hdd_mode());
     let (rotational, overlapped) = if hdd_plain_audio { (false, None) } else { (rotational, overlapped) };
     let id = if hdd_plain_audio { None } else { store::FileId::of(&name, &file) };
@@ -1231,6 +1234,14 @@ impl Scheduler {
 /// Keeps BCPack requests' decoded bytes in `dir` (a folder of the cache)
 /// across runs ([`store`]).
 pub fn use_cache(dir: std::path::PathBuf) {
+    let cache_root = dir.parent().unwrap_or(&dir).to_path_buf();
+    if let Some(gd) = super::files::game_dir() {
+        let shaders = gd.join("shaders.rpf");
+        if let Some(copy) = unpacked::shader_copy(&cache_root, &shaders) {
+            super::files::set_shader_copy(&shaders, &copy);
+        }
+    }
+    unpacked::start(&cache_root);
     if let Some(gd) = super::files::game_dir() {
         let on_hdd = hdd_override().unwrap_or_else(|| {
             classify_path_rotational(gd.to_str(), None, volume_incurs_seek_penalty)
@@ -2197,6 +2208,24 @@ fn execute_inner(request: &Request, into: Option<&Destination>, merged: Option<&
         }
         return write_result;
     }
+    if options & ZLIB != 0 && options & MEMORY_SOURCE == 0 {
+        record_zlib(request, bc);
+        // Unpacked archives: the inflated bytes are read from the folder
+        // the launcher unpacked them to, with no read of the archive and
+        // no inflate.
+        if bc == 0
+            && let Some(inflated) = unpacked_hit(request)
+        {
+            let n = inflated.len().min(size);
+            stats::timed(Phase::Write, || {
+                into_destination(request, into, size, |out| {
+                    out[..n].copy_from_slice(&inflated[..n]);
+                    Ok(n)
+                })
+            })?;
+            return Ok(Served::Stored);
+        }
+    }
     let wanted = store::wanted(request, file_id(request));
     if store::stores_raw_source(request) {
         let stored = wanted.as_ref().and_then(|w| stats::timed(Phase::Store, || w.get()));
@@ -2268,6 +2297,30 @@ fn execute_inner(request: &Request, into: Option<&Destination>, merged: Option<&
     Ok(Served::Decoded)
 }
 
+/// The request's file object (none for a memory source).
+fn source_file(request: &Request) -> Option<&File> {
+    if request.options & MEMORY_SOURCE != 0 || request.source.is_null() {
+        return None;
+    }
+    // SAFETY: a file object we created; the title keeps it open until the
+    // request completes.
+    Some(&unsafe { &*request.source.cast::<Instance<File>>() }.state)
+}
+
+/// Notes a zlib request for `zlib-unpack` ([`unpacked`]).
+fn record_zlib(request: &Request, bc: u8) {
+    if let Some(file) = source_file(request) {
+        let inflated = if bc != 0 { request.intermediate_size } else { request.destination_size };
+        unpacked::record(&file.host_path, request.offset, request.source_size, inflated);
+    }
+}
+
+/// A zlib request's inflated bytes from the unpacked folder, if it holds them.
+fn unpacked_hit(request: &Request) -> Option<Vec<u8>> {
+    let file = source_file(request)?;
+    unpacked::read(&file.host_path, request.offset, request.source_size)
+}
+
 /// The store's name for a request's file (none for a memory source).
 fn file_id(request: &Request) -> Option<&store::FileId> {
     if request.options & MEMORY_SOURCE != 0 {
@@ -2299,6 +2352,12 @@ fn unpacked_source(
     merged: Option<&MergedRead>,
     urgent: bool,
 ) -> Result<Cow<'static, [u8]>, HRESULT> {
+    if bc != 0
+        && request.options & ZLIB != 0
+        && let Some(inflated) = unpacked_hit(request)
+    {
+        return Ok(Cow::Owned(inflated));
+    }
     let source = read_source(request, merged, urgent).map_err(|hr| fail(request, hr, "reading the source"))?;
     if bc != 0 && request.options & ZLIB != 0 {
         let mut packed = vec![0; request.intermediate_size as usize];

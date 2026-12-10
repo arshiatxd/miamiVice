@@ -280,6 +280,7 @@ pub fn draw_home_panel(
             ActiveTask::WarmingPsos => "Warming...",
             ActiveTask::InstallingSdk => "Installing SDK...",
             ActiveTask::BuildingLayout => "Building layout...",
+            ActiveTask::UnpackingArchives => "Unpacking...",
             ActiveTask::GameRunning | ActiveTask::Idle => "Running...",
         }
     } else if resume_pending {

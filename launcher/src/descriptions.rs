@@ -520,6 +520,35 @@ pub fn describe_setting(
             warning: None,
             preview_kind: "workload",
         },
+        "zlib_unpack" => SettingDoc {
+            title: "Unpacked Archives".into(),
+            summary: "Reads the zlib requests of the archives you pick from inflated copies in a folder you choose, so the game skips the archive read and the inflate for them. Every run records which requests the game makes; Choose Archives unpacks the recorded ones. The game files are not changed.".into(),
+            value_name: if cfg.zlib_unpack_enabled { "On" } else { "Off" }.into(),
+            value_detail: if !cfg.zlib_unpack_enabled {
+                "Zlib requests are read and inflated from the archives, even when unpacked files exist.".into()
+            } else if cfg.zlib_unpack_dir.trim().is_empty() {
+                "No folder chosen yet: open Choose Archives.".into()
+            } else {
+                format!(
+                    "Unpacked files in {} are used from the next start. Requests of an archive that changed since it was unpacked, or that were not recorded, are read from the archive.",
+                    cfg.zlib_unpack_dir.trim()
+                )
+            },
+            warning: Some("Unpacked data is larger than the archive data. Use a folder on an SSD; on the same HDD as the game it can load slower.".into()),
+            preview_kind: "workload",
+        },
+        "ssd_shaders" => SettingDoc {
+            title: "Shaders From SSD Copy".into(),
+            summary: "With a copy of shaders.rpf in the cache folder (made from Choose Archives), the game reads shaders from the copy and the HDD warm-up of the original is skipped, so shader streaming runs on the SSD while textures stream from the HDD. The copy is used only while it matches the original's size and time.".into(),
+            value_name: if cfg.ssd_shaders_enabled { "On" } else { "Off" }.into(),
+            value_detail: if cfg.ssd_shaders_enabled {
+                "The copy is used from the next start when it is present.".into()
+            } else {
+                "Shaders are read from the game folder; the copy is ignored (MIVC_SHADERS_COPY=0).".into()
+            },
+            warning: None,
+            preview_kind: "workload",
+        },
         "store_cap" => SettingDoc {
             title: "Texture Store Cap".into(),
             summary: "Caps the disk space for decoded textures kept in the cache folder between runs, so they load without being decoded again. Applies after restarting the game.".into(),

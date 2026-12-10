@@ -362,6 +362,9 @@ const DSTORAGE_ENTRIES: &[&str] = &[
     "hdd-layout",
     "load-prefetch.bin",
     "load-times.txt",
+    "ssd-shaders",
+    "zlib-reads.bin",
+    "zlib-reads.txt",
 ];
 
 fn entry_size(path: &Path) -> u64 {

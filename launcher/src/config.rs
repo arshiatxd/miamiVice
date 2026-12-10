@@ -690,6 +690,14 @@ pub struct LauncherConfig {
     /// Read a built HDD optimized layout (`<cache>/hdd-layout`); off passes
     /// `MIVC_HDD_LAYOUT=0`.
     pub hdd_layout_enabled: bool,
+    /// Read zlib requests of unpacked archives from `zlib_unpack_dir`
+    /// (`MIVC_ZLIB_UNPACK_DIR`).
+    pub zlib_unpack_enabled: bool,
+    /// The folder chosen for unpacked archives (empty: none).
+    pub zlib_unpack_dir: String,
+    /// Read shaders.rpf from its copy in the cache folder when one is
+    /// present; off passes `MIVC_SHADERS_COPY=0`.
+    pub ssd_shaders_enabled: bool,
     /// Each Graphics section shows an Advanced dropdown with its in-game
     /// options (`settings-options.txt`).
     pub graphics_advanced: bool,
@@ -858,6 +866,9 @@ impl Default for LauncherConfig {
             kept_mips_mb: 0,
             texture_store_cap_gb: 0,
             hdd_layout_enabled: true,
+            zlib_unpack_enabled: false,
+            zlib_unpack_dir: String::new(),
+            ssd_shaders_enabled: true,
             graphics_advanced: false,
             pc_presets: false,
             advanced_options: BTreeMap::new(),

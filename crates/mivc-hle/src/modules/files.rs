@@ -203,6 +203,10 @@ fn classify_game_path(raw: &str) -> (bool, bool, String) {
 
 /// Starts a single below-normal sequential read of `path` to warm OS Standby cache.
 pub(crate) fn warm_archive_sequential(path: &Path) {
+    // The shader copy is on the cache drive: the original is not read.
+    if shader_copy_active() && path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("shaders.rpf")) {
+        return;
+    }
     if !super::dstorage::hdd_mode() {
         return;
     }
@@ -293,6 +297,51 @@ fn keeps_os_cache(in_game_dir: bool, is_archive: bool, read_only: bool, norm: &s
         return false;
     }
     true
+}
+
+/// The game's shaders.rpf (normalized) and its copy in the cache folder
+/// (NUL-terminated), when the title's opens read the copy.
+static SHADER_COPY: std::sync::OnceLock<(String, Vec<u16>)> = std::sync::OnceLock::new();
+
+/// From the next open on, the title's read-only opens of `original` read `copy`.
+pub(crate) fn set_shader_copy(original: &Path, copy: &Path) {
+    let wide: Vec<u16> = std::os::windows::ffi::OsStrExt::encode_wide(copy.as_os_str()).chain([0]).collect();
+    let key = super::dstorage::unpacked::norm(&original.to_string_lossy());
+    if SHADER_COPY.set((key, wide)).is_ok() {
+        tracing::info!(
+            copy = %copy.display(),
+            "mivc: shaders.rpf is read from its copy in the cache folder; no HDD warm-up (MIVC_SHADERS_COPY=0 turns this off)"
+        );
+    }
+}
+
+/// The shader copy's path when `host` is the game's shaders.rpf.
+pub(crate) fn shader_copy_for(host: &str) -> Option<String> {
+    let (original, copy) = SHADER_COPY.get()?;
+    (super::dstorage::unpacked::norm(host) == *original)
+        .then(|| String::from_utf16_lossy(&copy[..copy.len().saturating_sub(1)]))
+}
+
+pub(crate) fn shader_copy_active() -> bool {
+    SHADER_COPY.get().is_some()
+}
+
+/// `p`, or the shader copy when `p` is the game's shaders.rpf opened to read.
+fn redirect_shaders(p: Wide, access: u32, disposition: u32) -> Wide {
+    let Some((original, copy)) = SHADER_COPY.get() else {
+        return p;
+    };
+    if access & GENERIC_WRITE_ACCESS != 0 || disposition != OPEN_EXISTING_DISP {
+        return p;
+    }
+    // SAFETY: `p.ptr()` is NUL-terminated UTF-16.
+    let Some(s) = (unsafe { utf16_to_string(p.ptr()) }) else {
+        return p;
+    };
+    if super::dstorage::unpacked::norm(&s) != *original {
+        return p;
+    }
+    Wide(p.0, Some(copy.clone()))
 }
 
 fn prepare_open_wide(path: *const u16, access: u32, disposition: u32, flags: u32) -> (u32, bool, String) {
@@ -493,6 +542,7 @@ pub extern "system" fn CreateFileW(
     let p = wide(path);
     let (adj_flags, warm_candidate, norm) =
         prepare_open_wide(p.ptr(), access, disposition, flags);
+    let p = redirect_shaders(p, access, disposition);
     let handle = host!("kernel32.dll", "CreateFileW": extern "system" fn(*const u16, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
         p.ptr(),
         access,
@@ -584,6 +634,7 @@ pub extern "system" fn CreateFile2(
     let in_flags = if has_params { local_params.dwFileFlags } else { 0 };
     let (adj_flags, warm_candidate, norm) =
         prepare_open_wide(p.ptr(), access, disposition, in_flags);
+    let p = redirect_shaders(p, access, disposition);
     let eff_params = if has_params && adj_flags != in_flags {
         local_params.dwFileFlags = adj_flags;
         (&local_params as *const CREATEFILE2_EXTENDED_PARAMETERS).cast()

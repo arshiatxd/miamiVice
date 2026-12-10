@@ -15,7 +15,8 @@ use crate::gpu::{
 };
 use crate::runner::{
     CacheStats, LayoutStatus, LoadTime, WorkerState, effective_compiler_exe, effective_compiler_target,
-    launcher_cache_dir, load_time_summary, open_folder, read_layout_status, read_load_times, spawn_hdd_layout,
+    ActiveTask, UnpackArchive, launcher_cache_dir, load_time_summary, open_folder, read_layout_status, read_load_times,
+    scan_unpack_archives, spawn_hdd_layout, spawn_zlib_unpack, unpack_summary,
     spawn_preload, spawn_sdk_fetch, stop_worker_process,
 };
 use crate::theme::{
@@ -557,7 +558,7 @@ fn draw_streaming_subtab(
     if !focus_key.starts_with("dstorage")
         && !matches!(
             focus_key.as_str(),
-            "staging_mb" | "stage_budget" | "texture_catchup" | "store_cap" | "hdd_layout" | "stream_budget" | "kept_mips" | "pipeline_workers" | "vendor_cache" | "binary_cache" | "preload_launch" | "skip_pipeline_hold"
+            "staging_mb" | "stage_budget" | "texture_catchup" | "store_cap" | "hdd_layout" | "stream_budget" | "kept_mips" | "pipeline_workers" | "vendor_cache" | "binary_cache" | "preload_launch" | "skip_pipeline_hold" | "zlib_unpack" | "ssd_shaders"
         )
     {
         *focus_key = "dstorage_hdd".into();
@@ -753,6 +754,8 @@ fn draw_streaming_subtab(
             });
             ui.label(RichText::new(load_txt).size(11.0).color(pal.text_muted));
 
+            draw_zlib_unpack_section(ui, pal, cfg, hw, worker, focus_key);
+
             console_section_label(ui, pal, "Memory");
             let stream_budgets = [0u32, 2000, 3000, 4000, 5000, 6000];
             let sb_idx = stream_budgets.iter().position(|b| *b == cfg.stream_budget_mb).unwrap_or(0);
@@ -918,6 +921,296 @@ fn draw_streaming_subtab(
             },
         );
     });
+}
+
+// --- Zlib Unpack ---
+
+struct UnpackPopup {
+    open: bool,
+    selected: std::collections::HashSet<String>,
+    copy_shaders: bool,
+    list: Vec<UnpackArchive>,
+    /// The chosen folder's drive line and whether it is an HDD.
+    drive: Option<(String, bool)>,
+    scanned: Option<std::time::Instant>,
+}
+
+static UNPACK_POPUP: Mutex<Option<UnpackPopup>> = Mutex::new(None);
+static UNPACK_SUMMARY_CACHE: Mutex<Option<(String, std::time::Instant, String)>> = Mutex::new(None);
+
+fn cached_unpack_summary(cfg: &LauncherConfig, cache: &Path) -> String {
+    let mut guard = UNPACK_SUMMARY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let key = format!("{}|{}", cfg.zlib_unpack_dir, cache.display());
+    if let Some((k, at, s)) = guard.as_ref()
+        && *k == key
+        && at.elapsed() < Duration::from_secs(2)
+    {
+        return s.clone();
+    }
+    let s = unpack_summary(cfg, cache);
+    *guard = Some((key, std::time::Instant::now(), s.clone()));
+    s
+}
+
+fn unpack_drive_line(dir: &str) -> Option<(String, bool)> {
+    if dir.is_empty() {
+        return None;
+    }
+    let (is_hdd, kind) = detect_storage_type(dir);
+    let free = drive_space_gb(dir).map(|(f, _)| format!(", {f:.1} GB free")).unwrap_or_default();
+    Some(if is_hdd {
+        (
+            format!("Drive: {kind}{free}. Unpacked data is larger than the archive data, so on an HDD it can load slower than the archive. A folder on an SSD is recommended."),
+            true,
+        )
+    } else {
+        (format!("Drive: {kind}{free}."), false)
+    })
+}
+
+/// The Zlib Unpack rows of Streaming & Threads, and the popup they open.
+fn draw_zlib_unpack_section(
+    ui: &mut Ui,
+    pal: &Palette,
+    cfg: &mut LauncherConfig,
+    hw: &HardwareInfo,
+    worker: &Arc<Mutex<WorkerState>>,
+    focus_key: &mut String,
+) {
+    console_section_label(ui, pal, "Zlib Unpack & SSD Shaders");
+    let (_, f_zu) = console_toggle_row(
+        ui,
+        pal,
+        focus_key == "zlib_unpack",
+        false,
+        "Use Unpacked Archives",
+        &mut cfg.zlib_unpack_enabled,
+    );
+    if f_zu {
+        *focus_key = "zlib_unpack".into();
+    }
+    let (_, f_ss) = console_toggle_row(
+        ui,
+        pal,
+        focus_key == "ssd_shaders",
+        false,
+        "Shaders From SSD Copy",
+        &mut cfg.ssd_shaders_enabled,
+    );
+    if f_ss {
+        *focus_key = "ssd_shaders".into();
+    }
+    let cache = launcher_cache_dir(cfg, hw);
+    ui.label(RichText::new(cached_unpack_summary(cfg, &cache)).size(11.5).color(pal.text_muted));
+    let busy = worker.lock().unwrap_or_else(|e| e.into_inner()).busy;
+    ui.horizontal_wrapped(|ui| {
+        if ui.add_enabled(!busy, soft_btn("Choose Archives...", pal)).clicked() {
+            let mut guard = UNPACK_POPUP.lock().unwrap_or_else(|e| e.into_inner());
+            let st = guard.get_or_insert_with(|| UnpackPopup {
+                open: false,
+                selected: Default::default(),
+                copy_shaders: true,
+                list: Vec::new(),
+                drive: None,
+                scanned: None,
+            });
+            st.open = true;
+            st.scanned = None;
+            *focus_key = "zlib_unpack".into();
+        }
+        let dir = cfg.zlib_unpack_dir.trim();
+        if ui.add_enabled(!dir.is_empty(), soft_btn("Open Folder", pal)).clicked() {
+            open_folder(Path::new(dir));
+        }
+    });
+    let ctx = ui.ctx().clone();
+    draw_unpack_popup(&ctx, pal, cfg, hw, worker);
+}
+
+/// The archive checklist, folder picker and unpack / delete actions.
+fn draw_unpack_popup(
+    ctx: &egui::Context,
+    pal: &Palette,
+    cfg: &mut LauncherConfig,
+    hw: &HardwareInfo,
+    worker: &Arc<Mutex<WorkerState>>,
+) {
+    let mut guard = UNPACK_POPUP.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(state) = guard.as_mut() else {
+        return;
+    };
+    if !state.open {
+        return;
+    }
+    let cache = launcher_cache_dir(cfg, hw);
+    let (busy, unpacking, progress, status) = {
+        let st = worker.lock().unwrap_or_else(|e| e.into_inner());
+        (st.busy, st.active_task == ActiveTask::UnpackingArchives, st.progress, st.status.clone())
+    };
+    let every = Duration::from_secs(if unpacking { 2 } else { 5 });
+    if state.scanned.is_none_or(|t| t.elapsed() > every) {
+        state.list = scan_unpack_archives(cfg, &cache);
+        state.drive = unpack_drive_line(cfg.zlib_unpack_dir.trim());
+        state.scanned = Some(std::time::Instant::now());
+    }
+    let mut request: Option<(&'static str, Vec<String>, Option<String>, bool)> = None;
+    let mut close = false;
+    egui::Window::new("zlib_unpack_modal")
+        .title_bar(false)
+        .collapsible(false)
+        .resizable(false)
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+        .fixed_size(Vec2::new(600.0, 560.0))
+        .frame(
+            Frame::new()
+                .fill(pal.card)
+                .stroke(Stroke::new(1.5_f32, pal.cyan))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::same(18)),
+        )
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Zlib Unpack").size(17.5).strong().color(pal.cyan));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(soft_btn("Close", pal)).clicked() {
+                        close = true;
+                    }
+                });
+            });
+            ui.label(
+                RichText::new(
+                    "Pick the archives to unpack. The zlib requests the game made from them (recorded every run) are inflated into the folder below, and later runs read them from there with no archive read and no inflate. The game files are not changed.",
+                )
+                .size(11.5)
+                .color(pal.text_muted),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Folder:").size(12.0).color(pal.text_muted));
+                let dir = cfg.zlib_unpack_dir.trim();
+                ui.label(
+                    RichText::new(if dir.is_empty() { "Not chosen" } else { dir })
+                        .size(12.0)
+                        .strong()
+                        .color(pal.peach),
+                );
+                if ui.add_enabled(!busy, soft_btn("Choose Folder...", pal)).clicked()
+                    && let Some(d) = rfd::FileDialog::new()
+                        .set_title("Select a Folder for Unpacked Archives")
+                        .pick_folder()
+                {
+                    cfg.zlib_unpack_dir = d.display().to_string();
+                    state.scanned = None;
+                }
+            });
+            if let Some((line, is_hdd)) = &state.drive {
+                ui.label(RichText::new(line).size(11.0).color(if *is_hdd { pal.pink } else { pal.text_muted }));
+            }
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.add(soft_btn("Select Recorded", pal)).clicked() {
+                    state.selected = state.list.iter().filter(|a| a.recorded > 0).map(|a| a.key.clone()).collect();
+                }
+                if ui.add(soft_btn("Select None", pal)).clicked() {
+                    state.selected.clear();
+                }
+            });
+            egui::ScrollArea::vertical()
+                .max_height(250.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    if state.list.is_empty() {
+                        ui.label(
+                            RichText::new("No .rpf archives found next to the game executable.")
+                                .size(12.0)
+                                .color(pal.text_muted),
+                        );
+                    }
+                    for a in &state.list {
+                        let mut on = state.selected.contains(&a.key);
+                        let rec = if a.recorded == 0 {
+                            "no zlib reads recorded".to_owned()
+                        } else {
+                            format!("{} requests, {} MB unpacked", a.recorded, a.recorded_mb)
+                        };
+                        let text = format!("{}  ·  {} MB  ·  {rec}", a.name, a.size_mb);
+                        if ui.checkbox(&mut on, RichText::new(text).size(12.0).color(pal.text)).changed() {
+                            if on {
+                                state.selected.insert(a.key.clone());
+                            } else {
+                                state.selected.remove(&a.key);
+                            }
+                        }
+                        if !a.state.is_empty() {
+                            let (t, c) = if a.state == "built" {
+                                (format!("        unpacked: {} MB", a.unpacked_mb), pal.cyan)
+                            } else {
+                                (format!("        unpacked copy outdated ({} MB): unpack it again", a.unpacked_mb), pal.peach)
+                            };
+                            ui.label(RichText::new(t).size(11.0).color(c));
+                        }
+                    }
+                });
+            ui.add_space(4.0);
+            let paths: Vec<String> =
+                state.list.iter().filter(|a| state.selected.contains(&a.key)).map(|a| a.path.clone()).collect();
+            let need: u64 = state
+                .list
+                .iter()
+                .filter(|a| state.selected.contains(&a.key))
+                .map(|a| a.recorded_mb)
+                .sum();
+            ui.label(
+                RichText::new(format!("{} selected, about {need} MB to write.", paths.len()))
+                    .size(11.5)
+                    .color(pal.text_muted),
+            );
+            ui.checkbox(
+                &mut state.copy_shaders,
+                RichText::new("Also copy shaders.rpf to the cache folder (SSD) for shader streaming")
+                    .size(12.0)
+                    .color(pal.text),
+            );
+            let dir_set = !cfg.zlib_unpack_dir.trim().is_empty();
+            let out = dir_set.then(|| cfg.zlib_unpack_dir.trim().to_owned());
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                let can_unpack = !busy && ((dir_set && !paths.is_empty()) || state.copy_shaders);
+                if ui.add_enabled(can_unpack, primary_btn("Unpack Selected", pal)).clicked() {
+                    let archives = if dir_set { paths.clone() } else { Vec::new() };
+                    request = Some(("build", archives, out.clone(), state.copy_shaders));
+                }
+                if ui.add_enabled(!busy && dir_set && !paths.is_empty(), soft_btn("Delete Selected", pal)).clicked() {
+                    request = Some(("delete", paths.clone(), out.clone(), false));
+                }
+                if ui.add_enabled(!busy && dir_set, soft_btn("Delete All Unpacked", pal)).clicked() {
+                    request = Some(("delete", Vec::new(), out.clone(), false));
+                }
+                if ui.add_enabled(!busy, soft_btn("Remove Shader Copy", pal)).clicked() {
+                    request = Some(("delete", Vec::new(), None, true));
+                }
+            });
+            if unpacking {
+                ui.add(egui::ProgressBar::new(progress).text(status.clone()));
+            } else if status.starts_with("zlib unpack") {
+                ui.label(RichText::new(&status).size(11.5).color(pal.text));
+            }
+        });
+    if close {
+        state.open = false;
+    }
+    if let Some((action, archives, out, shaders)) = request {
+        if action == "build" && out.is_some() && !archives.is_empty() {
+            cfg.zlib_unpack_enabled = true;
+        }
+        if action == "build" && shaders {
+            cfg.ssd_shaders_enabled = true;
+        }
+        state.scanned = None;
+        *UNPACK_SUMMARY_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        spawn_zlib_unpack(cfg.clone(), hw.clone(), action, archives, out, shaders, Arc::clone(worker));
+    }
 }
 
 /// Renders Upscaler SDK installers and cache folder shortcuts.

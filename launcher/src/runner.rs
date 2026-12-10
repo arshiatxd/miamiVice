@@ -55,6 +55,7 @@ pub enum ActiveTask {
     WarmingPsos,
     InstallingSdk,
     BuildingLayout,
+    UnpackingArchives,
 }
 
 /// Indicates whether a stop request pauses or cancels the active worker.
@@ -591,6 +592,12 @@ pub fn build_launch_env(
     }
     if !cfg.hdd_layout_enabled {
         env.insert("MIVC_HDD_LAYOUT".into(), "0".into());
+    }
+    if cfg.zlib_unpack_enabled && !cfg.zlib_unpack_dir.trim().is_empty() {
+        env.insert("MIVC_ZLIB_UNPACK_DIR".into(), cfg.zlib_unpack_dir.trim().to_owned());
+    }
+    if !cfg.ssd_shaders_enabled {
+        env.insert("MIVC_SHADERS_COPY".into(), "0".into());
     }
     if cfg.shader_replace_enabled {
         let sr_dir = Path::new(&cfg.runtime_dir).join("shader-replace");
@@ -1731,6 +1738,226 @@ pub fn spawn_hdd_layout(
     });
 }
 
+/// One archive in the game folder, for the unpack checklist.
+#[derive(Clone, Debug, Default)]
+pub struct UnpackArchive {
+    /// The path as the runtime compares it (lower case, backslashes).
+    pub key: String,
+    pub path: String,
+    /// The path under the game folder.
+    pub name: String,
+    pub size_mb: u64,
+    /// Zlib requests recorded for it, and the MB they inflate to.
+    pub recorded: u64,
+    pub recorded_mb: u64,
+    /// `built` or `outdated` when it is unpacked in the chosen folder.
+    pub state: String,
+    pub unpacked_mb: u64,
+}
+
+/// A path as the runtime's unpack files name it.
+pub fn unpack_key(path: &str) -> String {
+    let p = path.strip_prefix(r"\\?\").unwrap_or(path);
+    p.replace('/', "\\").to_lowercase()
+}
+
+fn read_tab_lines(path: &Path) -> Vec<Vec<String>> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .map(|l| l.split('\t').map(str::to_owned).collect())
+        .collect()
+}
+
+fn find_rpfs(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in read.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            if depth > 0 {
+                find_rpfs(&p, depth - 1, out);
+            }
+        } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("rpf")) {
+            out.push(p);
+        }
+    }
+}
+
+/// The folder holding the game executable.
+pub fn unpack_game_folder(cfg: &LauncherConfig) -> Option<PathBuf> {
+    let exe = cfg.game_exe.trim();
+    if exe.is_empty() {
+        return None;
+    }
+    Path::new(exe).parent().map(Path::to_path_buf).filter(|d| d.is_dir())
+}
+
+/// The game's shaders.rpf, if it is there.
+pub fn unpack_shaders_rpf(cfg: &LauncherConfig) -> Option<PathBuf> {
+    unpack_game_folder(cfg).map(|d| d.join("shaders.rpf")).filter(|p| p.is_file())
+}
+
+/// The game's archives (shaders.rpf aside: it has its SSD copy), with what
+/// was recorded for each (`<cache>/zlib-reads.txt`) and what is unpacked
+/// (`<folder>/status.txt`), most recorded first.
+pub fn scan_unpack_archives(cfg: &LauncherConfig, cache_dir: &Path) -> Vec<UnpackArchive> {
+    let Some(game) = unpack_game_folder(cfg) else {
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    find_rpfs(&game, 3, &mut files);
+    let recorded: std::collections::HashMap<String, (u64, u64)> = read_tab_lines(&cache_dir.join("zlib-reads.txt"))
+        .into_iter()
+        .filter_map(|c| {
+            let n = c.get(1)?.parse::<u64>().ok()?;
+            let bytes = c.get(3)?.parse::<u64>().ok()?;
+            Some((unpack_key(c.first()?), (n, bytes.div_ceil(1 << 20))))
+        })
+        .collect();
+    let dir = cfg.zlib_unpack_dir.trim();
+    let unpacked: std::collections::HashMap<String, (String, u64)> = if dir.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        read_tab_lines(&Path::new(dir).join("status.txt"))
+            .into_iter()
+            .filter_map(|c| Some((unpack_key(c.first()?), (c.get(1)?.clone(), c.get(3)?.parse::<u64>().ok()?))))
+            .collect()
+    };
+    let mut list: Vec<UnpackArchive> = files
+        .into_iter()
+        .filter(|p| !p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("shaders.rpf")))
+        .map(|p| {
+            let path = p.to_string_lossy().into_owned();
+            let key = unpack_key(&path);
+            let (recorded, recorded_mb) = recorded.get(&key).copied().unwrap_or_default();
+            let (state, unpacked_mb) = unpacked.get(&key).cloned().unwrap_or_default();
+            UnpackArchive {
+                name: p.strip_prefix(&game).map_or_else(|_| path.clone(), |r| r.display().to_string()),
+                size_mb: std::fs::metadata(&p).map_or(0, |m| m.len() >> 20),
+                key,
+                path,
+                recorded,
+                recorded_mb,
+                state,
+                unpacked_mb,
+            }
+        })
+        .collect();
+    list.sort_by(|a, b| b.recorded_mb.cmp(&a.recorded_mb).then(b.size_mb.cmp(&a.size_mb)));
+    list
+}
+
+/// One line on the unpack folder, the shader copy and the recording.
+pub fn unpack_summary(cfg: &LauncherConfig, cache_dir: &Path) -> String {
+    let dir = cfg.zlib_unpack_dir.trim();
+    let mut parts = Vec::new();
+    if dir.is_empty() {
+        parts.push("No unpack folder chosen.".to_owned());
+    } else {
+        let rows = read_tab_lines(&Path::new(dir).join("status.txt"));
+        let built = rows.iter().filter(|c| c.get(1).is_some_and(|s| s == "built")).count();
+        let outdated = rows.len() - built;
+        let mb: u64 = rows.iter().filter_map(|c| c.get(3)?.parse::<u64>().ok()).sum();
+        if rows.is_empty() {
+            parts.push(format!("Nothing unpacked in {dir} yet."));
+        } else if outdated > 0 {
+            parts.push(format!("{built} archives unpacked in {dir} ({mb} MB), {outdated} outdated (read from the archive)."));
+        } else {
+            parts.push(format!("{built} archives unpacked in {dir} ({mb} MB)."));
+        }
+    }
+    let copy = cache_dir.join("ssd-shaders").join("shaders.rpf");
+    parts.push(if copy.is_file() { "shaders.rpf copy in the cache folder: present." } else { "shaders.rpf copy in the cache folder: none." }.to_owned());
+    if read_tab_lines(&cache_dir.join("zlib-reads.txt")).is_empty() {
+        parts.push("No zlib reads recorded yet: start the game once.".to_owned());
+    }
+    parts.join(" ")
+}
+
+const UNPACK_TAG: &str = "Zlib Unpack";
+
+/// The runtime's last result line for an unpack action (stdout summary or stderr error).
+fn last_unpack_line(logs: &[String]) -> Option<String> {
+    logs.iter().rev().take(80).find_map(|l| {
+        let rest = l
+            .strip_prefix("[Zlib Unpack] ")
+            .or_else(|| l.strip_prefix("[Zlib Unpack!] "))?;
+        let result = (rest.starts_with("zlib unpack") && !rest.starts_with("zlib unpack: building")) || rest.starts_with("Error");
+        result.then(|| rest.to_owned())
+    })
+}
+
+/// Runs `MiamiViceRuntime zlib-unpack <action>` (`build`, `delete`, `status`)
+/// on `archives` with `out` as the folder; `shaders` adds the game's shaders.rpf.
+pub fn spawn_zlib_unpack(
+    cfg: LauncherConfig,
+    hw: HardwareInfo,
+    action: &'static str,
+    archives: Vec<String>,
+    out: Option<String>,
+    shaders: bool,
+    worker: Arc<Mutex<WorkerState>>,
+) {
+    {
+        let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
+        if st.busy {
+            return;
+        }
+        st.busy = true;
+        st.paused = false;
+        st.stop_mode = StopMode::None;
+        st.active_task = ActiveTask::UnpackingArchives;
+        st.progress = 0.02;
+        st.status = match action {
+            "build" => "Unpacking archives...",
+            "delete" => "Removing unpacked files...",
+            _ => "Checking unpacked files...",
+        }
+        .into();
+        st.push_log(format!("=== Zlib Unpack: {action} ({} archives) ===", archives.len()));
+    }
+    std::thread::spawn(move || {
+        let exe = runtime_exe_path(&cfg);
+        let summary = if exe.is_file() {
+            let env = build_launch_env(&cfg, &hw, None);
+            let mut cmd = Command::new(&exe);
+            cmd.current_dir(&cfg.runtime_dir).arg("zlib-unpack").arg(action);
+            if let Some(out) = &out {
+                cmd.arg("--out").arg(out);
+            }
+            for a in &archives {
+                cmd.arg("--archive").arg(a);
+            }
+            if shaders
+                && let Some(s) = unpack_shaders_rpf(&cfg)
+            {
+                cmd.arg("--shaders").arg(s);
+            }
+            cmd.envs(&env).stdout(Stdio::piped()).stderr(Stdio::piped());
+            hide_window(&mut cmd);
+            let status = stream_command(cmd, &worker, UNPACK_TAG, (0.02, 0.99), None);
+            let st = worker.lock().unwrap_or_else(|e| e.into_inner());
+            last_unpack_line(&st.logs).unwrap_or_else(|| match status {
+                Some(s) if s.success() => "zlib unpack: done.".into(),
+                _ => "zlib unpack: the runtime stopped with an error.".into(),
+            })
+        } else {
+            format!("Missing runtime binary: {}", exe.display())
+        };
+        let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
+        st.busy = false;
+        st.paused = false;
+        st.active_task = ActiveTask::Idle;
+        st.progress = 0.0;
+        st.stats_dirty = true;
+        st.status = summary.clone();
+        st.toast_pending = Some(summary);
+    });
+}
+
 pub fn spawn_sdk_fetch(runtime_dir: String, is_nvidia: bool, worker: Arc<Mutex<WorkerState>>) {
     {
         let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
@@ -1796,6 +2023,16 @@ fn parse_progress_fraction(line: &str) -> Option<(f32, String)> {
         return Some((
             (cur / tot).clamp(0.0, 1.0),
             format!("{verb} HDD layout: {} / {} MB", cur as u32, tot as u32),
+        ));
+    }
+    if let Some(rest) = trimmed.strip_prefix("zlib unpack: building ")
+        && let Some((cur, tot)) = rest.trim_end_matches(" MB").split_once(" of ")
+        && let (Ok(cur), Ok(tot)) = (cur.trim().parse::<f32>(), tot.trim().parse::<f32>())
+        && tot > 0.0
+    {
+        return Some((
+            (cur / tot).clamp(0.0, 1.0),
+            format!("Unpacking archives: {} / {} MB", cur as u32, tot as u32),
         ));
     }
     if let Some((num_part, rest)) = trimmed.split_once(" shaders in the cache")
