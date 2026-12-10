@@ -85,6 +85,11 @@ impl Cache {
         let published = written.and_then(|()| std::fs::rename(&tmp, &path));
         if published.is_err() {
             let _ = std::fs::remove_file(&tmp);
+            // Another process may have published the same key while this one
+            // converted: the file it left is the same output, so it is a hit.
+            if path.is_file() {
+                return Ok(path);
+            }
         }
         published?;
         Ok(path)
@@ -135,6 +140,50 @@ mod tests {
             .get_or_convert(&EchoConverter, b"stale-tmp")
             .expect("stale .tmp file must not fail conversion");
         assert_eq!(std::fs::read(&published).unwrap(), b"stale-tmp");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Stands in for another process that published the same key while this
+    /// one converted and still holds the file open without sharing, so the
+    /// rename cannot replace it although the destination is there.
+    #[cfg(windows)]
+    struct RacingConverter {
+        root: PathBuf,
+        held: std::sync::Mutex<Option<std::fs::File>>,
+    }
+
+    #[cfg(windows)]
+    impl Converter for RacingConverter {
+        fn id(&self) -> &'static str {
+            "test-race"
+        }
+        fn version(&self) -> u32 {
+            1
+        }
+        fn convert(&self, input: &[u8]) -> anyhow::Result<Vec<u8>> {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            let cache = Cache::open(&self.root)?;
+            let dest = cache.path_for(&CacheKey::new(self, input));
+            std::fs::create_dir_all(dest.parent().expect("hashed path has a parent"))?;
+            std::fs::write(&dest, b"published by the other process")?;
+            let file = std::fs::OpenOptions::new().write(true).share_mode(0).open(&dest)?;
+            *self.held.lock().unwrap() = Some(file);
+            Ok(b"ours".to_vec())
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_another_process_published_meanwhile_is_a_hit() {
+        let dir = std::env::temp_dir().join(format!("mivc-cache-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = Cache::open(&dir).expect("cache open");
+        let converter = RacingConverter { root: dir.clone(), held: std::sync::Mutex::new(None) };
+        let path = cache
+            .get_or_convert(&converter, b"race")
+            .expect("a destination another process published must be a hit");
+        drop(converter.held.lock().unwrap().take());
+        assert_eq!(std::fs::read(&path).unwrap(), b"published by the other process");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
