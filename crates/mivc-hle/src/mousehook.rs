@@ -331,6 +331,25 @@ pub fn is_radial_wheel_active() -> bool {
     false
 }
 
+/// Whether the title shows a shop or garage menu (`shop_menu`) and no pause menu.
+pub fn is_shop_menu_active() -> bool {
+    let base = BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return false;
+    }
+    // SAFETY: `BASE` is set only for the known build; the RVAs lie in its `.data`.
+    unsafe {
+        if ((base + LOCAL_PLAYER) as *const u64).read_unaligned() == 0 {
+            return false;
+        }
+        if let Some((entries, count)) = hud_table(base) {
+            return !hud_comp_visible(base, entries, count, HUD_PAUSE_MENU)
+                && hud_comp_visible(base, entries, count, HUD_SHOP_MENU);
+        }
+    }
+    false
+}
+
 /// Places the look hook when `LARP_MOUSE_CAMERA=direct` and the image is
 /// build 1.0.2.1 (its hook's prologue matches).
 ///

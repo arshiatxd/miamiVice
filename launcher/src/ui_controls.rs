@@ -99,8 +99,11 @@ fn draw_kbm_table(
         "Click any key slot to capture a key or mouse button (Esc cancels), and choose Press, Tap, or Hold for dual-purpose actions.",
     );
 
+    if !BindContext::KBM.contains(ctx_tab) {
+        *ctx_tab = BindContext::OnFoot;
+    }
     ui.horizontal_wrapped(|ui| {
-        for &bctx in &BindContext::ALL {
+        for &bctx in &BindContext::KBM {
             let sel = *ctx_tab == bctx;
             let btn = egui::Button::new(
                 RichText::new(bctx.label())
@@ -139,62 +142,44 @@ fn draw_kbm_table(
             bind_row(ui, pal, "of_spr", "Sprint / Dodge", &mut kb.sprint, capturing_bind);
             bind_row(ui, pal, "of_jmp", "Jump / Climb", &mut kb.jump, capturing_bind);
             bind_row(ui, pal, "of_crh", "Crouch / Stealth", &mut kb.crouch_stealth, capturing_bind);
-            bind_row(ui, pal, "of_rst", "Rest / Sit Action", &mut kb.rest, capturing_bind);
             bind_row(ui, pal, "of_ent", "Enter / Exit Vehicle", &mut kb.enter_vehicle, capturing_bind);
-            bind_row(ui, pal, "of_int", "Interact (NPCs / World)", &mut kb.interact, capturing_bind);
+            bind_row(ui, pal, "of_int", "Interact (same game button as Enter)", &mut kb.interact, capturing_bind);
             bind_row(ui, pal, "of_cov", "Take Cover", &mut kb.cover, capturing_bind);
-            bind_row(ui, pal, "of_hol", "Holster / Draw Weapon", &mut kb.holster, capturing_bind);
-            bind_row(ui, pal, "of_wnk", "Waink App", &mut kb.waink_app, capturing_bind);
-            bind_row(ui, pal, "of_rad", "Radio Menu", &mut kb.radio_menu, capturing_bind);
-            bind_row(ui, pal, "of_qnv", "Quick Navigation", &mut kb.quick_nav, capturing_bind);
-            bind_row(ui, pal, "of_prt", "Partner Menu", &mut kb.partner_menu, capturing_bind);
-            bind_row(ui, pal, "of_det", "Detonate Explosives", &mut kb.detonate_explosives, capturing_bind);
-            bind_row(ui, pal, "of_phn", "Cellphone", &mut kb.cellphone, capturing_bind);
+            bind_row(ui, pal, "of_mel", "Punch (unarmed, left mouse)", &mut kb.melee, capturing_bind);
+            bind_row(ui, pal, "of_wlk", "Walk (hold)", &mut kb.walk, capturing_bind);
+            bind_row(ui, pal, "of_rsm", "Mouse Steers Right Stick (hold)", &mut kb.right_stick_mouse, capturing_bind);
+            bind_row(ui, pal, "of_wnk", "Phone (D-pad Up)", &mut kb.waink_app, capturing_bind);
+            bind_row(ui, pal, "of_prt", "D-pad Down", &mut kb.partner_menu, capturing_bind);
+            bind_row(ui, pal, "of_rad", "D-pad Left", &mut kb.radio_menu, capturing_bind);
+            bind_row(ui, pal, "of_qnv", "D-pad Right", &mut kb.quick_nav, capturing_bind);
         }
         BindContext::Aiming => {
             bind_row(ui, pal, "am_aim", "Aim / Focus", &mut kb.aim, capturing_bind);
             bind_row(ui, pal, "am_fir", "Fire / Attack", &mut kb.fire, capturing_bind);
-            bind_row(ui, pal, "am_whl", "Weapon Wheel", &mut kb.weapon_wheel, capturing_bind);
+            bind_row(ui, pal, "am_whl", "Weapon Wheel (hold) / Holster (tap)", &mut kb.weapon_wheel, capturing_bind);
             bind_row(ui, pal, "am_spc", "Special Ability", &mut kb.special_ability, capturing_bind);
             bind_row(ui, pal, "am_cov", "Snap to Cover", &mut kb.cover, capturing_bind);
             bind_row(ui, pal, "am_rel", "Reload Weapon", &mut kb.reload, capturing_bind);
         }
-        BindContext::Melee => {
-            bind_row(ui, pal, "ml_str", "Strike / Combo", &mut kb.melee_strike, capturing_bind);
-            bind_row(ui, pal, "ml_blk", "Block / Counter", &mut kb.melee_block, capturing_bind);
-            bind_row(ui, pal, "ml_ddg", "Dodge Roll", &mut kb.melee_dodge, capturing_bind);
-            bind_row(ui, pal, "ml_grp", "Grapple / Shove", &mut kb.melee_grapple, capturing_bind);
-            bind_row(ui, pal, "of_mel", "Quick Finisher", &mut kb.melee, capturing_bind);
-        }
+        // Not in the keyboard table's tabs (see `BindContext::KBM`).
+        BindContext::Melee | BindContext::Aircraft => {}
         BindContext::LandWaterVehicles => {
-            bind_row(ui, pal, "vh_acc", "Throttle / Accelerate", &mut kb.drive_accel, capturing_bind);
-            bind_row(ui, pal, "vh_brk", "Brake / Reverse", &mut kb.drive_brake, capturing_bind);
-            bind_row(ui, pal, "vh_stl", "Steer Left", &mut kb.steer_left, capturing_bind);
-            bind_row(ui, pal, "vh_str", "Steer Right", &mut kb.steer_right, capturing_bind);
             bind_row(ui, pal, "vh_hnd", "Handbrake", &mut kb.handbrake, capturing_bind);
             bind_row(ui, pal, "vh_ent", "Exit / Enter Vehicle", &mut kb.enter_vehicle, capturing_bind);
-            bind_row(ui, pal, "vh_npc", "Aim / Interact NPCs in Car", &mut kb.veh_aim_npc, capturing_bind);
-            bind_row(ui, pal, "vh_drv", "Fire Drive-By Weapon", &mut kb.veh_fire_driveby, capturing_bind);
-            bind_row(ui, pal, "vh_dck", "Duck Inside Vehicle", &mut kb.veh_duck, capturing_bind);
             bind_row(ui, pal, "vh_hrn", "Horn / Siren", &mut kb.horn, capturing_bind);
             bind_row(ui, pal, "vh_hdl", "Toggle Headlights", &mut kb.veh_headlights, capturing_bind);
             bind_row(ui, pal, "vh_rad", "Radio Wheel", &mut kb.radio_wheel, capturing_bind);
-            bind_row(ui, pal, "vh_lbk", "Look Behind (Vehicle)", &mut kb.look_behind_veh, capturing_bind);
-        }
-        BindContext::Aircraft => {
-            bind_row(ui, pal, "ar_tup", "Aircraft Throttle Up", &mut kb.air_throttle_up, capturing_bind);
-            bind_row(ui, pal, "ar_tdn", "Aircraft Throttle Down", &mut kb.air_throttle_down, capturing_bind);
-            bind_row(ui, pal, "ar_ywl", "Yaw / Rudder Left", &mut kb.air_yaw_left, capturing_bind);
-            bind_row(ui, pal, "ar_ywr", "Yaw / Rudder Right", &mut kb.air_yaw_right, capturing_bind);
-            bind_row(ui, pal, "ar_lgr", "Toggle Landing Gear", &mut kb.air_landing_gear, capturing_bind);
-            bind_row(ui, pal, "ar_cnt", "Countermeasures / Flares", &mut kb.air_countermeasures, capturing_bind);
+            helper_text(ui, pal, "Gas, brake and steering use the movement keys. The left mouse button fires from the vehicle, and middle mouse looks behind.");
         }
         BindContext::CameraMenu => {
             bind_row(ui, pal, "cm_cam", "Cycle Camera Angle", &mut kb.camera_mode, capturing_bind);
             bind_row(ui, pal, "cm_lbk", "Look Behind", &mut kb.look_behind, capturing_bind);
             bind_row(ui, pal, "cm_pau", "Pause Menu", &mut kb.pause_menu, capturing_bind);
             bind_row(ui, pal, "cm_map", "Open World Map", &mut kb.map_shortcut, capturing_bind);
-            bind_row(ui, pal, "cm_phn", "Open Phone / Waink", &mut kb.phone, capturing_bind);
+            bind_row(ui, pal, "cm_wtb", "Weapon Wheel: Switch Tab", &mut kb.wheel_tab, capturing_bind);
+            bind_row(ui, pal, "cm_spv", "Shop / Garage: Previous Tab", &mut kb.shop_prev, capturing_bind);
+            bind_row(ui, pal, "cm_snx", "Shop / Garage: Next Tab", &mut kb.shop_next, capturing_bind);
+            bind_row(ui, pal, "cm_sex", "Shop / Garage: Exit", &mut kb.shop_exit, capturing_bind);
             bind_row(ui, pal, "cm_acc", "Menu Confirm", &mut kb.accept, capturing_bind);
             bind_row(ui, pal, "cm_bck", "Menu Back / Cancel", &mut kb.back_cancel, capturing_bind);
         }
@@ -420,6 +405,12 @@ fn apply_captured_token(kb: &mut KeybindConfig, target_id: &str, token: &str) {
         "cm_phn" => Some(&mut kb.phone),
         "cm_acc" => Some(&mut kb.accept),
         "cm_bck" => Some(&mut kb.back_cancel),
+        "of_wlk" => Some(&mut kb.walk),
+        "of_rsm" => Some(&mut kb.right_stick_mouse),
+        "cm_wtb" => Some(&mut kb.wheel_tab),
+        "cm_spv" => Some(&mut kb.shop_prev),
+        "cm_snx" => Some(&mut kb.shop_next),
+        "cm_sex" => Some(&mut kb.shop_exit),
         _ => None,
     };
     if let Some(b) = field {

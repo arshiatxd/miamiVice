@@ -70,10 +70,12 @@ static CONFIG_REV: AtomicU64 = AtomicU64::new(0);
 static SENS_BITS: AtomicU32 = AtomicU32::new(0);
 static INVERT_Y: AtomicBool = AtomicBool::new(false);
 static WHEEL_INVERT: AtomicBool = AtomicBool::new(false);
-/// `lmb_melee` / `LARP_LMB_MELEE` (off by default): on foot and unarmed, the
+/// `lmb_melee` / `LARP_LMB_MELEE` (on by default): on foot and unarmed, the
 /// left mouse button also presses X (melee). Needs the weapon read
 /// (`crate::vehicle::is_unarmed`, build 1.0.2.1).
-static LMB_MELEE: AtomicBool = AtomicBool::new(false);
+static LMB_MELEE: AtomicBool = AtomicBool::new(true);
+/// `scroll_weapons` (on by default): the mouse wheel presses D-pad Left / Right.
+static SCROLL_WEAPONS: AtomicBool = AtomicBool::new(true);
 /// `ads_sensitivity` / `LARP_ADS_SENS` (1.0 by default: no change): the look
 /// sensitivity multiplier while aiming a weapon on foot (stick and direct camera).
 static ADS_SENS_BITS: AtomicU32 = AtomicU32::new(0);
@@ -216,22 +218,22 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         key: "reload",
         aliases: &["b"],
         label: "Reload / Melee (B)",
-        about: "Xbox B: reload weapon (R), melee/secondary (F), back in menus.",
-        default_text: "R, F",
+        about: "Xbox B: reload weapon (R), back in menus. In the weapon wheel R switches the wheel tab.",
+        default_text: "R",
     },
     ControlMeta {
         key: "enter_vehicle",
         aliases: &["y"],
         label: "Enter / Mount / Hijack (Y)",
         about: "Xbox Y: enter, mount, hijack, or exit vehicles.",
-        default_text: "E",
+        default_text: "F, E",
     },
     ControlMeta {
         key: "interact",
         aliases: &[],
         label: "Interact (D-pad Right)",
         about: "Context interact action (also drives D-pad Right).",
-        default_text: "G",
+        default_text: "none",
     },
     ControlMeta {
         key: "weapon_wheel",
@@ -252,21 +254,21 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         aliases: &["ls"],
         label: "Crouch / Horn (LS)",
         about: "Left stick click: crouch/stealth on foot, horn in vehicles.",
-        default_text: "Ctrl",
+        default_text: "C",
     },
     ControlMeta {
         key: "look_behind",
         aliases: &["rs"],
         label: "Look behind (RS)",
         about: "Right stick click: look behind you (MMB also triggers RS).",
-        default_text: "C",
+        default_text: "Mouse3",
     },
     ControlMeta {
         key: "focus",
         aliases: &[],
         label: "Focus / Special (LS+RS)",
         about: "Presses LS + RS together in one button (CapsLock, Mouse3, Mouse4, Mouse5, or any key).",
-        default_text: "CapsLock, Mouse3",
+        default_text: "CapsLock",
     },
     ControlMeta {
         key: "menu",
@@ -350,7 +352,7 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         aliases: &[],
         label: "Horn (in vehicle)",
         about: "Hold to sound the horn while driving (presses LS; needs keyboard_driving). Replaces that key's on-foot action in a vehicle. Set to none to unbind.",
-        default_text: "H",
+        default_text: "E",
     },
     ControlMeta {
         key: "radio_wheel",
@@ -364,7 +366,7 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         aliases: &[],
         label: "Headlights (in vehicle)",
         about: "While driving (keyboard_driving): toggles headlights (presses B; also duck if held). Replaces that key's on-foot action in a vehicle. Set to none to unbind.",
-        default_text: "L",
+        default_text: "H",
     },
 ];
 
@@ -401,6 +403,12 @@ struct Bindings {
     radio_vks: Vec<u8>,
     /// Held while driving: headlights (presses B). None by default.
     headlights_vks: Vec<u8>,
+    /// While the weapon wheel is open: switch its tab (RB with the held LB). R and Mouse3 by default.
+    wheel_tab_vks: Vec<u8>,
+    /// In a shop or garage menu: previous tab (LB), next tab (RB), exit (B). Q, E and Esc by default.
+    shop_prev_vks: Vec<u8>,
+    shop_next_vks: Vec<u8>,
+    shop_exit_vks: Vec<u8>,
 }
 
 fn parse_vk(name: &str) -> Option<u8> {
@@ -702,18 +710,20 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
     push_bind(&["menu", "start"], &[0x1B], MENU);
     push_bind(&["pause"], &[b'P'], MENU);
     push_bind(&["view", "back", "select"], &[b'V'], VIEW);
-    push_bind(&["map"], &[b'M'], MENU);
+    // The map is the pad's View button.
+    push_bind(&["map"], &[b'M'], VIEW);
     push_bind(&["a", "sprint"], &[0x10], A);
     push_bind(&["confirm"], &[0x0D], A);
     push_bind(&["x", "jump", "melee"], &[0x20], X);
-    push_bind(&["b", "reload"], &[b'R', b'F'], B);
+    push_bind(&["b", "reload"], &[b'R'], B);
     push_bind(&["cancel"], &[0x08], B);
-    push_bind(&["y", "enter_vehicle"], &[b'E'], Y);
-    push_bind(&["interact"], &[b'G'], RIGHT);
+    push_bind(&["y", "enter_vehicle"], &[b'F', b'E'], Y);
+    // E / F already press Y, which interacts and enters vehicles in this game.
+    push_bind(&["interact"], &[], RIGHT);
     push_bind(&["lb", "weapon_wheel"], &[0x09], LEFT_SHOULDER);
     push_bind(&["rb", "cover"], &[b'Q'], RIGHT_SHOULDER);
-    push_bind(&["ls", "crouch"], &[0x11], LEFT_STICK);
-    push_bind(&["rs", "look_behind"], &[b'C'], RIGHT_STICK);
+    push_bind(&["ls", "crouch"], &[b'C'], LEFT_STICK);
+    push_bind(&["rs", "look_behind"], &[0x04], RIGHT_STICK);
     push_bind(&["dpadup", "dpad_up"], &[0x26], UP);
     push_bind(&["dpaddown", "dpad_down"], &[0x28], DOWN);
     push_bind(&["dpadleft", "dpad_left"], &[0x25], LEFT);
@@ -746,7 +756,7 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
 
     Bindings {
         buttons,
-        focus_vks: keys_for(&["focus"], &[0x14, 0x04]),
+        focus_vks: keys_for(&["focus"], &[0x14]),
         left_trigger_vk: single_key(&["lt", "aim_key"], b'Z'),
         right_trigger_vk: single_key(&["rt", "shoot_key"], b'X'),
         move_up: single_key(&["moveup", "move_up"], b'W'),
@@ -756,9 +766,13 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
         handbrake_vk: single_key(&["handbrake"], 0x20),
         right_stick_mouse_vk: single_key(&["rightstickmouse", "right_stick_mouse"], 0xA5),
         walk_vks: walk_keys(custom),
-        horn_vks: optional_keys(&["horn"], &[b'H']),
+        horn_vks: optional_keys(&["horn"], &[b'E']),
         radio_vks: optional_keys(&["radio_wheel"], &[b'Q']),
-        headlights_vks: optional_keys(&["headlights"], &[b'L']),
+        headlights_vks: optional_keys(&["headlights"], &[b'H']),
+        wheel_tab_vks: optional_keys(&["wheel_tab"], &[b'R', 0x04]),
+        shop_prev_vks: optional_keys(&["shop_prev"], &[b'Q']),
+        shop_next_vks: optional_keys(&["shop_next"], &[b'E']),
+        shop_exit_vks: optional_keys(&["shop_exit"], &[0x1B]),
     }
 }
 
@@ -926,10 +940,13 @@ fn store() -> &'static Mutex<LiveStore> {
                 .and_then(|v| v.trim().parse::<f32>().ok())
                 .filter(|v| v.is_finite())
         };
+        // On by default: on foot and unarmed, the left mouse button punches.
         let lmb_melee = custom
             .get("lmb_melee")
             .map(|v| on_off(v))
-            .unwrap_or_else(|| mivc_core::env("MIVC_LMB_MELEE").is_ok_and(|v| on_off(v.trim())));
+            .or_else(|| mivc_core::env("MIVC_LMB_MELEE").ok().map(|v| on_off(v.trim())))
+            .unwrap_or(true);
+        let scroll_weapons = custom.get("scroll_weapons").map(|v| on_off(v)).unwrap_or(true);
         let ads_sens = custom
             .get("ads_sensitivity")
             .and_then(|v| v.parse::<f32>().ok())
@@ -945,6 +962,7 @@ fn store() -> &'static Mutex<LiveStore> {
             .unwrap_or(DEFAULT_WALK_SCALE)
             .clamp(0.1, 0.95);
         LMB_MELEE.store(lmb_melee, Ordering::Relaxed);
+        SCROLL_WEAPONS.store(scroll_weapons, Ordering::Relaxed);
         ADS_SENS_BITS.store(ads_sens.to_bits(), Ordering::Relaxed);
         WALK_SCALE_BITS.store(walk_scale.to_bits(), Ordering::Relaxed);
 
@@ -1290,7 +1308,7 @@ fn binding_key_names() -> Vec<&'static str> {
         names.push(m.key);
         names.extend(m.aliases.iter().copied());
     }
-    names.extend(["melee", "confirm", "cancel", "pause", "map"]);
+    names.extend(["melee", "confirm", "cancel", "pause", "map", "wheel_tab", "shop_prev", "shop_next", "shop_exit"]);
     names
 }
 
@@ -1580,6 +1598,41 @@ fn apply_lmb_melee(on_foot: bool, wheel_open: bool, mb: u32, enabled: bool, unar
 }
 
 /// The left stick shortened to `scale` (its direction kept) while walking.
+/// The weapon wheel's tab keys, and the shop / garage keys.
+///
+/// While the weapon wheel is open, a `wheel_tab` key (R, Mouse3) presses RB
+/// with the held LB, which switches the wheel's tab, in place of its own
+/// action (reload, look behind). In a shop or garage menu, `shop_prev` (Q)
+/// and `shop_next` (E) press LB / RB to page the tabs, and `shop_exit` (Esc)
+/// presses B in place of the pause menu.
+fn apply_menu_keys(cfg: &Bindings, keys: &[KeyState], mb: u32, wheel_open: bool, shop_open: bool, buttons: &mut u32) {
+    let held = |vks: &[u8]| any_bound_vk_held(keys, mb, vks);
+    let own = |vks: &[u8]| -> u32 {
+        cfg.buttons
+            .iter()
+            .filter(|&&(vk, _)| vks.contains(&vk))
+            .fold(0u32, |all, &(_, bit)| all | bit)
+    };
+    if wheel_open && held(&cfg.wheel_tab_vks) {
+        *buttons &= !(own(&cfg.wheel_tab_vks) | RIGHT_STICK);
+        *buttons |= RIGHT_SHOULDER;
+    }
+    if shop_open {
+        if held(&cfg.shop_prev_vks) {
+            *buttons &= !own(&cfg.shop_prev_vks);
+            *buttons |= LEFT_SHOULDER;
+        }
+        if held(&cfg.shop_next_vks) {
+            *buttons &= !own(&cfg.shop_next_vks);
+            *buttons |= RIGHT_SHOULDER;
+        }
+        if held(&cfg.shop_exit_vks) {
+            *buttons &= !own(&cfg.shop_exit_vks);
+            *buttons |= B;
+        }
+    }
+}
+
 fn walk_stick(x: f32, y: f32, scale: f32) -> (f32, f32) {
     let len = x.hypot(y);
     if len <= 0.001 {
@@ -2062,8 +2115,11 @@ fn eval_buttons(
     let mut buttons = cfg
         .buttons
         .iter()
-        .filter(|&&(vk, _)| {
+        .filter(|&&(vk, bit)| {
             !(driving && lean_key(vk))
+                // At the wheel L3 is the horn: only the horn keys press it
+                // there, so the crouch key (C) does not honk.
+                && !(driving && bit == LEFT_STICK)
                 && !(handbrake_active && vk == cfg.handbrake_vk)
                 // Horn / radio keys do that, not their on-foot action, at the wheel.
                 && !(in_vehicle
@@ -2197,6 +2253,9 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let mut buttons = eval_buttons(&cfg, keys, mb, driving, cinematic, direct_active);
 
     let wheel = WHEEL_ACCUM.swap(0, Ordering::Relaxed);
+    let wheel = if SCROLL_WEAPONS.load(Ordering::Relaxed) { wheel } else { 0 };
+    let shop_open = !wheel_open && crate::mousehook::is_shop_menu_active();
+    apply_menu_keys(&cfg, keys, mb, wheel_open, shop_open, &mut buttons);
     if wheel > 0 {
         buttons |= LEFT;
     } else if wheel < 0 {
@@ -2593,6 +2652,10 @@ mod tests {
             horn_vks: vec![b'H'],
             radio_vks: vec![b'Q'],
             headlights_vks: vec![b'L'],
+            wheel_tab_vks: vec![b'R', 0x04],
+            shop_prev_vks: vec![b'Q'],
+            shop_next_vks: vec![b'E'],
+            shop_exit_vks: vec![0x1B],
         }
     }
 
@@ -2724,14 +2787,47 @@ mod tests {
         let b = build_bindings(&HashMap::new());
         assert_eq!(eval_buttons(&b, &[ks(b'E')], 0, false, false, false), Y);
         assert_eq!(eval_buttons(&b, &[ks(b'R')], 0, false, false, false), B);
-        assert_eq!(eval_buttons(&b, &[ks(b'F')], 0, false, false, false), B);
-        assert_eq!(eval_buttons(&b, &[ks(b'G')], 0, false, false, false), RIGHT);
+        assert_eq!(eval_buttons(&b, &[ks(b'F')], 0, false, false, false), Y);
+        assert_eq!(eval_buttons(&b, &[ks(b'G')], 0, false, false, false), 0);
+        assert_eq!(eval_buttons(&b, &[ks(b'M')], 0, false, false, false), VIEW);
         assert_eq!(b.walk_vks, vec![0xA4]);
-        assert_eq!(b.focus_vks, vec![0x14, 0x04]);
+        assert_eq!(b.focus_vks, vec![0x14]);
         assert_eq!(b.right_stick_mouse_vk, 0xA5);
-        assert_eq!(b.horn_vks, vec![b'H']);
+        assert_eq!(b.horn_vks, vec![b'E']);
         assert_eq!(b.radio_vks, vec![b'Q']);
-        assert_eq!(b.headlights_vks, vec![b'L']);
+        assert_eq!(b.headlights_vks, vec![b'H']);
+    }
+
+    #[test]
+    fn wheel_tab_and_shop_keys_replace_their_own_action_only_there() {
+        let b = build_bindings(&HashMap::new());
+        let run = |keys: &[KeyState], mb: u32, wheel: bool, shop: bool| -> u32 {
+            let mut buttons = eval_buttons(&b, keys, mb, false, false, false);
+            apply_menu_keys(&b, keys, mb, wheel, shop, &mut buttons);
+            buttons
+        };
+        // R reloads and the middle button looks behind, except in the weapon wheel.
+        assert_eq!(run(&[ks(b'R')], 0, false, false), B);
+        assert_eq!(run(&[], MB_MIDDLE, false, false), RIGHT_STICK);
+        assert_eq!(run(&[ks(0x09), ks(b'R')], 0, true, false), LEFT_SHOULDER | RIGHT_SHOULDER);
+        assert_eq!(run(&[ks(0x09)], MB_MIDDLE, true, false), LEFT_SHOULDER | RIGHT_SHOULDER);
+        // In a shop or garage: Q / E page the tabs, Esc backs out instead of pausing.
+        assert_eq!(run(&[ks(b'Q')], 0, false, true), LEFT_SHOULDER);
+        assert_eq!(run(&[ks(b'E')], 0, false, true), RIGHT_SHOULDER);
+        assert_eq!(run(&[ks(0x1B)], 0, false, true), B);
+        assert_eq!(run(&[ks(0x08)], 0, false, true), B);
+        // Elsewhere E and F interact / enter (Y), Q takes cover (RB), Esc pauses.
+        assert_eq!(run(&[ks(b'E')], 0, false, false), Y);
+        assert_eq!(run(&[ks(b'F')], 0, false, false), Y);
+        assert_eq!(run(&[ks(b'Q')], 0, false, false), RIGHT_SHOULDER);
+        assert_eq!(run(&[ks(0x1B)], 0, false, false), MENU);
+        // C crouches (LS), CapsLock is the ability (LS + RS).
+        assert_eq!(run(&[ks(b'C')], 0, false, false), LEFT_STICK);
+        assert_eq!(run(&[ks(0x14)], 0, false, false), LEFT_STICK | RIGHT_STICK);
+        // Driving: C does not honk, E is the horn (L3), F still exits (Y).
+        assert_eq!(eval_buttons(&b, &[ks(b'C')], 0, true, false, false), 0);
+        assert_eq!(eval_buttons(&b, &[ks(b'E')], 0, true, false, false), LEFT_STICK);
+        assert_eq!(eval_buttons(&b, &[ks(b'F')], 0, true, false, false), Y);
     }
 
     #[test]

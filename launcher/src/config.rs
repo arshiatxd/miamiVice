@@ -10,7 +10,7 @@ use crate::gpu::{GpuTier, GpuVendor, HardwareInfo};
 pub const FRAME_LOCK_VSYNC: u32 = 0;
 pub const FRAME_LOCK_MAX_CAP: u32 = 240;
 pub const FRAME_LOCK_UNLIMITED: u32 = 241;
-pub const CURRENT_CONFIG_REVISION: u32 = 2;
+pub const CURRENT_CONFIG_REVISION: u32 = 3;
 
 fn default_legacy_config_revision() -> u32 {
     0
@@ -389,12 +389,22 @@ pub enum BindContext {
 }
 
 impl BindContext {
+    /// Every context, for the controller diagram's pages.
     pub const ALL: [Self; 6] = [
         Self::OnFoot,
         Self::Aiming,
         Self::Melee,
         Self::LandWaterVehicles,
         Self::Aircraft,
+        Self::CameraMenu,
+    ];
+
+    /// The keyboard and mouse table's tabs. Melee and Aircraft are not listed:
+    /// the game reads no separate keys for them (punch is a row under On Foot).
+    pub const KBM: [Self; 4] = [
+        Self::OnFoot,
+        Self::Aiming,
+        Self::LandWaterVehicles,
         Self::CameraMenu,
     ];
 
@@ -406,7 +416,7 @@ impl BindContext {
             Self::Melee => "Melee",
             Self::LandWaterVehicles => "Land / Water Vehicles",
             Self::Aircraft => "Aircraft",
-            Self::CameraMenu => "Camera & Menu",
+            Self::CameraMenu => "Camera & Menus",
         }
     }
 }
@@ -468,6 +478,12 @@ pub struct ContextActionMap {
     pub phone: ActionBind,
     pub accept: ActionBind,
     pub back_cancel: ActionBind,
+    pub walk: ActionBind,
+    pub right_stick_mouse: ActionBind,
+    pub wheel_tab: ActionBind,
+    pub shop_prev: ActionBind,
+    pub shop_next: ActionBind,
+    pub shop_exit: ActionBind,
     pub scroll_weapons: bool,
     pub drive_ws_triggers: bool,
     pub vehicle_auto_center: bool,
@@ -486,12 +502,12 @@ impl ContextActionMap {
             move_right: ActionBind::new("D", "", BindTrigger::Press),
             sprint: ActionBind::new("LShift", "", BindTrigger::Hold),
             jump: ActionBind::new("Space", "", BindTrigger::Tap),
-            crouch_stealth: ActionBind::new("LControl", "", BindTrigger::Press),
-            enter_vehicle: ActionBind::new("E", "", BindTrigger::Tap),
-            interact: ActionBind::new("G", "", BindTrigger::Press),
+            crouch_stealth: ActionBind::new("C", "", BindTrigger::Press),
+            enter_vehicle: ActionBind::new("F", "", BindTrigger::Tap),
+            interact: ActionBind::new("E", "", BindTrigger::Press),
             cover: ActionBind::new("Q", "", BindTrigger::Press),
             reload: ActionBind::new("R", "", BindTrigger::Tap),
-            melee: ActionBind::new("F", "", BindTrigger::Hold),
+            melee: ActionBind::new("MouseLeft", "", BindTrigger::Press),
             holster: ActionBind::new("Tab", "", BindTrigger::Tap),
             waink_app: ActionBind::new("Up", "", BindTrigger::Hold),
             radio_menu: ActionBind::new("Left", "", BindTrigger::Press),
@@ -505,17 +521,17 @@ impl ContextActionMap {
             steer_left: ActionBind::new("A", "", BindTrigger::Press),
             steer_right: ActionBind::new("D", "", BindTrigger::Press),
             handbrake: ActionBind::new("Space", "", BindTrigger::Press),
-            horn: ActionBind::new("H", "", BindTrigger::Tap),
+            horn: ActionBind::new("E", "", BindTrigger::Tap),
             radio_wheel: ActionBind::new("Q", "", BindTrigger::Hold),
-            look_behind_veh: ActionBind::new("C", "", BindTrigger::Press),
+            look_behind_veh: ActionBind::new("Mouse3", "", BindTrigger::Press),
             veh_aim_npc: ActionBind::new("MouseRight", "", BindTrigger::Hold),
             veh_fire_driveby: ActionBind::new("MouseLeft", "", BindTrigger::Press),
             veh_duck: ActionBind::new("X", "LControl", BindTrigger::Press),
-            veh_headlights: ActionBind::new("L", "", BindTrigger::Tap),
+            veh_headlights: ActionBind::new("H", "", BindTrigger::Tap),
             fire: ActionBind::new("MouseLeft", "", BindTrigger::Press),
             aim: ActionBind::new("MouseRight", "", BindTrigger::Hold),
             weapon_wheel: ActionBind::new("Tab", "", BindTrigger::Hold),
-            special_ability: ActionBind::new("CapsLock", "Mouse3", BindTrigger::Press),
+            special_ability: ActionBind::new("CapsLock", "", BindTrigger::Press),
             melee_strike: ActionBind::new("MouseLeft", "F", BindTrigger::Press),
             melee_block: ActionBind::new("Space", "Q", BindTrigger::Hold),
             melee_dodge: ActionBind::new("Space", "", BindTrigger::Tap),
@@ -527,12 +543,18 @@ impl ContextActionMap {
             air_landing_gear: ActionBind::new("G", "", BindTrigger::Tap),
             air_countermeasures: ActionBind::new("X", "", BindTrigger::Press),
             camera_mode: ActionBind::new("V", "", BindTrigger::Tap),
-            look_behind: ActionBind::new("C", "", BindTrigger::Press),
+            look_behind: ActionBind::new("Mouse3", "", BindTrigger::Press),
             pause_menu: ActionBind::new("Escape", "P", BindTrigger::Press),
             map_shortcut: ActionBind::new("M", "", BindTrigger::Tap),
             phone: ActionBind::new("Up", "", BindTrigger::Tap),
             accept: ActionBind::new("Enter", "", BindTrigger::Press),
             back_cancel: ActionBind::new("Backspace", "", BindTrigger::Press),
+            walk: ActionBind::new("LAlt", "", BindTrigger::Hold),
+            right_stick_mouse: ActionBind::new("RAlt", "", BindTrigger::Hold),
+            wheel_tab: ActionBind::new("R", "Mouse3", BindTrigger::Press),
+            shop_prev: ActionBind::new("Q", "", BindTrigger::Press),
+            shop_next: ActionBind::new("E", "", BindTrigger::Press),
+            shop_exit: ActionBind::new("Escape", "", BindTrigger::Press),
             scroll_weapons: true,
             drive_ws_triggers: true,
             vehicle_auto_center: false,
@@ -540,6 +562,33 @@ impl ContextActionMap {
             control_scheme: 0,
             controller_binds: BTreeMap::new(),
         }
+    }
+}
+
+impl ContextActionMap {
+    /// Moves actions still on the pre-1.0.9 default keys to the new layout
+    /// (F vehicle, E interact, C crouch, LMB punch, CapsLock ability, middle
+    /// mouse look behind, E horn, H headlights). Rebound actions are kept.
+    pub fn migrate_to_layout_v3(&mut self) {
+        fn swap(cur: &mut ActionBind, old: ActionBind, new: &ActionBind) {
+            if *cur == old {
+                *cur = new.clone();
+            }
+        }
+        let new = Self::defaults();
+        swap(&mut self.crouch_stealth, ActionBind::new("LControl", "", BindTrigger::Press), &new.crouch_stealth);
+        swap(&mut self.enter_vehicle, ActionBind::new("E", "", BindTrigger::Tap), &new.enter_vehicle);
+        swap(&mut self.interact, ActionBind::new("G", "", BindTrigger::Press), &new.interact);
+        swap(&mut self.melee, ActionBind::new("F", "", BindTrigger::Hold), &new.melee);
+        swap(&mut self.horn, ActionBind::new("H", "", BindTrigger::Tap), &new.horn);
+        swap(&mut self.veh_headlights, ActionBind::new("L", "", BindTrigger::Tap), &new.veh_headlights);
+        swap(&mut self.look_behind_veh, ActionBind::new("C", "", BindTrigger::Press), &new.look_behind_veh);
+        swap(&mut self.look_behind, ActionBind::new("C", "", BindTrigger::Press), &new.look_behind);
+        swap(
+            &mut self.special_ability,
+            ActionBind::new("CapsLock", "Mouse3", BindTrigger::Press),
+            &new.special_ability,
+        );
     }
 }
 
@@ -1474,6 +1523,10 @@ impl LauncherConfig {
             }
             changed = true;
         }
+        if self.config_revision < 3 {
+            self.keybinds.migrate_to_layout_v3();
+            changed = true;
+        }
         if self.config_revision < CURRENT_CONFIG_REVISION {
             self.config_revision = CURRENT_CONFIG_REVISION;
             changed = true;
@@ -1620,11 +1673,29 @@ impl LauncherConfig {
         for (k, v) in &kb.controller_binds {
             remap_lines.push_str(&format!("{k} = {v}\r\n"));
         }
-        let b_ini = match (kb.reload.to_ini_value(), kb.melee.to_ini_value()) {
-            (r, m) if !r.is_empty() && !m.is_empty() => format!("{r},{m}"),
-            (r, _) if !r.is_empty() => r,
-            (_, m) => m,
+        // B is reload / back only; melee is the left mouse button when unarmed
+        // (`lmb_melee`), since the game's punch is X, not B.
+        let b_ini = kb.reload.to_ini_value();
+        // The game's Y both enters vehicles and interacts, so both rows feed `y`
+        // and `interact` (D-pad Right) stays unbound.
+        let y_ini = [kb.enter_vehicle.to_ini_value(), kb.interact.to_ini_value()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(",");
+        let is_lmb = |s: &str| matches!(s.trim().to_ascii_lowercase().as_str(), "mouseleft" | "mouse1" | "lmb");
+        let lmb_on = if is_lmb(&kb.melee.primary) || is_lmb(&kb.melee.secondary) { 1 } else { 0 };
+        let scroll_on = if kb.scroll_weapons { 1 } else { 0 };
+        let or_none = |b: &ActionBind| {
+            let v = b.to_ini_value();
+            if v.is_empty() { "none".to_owned() } else { v }
         };
+        let walk_ini = or_none(&kb.walk);
+        let rsm_ini = or_none(&kb.right_stick_mouse);
+        let wtab_ini = or_none(&kb.wheel_tab);
+        let sprev_ini = or_none(&kb.shop_prev);
+        let snext_ini = or_none(&kb.shop_next);
+        let sexit_ini = or_none(&kb.shop_exit);
         let body = format!(
             "# MiamiVice Multi-Context Controls (controls.ini)\r\n\
              [Controls]\r\n\
@@ -1632,6 +1703,8 @@ impl LauncherConfig {
              sensitivity = {:.3}\r\n\
              invert_y = {}\r\n\
              wheel_invert = {}\r\n\
+             lmb_melee = {lmb_on}\r\n\
+             scroll_weapons = {scroll_on}\r\n\
              keyboard_driving = {}\r\n\
              vehicle_auto_center = {}\r\n\
              move_up = {}\r\n\
@@ -1648,8 +1721,12 @@ impl LauncherConfig {
              ls = {}\r\n\
              rs = {}\r\n\
              focus = {}\r\n\
-             walk = LAlt\r\n\
-             right_stick_mouse = RAlt\r\n\
+             walk = {walk_ini}\r\n\
+             right_stick_mouse = {rsm_ini}\r\n\
+             wheel_tab = {wtab_ini}\r\n\
+             shop_prev = {sprev_ini}\r\n\
+             shop_next = {snext_ini}\r\n\
+             shop_exit = {sexit_ini}\r\n\
              horn = {}\r\n\
              radio_wheel = {}\r\n\
              headlights = {}\r\n\
@@ -1749,8 +1826,8 @@ impl LauncherConfig {
             kb.sprint.to_ini_value(),
             b_ini,
             kb.jump.to_ini_value(),
-            kb.enter_vehicle.to_ini_value(),
-            kb.interact.to_ini_value(),
+            y_ini,
+            "none",
             kb.weapon_wheel.to_ini_value(),
             kb.cover.to_ini_value(),
             kb.crouch_stealth.to_ini_value(),
@@ -1777,7 +1854,7 @@ impl LauncherConfig {
             kb.jump.to_ini_value(),
             kb.crouch_stealth.to_ini_value(),
             kb.enter_vehicle.to_ini_value(),
-            kb.interact.to_ini_value(),
+            "none",
             kb.cover.to_ini_value(),
             kb.reload.to_ini_value(),
             kb.melee.to_ini_value(),
@@ -2152,28 +2229,38 @@ mod tests {
         cfg.data_root = tmp.to_string_lossy().into_owned();
         cfg.runtime_dir = tmp.to_string_lossy().into_owned();
 
-        assert_eq!(cfg.keybinds.enter_vehicle.primary, "E");
-        assert_eq!(cfg.keybinds.interact.primary, "G");
+        assert_eq!(cfg.keybinds.enter_vehicle.primary, "F");
+        assert_eq!(cfg.keybinds.interact.primary, "E");
+        assert_eq!(cfg.keybinds.crouch_stealth.primary, "C");
+        assert_eq!(cfg.keybinds.look_behind.primary, "Mouse3");
         assert_eq!(cfg.keybinds.reload.primary, "R");
-        assert_eq!(cfg.keybinds.melee.primary, "F");
+        assert_eq!(cfg.keybinds.melee.primary, "MouseLeft");
         assert_eq!(cfg.keybinds.special_ability.primary, "CapsLock");
-        assert_eq!(cfg.keybinds.special_ability.secondary, "Mouse3");
+        assert_eq!(cfg.keybinds.special_ability.secondary, "");
         assert!((cfg.sharpening - 0.10).abs() < 1e-6);
 
         let ini_path = cfg.write_controls_ini();
         let text = std::fs::read_to_string(&ini_path).unwrap();
-        assert!(text.contains("y = tap:E\r\n"));
-        assert!(text.contains("b = tap:R,hold:F\r\n"));
-        assert!(text.contains("interact = G\r\n"));
-        assert!(text.contains("focus = CapsLock,Mouse3\r\n"));
-        assert!(text.contains("walk = LAlt\r\n"));
-        assert!(text.contains("right_stick_mouse = RAlt\r\n"));
-        assert!(text.contains("horn = tap:H\r\n"));
-        assert!(text.contains("radio_wheel = hold:Q\r\n"));
-        assert!(text.contains("headlights = tap:L\r\n"));
+        assert!(text.contains("y = tap:F,E\r\n"), "{text}");
+        assert!(text.contains("b = tap:R\r\n"), "{text}");
+        assert!(text.contains("interact = none\r\n"), "{text}");
+        assert!(text.contains("focus = CapsLock\r\n"), "{text}");
+        assert!(text.contains("ls = C\r\n"), "{text}");
+        assert!(text.contains("rs = Mouse3\r\n"), "{text}");
+        assert!(text.contains("lmb_melee = 1\r\n"), "{text}");
+        assert!(text.contains("scroll_weapons = 1\r\n"), "{text}");
+        assert!(text.contains("walk = hold:LAlt\r\n"), "{text}");
+        assert!(text.contains("right_stick_mouse = hold:RAlt\r\n"), "{text}");
+        assert!(text.contains("wheel_tab = R,Mouse3\r\n"), "{text}");
+        assert!(text.contains("shop_prev = Q\r\n"), "{text}");
+        assert!(text.contains("shop_next = E\r\n"), "{text}");
+        assert!(text.contains("shop_exit = Escape\r\n"), "{text}");
+        assert!(text.contains("horn = tap:E\r\n"), "{text}");
+        assert!(text.contains("radio_wheel = hold:Q\r\n"), "{text}");
+        assert!(text.contains("headlights = tap:H\r\n"), "{text}");
         // Later sections must not overwrite [Controls] b / interact / ls / lb.
         assert_eq!(text.matches("\nb = ").count(), 1);
-        assert_eq!(text.matches("\ninteract = ").count(), 2); // [Controls] + [OnFoot] both G
+        assert_eq!(text.matches("\ninteract = none").count(), 2); // [Controls] + [OnFoot] agree
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -2272,6 +2359,27 @@ mod tests {
         assert!(text3.contains("max_tex_upgrades_per_frame = 2"), "{text3}");
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn layout_v3_migration_moves_untouched_old_defaults_and_keeps_rebinds() {
+        let mut cfg: LauncherConfig = serde_json::from_str(r#"{"config_revision": 2}"#).unwrap();
+        let kb = &mut cfg.keybinds;
+        kb.crouch_stealth = ActionBind::new("LControl", "", BindTrigger::Press);
+        kb.enter_vehicle = ActionBind::new("E", "", BindTrigger::Tap);
+        kb.interact = ActionBind::new("G", "", BindTrigger::Press);
+        kb.melee = ActionBind::new("F", "", BindTrigger::Hold);
+        // A user rebind of look behind must survive.
+        kb.look_behind = ActionBind::new("B", "", BindTrigger::Press);
+        assert!(cfg.apply_migrations());
+        let kb = &cfg.keybinds;
+        assert_eq!(kb.crouch_stealth.primary, "C");
+        assert_eq!(kb.enter_vehicle.primary, "F");
+        assert_eq!(kb.interact.primary, "E");
+        assert_eq!(kb.melee.primary, "MouseLeft");
+        assert_eq!(kb.look_behind.primary, "B");
+        assert_eq!(cfg.config_revision, CURRENT_CONFIG_REVISION);
+        assert!(!cfg.apply_migrations());
     }
 
     #[test]
