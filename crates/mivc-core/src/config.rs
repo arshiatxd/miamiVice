@@ -88,11 +88,12 @@ pub fn cache_dir_at(dir: &Path) -> Result<PathBuf> {
 
 /// `%LOCALAPPDATA%/miamivice/<name>` (preserving existing `larp/<name>` if present).
 fn default_dir(name: &str) -> Result<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .or_else(|| std::env::var_os("XDG_CACHE_HOME"))
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
-        .context("cannot determine a user directory; set MIVC_CACHE_DIR and MIVC_DATA_DIR")?;
+    let base = default_base(
+        std::env::var_os("LOCALAPPDATA").as_deref(),
+        std::env::var_os("XDG_CACHE_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )
+    .context("cannot determine a user directory; set MIVC_CACHE_DIR and MIVC_DATA_DIR")?;
     let legacy = base.join("larp").join(name);
     if legacy.exists() {
         return Ok(legacy);
@@ -209,5 +210,42 @@ mod tests {
         let inside = Path::new(env!("CARGO_MANIFEST_DIR")).join("pipelines-never-made");
         assert!(cache_dir_at(&inside).is_err());
         assert!(!inside.exists());
+    }
+}
+
+/// The folder [`default_dir`] is under: `LOCALAPPDATA`, else
+/// `XDG_CACHE_HOME`, else `.cache` in `HOME`. A value that is empty or not
+/// absolute is as unset, so the folders are never made relative to the
+/// folder the runtime was started in.
+fn default_base(
+    local: Option<&std::ffi::OsStr>,
+    xdg: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    let absolute = |v: Option<&std::ffi::OsStr>| v.map(PathBuf::from).filter(|p| p.is_absolute());
+    absolute(local)
+        .or_else(|| absolute(xdg))
+        .or_else(|| absolute(home).map(|h| h.join(".cache")))
+}
+
+#[cfg(all(test, windows))]
+mod base_tests {
+    use super::default_base;
+    use std::ffi::OsStr;
+    use std::path::PathBuf;
+
+    #[test]
+    fn an_empty_or_relative_base_folder_is_as_unset() {
+        let s = |v: &'static str| Some(OsStr::new(v));
+        let home = s("C:\\Users\\u");
+        let cache = Some(PathBuf::from("C:\\Users\\u\\.cache"));
+        assert_eq!(default_base(s(""), None, home), cache);
+        assert_eq!(default_base(s(""), s(""), home), cache);
+        assert_eq!(default_base(s("AppData\\Local"), s("cache"), home), cache);
+        assert_eq!(
+            default_base(s("C:\\Users\\u\\AppData\\Local"), None, home),
+            Some(PathBuf::from("C:\\Users\\u\\AppData\\Local"))
+        );
+        assert_eq!(default_base(s(""), s("relative"), s("")), None);
     }
 }
