@@ -109,6 +109,13 @@ struct ShadowRaysHit
 
 // The candidate body (07c9 C 0x2450, J 0x4224): 0xFFFFFFFF commits the candidate, 0 rejects it. `kind` is the
 // hit kind the walk holds at its entry and `bound` the t the matched path compares with (below).
+// Whether view heap slot `slot` (a light record's) shows a host ray-tracing structure: one of the title's
+// slots whose shift is the structure mark (mivc_shader::emit::SHIFT_STRUCTURE), which the layer writes with
+// the slot's structure view and only then. Any other slot is not traced (the ray misses): a texture, buffer
+// or null view read as a structure is undefined, and on AMD RDNA 2 the walk took its bytes as a node
+// address and page-faulted or hung the GPU at the world's first frames.
+static const uint SHIFT_STRUCTURE = 0x80u;
+bool shows_structure(uint slot) { return slot < TITLE_LIMIT && view_shifts.Load<uint>(slot * 4) == SHIFT_STRUCTURE; }
 uint shadow_rays_body_at(ShadowRaysCandidate c, ShadowRaysPass p, SamplerState s0, uint kind, float bound)
 {
     uint _10174 = c.contribution; // instance +52 (0x2484)
