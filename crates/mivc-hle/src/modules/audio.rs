@@ -657,9 +657,6 @@ struct Taken {
     blocks: usize,
     takes: u32,
     partial_takes: u32,
-    /// Blocks the decoder published since the voice was enabled: a mixer
-    /// read before the first one is the voice starting, not running dry.
-    published: usize,
 }
 
 /// The mixer's read command must not wait for decoding: it only takes
@@ -699,129 +696,6 @@ static XMA: RwLock<Xma> = RwLock::new(Xma::EMPTY);
 
 fn xma() -> RwLockReadGuard<'static, Xma> {
     XMA.read().unwrap_or_else(|e| e.into_inner())
-}
-
-/// How often the decoder's health goes to the log.
-const HEALTH_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
-/// A decoding pass at least this long is slow: one output block of a mono
-/// voice lasts 2.7 ms at 48 kHz.
-const SLOW_PASS_US: u64 = 4_000;
-/// A wait between two decoder passes at least this long is counted; the
-/// thread naps 2 ms between passes.
-const LONG_GAP_US: u64 = 20_000;
-
-/// The XMA decoder's health, logged at INFO once a minute, so a normal log
-/// shows when sound broke up and on which side: our decoder or the title.
-struct Health {
-    late: AtomicU64,
-    starved: AtomicU64,
-    missing: AtomicU64,
-    slow: AtomicU64,
-    slow_max_us: AtomicU64,
-    gap_max_us: AtomicU64,
-    long_gaps: AtomicU64,
-}
-
-static HEALTH: Health = Health::new();
-
-/// One minute of `Health`, taken and reset.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-struct HealthMinute {
-    /// Mixer reads that took more blocks than were decoded while the voice
-    /// had input: our decoder was late.
-    late: u64,
-    /// The same with no input left: the title had not refilled it in time.
-    starved: u64,
-    /// Blocks the mixer took that were never decoded, of both kinds.
-    missing: u64,
-    /// Decoding passes of `SLOW_PASS_US` or more, and the longest.
-    slow: u64,
-    slow_max_us: u64,
-    /// The longest time between the starts of two decoder passes, and the
-    /// count of those of `LONG_GAP_US` or more.
-    gap_max_us: u64,
-    long_gaps: u64,
-}
-
-impl Health {
-    const fn new() -> Self {
-        Self {
-            late: AtomicU64::new(0),
-            starved: AtomicU64::new(0),
-            missing: AtomicU64::new(0),
-            slow: AtomicU64::new(0),
-            slow_max_us: AtomicU64::new(0),
-            gap_max_us: AtomicU64::new(0),
-            long_gaps: AtomicU64::new(0),
-        }
-    }
-
-    /// A mixer read of `blocks` with `filled` decoded blocks waiting.
-    fn note_take(&self, blocks: u32, filled: u32, input: bool) {
-        if blocks <= filled {
-            return;
-        }
-        let kind = if input { &self.late } else { &self.starved };
-        kind.fetch_add(1, Ordering::Relaxed);
-        self.missing.fetch_add(u64::from(blocks - filled), Ordering::Relaxed);
-    }
-
-    fn note_pass(&self, took: std::time::Duration) {
-        let us = u64::try_from(took.as_micros()).unwrap_or(u64::MAX);
-        if us >= SLOW_PASS_US {
-            self.slow.fetch_add(1, Ordering::Relaxed);
-            self.slow_max_us.fetch_max(us, Ordering::Relaxed);
-        }
-    }
-
-    fn note_gap(&self, gap: std::time::Duration) {
-        let us = u64::try_from(gap.as_micros()).unwrap_or(u64::MAX);
-        self.gap_max_us.fetch_max(us, Ordering::Relaxed);
-        if us >= LONG_GAP_US {
-            self.long_gaps.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
-    fn take(&self) -> HealthMinute {
-        HealthMinute {
-            late: self.late.swap(0, Ordering::Relaxed),
-            starved: self.starved.swap(0, Ordering::Relaxed),
-            missing: self.missing.swap(0, Ordering::Relaxed),
-            slow: self.slow.swap(0, Ordering::Relaxed),
-            slow_max_us: self.slow_max_us.swap(0, Ordering::Relaxed),
-            gap_max_us: self.gap_max_us.swap(0, Ordering::Relaxed),
-            long_gaps: self.long_gaps.swap(0, Ordering::Relaxed),
-        }
-    }
-}
-
-impl HealthMinute {
-    /// The log line; `cargo xtask logstats` reads it back.
-    fn line(&self) -> String {
-        format!(
-            "audio: in the last 60 s: {} ring underruns with input (decoder late), {} with no input (title late), \
-             {} blocks missing; {} slow decoding passes (longest {:.1} ms); decoder wake gap longest {:.1} ms, {} over 20 ms",
-            self.late,
-            self.starved,
-            self.missing,
-            self.slow,
-            self.slow_max_us as f64 / 1000.0,
-            self.gap_max_us as f64 / 1000.0,
-            self.long_gaps,
-        )
-    }
-}
-
-/// Decoded blocks waiting in a ring, from the read block to the write block:
-/// all of them when the decoder marked it full (the room bit cleared).
-fn ring_filled(write: u32, read: u32, room: bool, size: u32) -> u32 {
-    if size == 0 {
-        return 0;
-    }
-    if !room {
-        return size;
-    }
-    (write % size + size - read % size) % size
 }
 
 /// A context's words in title memory.
@@ -1020,17 +894,6 @@ impl Xma {
         // decoder never holds it over decoding or copying output samples.
         let mut taken = lock(&self.slots[index as usize].ring);
         let size = context.field(0, 22, 5).max(1);
-        if taken.published > 0
-            && self.slots[index as usize].state.load(Ordering::Acquire) == SLOT_ACTIVE
-        {
-            let filled = ring_filled(
-                context.field(0, 27, 5),
-                context.field(9, 0, 5),
-                context.field(1, 31, 1) != 0,
-                size,
-            );
-            HEALTH.note_take(blocks, filled, context.field(0, 20, 2) != 0);
-        }
         // The count is the title's: reduced first, so the sum stays small.
         let read = (context.field(9, 0, 5) + blocks % size) % size;
         context.set_field(9, 0, 5, read);
@@ -1091,7 +954,6 @@ impl Xma {
             first = false;
         }
         let took = start.elapsed();
-        HEALTH.note_pass(took);
         if took.as_millis() >= 4 {
             tracing::debug!(active, ms = took.as_millis(), "slow XMA decoding pass");
         }
@@ -1150,8 +1012,7 @@ fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>) -> bool {
 /// Recheck the live read position. A mixer read during decoding may have
 /// freed room, so using the snapshot here could lose that update.
 fn publish(context: Context, size: u32, write: u32, ring: &Mutex<Taken>) {
-    let mut taken = lock(ring);
-    taken.published += 1;
+    let _ring = lock(ring);
     context.set_field(0, 27, 5, write);
     // Keep our read-offset wrap fix too: an out-of-range read block must
     // not leave a looping stream filling forever.
@@ -1397,17 +1258,7 @@ fn wake_decoder() {
                     unsafe { SetThreadPriority(GetCurrentThread(), priority) };
                 }
                 let mut busy = Vec::new();
-                let mut last_pass = Instant::now();
-                let mut reported = last_pass;
                 loop {
-                    let now = Instant::now();
-                    HEALTH.note_gap(now.duration_since(last_pass));
-                    last_pass = now;
-                    // Tests read the counters themselves.
-                    if !cfg!(test) && now.duration_since(reported) >= HEALTH_EVERY {
-                        reported = now;
-                        tracing::info!("{}", HEALTH.take().line());
-                    }
                     DIRTY.store(false, Ordering::SeqCst);
                     #[cfg(feature = "diagnostics")]
                     voice_log(&xma());
@@ -1971,101 +1822,6 @@ mod tests {
         state.advance_read(0, 3);
         publish(context, 4, 0, ring);
         assert_eq!(context.snapshot(&lock(ring)).field(1, 31, 1), 0);
-    }
-
-    #[test]
-    fn xma_ring_filled_counts_blocks_from_read_to_write() {
-        assert_eq!(ring_filled(0, 0, true, 4), 0, "empty");
-        assert_eq!(ring_filled(0, 0, false, 4), 4, "full");
-        assert_eq!(ring_filled(3, 1, true, 4), 2);
-        assert_eq!(ring_filled(1, 3, true, 4), 2, "wrapped");
-        assert_eq!(ring_filled(6, 1, true, 4), 1, "out-of-range write wraps");
-        assert_eq!(ring_filled(1, 1, true, 0), 0);
-    }
-
-    #[test]
-    fn xma_health_counts_until_the_minute_is_taken() {
-        use std::time::Duration;
-        let h = Health::new();
-        h.note_pass(Duration::from_millis(3));
-        h.note_pass(Duration::from_millis(5));
-        h.note_pass(Duration::from_millis(9));
-        h.note_gap(Duration::from_millis(2));
-        h.note_gap(Duration::from_millis(25));
-        h.note_gap(Duration::from_millis(60));
-        h.note_take(2, 2, true);
-        h.note_take(3, 1, true);
-        h.note_take(1, 0, false);
-        let m = h.take();
-        assert_eq!(
-            m,
-            HealthMinute {
-                late: 1,
-                starved: 1,
-                missing: 3,
-                slow: 2,
-                slow_max_us: 9_000,
-                gap_max_us: 60_000,
-                long_gaps: 2,
-            }
-        );
-        assert_eq!(h.take(), HealthMinute::default(), "taking resets");
-    }
-
-    #[test]
-    fn xma_health_line_names_every_counter() {
-        let m = HealthMinute {
-            late: 3,
-            starved: 1,
-            missing: 7,
-            slow: 2,
-            slow_max_us: 6_500,
-            gap_max_us: 41_300,
-            long_gaps: 4,
-        };
-        assert_eq!(
-            m.line(),
-            "audio: in the last 60 s: 3 ring underruns with input (decoder late), 1 with no input (title late), \
-             7 blocks missing; 2 slow decoding passes (longest 6.5 ms); decoder wake gap longest 41.3 ms, 4 over 20 ms"
-        );
-    }
-
-    #[test]
-    fn xma_mixer_reads_past_the_decoded_blocks_count_as_underruns() {
-        let _serial = lock(&CONTEXT_TESTS);
-        let mut words = [0u32; 16];
-        let state = Xma { array: words.as_mut_ptr() as usize, slots: vec![Slot::default()] };
-        state.slots[0].state.store(SLOT_ACTIVE, Ordering::Release);
-        let context = state.context(0).unwrap();
-        let underruns = || {
-            let m = HEALTH.take();
-            (m.late, m.starved, m.missing)
-        };
-        context.set(0, 4 << 22 | 1 << 20);
-        context.set(1, 1 << 31);
-        let _ = underruns();
-        // Before the first block is published the voice is starting.
-        state.advance_read(0, 1);
-        assert_eq!(underruns(), (0, 0, 0));
-        // Two blocks decoded (read 1, write 3) and two taken.
-        context.set(0, 4 << 22 | 1 << 20 | 3 << 27);
-        context.set(9, 1);
-        lock(&state.slots[0].ring).published = 1;
-        state.advance_read(0, 2);
-        assert_eq!(underruns(), (0, 0, 0));
-        // Empty now, with input there: the decoder was late.
-        state.advance_read(0, 1);
-        assert_eq!(underruns(), (1, 0, 1));
-        // Empty with no input: the title was late to refill it.
-        context.set_field(0, 20, 2, 0);
-        context.set(9, 3);
-        state.advance_read(0, 2);
-        assert_eq!(underruns(), (0, 1, 2));
-        // A drained voice running dry is its end, not an underrun.
-        state.slots[0].state.store(SLOT_DRAINED, Ordering::Release);
-        context.set(9, 3);
-        state.advance_read(0, 1);
-        assert_eq!(underruns(), (0, 0, 0));
     }
 
     #[test]

@@ -76,19 +76,6 @@ pub struct Stats {
     pub device_removed: bool,
     pub store_paused: bool,
     pub ended: bool,
-    /// Minutes the XMA decoder reported its health, and those with an underrun.
-    pub audio_minutes: u32,
-    pub audio_bad_minutes: u32,
-    /// Ring underruns: our decoder late (input there), the title late (none).
-    pub audio_late: u64,
-    pub audio_starved: u64,
-    pub audio_missing: u64,
-    pub audio_slow: u64,
-    pub audio_slow_max_ms: f64,
-    pub audio_gap_max_ms: f64,
-    pub audio_long_gaps: u64,
-    /// The title found no audio output and went on without sound.
-    pub audio_lost: bool,
 }
 
 #[derive(Debug, Default)]
@@ -177,20 +164,6 @@ pub fn parse(text: &str) -> Stats {
                 s.wait_ms_total += ms;
                 s.wait_ms_max = s.wait_ms_max.max(ms);
             }
-        } else if line.contains("audio: in the last 60 s: ") {
-            let late = num_after(line, "in the last 60 s: ").unwrap_or(0.0) as u64;
-            let starved = num_before(line, " with no input").unwrap_or(0.0) as u64;
-            s.audio_minutes += 1;
-            s.audio_bad_minutes += u32::from(late + starved > 0);
-            s.audio_late += late;
-            s.audio_starved += starved;
-            s.audio_missing += num_before(line, " blocks missing").unwrap_or(0.0) as u64;
-            s.audio_slow += num_before(line, " slow decoding passes").unwrap_or(0.0) as u64;
-            s.audio_slow_max_ms = s.audio_slow_max_ms.max(num_after(line, "(longest ").unwrap_or(0.0));
-            s.audio_gap_max_ms = s.audio_gap_max_ms.max(num_after(line, "gap longest ").unwrap_or(0.0));
-            s.audio_long_gaps += num_before(line, " over 20 ms").unwrap_or(0.0) as u64;
-        } else if line.contains("found no audio output it could use") {
-            s.audio_lost = true;
         } else if line.contains("render phases are built") {
             if s.hold_done.is_none() {
                 s.hold_done = t;
@@ -268,15 +241,15 @@ pub fn render(rows: &[(String, Stats)]) -> String {
     let mut out = String::new();
     out.push_str(
         "| Log | Length (min) | Launch to world (s) | Pipeline hold done (s) | Avg FPS | 1% low FPS | Median FPS \
-         | Refusals/min | Peak refusals/60 s | Stalls (longest s) | Pipeline waits (max ms) | Audio underruns (decoder/title) | Audio gap max (ms) | Seq. warm | Notes |\n",
+         | Refusals/min | Peak refusals/60 s | Stalls (longest s) | Pipeline waits (max ms) | Seq. warm | Notes |\n",
     );
-    out.push_str("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n");
+    out.push_str("|---|---|---|---|---|---|---|---|---|---|---|---|---|\n");
     for (name, s) in rows {
         let m = s.summary();
         let longest = s.stalls.iter().map(|x| x.1).fold(0.0_f64, f64::max);
         let _ = writeln!(
             out,
-            "| {name} | {:.1} | {} | {} | {} | {} | {} | {} | {} | {} ({:.0}) | {} ({:.0}) | {} | {} | {} | {} |",
+            "| {name} | {:.1} | {} | {} | {} | {} | {} | {} | {} | {} ({:.0}) | {} ({:.0}) | {} | {} |",
             m.minutes,
             opt(m.launch_to_world_s, 0),
             opt(m.hold_done_s, 0),
@@ -289,8 +262,6 @@ pub fn render(rows: &[(String, Stats)]) -> String {
             longest,
             s.waits,
             s.wait_ms_max,
-            audio_underruns(s),
-            if s.audio_minutes == 0 { "n/a".to_owned() } else { format!("{:.0}", s.audio_gap_max_ms) },
             if s.sequential_warm { "on" } else { "off" },
             notes(s),
         );
@@ -313,18 +284,6 @@ pub fn render(rows: &[(String, Stats)]) -> String {
         let _ = writeln!(out, "- later loads (low-draw gaps between world windows): {loads}");
         let _ = writeln!(out, "- refusals in all: {} of {:.1} MB", s.refusals, s.refused_mb);
         let _ = writeln!(out, "- pipeline waits in play: {} totalling {:.0} ms", s.waits, s.wait_ms_total);
-        if s.audio_minutes > 0 {
-            let _ = writeln!(
-                out,
-                "- audio: {} of {} minutes with an underrun, {} blocks missing; {} slow decoding passes (longest {:.1} ms); {} decoder wake gaps over 20 ms",
-                s.audio_bad_minutes,
-                s.audio_minutes,
-                s.audio_missing,
-                s.audio_slow,
-                s.audio_slow_max_ms,
-                s.audio_long_gaps,
-            );
-        }
     }
     out
 }
@@ -340,20 +299,10 @@ fn notes(s: &Stats) -> String {
     if s.store_paused {
         n.push("cache writes paused".to_owned());
     }
-    if s.audio_lost {
-        n.push("sound lost".to_owned());
-    }
     if !s.ended {
         n.push("no clean end".to_owned());
     }
     if n.is_empty() { "-".to_owned() } else { n.join("; ") }
-}
-
-fn audio_underruns(s: &Stats) -> String {
-    if s.audio_minutes == 0 {
-        return "n/a".to_owned();
-    }
-    format!("{} ({}/{})", s.audio_late + s.audio_starved, s.audio_late, s.audio_starved)
 }
 
 fn opt(v: Option<f64>, places: usize) -> String {
@@ -517,36 +466,6 @@ settings       a line with no timestamp
         assert_eq!(s.waits, 2);
         assert!(close(s.wait_ms_max, 638.0));
         assert!(close(s.wait_ms_total, 943.0));
-    }
-
-    const AUDIO_LOG: &str = "\
-2026-12-09T20:00:00.000000Z  INFO mivc_hle::modules::audio: audio: in the last 60 s: 0 ring underruns with input (decoder late), 0 with no input (title late), 0 blocks missing; 0 slow decoding passes (longest 0.0 ms); decoder wake gap longest 3.1 ms, 0 over 20 ms
-2026-12-09T20:01:00.000000Z  INFO mivc_hle::modules::audio: audio: in the last 60 s: 3 ring underruns with input (decoder late), 1 with no input (title late), 7 blocks missing; 2 slow decoding passes (longest 6.5 ms); decoder wake gap longest 41.3 ms, 4 over 20 ms
-2026-12-09T20:01:30.000000Z  WARN MiamiViceRuntime::hooks: audio: the title found no audio output it could use and runs without sound (it may stay silent until the playback device changes or the game restarts)
-";
-
-    #[test]
-    fn audio_health_lines_add_up() {
-        let s = parse(AUDIO_LOG);
-        assert_eq!(s.audio_minutes, 2);
-        assert_eq!(s.audio_bad_minutes, 1);
-        assert_eq!((s.audio_late, s.audio_starved, s.audio_missing), (3, 1, 7));
-        assert_eq!(s.audio_slow, 2);
-        assert!(close(s.audio_slow_max_ms, 6.5));
-        assert!(close(s.audio_gap_max_ms, 41.3));
-        assert_eq!(s.audio_long_gaps, 4);
-        assert!(s.audio_lost);
-        let out = render(&[("b.log".to_owned(), s)]);
-        assert!(out.contains("| 4 (3/1) | 41 |"), "{out}");
-        assert!(out.contains("sound lost"));
-        assert!(out.contains("- audio: 1 of 2 minutes with an underrun, 7 blocks missing"));
-    }
-
-    #[test]
-    fn a_log_without_audio_lines_says_so() {
-        let out = render(&[("a.log".to_owned(), parse(LOG))]);
-        assert!(out.contains("| 2 (638) | n/a | n/a | on |"), "{out}");
-        assert!(!out.contains("- audio:"));
     }
 
     #[test]
