@@ -746,6 +746,7 @@ pub fn build_launch_env(
     env.insert("MIAMIVICE_MOD_MENU".into(), mm_flag.into());
     env.insert("MIVC_TRAINER".into(), mm_flag.into());
     env.insert("LARP_TRAINER".into(), mm_flag.into());
+    env.insert("MIVC_DYNAMIC_WEATHER".into(), dynamic_weather_value(&cfg.dynamic_weather).into());
 
     let hold_flag = if cfg.skip_startup_pipeline_hold { "0" } else { "1" };
     let skip_hold = if cfg.skip_startup_pipeline_hold { "1" } else { "0" };
@@ -1535,6 +1536,15 @@ pub fn spawn_game(cfg: LauncherConfig, hw: HardwareInfo, worker: Arc<Mutex<Worke
         st.stats_dirty = true;
         st.status = "Game session ended.".into();
     });
+}
+
+/// `MIVC_DYNAMIC_WEATHER` from the setting: `on` or `off` as given, `auto` otherwise.
+pub fn dynamic_weather_value(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "on" => "on",
+        "off" => "off",
+        _ => "auto",
+    }
 }
 
 /// The cache folder the runtime uses for the active GPU vendor.
@@ -2353,6 +2363,20 @@ mod tests {
         cfg.hdd_layout_enabled = false;
         let env = build_launch_env(&cfg, &hw, Some(GpuVendor::Nvidia));
         assert_eq!(env.get("MIVC_HDD_LAYOUT").map(String::as_str), Some("0"));
+    }
+
+    #[test]
+    fn dynamic_weather_setting_reaches_the_runtime() {
+        let hw = HardwareInfo::default();
+        let mut cfg = LauncherConfig::default();
+        assert_eq!(cfg.dynamic_weather, "auto");
+        let env = build_launch_env(&cfg, &hw, Some(GpuVendor::Nvidia));
+        assert_eq!(env.get("MIVC_DYNAMIC_WEATHER").map(String::as_str), Some("auto"));
+        cfg.dynamic_weather = "Off".into();
+        let env = build_launch_env(&cfg, &hw, Some(GpuVendor::Nvidia));
+        assert_eq!(env.get("MIVC_DYNAMIC_WEATHER").map(String::as_str), Some("off"));
+        assert_eq!(dynamic_weather_value("on"), "on");
+        assert_eq!(dynamic_weather_value("; rm -rf"), "auto");
     }
 
     #[test]

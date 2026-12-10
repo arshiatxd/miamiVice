@@ -79,6 +79,15 @@ pub fn draw_mods_panel(
                     let next = (p_idx as i32 + d_pr).rem_euclid(opts.len() as i32) as usize;
                     cfg.mod_prompts = opts[next].0.to_owned();
                 }
+
+                let weathers = [("auto", "Auto"), ("on", "On"), ("off", "Off")];
+                let w_idx = weathers.iter().position(|(k, _)| *k == cfg.dynamic_weather.as_str()).unwrap_or(0);
+                let (d_w, f_w) = console_stepper_row(ui, pal, focus_key == "dynamic_weather", false, "Dynamic Weather", weathers[w_idx].1, w_idx, weathers.len());
+                if f_w { *focus_key = "dynamic_weather".into(); }
+                if d_w != 0 {
+                    let next = (w_idx as i32 + d_w).rem_euclid(weathers.len() as i32) as usize;
+                    cfg.dynamic_weather = weathers[next].0.to_owned();
+                }
             },
             );
 

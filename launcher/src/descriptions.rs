@@ -616,12 +616,29 @@ pub fn describe_setting(
             warning: None,
             preview_kind: "workload",
         },
+        "dynamic_weather" => SettingDoc {
+            title: "Dynamic Weather".into(),
+            summary: "Changes the weather in free roam when the game's own cycle does not. Each change goes through the game's own transition, so rain and wetness blend in as usual. Applies after restarting the game.".into(),
+            value_name: match cfg.dynamic_weather.as_str() {
+                "on" => "On",
+                "off" => "Off",
+                _ => "Auto",
+            }
+            .into(),
+            value_detail: match cfg.dynamic_weather.as_str() {
+                "on" => "Picks the next weather every 20 to 40 in-game minutes: clear 40%, cloudy 30%, rain 15%, storm 10%, fog 5%.".into(),
+                "off" => "Only the game's own weather cycle and missions change the weather.".into(),
+                _ => "Runs only when the game's own cycle shows no change in the first 30 in-game minutes. Missions and cutscenes that set their own weather pause it.".into(),
+            },
+            warning: None,
+            preview_kind: "none",
+        },
         "mod_menu" => SettingDoc {
             title: "In-Game Mod Menu Overlay (F2)".into(),
             summary: "Enables the F2 in-game trainer & mod bridge overlay.".into(),
             value_name: if cfg.enable_mod_menu { "On" } else { "Off" }.into(),
             value_detail: if cfg.enable_mod_menu {
-                "Press F2 anytime in-game to toggle weather, time of day, god mode, or camera options.".into()
+                "Press F2 in game: the World page sets the weather, freezes the weather cycle, and sets, freezes or speeds up the time of day for this session only, beside the runtime toggles.".into()
             } else {
                 "F2 overlay disabled cleanly for vanilla console behavior.".into()
             },
