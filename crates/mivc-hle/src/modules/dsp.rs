@@ -17,8 +17,8 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::c_void;
-use std::sync::Mutex;
 use std::sync::atomic::{Ordering, fence};
+use std::sync::{Mutex, OnceLock};
 
 mod convolution;
 mod fft;
@@ -38,6 +38,47 @@ const STEREO_OPTIONS: u32 = 2 | 8;
 const NOT_FOR_CONVOLUTION: u32 = 4;
 
 const BLOCK_SIZE: usize = 1024;
+
+/// Whether mono convolutions are computed (`MIVC_DSP_CONVOLVE=0`: their outputs are silence,
+/// as before the DSP was computed; the speakers in the world, TVs and phone calls, go quiet).
+/// Against crackling sound.
+fn convolve_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| convolve_for(mivc_core::env("MIVC_DSP_CONVOLVE").ok().as_deref()))
+}
+
+fn convolve_for(asked: Option<&str>) -> bool {
+    asked.is_none_or(|v| v.trim() != "0")
+}
+
+/// What the computed convolutions are scaled by on top of the title's own gains
+/// (`MIVC_DSP_GAIN`, 0 to 4; default 1): below 1 for loud TVs and phone calls that clip.
+fn dsp_gain() -> f32 {
+    static GAIN: OnceLock<f32> = OnceLock::new();
+    *GAIN.get_or_init(|| gain_for(mivc_core::env("MIVC_DSP_GAIN").ok().as_deref()))
+}
+
+fn gain_for(asked: Option<&str>) -> f32 {
+    asked.and_then(|v| v.trim().parse::<f32>().ok()).filter(|g| g.is_finite()).map_or(1.0, |g| g.clamp(0.0, 4.0))
+}
+
+#[cfg(test)]
+mod switch_tests {
+    use super::{convolve_for, gain_for};
+
+    #[test]
+    fn dsp_switches_default_on_at_unit_gain() {
+        assert!(convolve_for(None));
+        assert!(convolve_for(Some("1")));
+        assert!(!convolve_for(Some(" 0 ")));
+        assert_eq!(gain_for(None), 1.0);
+        assert_eq!(gain_for(Some("0.5")), 0.5);
+        assert_eq!(gain_for(Some("9")), 4.0);
+        assert_eq!(gain_for(Some("-1")), 0.0);
+        assert_eq!(gain_for(Some("NaN")), 1.0);
+        assert_eq!(gain_for(Some("loud")), 1.0);
+    }
+}
 
 pub struct Dsp {
     max_streams: u32,
@@ -219,6 +260,7 @@ pub extern "system" fn XDspSubmitCommand(
     if !command.output.is_null() {
         if let Some(conv) = stream.convolution.as_mut()
             && !command.input.is_null()
+            && convolve_on()
         {
             // SAFETY: mono 1024-sample convolution stream; title provides one
             // `BLOCK_SIZE` input block and one `BLOCK_SIZE` output block.
@@ -228,7 +270,8 @@ pub extern "system" fn XDspSubmitCommand(
                     std::slice::from_raw_parts_mut(command.output, BLOCK_SIZE),
                 )
             };
-            conv.process(input, output, command.gains);
+            let gain = dsp_gain();
+            conv.process(input, output, command.gains.map(|g| g * gain));
         } else {
             let samples = (stream.frames * stream.channels) as usize;
             // SAFETY: the title's output buffer holds one block of the stream.
