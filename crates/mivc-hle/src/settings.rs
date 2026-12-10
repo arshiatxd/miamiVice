@@ -575,6 +575,37 @@ pub fn requested_resolution() -> Option<(u32, u32)> {
     None
 }
 
+/// `settings-options.txt` beside the settings file: every option of the
+/// file and the menu, one a line (key, section, when it applies, label,
+/// choices split by `|`, what it does; tab-separated), for the launcher's
+/// Advanced mode. Written at each start.
+fn write_catalog(settings: &Path) {
+    let Some(dir) = settings.parent() else { return };
+    let clean = |s: &str| s.replace(['\t', '\r', '\n'], " ");
+    let mut out = String::from(
+        "# MiamiVice in-game options: key, section, applies, label, choices, about (tab-separated). Written by the runtime at each start.\n",
+    );
+    for def in SETTINGS {
+        let when = match def.when {
+            When::Now => "now",
+            When::Reset => "reset",
+            When::Start(_) => "start",
+        };
+        let choices: Vec<&str> = def.choices.iter().map(|c| c.text).collect();
+        out.push_str(&format!(
+            "{}\t{}\t{when}\t{}\t{}\t{}\n",
+            def.key,
+            file::section(def.page),
+            clean(def.label),
+            choices.join("|"),
+            clean(def.about)
+        ));
+    }
+    if let Err(e) = std::fs::write(dir.join("settings-options.txt"), out) {
+        tracing::debug!("settings: the option list for the launcher was not written ({e})");
+    }
+}
+
 pub fn load(path: PathBuf) {
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -601,6 +632,7 @@ pub fn load(path: PathBuf) {
         }
     };
     let file = file::File::parse(&text);
+    write_catalog(&path);
     let mut opts: Vec<Opt> = SETTINGS
         .iter()
         .map(|def| Opt {
