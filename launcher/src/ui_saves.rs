@@ -13,6 +13,11 @@ use crate::saves::{
 };
 use crate::theme::{Palette, helper_text, primary_btn, rounded_card, section_header, soft_btn};
 
+/// Shown while the game runs: it writes these folders itself, so changing
+/// them under it could lose or corrupt an autosave.
+const GAME_RUNNING_NOTE: &str =
+    "The game is running. Restore, Archive & Remove and Apply Changes are available again after you quit it.";
+
 const CRIM_GLOW_COLORS: [Color32; 5] = [
     Color32::from_rgb(247, 227, 168),
     Color32::from_rgb(245, 186, 140),
@@ -43,7 +48,12 @@ pub fn draw_saves_panel(
     req_apply: &mut bool,
     req_refresh: &mut bool,
     toast_out: &mut Option<String>,
+    game_running: bool,
 ) {
+    if game_running {
+        helper_text(ui, pal, GAME_RUNNING_NOTE);
+        ui.add_space(6.0);
+    }
     if let Some(sel_idx) = *selected_save_idx
         && let Some(slot) = save_inv.slots.get(sel_idx)
         && save_draft.loaded_for_dir.as_ref() != Some(&slot.container_dir)
@@ -168,7 +178,11 @@ pub fn draw_saves_panel(
                 if ui.add(soft_btn("Open Save Data Folder", pal)).clicked() {
                     open_folder(Path::new(&cfg.data_root));
                 }
-                if ui.add(soft_btn("Archive & Remove", pal)).clicked() {
+                if ui
+                    .add_enabled(!game_running, soft_btn("Archive & Remove", pal))
+                    .on_disabled_hover_text(GAME_RUNNING_NOTE)
+                    .clicked()
+                {
                     match archive_and_delete_slot(save_inv, &slot) {
                         Ok(arch) => {
                             *req_refresh = true;
@@ -376,7 +390,7 @@ pub fn draw_saves_panel(
                             .color(pal.text_muted),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let can_apply = save_draft.stats_loaded && !save_draft.loading;
+                        let can_apply = save_draft.stats_loaded && !save_draft.loading && !game_running;
                         let lbl = if save_draft.loading { "Applying..." } else { "Apply Changes to Save" };
                         if ui.add_enabled(can_apply, primary_btn(lbl, pal).min_size(Vec2::new(186.0, 30.0))).clicked() {
                             *req_apply = true;
@@ -401,7 +415,11 @@ pub fn draw_saves_panel(
                         if ui.add(soft_btn("Open", pal)).clicked() {
                             open_folder(&bkp.path);
                         }
-                        if ui.add(soft_btn("Restore", pal)).clicked() {
+                        if ui
+                            .add_enabled(!game_running, soft_btn("Restore", pal))
+                            .on_disabled_hover_text(GAME_RUNNING_NOTE)
+                            .clicked()
+                        {
                             match restore_backup(save_inv, bkp) {
                                 Ok(msg) => {
                                     *req_refresh = true;

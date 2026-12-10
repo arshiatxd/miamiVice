@@ -426,27 +426,103 @@ fn no_room(written: u64, replaced: u64, used: u64, free: u64) -> Option<HRESULT>
     }
 }
 
-fn io_error(dir: &Path, e: &std::io::Error) -> HRESULT {
-    tracing::warn!(dir = %dir.display(), %e, "game save: failed");
-    if e.kind() == std::io::ErrorKind::StorageFull {
+/// The public API's result for a host I/O error.
+fn io_result(e: &std::io::Error) -> HRESULT {
+    // 39: ERROR_HANDLE_DISK_FULL, 112: ERROR_DISK_FULL.
+    if e.kind() == std::io::ErrorKind::StorageFull || matches!(e.raw_os_error(), Some(39 | 112)) {
         OUT_OF_LOCAL_STORAGE
     } else {
         NO_ACCESS
     }
 }
 
+/// Failures already logged at WARN, by container and result.
+static LOGGED: Mutex<Vec<(String, HRESULT)>> = Mutex::new(Vec::new());
+
+/// True the first time container `name` fails with `hr`.
+fn first_failure(name: &str, hr: HRESULT) -> bool {
+    let mut seen = LOGGED.lock().unwrap_or_else(|e| e.into_inner());
+    if seen.iter().any(|(n, h)| n == name && *h == hr) {
+        return false;
+    }
+    seen.push((name.to_owned(), hr));
+    true
+}
+
+/// Logs a failed save operation with what explains it: once per container
+/// and result at WARN, repeats at DEBUG. Called under the save lock.
+fn failed(
+    op: &str,
+    name: &str,
+    root: &Path,
+    hr: HRESULT,
+    size: u64,
+    cause: &dyn std::fmt::Display,
+) -> HRESULT {
+    let used = used_bytes(root);
+    let quota_free = QUOTA.saturating_sub(used);
+    let disk_free = storage::disk_free(root);
+    let hr_text = format!("{:#010x}", hr as u32);
+    if first_failure(name, hr) {
+        tracing::warn!(
+            op, container = name, hr = %hr_text, size, quota_used = used, quota_free, disk_free,
+            %cause, "game save: failed"
+        );
+    } else {
+        tracing::debug!(op, container = name, hr = %hr_text, size, %cause, "game save: failed again");
+    }
+    hr
+}
+
+/// Windows reports a file another program holds open for a moment (a virus
+/// scanner or the search indexer reading a save just written) as access
+/// denied (5), a sharing violation (32) or a lock violation (33).
+fn transient(e: &std::io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(5 | 32 | 33)) || e.kind() == std::io::ErrorKind::PermissionDenied
+}
+
+/// Attempts per save step before a transient error counts as a failure.
+const RETRIES: u32 = 6;
+
+/// Runs `op` until it succeeds, fails for good, or fails transiently
+/// [`RETRIES`] times; `wait` gets the attempt number before each retry.
+fn retrying<T>(
+    mut op: impl FnMut() -> std::io::Result<T>,
+    mut wait: impl FnMut(u32),
+) -> std::io::Result<T> {
+    let mut attempt = 1;
+    loop {
+        match op() {
+            Err(e) if attempt < RETRIES && transient(&e) => {
+                wait(attempt);
+                attempt += 1;
+            }
+            result => return result,
+        }
+    }
+}
+
+/// 50, 100, 200, 400 and 800 ms: about 1.5 s in all before giving up.
+fn backoff(attempt: u32) {
+    std::thread::sleep(std::time::Duration::from_millis(25 << attempt));
+}
+
 impl Update {
     /// Applies the update as one new version of the container.
     fn submit(&self) -> HRESULT {
         let _saves = saves_lock();
+        let root = self.dir.parent().unwrap_or(&self.dir);
+        let fail = |hr: HRESULT, size: usize, cause: &dyn std::fmt::Display| {
+            failed("submit", &self.name, root, hr, size as u64, cause)
+        };
         let current = match current(&self.dir) {
             Ok(v) => v,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return io_error(&self.dir, &e),
+            Err(e) => return fail(io_result(&e), 0, &e),
         };
         if current.as_ref().is_some_and(|v| v.name != self.name) {
             // Another container's name hashes alike: never mix the two.
-            return NO_ACCESS;
+            return fail(NO_ACCESS, 0, &"another container's name maps to the same folder");
         }
         // The blobs after the update: name → new data or the kept file.
         let mut blobs: Vec<(&str, Source<'_>)> = current
@@ -471,23 +547,29 @@ impl Update {
             })
             .sum();
         if written > MAX_UPDATE {
-            return UPDATE_TOO_BIG;
+            return fail(UPDATE_TOO_BIG, written, &"one update may write 16 MiB at most");
         }
         let replaced: u64 = current.as_ref().map_or(0, |v| {
             let sizes = v.sizes();
             let changed = sizes.iter().filter(|(n, _)| self.changes.iter().any(|(c, _)| c == n));
             changed.map(|(_, size)| size).sum()
         });
-        let root = self.dir.parent().unwrap_or(&self.dir);
         let free = storage::disk_free(root);
         if let Some(hr) = no_room(written as u64, replaced, used_bytes(root), free) {
-            return hr;
+            let cause = if hr == QUOTA_EXCEEDED { "past the per-title save quota" } else { "the save drive is full" };
+            return fail(hr, written, &cause);
         }
         let display = self.display.as_deref();
         let display = display.or(current.as_ref().map(|v| v.display.as_str()));
-        let Some(number) = current.as_ref().map_or(Some(1), |v| v.highest.checked_add(1)) else { return NO_ACCESS };
-        if let Err(e) = commit(&self.dir, number, &self.name, display.unwrap_or(""), &blobs) {
-            return io_error(&self.dir, &e);
+        let Some(number) = current.as_ref().map_or(Some(1), |v| v.highest.checked_add(1)) else {
+            return fail(NO_ACCESS, written, &"no version number left");
+        };
+        let display = display.unwrap_or("");
+        // `commit` starts over from a clean staging folder, so a retry after
+        // a file was held open writes the same version again.
+        let committed = retrying(|| commit(&self.dir, number, &self.name, display, &blobs), backoff);
+        if let Err(e) = committed {
+            return fail(io_result(&e), written, &e);
         }
         // The old version is garbage now; a crash here leaves it for later.
         if let Some(old) = &current {
@@ -528,12 +610,12 @@ fn delete(root: &Path, name: &str) -> HRESULT {
     match current_named(&dir, name) {
         Ok(Some(_)) => {}
         Ok(None) => return S_OK,
-        Err(e) => return io_error(&dir, &e),
+        Err(e) => return failed("delete", name, root, io_result(&e), 0, &e),
     }
     let gone = dir.with_extension("gone");
     let _ = std::fs::remove_dir_all(&gone);
-    if let Err(e) = std::fs::rename(&dir, &gone) {
-        return io_error(&dir, &e);
+    if let Err(e) = retrying(|| std::fs::rename(&dir, &gone), backoff) {
+        return failed("delete", name, root, io_result(&e), 0, &e);
     }
     let _ = std::fs::remove_dir_all(&gone);
     S_OK
@@ -542,15 +624,16 @@ fn delete(root: &Path, name: &str) -> HRESULT {
 /// Reads the named blobs (all of them for `None`) of a container.
 fn read(c: &Container, names: Option<Vec<String>>) -> Result<Vec<(String, Vec<u8>)>, HRESULT> {
     let _saves = saves_lock();
-    let version = current_named(&c.dir, &c.name)
-        .map_err(|e| io_error(&c.dir, &e))?
-        .ok_or(BLOB_NOT_FOUND)?;
+    let root = c.dir.parent().unwrap_or(&c.dir);
+    let fail = |e: std::io::Error| failed("read", &c.name, root, io_result(&e), 0, &e);
+    // A missing container or blob is the title probing, not a failure.
+    let version = current_named(&c.dir, &c.name).map_err(fail)?.ok_or(BLOB_NOT_FOUND)?;
     let names = names.unwrap_or_else(|| version.blobs.clone());
     names
         .into_iter()
         .map(|name| {
             let i = version.blobs.iter().position(|b| *b == name).ok_or(BLOB_NOT_FOUND)?;
-            let data = std::fs::read(version.blob(i)).map_err(|e| io_error(&c.dir, &e))?;
+            let data = retrying(|| std::fs::read(version.blob(i)), backoff).map_err(fail)?;
             Ok((name, data))
         })
         .collect()
@@ -724,7 +807,9 @@ extern "system" fn container_info(
         return E_INVALIDARG;
     };
     if !valid_container(&name) {
-        return INVALID_CONTAINER_NAME;
+        let _saves = saves_lock();
+        let cause = "not a valid container name";
+        return failed("create container", &name, &p.root, INVALID_CONTAINER_NAME, 0, &cause);
     }
     report(&p.root, |n| n == name, context, callback);
     S_OK
@@ -754,7 +839,9 @@ extern "system" fn create_container(
         return E_INVALIDARG;
     };
     if !valid_container(&name) {
-        return INVALID_CONTAINER_NAME;
+        let _saves = saves_lock();
+        let cause = "not a valid container name";
+        return failed("create container", &name, &p.root, INVALID_CONTAINER_NAME, 0, &cause);
     }
     put(out, give(p.container(&name)))
 }
@@ -906,7 +993,10 @@ extern "system" fn write_blob(
         return E_INVALIDARG;
     }
     if size > MAX_UPDATE {
-        return UPDATE_TOO_BIG;
+        let _saves = saves_lock();
+        let root = update.dir.parent().unwrap_or(&update.dir);
+        let cause = "one blob may hold 16 MiB at most";
+        return failed("write blob", &update.name, root, UPDATE_TOO_BIG, size as u64, &cause);
     }
     let data = if size == 0 {
         Vec::new()
@@ -970,3 +1060,102 @@ static VTABLE: Methods<30> = Methods([
     submit_async as *const (),         // 0xe0
     submit_result as *const (),        // 0xe8
 ]);
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+
+    const MIB: u64 = 1 << 20;
+
+    #[test]
+    fn the_quota_counts_what_an_update_replaces() {
+        assert_eq!(no_room(10 * MIB, 0, QUOTA - 20 * MIB, u64::MAX), None);
+        assert_eq!(no_room(10 * MIB, 0, QUOTA - 5 * MIB, u64::MAX), Some(QUOTA_EXCEEDED));
+        assert_eq!(no_room(10 * MIB, 8 * MIB, QUOTA - 5 * MIB, u64::MAX), None);
+    }
+
+    #[test]
+    fn a_full_disk_is_not_the_quota_and_replaced_bytes_do_not_help_there() {
+        assert_eq!(no_room(2 * MIB, 0, 0, MIB), Some(OUT_OF_LOCAL_STORAGE));
+        assert_eq!(no_room(2 * MIB, 2 * MIB, 0, MIB), Some(OUT_OF_LOCAL_STORAGE));
+    }
+
+    #[test]
+    fn disk_full_errors_map_to_out_of_local_storage() {
+        assert_eq!(io_result(&std::io::Error::from_raw_os_error(112)), OUT_OF_LOCAL_STORAGE);
+        assert_eq!(io_result(&std::io::Error::from_raw_os_error(39)), OUT_OF_LOCAL_STORAGE);
+        assert_eq!(io_result(&std::io::Error::from_raw_os_error(2)), NO_ACCESS);
+    }
+
+    #[test]
+    fn a_file_held_open_for_a_moment_is_retried() {
+        let mut calls = 0;
+        let mut waits = Vec::new();
+        let result = retrying(
+            || {
+                calls += 1;
+                if calls < 3 { Err(std::io::Error::from_raw_os_error(32)) } else { Ok(7) }
+            },
+            |a| waits.push(a),
+        );
+        assert_eq!(result.unwrap(), 7);
+        assert_eq!(calls, 3);
+        assert_eq!(waits, [1, 2]);
+    }
+
+    #[test]
+    fn other_errors_are_not_retried() {
+        let mut calls = 0;
+        let result: std::io::Result<()> = retrying(
+            || {
+                calls += 1;
+                Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+            },
+            |_| panic!("no wait for a lasting error"),
+        );
+        assert!(result.is_err());
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn retries_give_up_after_the_limit() {
+        let mut calls = 0;
+        let result: std::io::Result<()> = retrying(
+            || {
+                calls += 1;
+                Err(std::io::Error::from_raw_os_error(5))
+            },
+            |_| {},
+        );
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(5));
+        assert_eq!(calls, RETRIES);
+    }
+
+    #[test]
+    fn each_failure_is_logged_at_warn_once() {
+        assert!(first_failure("once-test-a", QUOTA_EXCEEDED));
+        assert!(!first_failure("once-test-a", QUOTA_EXCEEDED));
+        assert!(first_failure("once-test-a", NO_ACCESS));
+        assert!(first_failure("once-test-b", QUOTA_EXCEEDED));
+    }
+
+    #[test]
+    fn an_update_past_the_size_limit_writes_nothing() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("mivc-too-big-{}-{unique}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let dir = container_dir(&root, "big");
+        let update = Update {
+            dir: dir.clone(),
+            name: "big".into(),
+            display: None,
+            changes: vec![("blob".into(), Some(vec![0u8; MAX_UPDATE + 1]))],
+        };
+        assert_eq!(update.submit(), UPDATE_TOO_BIG);
+        assert!(!dir.join("v1").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

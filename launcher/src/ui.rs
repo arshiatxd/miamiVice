@@ -503,7 +503,7 @@ impl MiamiViceApp {
     fn start_apply_selected_save(&mut self, ctx: &egui::Context) {
         let Some(idx) = self.selected_save_idx else { return };
         let Some(slot) = self.save_inv.slots.get(idx).cloned() else { return };
-        if self.save_draft.loading {
+        if self.save_draft.loading || self.game_running() {
             return;
         }
         self.save_draft.loading = true;
@@ -521,6 +521,12 @@ impl MiamiViceApp {
             *sink.lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
             ctx_c.request_repaint();
         });
+    }
+
+    /// True while the game process the launcher started is still running.
+    fn game_running(&self) -> bool {
+        let st = self.worker.lock().unwrap_or_else(|e| e.into_inner());
+        st.busy && st.active_task == crate::runner::ActiveTask::GameRunning
     }
 
     /// Polls asynchronous save inspect/apply completion results.
@@ -1102,6 +1108,7 @@ impl eframe::App for MiamiViceApp {
                                 Tab::Saves => {
                                     self.poll_save_job();
                                     let (mut r_ins, mut r_app, mut r_ref) = (false, false, false);
+                                    let game_running = self.game_running();
                                     draw_saves_panel(
                                         ui,
                                         &pal,
@@ -1115,6 +1122,7 @@ impl eframe::App for MiamiViceApp {
                                         &mut r_app,
                                         &mut r_ref,
                                         &mut toast_msg,
+                                        game_running,
                                     );
                                     if r_ins { self.start_inspect_selected_save(ui.ctx()); }
                                     if r_app { self.start_apply_selected_save(ui.ctx()); }
