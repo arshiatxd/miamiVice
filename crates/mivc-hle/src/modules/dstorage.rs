@@ -168,6 +168,44 @@ fn hdd_override() -> Option<bool> {
     })
 }
 
+static WORLD_ENTERED: AtomicBool = AtomicBool::new(false);
+
+/// Whether HDD mode's disk handling (drive permits, the overlapped queue,
+/// sorted and merged reads, archives opened through the OS cache) is for
+/// loading only. On by default: during play the title streams sound from
+/// the same disk, and its reads waiting behind that handling arrive late,
+/// which is heard as noise and crackle. `MIVC_HDD_LOAD_ONLY=0` (or
+/// `LARP_HDD_LOAD_ONLY=0`) keeps it on during play.
+fn hdd_load_only() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| parse_load_only(mivc_core::env("MIVC_HDD_LOAD_ONLY").ok().as_deref()))
+}
+
+fn parse_load_only(raw: Option<&str>) -> bool {
+    !matches!(
+        raw.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+
+/// The world is in and HDD mode is for loading only: disk reads run as
+/// with HDD mode off.
+pub(crate) fn hdd_play_phase() -> bool {
+    WORLD_ENTERED.load(Ordering::Relaxed) && hdd_load_only()
+}
+
+/// Called once, at the world's first frame (`prefetch::mark_3d_entered`).
+pub(crate) fn enter_play_phase() {
+    if WORLD_ENTERED.swap(true, Ordering::AcqRel) || !hdd_mode() {
+        return;
+    }
+    if hdd_load_only() {
+        tracing::info!("mivc: hdd mode: world entered, disk reads now run as with HDD mode off (MIVC_HDD_LOAD_ONLY=0 keeps the load handling)");
+    } else {
+        tracing::info!("mivc: hdd mode: world entered, load handling kept on during play (MIVC_HDD_LOAD_ONLY=0)");
+    }
+}
+
 pub(crate) fn hdd_mode() -> bool {
     hdd_override().unwrap_or_else(|| ROTATIONAL_VOLUME_SEEN.load(Ordering::Relaxed))
 }
@@ -478,6 +516,9 @@ impl HddIoPermit {
     /// texture reads holding every slot never hold up a sound bank read.
     pub(crate) fn acquire_for(rotational: bool, audio: bool) -> Option<Self> {
         if !rotational {
+            return None;
+        }
+        if hdd_play_phase() {
             return None;
         }
         let limit = || permit_limit(hdd_concurrency(), audio, audio_streaming());
@@ -815,7 +856,7 @@ struct Readers {
 impl File {
     /// A handle of its own for one read, or `None` (read through `file`).
     fn reader(&self) -> Option<std::fs::File> {
-        if self.rotational || self.readers.off.load(Ordering::Relaxed) {
+        if (self.rotational && !hdd_play_phase()) || self.readers.off.load(Ordering::Relaxed) {
             return None;
         }
         if let Some(r) = self.readers.pool.lock().unwrap_or_else(|e| e.into_inner()).pop() {
@@ -1640,7 +1681,7 @@ impl Lanes {
             self.next_seq += 1;
             match command {
                 Command::Read(request, into, merged) => {
-                    let rotational = request_is_rotational(&request);
+                    let rotational = request_is_rotational(&request) && !hdd_play_phase();
                     let audio = rotational && request_is_audio(&request);
                     saw_rotational |= rotational;
                     lane.reads.push_back(QueuedRead {
@@ -2367,6 +2408,7 @@ fn read_raw_range(file: &File, offset: u64, out: &mut [u8], urgent: bool) -> Res
         }
     }
     let res = if file.rotational
+        && !hdd_play_phase()
         && hdd_overlapped_qd() > 0
         && let Some(ov_file) = file.overlapped.as_ref()
     {
@@ -2820,6 +2862,25 @@ pub(crate) fn module() -> HleModule {
 
 #[cfg(test)]
 mod queue_tests {
+    #[test]
+    fn hdd_load_only_is_on_unless_turned_off() {
+        use super::parse_load_only;
+        assert!(parse_load_only(None));
+        assert!(parse_load_only(Some("1")));
+        assert!(parse_load_only(Some("on")));
+        assert!(parse_load_only(Some("")));
+        assert!(!parse_load_only(Some("0")));
+        assert!(!parse_load_only(Some(" OFF ")));
+        assert!(!parse_load_only(Some("false")));
+        assert!(!parse_load_only(Some("no")));
+    }
+
+    #[test]
+    fn no_play_phase_before_the_world_is_entered() {
+        // Nothing in the tests enters the world, so HDD handling stays on.
+        assert!(!super::WORLD_ENTERED.load(std::sync::atomic::Ordering::Relaxed) || super::hdd_play_phase() == super::hdd_load_only());
+    }
+
     use super::*;
 
     #[test]

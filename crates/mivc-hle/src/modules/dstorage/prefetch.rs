@@ -109,6 +109,7 @@ pub fn mark_3d_entered() {
         return;
     }
     log_load_time();
+    super::enter_play_phase();
     if !super::hdd_mode() {
         return;
     }

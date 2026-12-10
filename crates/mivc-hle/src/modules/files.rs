@@ -246,6 +246,10 @@ pub(crate) fn warm_archive_sequential(path: &Path) {
             let mut total = 0u64;
             loop {
                 let n = {
+                    // The world is in: the warm read stops, play reads go first.
+                    if super::dstorage::hdd_play_phase() {
+                        break;
+                    }
                     let _permit = super::dstorage::HddIoPermit::acquire();
                     match file.read(&mut buf) {
                         Ok(n) => n,
@@ -301,7 +305,8 @@ fn prepare_open_wide(path: *const u16, access: u32, disposition: u32, flags: u32
     };
     let (in_game_dir, is_archive, norm) = classify_game_path(&s);
     let read_only = (access & GENERIC_WRITE_ACCESS) == 0 && disposition == OPEN_EXISTING_DISP;
-    let strip_no_buffering = keeps_os_cache(in_game_dir, is_archive, read_only, &norm, flags);
+    let strip_no_buffering =
+        !super::dstorage::hdd_play_phase() && keeps_os_cache(in_game_dir, is_archive, read_only, &norm, flags);
     let out_flags = if strip_no_buffering {
         flags & !FILE_FLAG_NO_BUFFERING
     } else {
@@ -537,7 +542,7 @@ pub extern "system" fn CreateFileA(
                 let s = unsafe { CStr::from_ptr(path) }.to_string_lossy();
                 let (ig, isa, n) = classify_game_path(&s);
                 let ro = (access & GENERIC_WRITE_ACCESS) == 0 && disposition == OPEN_EXISTING_DISP;
-                let strip_no_buffering = keeps_os_cache(ig, isa, ro, &n, flags);
+                let strip_no_buffering = !super::dstorage::hdd_play_phase() && keeps_os_cache(ig, isa, ro, &n, flags);
                 warm_candidate = strip_no_buffering && n.ends_with("\\shaders.rpf");
                 norm = n;
                 if strip_no_buffering {
