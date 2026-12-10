@@ -2006,6 +2006,66 @@ pub fn host_nvidia() -> bool {
     HOST_NVIDIA.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether the host GPU is AMD's; see [`set_host_amd`].
+static HOST_IS_AMD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tells the translator whether the host GPU is AMD (`VendorId == 0x1002`), for the AMD-only
+/// workarounds (the first-lane heap index, the live-quad forms); NVIDIA and Intel are unchanged.
+pub fn set_host_amd(on: bool) {
+    HOST_IS_AMD.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: [`host_is_amd`] as given, whatever [`set_host_amd`] said.
+    pub(super) static TEST_HOST_AMD: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether [`set_host_amd`] said the host GPU is AMD.
+pub fn host_is_amd() -> bool {
+    #[cfg(test)]
+    if let Some(amd) = TEST_HOST_AMD.get() {
+        return amd;
+    }
+    HOST_IS_AMD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether a heap index that is not marked non-uniform is read as one value for the wave
+/// (`WaveReadLaneFirst`) before its handle is made: on by default on every AMD host, else off;
+/// `MIVC_HEAP_FIRST_LANE=0|1` (or `LARP_HEAP_FIRST_LANE`) overrides.
+///
+/// AMD's Windows driver (amdxc64) makes a wrong address from `createHandleFromHeap` with an
+/// index loaded per lane inside a pixel program's divergent code: the card faults inside the
+/// view heap's range although the index is clamped ("device hung" seconds into the world, seen
+/// on RX 6750 XT, RX 7800 XT and RX 7900 XTX). An index without the non-uniform mark is the same
+/// in every lane by D3D12's rules, so reading it once changes no result where the rules hold.
+pub fn heap_first_lane() -> bool {
+    let asked = std::env::var("MIVC_HEAP_FIRST_LANE").or_else(|_| std::env::var("LARP_HEAP_FIRST_LANE")).ok();
+    heap_first_lane_for(asked.as_deref(), host_is_amd())
+}
+
+fn heap_first_lane_for(asked: Option<&str>, amd: bool) -> bool {
+    match asked.map(str::trim) {
+        Some("1") => true,
+        Some("0") => false,
+        _ => amd,
+    }
+}
+
+#[cfg(test)]
+mod amd_host_tests {
+    use super::heap_first_lane_for;
+
+    #[test]
+    fn the_first_lane_heap_index_is_on_for_amd_unless_asked() {
+        assert!(heap_first_lane_for(None, true));
+        assert!(!heap_first_lane_for(None, false));
+        assert!(!heap_first_lane_for(Some("0"), true));
+        assert!(heap_first_lane_for(Some(" 1 "), false));
+        assert!(heap_first_lane_for(Some("x"), true));
+    }
+}
+
 /// Whether a program of `stage` adds the host's zero to its user-data rows: on NVIDIA, in the
 /// stages of a graphics pipeline (`super::shader::USER_ZERO`); compute programs and other
 /// GPUs read their rows as before.
@@ -2169,6 +2229,12 @@ pub(super) fn with_quad_mask<R>(f: impl FnOnce() -> R) -> R {
 /// ([`super::shader::Shader::pair_lanes`]): a host wave of 32 then is a whole console wave.
 /// For the program as the console runs it (every branch on a lane mask taken by the wave,
 /// [`crate::structure::structure_wide`]); other programs are refused by the rewrite.
+/// Whether the program is being lowered with console lanes in pairs ([`with_lane_pairs`]),
+/// where a wave operation in a lane branch is not expected.
+pub(super) fn in_lane_pairs() -> bool {
+    LANE_PAIRS.get()
+}
+
 pub(super) fn with_lane_pairs<R>(f: impl FnOnce() -> R) -> R {
     let was = LANE_PAIRS.replace(true);
     let r = f();
@@ -2217,7 +2283,30 @@ pub fn host_uses_wave32() -> bool {
     if LANE_PAIRS.get() {
         return false;
     }
-    HOST_MAX_WAVE.load(std::sync::atomic::Ordering::Relaxed) == 32
+    FORCED_WAVE32.get() || HOST_MAX_WAVE.load(std::sync::atomic::Ordering::Relaxed) == 32
+}
+
+thread_local! {
+    /// See [`with_forced_wave32`].
+    static FORCED_WAVE32: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the host runs waves of 64 lanes as its widest, and so (AMD RDNA) waves of 32
+/// too: a program may then also be translated with the forms for 32 lanes
+/// ([`with_forced_wave32`]).
+pub(super) fn host_runs_wave64() -> bool {
+    HOST_MAX_WAVE.load(std::sync::atomic::Ordering::Relaxed) == 64
+}
+
+/// Runs `f` (one program's translation) with the forms for a host of 32-lane waves, on a
+/// host whose widest waves are 64 lanes: for a program that does not translate for 64
+/// lanes. What it makes declares its wave size (`WaveSize(32)`, or 64 where it still needs
+/// them), which such a host takes either way.
+pub(super) fn with_forced_wave32<R>(f: impl FnOnce() -> R) -> R {
+    let was = FORCED_WAVE32.replace(true);
+    let r = f();
+    FORCED_WAVE32.set(was);
+    r
 }
 
 pub(super) fn reads_mask_as_data(st: &Structured, i: &Inst) -> bool {

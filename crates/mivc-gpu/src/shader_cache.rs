@@ -77,6 +77,7 @@ fn build() -> &'static [u8; 32] {
         // And whether the host is NVIDIA's, whose graphics stages read user
         // data at rows the driver cannot know (`mivc_shader::emit::USER_ZERO`).
         hash.update(&[u8::from(mivc_shader::emit::host_nvidia())]);
+        hash.update(&[u8::from(mivc_shader::emit::host_is_amd())]);
         // So are the switches a translation reads: without them here a
         // run with a translator switch set is served the translations an
         // earlier run of the same executable cached with the switch unset.

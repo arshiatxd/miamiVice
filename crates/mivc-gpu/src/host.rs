@@ -2217,9 +2217,19 @@ fn create() -> windows::core::Result<Host> {
             .ok();
         // NVIDIA's graphics stages read user data at rows the driver cannot know
         // (`mivc_shader::emit::USER_ZERO`), whichever way the device was chosen.
-        mivc_shader::emit::set_host_nvidia(
-            adapter.as_ref().and_then(|a| a.GetDesc1().ok()).is_some_and(|d| d.VendorId == 0x10de),
-        );
+        let vendor = adapter.as_ref().and_then(|a| a.GetDesc1().ok()).map(|d| d.VendorId);
+        mivc_shader::emit::set_host_nvidia(vendor == Some(0x10de));
+        // AMD's translations take the AMD-only workarounds (first-lane heap index, live quads).
+        mivc_shader::emit::set_host_amd(vendor == Some(0x1002));
+        if let Some(programs) = mivc_shader::emit::no_live_quads_key() {
+            tracing::info!(
+                programs,
+                "shader translation: killed pixels leave at the kill, not with their quad (MIVC_NO_LIVE_QUADS; 0 turns it off)"
+            );
+        }
+        if mivc_shader::emit::heap_first_lane() {
+            tracing::info!("shader translation: heap indices read as one value for the wave (MIVC_HEAP_FIRST_LANE; 0 turns it off)");
+        }
         if native {
             set_windows_identity(adapter.as_ref().and_then(|adapter| windows_pipeline_identity(adapter, pix)));
         }
