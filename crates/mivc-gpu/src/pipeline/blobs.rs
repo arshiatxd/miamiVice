@@ -697,6 +697,7 @@ fn pipeline_in<T>(
         PASSED_OVER.fetch_add(1, Relaxed);
         return Err(windows::core::Error::from(windows::Win32::Foundation::E_ABORT));
     }
+    let kind_name = kind;
     let kind = KINDS.iter().position(|&k| k == kind).unwrap_or(KINDS.len() - 1);
     let began = Instant::now();
     let (found, replace) = match store.map_or(Found::Absent, |store| read(store, name)) {
@@ -704,7 +705,7 @@ fn pipeline_in<T>(
             let created = Instant::now();
             let made = {
                 let _call = call("load", name);
-                create(Some(&blob))
+                super::guard::guarded(name, kind_name, "load", &label_now(), || create(Some(&blob)))
             };
             match made {
                 Ok(pso) => {
@@ -753,7 +754,7 @@ fn pipeline_in<T>(
     let created = Instant::now();
     let pso = {
         let _call = call("make", name);
-        create(None)?
+        super::guard::guarded(name, kind_name, "make", &label_now(), || create(None))?
     };
     let driver = created.elapsed();
     COUNTS.without[kind].add(driver);

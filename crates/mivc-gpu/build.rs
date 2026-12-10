@@ -14,4 +14,6 @@ fn main() {
         .file("d3d12ma/shim.cpp")
         .warnings(false)
         .compile("mivc_d3d12ma");
+    // The SEH guard around the host's pipeline compiles (`src/pipeline/guard.rs`).
+    cc::Build::new().file("d3d12ma/seh_guard.c").warnings(false).compile("mivc_seh_guard");
 }
