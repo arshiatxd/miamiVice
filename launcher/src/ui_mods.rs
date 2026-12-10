@@ -9,6 +9,101 @@ use crate::theme::{
     rounded_card, save_apply_btn, soft_btn,
 };
 
+/// A subtitle mod install or uninstall is running; its result, for the notification.
+static SUB_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SUB_RESULT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn run_subtitle_job(job: impl FnOnce() -> Result<String, String> + Send + 'static) {
+    if SUB_BUSY.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let msg = match job() {
+            Ok(s) => s,
+            Err(e) => e,
+        };
+        *SUB_RESULT.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg);
+        SUB_BUSY.store(false, std::sync::atomic::Ordering::Release);
+    });
+}
+
+/// The Subtitles card: one subtitle mod runs at a time, beside the game.
+fn draw_subtitles(ui: &mut Ui, pal: &Palette, cfg: &mut LauncherConfig, toast_out: &mut Option<String>) {
+    use crate::modmanifest::{SUBTITLE_MODS, find, install_from_setup, installable, is_installed, uninstall};
+    if let Some(msg) = SUB_RESULT.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        *toast_out = Some(msg);
+    }
+    let busy = SUB_BUSY.load(std::sync::atomic::Ordering::Acquire);
+    if busy {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
+    }
+    let rt = cfg.runtime_dir.clone();
+    ui.label(RichText::new("Subtitles").size(14.5).strong().color(pal.pink));
+    ui.label(
+        RichText::new("One subtitle mod runs at a time: it starts with the game and stops when the game ends. It is installed from the author's setup file only if the file's SHA-256 matches the checked release; the setup is unpacked, never run. Off on a fresh install.")
+            .size(11.5)
+            .color(pal.text_muted),
+    );
+    if busy {
+        ui.label(RichText::new("Working... (unpacking can take a minute)").size(11.5).color(pal.peach));
+    }
+    ui.add_space(6.0);
+    let purple = egui::Color32::from_rgb(0x8E, 0x5C, 0xD9);
+    for m in SUBTITLE_MODS {
+        let installed = is_installed(&rt, m);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(m.name).size(12.5).strong().color(pal.text));
+            ui.label(RichText::new(format!("{} - {}", m.version, m.license)).size(11.0).color(pal.text_muted));
+            ui.hyperlink_to("Source", m.source_url);
+        });
+        ui.label(RichText::new(format!("By {}. {}", m.author, m.scan)).size(11.0).color(pal.text_muted));
+        for n in m.notes {
+            ui.label(RichText::new(format!("- {n}")).size(11.0).color(pal.text_muted));
+        }
+        ui.horizontal_wrapped(|ui| {
+            if !installable(m) {
+                ui.label(RichText::new("Not offered").size(11.5).color(pal.text_muted));
+            } else if !installed {
+                let btn = egui::Button::new(RichText::new("Install").color(egui::Color32::WHITE)).fill(pal.pink);
+                if ui.add_enabled(!busy, btn).clicked()
+                    && let Some(setup) = rfd::FileDialog::new()
+                        .set_title(format!("Select {}", m.setup_file))
+                        .add_filter("Setup", &["exe"])
+                        .pick_file()
+                {
+                    let (rt2, id) = (rt.clone(), m.id);
+                    run_subtitle_job(move || match find(id) {
+                        Some(m) => install_from_setup(&rt2, m, &setup),
+                        None => Err("Unknown subtitle mod.".into()),
+                    });
+                }
+            } else {
+                let mut active = cfg.subtitle_mod == m.id;
+                if ui.checkbox(&mut active, "Active").changed() {
+                    cfg.subtitle_mod = if active { m.id.to_owned() } else { String::new() };
+                    *toast_out = Some(if active {
+                        format!("{} starts with the game (the other subtitle mods stay off). Save to keep it.", m.name)
+                    } else {
+                        format!("{} is off. Save to keep it.", m.name)
+                    });
+                }
+                let btn = egui::Button::new(RichText::new("Uninstall").color(egui::Color32::WHITE)).fill(purple);
+                if ui.add_enabled(!busy, btn).clicked() {
+                    if cfg.subtitle_mod == m.id {
+                        cfg.subtitle_mod.clear();
+                    }
+                    let (rt2, id) = (rt.clone(), m.id);
+                    run_subtitle_job(move || match find(id) {
+                        Some(m) => uninstall(&rt2, m),
+                        None => Err("Unknown subtitle mod.".into()),
+                    });
+                }
+            }
+        });
+        ui.add_space(8.0);
+    }
+}
+
 // --- Mod Manager Panel ---
 /// Renders console-style built-in gameplay enhancements, prompt overrides, and external plugins.
 pub fn draw_mods_panel(
@@ -153,4 +248,7 @@ pub fn draw_mods_panel(
             }
         }
     });
+
+    ui.add_space(12.0);
+    rounded_card(ui, pal, |ui| draw_subtitles(ui, pal, cfg, toast_out));
 }

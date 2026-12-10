@@ -6,6 +6,7 @@ mod descriptions;
 mod embedded;
 mod gpu;
 mod icons;
+mod modmanifest;
 mod nvheap;
 mod runner;
 mod saves;

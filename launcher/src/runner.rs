@@ -1527,7 +1527,14 @@ pub fn spawn_game(cfg: LauncherConfig, hw: HardwareInfo, worker: Arc<Mutex<Worke
             st.progress = 1.0;
             st.status = format!("Running · {} · {}", cfg.preset.short_label(), cfg.resolution.label());
         }
+        let (subtitles, note) = crate::modmanifest::start_selected(&cfg);
+        if let Some(note) = note {
+            worker.lock().unwrap_or_else(|e| e.into_inner()).push_log(note);
+        }
         run_game_with_log_tail(cmd, &worker, log_path.as_deref());
+        if let Some(child) = subtitles {
+            crate::modmanifest::stop(child);
+        }
 
         let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
         st.busy = false;
