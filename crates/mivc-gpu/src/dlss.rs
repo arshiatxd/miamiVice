@@ -140,8 +140,29 @@ fn asked_upscaler() -> u32 {
     }
 }
 
+/// Dynamic resolution's scale (`crate::drs`), as an `f32`'s bits; 0: none.
+static DRS_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The render scale the settings ask for (the ceiling of dynamic resolution).
+pub(crate) fn asked_scale() -> f64 {
+    f64::from(f32::from_bits(ASKED_SCALE.load(Relaxed)))
+}
+
+/// Dynamic resolution asks for `scale` (`None`: the settings' alone); taken at the title's frame reset as
+/// any change of scale is, never above the settings' scale.
+pub(crate) fn set_dynamic_scale(scale: Option<f64>) {
+    DRS_SCALE.store(scale.map_or(0, |s| (s as f32).to_bits()), Relaxed);
+}
+
+/// The scale asked for: the settings', or dynamic resolution's where it is lower.
+fn scale_bits() -> u32 {
+    let asked = ASKED_SCALE.load(Relaxed);
+    let dynamic = DRS_SCALE.load(Relaxed);
+    if dynamic != 0 && f32::from_bits(dynamic) < f32::from_bits(asked) { dynamic } else { asked }
+}
+
 fn asked_for() -> u64 {
-    u64::from(ASKED_SCALE.load(Relaxed)) | u64::from(asked_upscaler()) << UPSCALER_SHIFT
+    u64::from(scale_bits()) | u64::from(asked_upscaler()) << UPSCALER_SHIFT
 }
 
 /// Asks for an upscaler: [`OWN`], [`DLSS`] or [`FSR`]; `None` (or any other

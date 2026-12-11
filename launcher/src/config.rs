@@ -648,6 +648,10 @@ pub struct LauncherConfig {
     pub frame_gen_multiplier: u32,
     pub hudless_fg: bool,
     pub reflex_mode: String,
+    /// Dynamic resolution: the frame rate the render scale follows (`MIVC_DRS_TARGET_FPS`); 0 off.
+    pub drs_target_fps: u32,
+    /// Dynamic resolution's lowest render scale (`MIVC_DRS_MIN`).
+    pub drs_min_scale: f32,
     /// AMD Radeon Anti-Lag 2 (`MIVC_ANTILAG2`); sent only on an AMD card.
     pub amd_antilag2: bool,
     /// FSR frame generation through AMD's own swap chain (`MIVC_FSR_FG_PROXY`); sent only on an AMD card.
@@ -842,6 +846,8 @@ impl Default for LauncherConfig {
             frame_gen_multiplier: 2,
             hudless_fg: true,
             reflex_mode: "on".into(),
+            drs_target_fps: 0,
+            drs_min_scale: 0.5,
             amd_antilag2: false,
             amd_fsr_fg_proxy: false,
             ray_tracing: false,
@@ -1372,6 +1378,19 @@ impl LauncherConfig {
             // Blur smears the generated frames.
             self.motion_blur = false;
         }
+        // Dynamic resolution holds the game's frame rate on cards that are not the fastest: the render
+        // scale drops in heavy scenes instead of the frame rate. The fastest cards keep a fixed scale.
+        let fast_card = hw.gpu_tier == GpuTier::High && !hw.is_8gb_tier() && hw.vram_mb >= 12_000;
+        if self.upscaler != UpscalerChoice::Native && !fast_card {
+            self.drs_target_fps = title_fps;
+            self.drs_min_scale = if hw.gpu_tier == GpuTier::Entry || hw.is_8gb_tier() { 0.40 } else { 0.50 };
+        } else {
+            self.drs_target_fps = 0;
+        }
+        // AMD: Anti-Lag 2 where no frames are generated (it needs the plain frame path); AMD's own
+        // frame generation swap chain stays off (it is still opt-in).
+        self.amd_antilag2 = hw.vendor == GpuVendor::Amd && !fg.active;
+        self.amd_fsr_fg_proxy = false;
         let fg_desc = if fg.active {
             format!("{} {}x", fg.engine_name, fg.effective_mult)
         } else {

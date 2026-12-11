@@ -656,6 +656,11 @@ pub fn build_launch_env(
         env.insert("MIVC_DLSS_PRESET".into(), dlss_preset.to_ascii_uppercase());
     }
     env.insert("MIVC_REFLEX".into(), cfg.reflex_mode.clone());
+    // Dynamic resolution: only with an upscaler, which renders at the scale it follows.
+    if cfg.upscaler != UpscalerChoice::Native && cfg.drs_target_fps > 0 {
+        env.insert("MIVC_DRS_TARGET_FPS".into(), cfg.drs_target_fps.to_string());
+        env.insert("MIVC_DRS_MIN".into(), format!("{:.2}", cfg.drs_min_scale.clamp(0.33, 1.0)));
+    }
     // AMD-only options: sent only when the card is AMD's, so a setting saved on one PC does nothing on another.
     if hw.vendor == crate::gpu::GpuVendor::Amd {
         env.insert("MIVC_ANTILAG2".into(), if cfg.amd_antilag2 { "1" } else { "0" }.into());

@@ -430,6 +430,54 @@ fn draw_upscaling_tab(
         cfg.preset = HardwarePreset::Custom;
     }
 
+    // Dynamic resolution: a frame rate to hold, by the render scale.
+    const DRS_TARGETS: [u32; 10] = [0, 30, 36, 40, 45, 50, 60, 72, 90, 120];
+    let drs_idx = DRS_TARGETS.iter().position(|v| *v == cfg.drs_target_fps).unwrap_or(0);
+    let drs_lbl = if q_locked {
+        "Locked (Native)".to_owned()
+    } else if cfg.drs_target_fps == 0 {
+        "Off".to_owned()
+    } else {
+        format!("Hold {} fps", cfg.drs_target_fps)
+    };
+    let (d_drs, f_drs) = console_stepper_row(
+        ui,
+        pal,
+        focus_key == "drs_target_fps",
+        q_locked,
+        "Dynamic Resolution",
+        &drs_lbl,
+        drs_idx,
+        DRS_TARGETS.len(),
+    );
+    if f_drs {
+        *focus_key = "drs_target_fps".into();
+    }
+    if d_drs != 0 && !q_locked {
+        let next = (drs_idx as i32 + d_drs).rem_euclid(DRS_TARGETS.len() as i32) as usize;
+        cfg.drs_target_fps = DRS_TARGETS[next];
+        cfg.preset = HardwarePreset::Custom;
+    }
+    if cfg.drs_target_fps > 0 && !q_locked {
+        let min_disp = format!("{:.0}%", cfg.drs_min_scale * 100.0);
+        let (c_min, f_min) = console_slider_row(
+            ui,
+            pal,
+            focus_key == "drs_min_scale",
+            false,
+            "Lowest Render Scale",
+            &mut cfg.drs_min_scale,
+            0.33..=1.0,
+            &min_disp,
+        );
+        if f_min {
+            *focus_key = "drs_min_scale".into();
+        }
+        if c_min {
+            cfg.preset = HardwarePreset::Custom;
+        }
+    }
+
     let sharp_disp = format!("{:.2}", cfg.sharpening);
     let (c_sharp, f_sharp) = console_slider_row(
         ui,

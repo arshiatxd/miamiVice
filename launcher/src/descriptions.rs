@@ -437,6 +437,29 @@ pub fn describe_setting(
             },
             preview_kind: "none",
         },
+        "drs_target_fps" => SettingDoc {
+            title: "Dynamic Resolution".into(),
+            summary: "Holds a frame rate by lowering the render scale in heavy scenes and raising it again when there is room. Needs an upscaler (DLSS, FSR or XeSS).".into(),
+            value_name: if cfg.drs_target_fps == 0 { "Off".into() } else { format!("{} fps", cfg.drs_target_fps) },
+            value_detail: if cfg.drs_target_fps == 0 {
+                "Off; the render scale stays at the Upscale Quality setting.".into()
+            } else {
+                format!(
+                    "The scale moves between {:.0}% and the Upscale Quality setting. Changes are at least 4 seconds apart, since each one makes the game rebuild its render targets. If a lower scale does not help (the CPU is the limit), it goes back up.",
+                    cfg.drs_min_scale * 100.0
+                )
+            },
+            warning: None,
+            preview_kind: "none",
+        },
+        "drs_min_scale" => SettingDoc {
+            title: "Lowest Render Scale".into(),
+            summary: "The lowest render scale Dynamic Resolution may use.".into(),
+            value_name: format!("{:.0}%", cfg.drs_min_scale * 100.0),
+            value_detail: "Lower values hold the frame rate in more scenes but look softer when used.".into(),
+            warning: if cfg.drs_min_scale < 0.45 { Some("Below 45% the picture gets visibly soft at 1080p.".into()) } else { None },
+            preview_kind: "none",
+        },
         "amd_antilag2" => SettingDoc {
             title: "AMD Anti-Lag 2".into(),
             summary: "Less delay between your input and the screen. AMD Radeon cards only; shown only on an AMD card.".into(),
