@@ -731,7 +731,6 @@ pub struct LauncherConfig {
     pub cache_root_custom: bool,
     pub data_root_custom: bool,
 
-    pub enable_mod_menu: bool,
     /// When the runtime's weather scheduler runs (`MIVC_DYNAMIC_WEATHER`):
     /// `auto` (no natural change in the first 30 in-game minutes), `on`, `off`.
     pub dynamic_weather: String,
@@ -894,7 +893,6 @@ impl Default for LauncherConfig {
             data_root: format!(r"{ssd}:\miamivice-data"),
             cache_root_custom: false,
             data_root_custom: false,
-            enable_mod_menu: true,
             dynamic_weather: "auto".into(),
 
             mod_loader_enabled: true,
@@ -975,7 +973,7 @@ impl LauncherConfig {
                 effective_mult: 2,
                 max_mult: 8,
                 conflict_warning: Some(
-                    "* Incompatible with V-Sync ON — change Frame Cap to Unlocked or a numeric FPS limit to unlock Frame Generation.".into(),
+                    "* Incompatible with V-Sync ON â€” change Frame Cap to Unlocked or a numeric FPS limit to unlock Frame Generation.".into(),
                 ),
             };
         }
@@ -989,7 +987,7 @@ impl LauncherConfig {
                     effective_mult: 2,
                     max_mult: 4,
                     conflict_warning: Some(
-                        "* NVIDIA DLSS FG cannot run with Title Native upscaler — change Upscaler to Auto / NVIDIA DLSS, or switch Frame Gen to AMD FSR 3 / MVFG.".into(),
+                        "* NVIDIA DLSS FG cannot run with Title Native upscaler â€” change Upscaler to Auto / NVIDIA DLSS, or switch Frame Gen to AMD FSR 3 / MVFG.".into(),
                     ),
                 };
             }
@@ -1013,7 +1011,7 @@ impl LauncherConfig {
                     effective_mult: 2,
                     max_mult: 4,
                     conflict_warning: Some(
-                        "* NVIDIA Streamline SDK missing — install it in Performance > Upscaler SDKs or switch Frame Gen to Auto / MVFG.".into(),
+                        "* NVIDIA Streamline SDK missing â€” install it in Performance > Upscaler SDKs or switch Frame Gen to Auto / MVFG.".into(),
                     ),
                 };
             }
@@ -1037,7 +1035,7 @@ impl LauncherConfig {
                     effective_mult: 2,
                     max_mult: 2,
                     conflict_warning: Some(
-                        "* AMD FidelityFX SDK missing — install it in Performance > Upscaler SDKs or switch Frame Gen to Auto / MiamiVice MVFG.".into(),
+                        "* AMD FidelityFX SDK missing â€” install it in Performance > Upscaler SDKs or switch Frame Gen to Auto / MiamiVice MVFG.".into(),
                     ),
                 };
             }
@@ -1325,7 +1323,7 @@ impl LauncherConfig {
             "Off".into()
         };
         format!(
-            "Auto-Optimized ({} · {cpu_tier}): {} at {} Hz · {} fps lock · {} ({}) · {} · FG: {}",
+            "Auto-Optimized ({} آ· {cpu_tier}): {} at {} Hz آ· {} fps lock آ· {} ({}) آ· {} آ· FG: {}",
             self.preset.label(),
             self.resolution.label(),
             crate::gpu::normalize_refresh_hz(hw.refresh_hz),
@@ -1405,12 +1403,12 @@ impl LauncherConfig {
             cache_free_gb.map_or(0, |free| crate::gpu::recommended_store_cap_gb(cache_is_hdd, free));
 
         let tip = if cache_is_hdd {
-            " — tip: move Cache Folder to an SSD"
+            " â€” tip: move Cache Folder to an SSD"
         } else {
             ""
         };
         format!(
-            "Streaming Auto-Optimized (Game: {game_drive} · Cache: {cache_drive}): HDD Reader {}, {} MB staging, {} ms budget, {} PSO workers, stream budget {}, kept mips {}, store cap {}{tip}",
+            "Streaming Auto-Optimized (Game: {game_drive} آ· Cache: {cache_drive}): HDD Reader {}, {} MB staging, {} ms budget, {} PSO workers, stream budget {}, kept mips {}, store cap {}{tip}",
             if self.dstorage_hdd_io { "On" } else { "Off" },
             self.dstorage_staging_mb,
             self.texture_stage_ms,
@@ -1688,7 +1686,7 @@ impl LauncherConfig {
         };
         let pkg_ver = env!("CARGO_PKG_VERSION");
         let seed = format!(
-            "# Synced between MiamiVice v{pkg_ver} Launcher and the in-game F1/F2 menu.\r\n\
+            "# Synced between MiamiVice v{pkg_ver} Launcher and the in-game F1 menu.\r\n\
              MIAMIVICE_MENU_DLSS={dlss_val}\r\n\
              MIAMIVICE_MENU_FRAMEGEN={fg_val}\r\n\
              MIAMIVICE_MENU_FG_TYPE={fg_type}\r\n\

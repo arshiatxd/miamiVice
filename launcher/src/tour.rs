@@ -46,7 +46,7 @@ const TOUR_STEPS: [TourStepSpec; 4] = [
     TourStepSpec {
         tab_idx: 0,
         title: "Step 4 of 4 · Play & In-Game Overlays",
-        body: "Press Play when ready! In-game shortcuts: F1 opens Settings, F2 opens the Mod Menu (when enabled in Others), and F3 toggles the Performance HUD.",
+        body: "Press Play when ready! In-game shortcuts: F1 opens Settings and F3 toggles the Performance HUD.",
     },
 ];
 

@@ -391,11 +391,10 @@ fn capture_marker_dir() -> Option<&'static std::path::PathBuf> {
 /// a single poll.
 fn menu_poll_state(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> (u32, u32, Vec<u8>) {
     use crate::settings as menu;
-    // Virtual keys: F1/F10 (settings), F2 (mod menu), F7 (first-person), arrows, Enter, Escape, Tab, Page Up/Down, Q/E, Space/F.
-    const KEYS: [(u8, u32); 17] = [
+    // Virtual keys: F1/F10 (settings), F7 (first-person), arrows, Enter, Escape, Tab, Page Up/Down, Q/E, Space/F.
+    const KEYS: [(u8, u32); 16] = [
         (0x70, menu::TOGGLE),
         (0x79, menu::TOGGLE),
-        (0x71, menu::MOD_TOGGLE),
         (0x76, menu::FIRST_PERSON),
         (0x26, menu::UP),
         (0x28, menu::DOWN),
@@ -459,10 +458,6 @@ fn menu_input(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> bool {
     let pad_pressed = pads.iter().flatten().any(PadState::pressed);
     if pad_pressed || !keys.is_empty() {
         menu::from_pad(pad_pressed && keys.is_empty());
-    }
-    let anything = !keys.is_empty() || pad_pressed;
-    if menu::modmenu_input(held, anything) {
-        return true;
     }
     menu::input_with_state(held, pad_buttons, &raw_vks)
 }

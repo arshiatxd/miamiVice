@@ -655,14 +655,13 @@ fn view(s: &State) -> View {
                             ("World Map Mouse Navigation".to_owned(), if off { t("menu.choice.off") } else { t("menu.choice.on") }.to_owned(), Some(!off))
                         }
                         _ => {
-                            let loaded = super::modmenu::loaded_mods();
-                            let bridge = mivc_core::env("MIVC_TRAINER").is_ok_and(|v| v.trim() == "1");
+                            let loaded = super::loaded_mods();
                             let text = if loaded.is_empty() {
-                                if bridge { "Bridge Ready (F2)".to_owned() } else { "Inactive".to_owned() }
+                                "None".to_owned()
                             } else {
                                 format!("{} loaded ({})", loaded.len(), loaded.join(", "))
                             };
-                            ("Trainer Bridge & mods\\ (F2)".to_owned(), text, None)
+                            ("Loaded mods".to_owned(), text, None)
                         }
                     };
                     Line::Row {
@@ -857,16 +856,16 @@ fn view(s: &State) -> View {
                     if mivc_core::env("MIVC_MAP_MOUSE").is_ok_and(|v| v.trim() == "0") { "Off" } else { "On" }.to_owned(),
                 ),
                 _ => (
-                    "Trainer Bridge & mods\\",
-                    "Exposes live gameplay hooks for F2 Mod Menu and external mods\\ DLL/ASI plugins.",
-                    format!("{} loaded", super::modmenu::loaded_mods().len()),
+                    "Loaded mods",
+                    "The .dll and .asi mods the runtime loaded from mods\\ at start.",
+                    format!("{} loaded", super::loaded_mods().len()),
                 ),
             };
             (
                 title.to_owned(),
                 about.to_owned(),
                 val,
-                "Press F2 during gameplay to open quick trainer toggles.".to_owned(),
+                "Install, switch on or off and remove mods in the launcher's Mod Manager.".to_owned(),
                 Some(("ENV LOCKED".to_owned(), false)),
                 Vec::new(),
                 Vec::new(),

@@ -14,7 +14,7 @@ use crate::theme::{Palette, helper_text, rounded_card, save_apply_btn, section_h
 use crate::updater::{UpdateState, UpdateStatus, launch_apply_target, spawn_update_check, spawn_update_download};
 
 // --- Others & Runtime Log Panel ---
-/// Renders launcher shortcuts, F2 trainer toggle, diagnostics bundle export, and resizable runtime logs.
+/// Renders launcher shortcuts, diagnostics bundle export, and resizable runtime logs.
 pub fn draw_others_panel(
     ui: &mut Ui,
     pal: &Palette,
@@ -31,7 +31,7 @@ pub fn draw_others_panel(
 ) {
     rounded_card(ui, pal, |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Launcher, Shortcuts & Mod Menu").size(14.5).strong().color(pal.pink));
+            ui.label(RichText::new("Launcher & Shortcuts").size(14.5).strong().color(pal.pink));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add(save_apply_btn(pal)).clicked() {
                     *on_save_apply = true;
@@ -39,7 +39,6 @@ pub fn draw_others_panel(
             });
         });
         ui.add_space(4.0);
-        ui.checkbox(&mut cfg.enable_mod_menu, "Enable In-Game Mod Menu Overlay (F2)");
         ui.checkbox(&mut cfg.close_on_launch, "Minimize / close launcher after launching game");
         ui.checkbox(&mut cfg.preload_before_launch, "Verify shaders automatically before launch");
 

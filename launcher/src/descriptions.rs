@@ -756,18 +756,6 @@ pub fn describe_setting(
             warning: None,
             preview_kind: "none",
         },
-        "mod_menu" => SettingDoc {
-            title: "In-Game Mod Menu Overlay (F2)".into(),
-            summary: "Enables the F2 in-game trainer & mod bridge overlay.".into(),
-            value_name: if cfg.enable_mod_menu { "On" } else { "Off" }.into(),
-            value_detail: if cfg.enable_mod_menu {
-                "Press F2 in game: the World page sets the weather, freezes the weather cycle, and sets, freezes or speeds up the time of day for this session only, beside the runtime toggles.".into()
-            } else {
-                "F2 overlay disabled cleanly for vanilla console behavior.".into()
-            },
-            warning: None,
-            preview_kind: "none",
-        },
         "first_person" => SettingDoc {
             title: "First-Person Camera Mode (F7)".into(),
             summary: "Installs the in-game First-Person Camera mod toggled with F7.".into(),

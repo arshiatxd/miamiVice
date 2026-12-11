@@ -22,7 +22,6 @@ mod extra;
 mod file;
 mod look;
 mod menu;
-mod modmenu;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -32,14 +31,24 @@ use mivc_game::hooks::SettingsManager;
 use mivc_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, size, size_of};
 
 pub use menu::{
-    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, MOD_TOGGLE, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP,
+    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP,
     from_pad, input, input_with_keys, input_with_state, is_open,
 };
 #[cfg(test)]
 pub(crate) use menu::{SWALLOW_MAX, Swallow};
-pub use modmenu::{
-    input as modmenu_input, is_open as is_modmenu_open, record_loaded_mod, trainer_enabled,
-};
+static LOADED_MODS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Notes a mod the runtime loaded (or left to its plugin host) for the F1 status rows.
+pub fn record_loaded_mod(name: &str) {
+    let mut mods = LOADED_MODS.lock().unwrap_or_else(|e| e.into_inner());
+    if !mods.iter().any(|m| m == name) {
+        mods.push(name.to_owned());
+    }
+}
+
+pub(crate) fn loaded_mods() -> Vec<String> {
+    LOADED_MODS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
 
 /// An option's value: one of its choices, or `None`, the title's own (the
 /// layer's, for one of the layer's options).
@@ -905,38 +914,6 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FirstPerson
             | Target::Language => None,
         }
-    }
-}
-
-/// Steps `key` forward or backward and persists + applies it live (used by `F2` Mod Menu).
-pub(super) fn step_by_key(key: &str, forward: bool) {
-    let mut guard = state();
-    let Some(s) = guard.as_mut() else {
-        return;
-    };
-    let Some(o) = s.opts.iter().position(|o| o.def.key == key) else {
-        return;
-    };
-    if s.opts[o].env.is_some() {
-        return;
-    }
-    let count = s.opts[o].def.choices.len() + 1;
-    let now = menu::index(s.opts[o].wanted);
-    let next = if forward { (now + 1) % count } else { (now + count - 1) % count };
-    menu::change(s, o, menu::pick(next));
-}
-
-pub(super) fn value_label_by_key(key: &str) -> String {
-    let guard = state();
-    let Some(s) = guard.as_ref() else {
-        return "?".to_owned();
-    };
-    let Some(opt) = s.opts.iter().find(|o| o.def.key == key) else {
-        return "-".to_owned();
-    };
-    match &opt.env {
-        Some((txt, _)) => format!("{txt} (env)"),
-        None => opt.display_text(opt.wanted),
     }
 }
 

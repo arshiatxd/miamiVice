@@ -1777,7 +1777,7 @@ pub fn handle_window_message(
     } else {
         crate::mapmouse::is_map_active()
     };
-    let menu_open = crate::settings::is_open() || crate::settings::is_modmenu_open();
+    let menu_open = crate::settings::is_open();
     if menu_open {
         if CAPTURED.load(Ordering::Relaxed) {
             set_capture(hwnd, false);

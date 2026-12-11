@@ -75,9 +75,6 @@ pub fn draw_mods_panel(
                     ui.set_max_width(left_w);
                     console_section_label(ui, pal, "Native Runtime Enhancements");
 
-                let (_, f_mm) = console_toggle_row(ui, pal, focus_key == "mod_menu", false, "In-Game Mod Menu Overlay (F2)", &mut cfg.enable_mod_menu);
-                if f_mm { *focus_key = "mod_menu".into(); }
-
                 let (_, f_fp) = console_toggle_row(ui, pal, focus_key == "first_person", false, "First-Person Camera (F7)", &mut cfg.mod_first_person);
                 if f_fp { *focus_key = "first_person".into(); }
 

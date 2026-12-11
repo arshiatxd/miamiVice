@@ -730,9 +730,6 @@ pub fn build_launch_env(
     );
     env.insert("MIVC_PROMPTS".into(), cfg.mod_prompts.clone());
 
-    let mm_flag = if cfg.enable_mod_menu { "1" } else { "0" };
-    env.insert("MIVC_MOD_MENU".into(), mm_flag.into());
-    env.insert("MIVC_TRAINER".into(), mm_flag.into());
     env.insert("MIVC_DYNAMIC_WEATHER".into(), dynamic_weather_value(&cfg.dynamic_weather).into());
     if !cfg.mod_loader_enabled {
         env.insert("MIVC_NO_MODS".into(), "1".into());

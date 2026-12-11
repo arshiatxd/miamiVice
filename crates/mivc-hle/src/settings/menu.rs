@@ -30,8 +30,6 @@ pub const FIRST_PERSON: u32 = 0x200;
 pub const RESET: u32 = 0x400;
 /// Every option of the tab back to its default, asked first (Y on a pad, F).
 pub const RESET_ALL: u32 = 0x800;
-/// Toggle the `F2` MiamiVice Mod Menu.
-pub const MOD_TOGGLE: u32 = 0x1000;
 
 /// Whether the last press came from a pad (the new look shows its buttons).
 pub fn from_pad(pad: bool) {
@@ -176,15 +174,6 @@ pub(super) struct Menu {
     values: Option<std::collections::BTreeMap<String, String>>,
     /// Where the cursor is in the new look.
     pub(super) look: super::look::Place,
-}
-
-pub(super) fn close_if_open() {
-    let mut guard = state();
-    if let Some(s) = guard.as_mut()
-        && s.menu.open
-    {
-        close(s);
-    }
 }
 
 /// The menu's own file as it stands: read once, then as changed.
@@ -456,7 +445,6 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         if s.menu.open {
             close(s);
         } else {
-            super::modmenu::close_if_open();
             s.menu.open = true;
             super::set_menu_open(true);
             s.menu.swallow = None;
