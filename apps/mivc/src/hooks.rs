@@ -1237,7 +1237,7 @@ extern "system" fn ingame_ticking(state: usize) -> usize {
     // SAFETY: the function as it was; its caller passes the state alone.
     let original: extern "system" fn(usize) -> usize = unsafe { std::mem::transmute(INGAME_TICK.load(Ordering::Acquire)) };
     #[cfg(windows)]
-    mivc_hle::antilag::tick_start();
+    mivc_hle::antilag::frame_start();
     mivc_hle::reflex::tick_begin();
     let result = original(state);
     mivc_hle::reflex::tick_end();

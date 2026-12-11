@@ -308,6 +308,48 @@ pub(crate) fn share_pool() -> bool {
 /// size: a card of 10 GB has about 9.)
 const SHARE_UNDER: u64 = 10 << 30;
 
+/// Whether the small host copies are packed into heaps they share
+/// (`crate::copyheaps`): on an AMD card whose budget is under
+/// [`PACK_UNDER`] ([`packs_on`]), where a committed buffer of 64 KiB takes
+/// 256 KiB. Packing saves memory and nothing else, so other cards make each
+/// copy committed. `MIVC_PACK_COPIES=1` or `0` says it for the run, whatever
+/// the card.
+pub(crate) fn pack_copies() -> bool {
+    static ASKED: std::sync::LazyLock<Option<bool>> =
+        std::sync::LazyLock::new(|| match mivc_core::env("MIVC_PACK_COPIES").as_deref() {
+            Ok("1") => Some(true),
+            Ok("0") => Some(false),
+            _ => None,
+        });
+    static BY_CARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    ASKED.unwrap_or_else(|| match BY_CARD.get() {
+        Some(&pack) => pack,
+        None => figures().is_some_and(|f| {
+            *BY_CARD.get_or_init(|| packs_on(crate::host::host().is_some_and(|h| h.is_amd()), f.budget))
+        }),
+    })
+}
+
+/// [`pack_copies`]' rule by the card: an AMD card's, with a budget under
+/// [`PACK_UNDER`].
+fn packs_on(amd: bool, budget: u64) -> bool {
+    amd && budget < PACK_UNDER
+}
+
+/// The budget under which small copies are packed on AMD: up to 16 GB cards.
+const PACK_UNDER: u64 = 17 << 30;
+
+#[cfg(test)]
+mod pack_tests {
+    #[test]
+    fn copies_pack_on_amd_cards_up_to_16_gb_only() {
+        assert!(super::packs_on(true, 8 << 30));
+        assert!(super::packs_on(true, 16 << 30));
+        assert!(!super::packs_on(true, 24 << 30));
+        assert!(!super::packs_on(false, 8 << 30));
+    }
+}
+
 /// The bytes [`may_place`] allowed since the last look at the system.
 static PLACED_SINCE: AtomicU64 = AtomicU64::new(0);
 

@@ -61,6 +61,8 @@ pub(crate) struct Pending {
     /// one-time draw unknown to [`Pending::lasting`] can only be lost once
     /// per pipeline, not forever (#335).
     dropped_once: AtomicBool,
+    /// When a budgeted wait first dropped a draw with this pipeline ([`may_drop`]).
+    dropped_since: OnceLock<Instant>,
     /// The quad mask variant of this one's pipeline ([`Pending::quad_of`]),
     /// made with its graphics state.
     base: Option<Arc<Pending>>,
@@ -95,6 +97,7 @@ impl Pending {
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
             dropped_once: AtomicBool::new(false),
+            dropped_since: OnceLock::new(),
             base: None,
         }
     }
@@ -114,6 +117,7 @@ impl Pending {
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
             dropped_once: AtomicBool::new(false),
+            dropped_since: OnceLock::new(),
             base: Some(base.clone()),
         }
     }
@@ -611,7 +615,7 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         match budgeted_wait(
             p.lasting(),
             p.base.is_some(),
-            p.dropped_once.load(Ordering::Relaxed),
+            !may_drop(p),
             pipeline_wait_budget(),
             quad_variant_waits(),
         ) {
@@ -626,6 +630,7 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
                     // the next ask waits in full, so an unknown one-time
                     // draw can only be lost once, never forever.
                     p.dropped_once.store(true, Ordering::Relaxed);
+                    let _ = p.dropped_since.get_or_init(Instant::now);
                 }
             }
             BudgetedWait::DefaultPath => {
@@ -717,6 +722,58 @@ fn wait_policy(
     }
 }
 
+/// Whether a draw with `p` may still be dropped by a budgeted wait: before its first drop, and after it until the
+/// pipeline is made while smooth compiles are on ([`smooth`]), unless `MIVC_PIPELINE_DROP_MS` caps that window
+/// (0: only once). A pipeline whose load the driver turns into a compile (up to a second each on AMD, and much
+/// longer on a first run) is made by the workers meanwhile, and its draws pop in instead of the frame stopping.
+fn may_drop(p: &Pending) -> bool {
+    static WINDOW: OnceLock<Option<Duration>> = OnceLock::new();
+    let window = *WINDOW.get_or_init(|| {
+        let ms = mivc_core::env("MIVC_PIPELINE_DROP_MS").ok().and_then(|v| v.trim().parse::<u64>().ok());
+        ms.map(Duration::from_millis)
+    });
+    if !p.dropped_once.load(Ordering::Relaxed) {
+        return true;
+    }
+    smooth() && p.dropped_since.get().is_some_and(|t| window.is_none_or(|w| t.elapsed() < w))
+}
+
+/// Smooth compiles for `asked` (`MIVC_PIPELINE_SMOOTH`): `1` on, `0` off, else on for an AMD host.
+fn smooth_for(asked: Option<&str>, amd: bool) -> bool {
+    match asked.map(str::trim) {
+        Some("1") => true,
+        Some("0") => false,
+        _ => amd,
+    }
+}
+
+/// Smooth compiles: draws the title repeats every frame wait at most the frame budget (8 ms unless
+/// `MIVC_PIPELINE_WAIT_MS` says), then are dropped for that frame and pop in once made. Work the title does
+/// once (lasting pipelines) still waits. On by default on AMD, whose driver compiles took up to 75 s each on a
+/// first run of an RX 6700 XT and held every frame; `MIVC_PIPELINE_SMOOTH=0` turns it off, `1` on elsewhere.
+fn smooth() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let amd = crate::host::host().is_some_and(|h| h.is_amd());
+        let on = smooth_for(mivc_core::env("MIVC_PIPELINE_SMOOTH").ok().as_deref(), amd);
+        if on {
+            tracing::info!(amd, "mivc: pipelines: smooth compiles (MIVC_PIPELINE_SMOOTH): no long waits, pop-in instead");
+        }
+        on
+    })
+}
+
+#[cfg(test)]
+mod smooth_tests {
+    #[test]
+    fn smooth_compiles_are_on_for_amd_unless_turned_off() {
+        assert!(super::smooth_for(None, true));
+        assert!(!super::smooth_for(None, false));
+        assert!(!super::smooth_for(Some("0"), true));
+        assert!(super::smooth_for(Some("1"), false));
+    }
+}
+
 fn parse_wait_budget(raw: Option<&str>) -> Option<Duration> {
     let ms = raw?.trim().parse::<u64>().ok()?;
     (ms > 0).then(|| Duration::from_millis(ms))
@@ -727,11 +784,13 @@ fn parse_wait_budget(raw: Option<&str>) -> Option<Duration> {
 fn pipeline_wait_budget() -> Option<Duration> {
     static BUDGET: OnceLock<Option<Duration>> = OnceLock::new();
     *BUDGET.get_or_init(|| {
-        let budget = parse_wait_budget(mivc_core::env("MIVC_PIPELINE_WAIT_MS").ok().as_deref());
+        // Smooth compiles with no budget asked: 8 ms a frame.
+        let budget = parse_wait_budget(mivc_core::env("MIVC_PIPELINE_WAIT_MS").ok().as_deref())
+            .or_else(|| smooth().then(|| Duration::from_millis(8)));
         if let Some(d) = budget {
             tracing::info!(
                 budget_ms = d.as_millis() as u64,
-                "pipelines: graphics pipelines use opt-in per-frame wait budget (LARP_PIPELINE_WAIT_MS)"
+                "pipelines: graphics pipelines use a per-frame wait budget (MIVC_PIPELINE_WAIT_MS)"
             );
         }
         budget
@@ -2165,9 +2224,13 @@ fn amd_glass_left_out(shaders: &[Arc<Shader>]) -> bool {
 /// by default on an RX 9000 card ([`amd_leave_out`]).
 const AMD_MESH_RX9000: &str = "06a8af4c912176a2";
 
-/// The other mesh program such records stopped at (RX 9070 XT). Fewer reports: left out only
-/// when `MIVC_AMD_LEAVE_OUT` names it.
+/// The other mesh program such records stopped at (also the hospital scene's crash, 0x887A0005):
+/// left out on any AMD card by default, as players' fix for that scene named it.
 const AMD_MESH_ASKED: &str = "4cc64e0e379e2541";
+
+/// The draw a player's card hung at in a story mission's dive (two players' crash logs stopped
+/// at it); with it left out the dive played to its end. Left out on any AMD card by default.
+const AMD_DIVE: &str = "d36148c34da53e8c";
 
 /// Whether an AMD card's PCI device id is an RX 9000 card (RDNA 4: Navi 48 0x7550, Navi 44
 /// 0x7590), by the id and not by its driver.
@@ -2179,22 +2242,24 @@ fn amd_rx9000(device_id: u32) -> bool {
 /// or `default`, [`AMD_MESH_RX9000`] on an RX 9000 card and none on others; `off` (or `0`,
 /// `none`), none; else a list of `default`, `on` (or `1`: that program on any AMD card) and
 /// 16-digit hashes, as `default,4cc64e0e379e2541`. A list without `default` replaces it.
-fn amd_leave_out_list(value: Option<&str>, rx9000: bool) -> Vec<String> {
+fn amd_leave_out_list(value: Option<&str>, _rx9000: bool) -> Vec<String> {
     let value = value.map(str::trim).filter(|v| !v.is_empty()).unwrap_or("default");
     if matches!(value.to_ascii_lowercase().as_str(), "off" | "0" | "none") {
         return Vec::new();
     }
-    let mut list = Vec::new();
+    let mut list: Vec<String> = Vec::new();
     for token in value.split(',').map(|t| t.trim().to_ascii_lowercase()) {
-        let add = match token.as_str() {
-            "default" if rx9000 => AMD_MESH_RX9000.to_owned(),
-            "default" => continue,
-            "on" | "1" => AMD_MESH_RX9000.to_owned(),
-            h if h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()) => token,
+        let adds: Vec<String> = match token.as_str() {
+            // Players' crash logs: of the device removals that name the command the card stopped at, 7 of 10
+            // stopped at one of the two mesh programs, on RX 7600 XT, RX 9070 and RX 9070 XT cards alike.
+            "default" | "on" | "1" => vec![AMD_MESH_RX9000.to_owned(), AMD_MESH_ASKED.to_owned(), AMD_DIVE.to_owned()],
+            h if h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()) => vec![token.clone()],
             _ => continue,
         };
-        if !list.contains(&add) {
-            list.push(add);
+        for add in adds {
+            if !list.contains(&add) {
+                list.push(add);
+            }
         }
     }
     list
@@ -2215,7 +2280,8 @@ fn amd_leave_out() -> &'static [String] {
 fn amd_leave_out_why(hash: &str) -> &'static str {
     match hash {
         AMD_MESH_RX9000 => "AMD RX 9000: the driver loses the device at this mesh program's dispatch (MIVC_AMD_LEAVE_OUT=off draws it)",
-        AMD_MESH_ASKED => "AMD: named in MIVC_AMD_LEAVE_OUT (mesh program of a second crash record)",
+        AMD_MESH_ASKED => "AMD: the driver loses the device at this mesh program (hospital scene; MIVC_AMD_LEAVE_OUT=off draws it)",
+        AMD_DIVE => "AMD: the card hung at this draw in a story mission's dive (MIVC_AMD_LEAVE_OUT=off draws it)",
         _ => "AMD: named in MIVC_AMD_LEAVE_OUT",
     }
 }
@@ -2250,7 +2316,7 @@ fn say_left_out() {
 
 #[cfg(test)]
 mod amd_leave_out_tests {
-    use super::{AMD_MESH_ASKED, AMD_MESH_RX9000, amd_leave_out_list, amd_rx9000};
+    use super::{AMD_DIVE, AMD_MESH_ASKED, AMD_MESH_RX9000, amd_leave_out_list, amd_rx9000};
 
     #[test]
     fn rx9000_by_device_id() {
@@ -2264,15 +2330,15 @@ mod amd_leave_out_tests {
     fn amd_leave_out_defaults_and_switch() {
         let rx9000 = |v: Option<&str>| amd_leave_out_list(v, true);
         let other = |v: Option<&str>| amd_leave_out_list(v, false);
-        assert_eq!(rx9000(None), vec![AMD_MESH_RX9000]);
-        assert_eq!(rx9000(Some("default")), vec![AMD_MESH_RX9000]);
-        assert!(other(None).is_empty());
+        let all = vec![AMD_MESH_RX9000, AMD_MESH_ASKED, AMD_DIVE];
+        assert_eq!(rx9000(None), all);
+        assert_eq!(other(None), all);
+        assert_eq!(rx9000(Some("default")), all);
         assert!(rx9000(Some("off")).is_empty());
         assert!(rx9000(Some(" 0 ")).is_empty());
-        assert_eq!(other(Some("on")), vec![AMD_MESH_RX9000]);
-        assert_eq!(rx9000(Some("default,4cc64e0e379e2541")), vec![AMD_MESH_RX9000, AMD_MESH_ASKED]);
+        assert_eq!(other(Some("on")), all);
         assert_eq!(other(Some("4CC64E0E379E2541")), vec![AMD_MESH_ASKED]);
-        assert_eq!(rx9000(Some("default,on,06a8af4c912176a2,xyz")), vec![AMD_MESH_RX9000]);
+        assert_eq!(rx9000(Some("default,on,06a8af4c912176a2,xyz")), all);
     }
 }
 
