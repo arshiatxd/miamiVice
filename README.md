@@ -130,11 +130,11 @@ Windows 10/11 64-bit and a DirectX 12 graphics card are needed on every tier. Th
 
 ---
 
-#Current known issues:
-
+## Current known issues:
+<ul>
 Dynamic Resolution scaling flashes bright white light when switching
 Textures Loading speed on HDD Sequential Reading
-
+</ul>
 ---
 
 ## Release Notes
