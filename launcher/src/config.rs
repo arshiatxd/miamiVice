@@ -249,14 +249,16 @@ pub enum FrameGenChoice {
     DlssFg,
     Fsr3,
     Mvfg,
+    XessFg,
 }
 
 impl FrameGenChoice {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Off,
         Self::Auto,
         Self::DlssFg,
         Self::Fsr3,
+        Self::XessFg,
         Self::Mvfg,
     ];
 
@@ -267,6 +269,7 @@ impl FrameGenChoice {
             Self::DlssFg => "NVIDIA DLSS FG (max 4x)",
             Self::Fsr3 => "AMD FSR 3 FG (2x)",
             Self::Mvfg => "MiamiVice MVFG (2x-8x)",
+            Self::XessFg => "Intel XeSS FG (2x-4x)",
         }
     }
 }
@@ -1049,6 +1052,34 @@ impl LauncherConfig {
             };
         }
 
+        if self.frame_gen == FrameGenChoice::XessFg {
+            let warn = if self.upscaler == UpscalerChoice::Native {
+                Some("* Intel XeSS FG takes its inputs from the upscaler: change Upscaler to Auto, NVIDIA DLSS or AMD FSR.")
+            } else if !crate::xess::installed(&self.runtime_dir) {
+                Some("* Intel XeSS SDK missing: fetch it in Performance > Upscaler SDKs, or switch Frame Generation to another engine.")
+            } else {
+                None
+            };
+            if let Some(w) = warn {
+                return ResolvedFrameGen {
+                    active: false,
+                    engine_name: "Locked",
+                    engine_arg: "none",
+                    effective_mult: 2,
+                    max_mult: 4,
+                    conflict_warning: Some(w.into()),
+                };
+            }
+            return ResolvedFrameGen {
+                active: true,
+                engine_name: "Intel XeSS FG",
+                engine_arg: "xess",
+                effective_mult: requested_mult.min(4),
+                max_mult: 4,
+                conflict_warning: None,
+            };
+        }
+
         if self.frame_gen == FrameGenChoice::Mvfg {
             return ResolvedFrameGen {
                 active: true,
@@ -1605,6 +1636,7 @@ impl LauncherConfig {
                     "dlss" => self.frame_gen = FrameGenChoice::DlssFg,
                     "fsr" => self.frame_gen = FrameGenChoice::Fsr3,
                     "mvfg" => self.frame_gen = FrameGenChoice::Mvfg,
+                    "xess" => self.frame_gen = FrameGenChoice::XessFg,
                     _ => {}
                 },
                 "MIAMIVICE_MENU_FPS" | "VICTORY_MENU_FPS" => {
@@ -1665,6 +1697,7 @@ impl LauncherConfig {
             FrameGenChoice::DlssFg => "dlss",
             FrameGenChoice::Fsr3 => "fsr",
             FrameGenChoice::Mvfg => "mvfg",
+            FrameGenChoice::XessFg => "xess",
             _ => fg.engine_arg,
         };
         let fps_val = if self.frame_lock > FRAME_LOCK_MAX_CAP {

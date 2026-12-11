@@ -664,7 +664,12 @@ pub fn build_launch_env(
     );
 
     let resolved_fg = cfg.resolve_frame_gen(hw, sl_ok, fsr_fg_ok || fsr_up_ok);
-    if resolved_fg.active {
+    if resolved_fg.active && resolved_fg.engine_arg == "xess" {
+        // Intel's swap chain generates and paces itself; the layer's own generator stays off.
+        env.insert("MIVC_FRAME_GENERATION".into(), "off".into());
+        env.insert("MIVC_XESS_FG".into(), resolved_fg.effective_mult.to_string());
+        env.insert("MIVC_XESS_PATH".into(), crate::xess::dir(&cfg.runtime_dir).to_string_lossy().into_owned());
+    } else if resolved_fg.active {
         let mult_s = format!("{}x", resolved_fg.effective_mult);
         env.insert("MIVC_FRAME_GENERATION".into(), mult_s);
         env.insert("MIVC_FRAME_GENERATOR".into(), resolved_fg.engine_arg.into());

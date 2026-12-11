@@ -27,6 +27,7 @@ mod ui_saves;
 mod updater;
 mod win_proc;
 mod xboxsaves;
+mod xess;
 
 use std::path::Path;
 use std::process::Command;

@@ -185,6 +185,11 @@ pub fn describe_setting(
                     }
                 } else if !fg.active {
                     "Frame Generation is currently inactive or locked by an incompatible setting.".into()
+                } else if fg.engine_arg == "xess" {
+                    format!(
+                        "Intel XeSS frame generation at {}x (up to 4x, within what the card offers). Intel's swap chain makes and paces the extra frames on NVIDIA, AMD and Intel cards; it needs the DLSS or FSR upscaler on.",
+                        fg.effective_mult
+                    )
                 } else {
                     format!(
                         "Active engine: {} at {}x output multiplier (max {}x on current backend).",

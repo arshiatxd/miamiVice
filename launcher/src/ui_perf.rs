@@ -1270,6 +1270,28 @@ fn draw_sdk_subtab(
             let _ = crate::sm86::remove(&cfg.runtime_dir);
         }
     });
+    ui.add_space(8.0);
+    let xess_in = crate::xess::installed(&cfg.runtime_dir);
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(if xess_in { "Intel XeSS FG: Ready" } else { "Intel XeSS FG: Not Installed" })
+                .color(if xess_in { pal.cyan } else { pal.text_muted }),
+        );
+        ui.add_space(14.0);
+        let fetch = if xess_in { "Fetch XeSS SDK Again" } else { "Fetch Intel XeSS SDK (77 MB)" };
+        if ui
+            .add_enabled(!busy, soft_btn(fetch, pal))
+            .on_hover_text("Downloads Intel's XeSS SDK 3.0.2 from GitHub, checks its SHA-256 and keeps the frame generation files (about 23 MB) and the license in xess.")
+            .clicked()
+        {
+            crate::xess::spawn_fetch(cfg.runtime_dir.clone(), Arc::clone(worker));
+        }
+        if xess_in && ui.add_enabled(!busy, soft_btn("Remove", pal)).clicked() {
+            let _ = crate::xess::remove(&cfg.runtime_dir);
+        }
+    });
+    ui.label(RichText::new("Intel XeSS frame generation (2x to 4x) on NVIDIA, AMD and Intel cards: pick it in Graphics > Frame Generation.").size(11.0).color(pal.text_muted));
+    ui.add_space(8.0);
     ui.label(
         RichText::new(if hw.is_rtx_20_30() {
             "DLSS frame generation on this RTX 20/30 card (up to 4x in the launcher) and the DLSS upscaler speed-up (Graphics > Upscaling)."
