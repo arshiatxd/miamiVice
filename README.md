@@ -158,6 +158,8 @@ MiamiVice builds on the work of these projects and their authors:
 - [NotHGM/save-garage](https://github.com/NotHGM/save-garage) (GPL-3.0 with the additional terms in [docs/notices/save-garage-NOTICE.txt](docs/notices/save-garage-NOTICE.txt)): the save editor's time of day, health, armour, ammo, consumable and cheat edits are ported from Save Garage 1.56.0. They are a modified version made for MiamiVice, not the official Save Garage, and NotHGM does not make, check or support them. The cheat table comes from EizoVoid's [GTA-VI-61-CheatCodes-Unlocker](https://github.com/Eizovoid/GTA-VI-61-CheatCodes-Unlocker) (GPL-3.0). To support the original: https://savegarage.dev/support
 - [LotteWS/Xbox-Save-Transfer](https://github.com/LotteWS/Xbox-Save-Transfer) (GPL-3.0): Xbox cloud saves.
 
+Based on Save Garage by NotHGM (https://github.com/NotHGM/save-garage)
+
 ---
 
 ## License
