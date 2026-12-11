@@ -27,7 +27,7 @@
 //! back buffers of the swap chain while Streamline owns it.
 //!
 //! How many frames are generated follows the layer's frame generation
-//! setting (its menu: 2x to 6x), within what DLSS-G says this card gives.
+//! setting (its menu: 2x to 8x), within what DLSS-G says this card gives (at most 6x here).
 //! Anything missing leaves our plain present as it was, with a warning.
 //!
 //! With MFG Unlocker asked for (`MIVC_MFG_UNLOCKER`), `MIVC_FG_BACKEND` not
