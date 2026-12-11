@@ -130,6 +130,13 @@ Windows 10/11 64-bit and a DirectX 12 graphics card are needed on every tier. Th
 
 ---
 
+#Current known issues:
+
+Dynamic Resolution scaling flashes bright white light when switching
+Textures Loading speed on HDD Sequential Reading
+
+---
+
 ## Release Notes
 
 Patch notes for each version are on the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (also in [docs/release-notes](docs/release-notes)).
