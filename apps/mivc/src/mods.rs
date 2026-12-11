@@ -337,70 +337,208 @@ pub fn load_mods() {
         return;
     }
     let mut dirs = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(bin_dir) = exe.parent() {
-            if let Some(root) = bin_dir.parent() {
-                dirs.push(root.join("mods"));
-            }
-            dirs.push(bin_dir.join("mods"));
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(bin_dir) = exe.parent()
+    {
+        if let Some(root) = bin_dir.parent() {
+            dirs.push(root.join("mods"));
         }
+        dirs.push(bin_dir.join("mods"));
     }
     if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
         dirs.push(local.join("miamivice").join("mods"));
     }
 
-    let mut seen_names: HashSet<String> = HashSet::new();
-    let mut dlls: Vec<PathBuf> = Vec::new();
+    let fg_on = frame_generation_on(mivc_core::env("MIVC_FRAME_GENERATION").ok().as_deref());
+    let folders: Vec<Vec<PathBuf>> = dirs
+        .iter()
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_file() && (mod_ext(p, "dll") || mod_ext(p, "asi")))
+                .filter(|p| {
+                    let skip = fg_on && is_smooth_motion(&mod_stem(p));
+                    if skip {
+                        tracing::warn!(
+                            mod_name = %mod_stem(p),
+                            path = %p.display(),
+                            "mivc: Smooth Motion mod not loaded: MiamiVice frame generation is on (turn it off to use Smooth Motion)"
+                        );
+                    }
+                    !skip
+                })
+                .collect()
+        })
+        .collect();
 
-    for dir in dirs {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        let mut found: Vec<PathBuf> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.is_file()
-                    && p.extension().is_some_and(|ext| {
-                        ext.eq_ignore_ascii_case("dll") || ext.eq_ignore_ascii_case("asi")
-                    })
-            })
-            .collect();
-        found.sort();
-        for path in found {
-            if let Some(file_name) = path.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()) {
-                if seen_names.insert(file_name) {
-                    dlls.push(path);
+    load_folders(folders, load_library, |event| match event {
+        ModEvent::Loaded(dll) => {
+            let name = mod_stem(&dll);
+            mivc_hle::settings::record_loaded_mod(&name);
+            tracing::info!(mod_name = %name, path = %dll.display(), "mod loaded");
+            eprintln!("Mod {name} loaded ({}).", dll.display());
+        }
+        ModEvent::Failed(dll, code) => {
+            let name = mod_stem(&dll);
+            tracing::warn!(mod_name = %name, path = %dll.display(), error = code, "mod failed to load");
+            eprintln!("Mod {name} did not load (Windows error {code}): running without it.");
+        }
+        ModEvent::LeftToHost { asi, host } => {
+            let name = mod_stem(&asi);
+            mivc_hle::settings::record_loaded_mod(&name);
+            let host_file = host.file_name().unwrap_or_default().to_string_lossy();
+            tracing::info!(
+                mod_name = %name,
+                path = %asi.display(),
+                host = %host.display(),
+                "mivc: mod left to its plugin host, which loads the .asi files beside it"
+            );
+            eprintln!("Mod {name}: left to {host_file}, which loads the .asi files beside it.");
+        }
+    });
+}
+
+/// Plugin hosts that load every `.asi` in their own folder themselves (lowercase
+/// names): ViceHook, the script hook Kerosene runs on, loads each `*.asi` beside it.
+const ASI_HOSTS: &[&str] = &["vicehook.dll"];
+
+/// What happened to one mod file in [`load_folders`].
+#[derive(Debug, PartialEq, Eq)]
+enum ModEvent {
+    Loaded(PathBuf),
+    Failed(PathBuf, u32),
+    /// An `.asi` beside a plugin host that loaded: the host loads it. Loaded here
+    /// as well, it would run twice, or fail with error 126 before the host.
+    LeftToHost { asi: PathBuf, host: PathBuf },
+}
+
+fn mod_ext(path: &Path, ext: &str) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext))
+}
+
+fn mod_stem(path: &Path) -> String {
+    path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Loads each folder's mods in name order, a file name seen in an earlier folder
+/// skipped. In a folder with a plugin host, the `.asi` files are left to the host
+/// once it has loaded, or loaded here after it when it fails.
+fn load_folders(
+    folders: Vec<Vec<PathBuf>>,
+    mut load: impl FnMut(&Path) -> Result<(), u32>,
+    mut event: impl FnMut(ModEvent),
+) {
+    let lower = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase());
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut load_one = |path: PathBuf, event: &mut dyn FnMut(ModEvent)| -> bool {
+        match load(&path) {
+            Ok(()) => {
+                event(ModEvent::Loaded(path));
+                true
+            }
+            Err(code) => {
+                event(ModEvent::Failed(path, code));
+                false
+            }
+        }
+    };
+    for mut files in folders {
+        files.sort();
+        let host = files
+            .iter()
+            .find(|p| lower(p).is_some_and(|n| ASI_HOSTS.contains(&n.as_str()) && !seen.contains(&n)))
+            .cloned();
+        let mut waiting: Vec<PathBuf> = Vec::new();
+        let mut host_loaded = false;
+        for path in files {
+            let Some(name) = lower(&path) else { continue };
+            if !seen.insert(name) {
+                continue;
+            }
+            if host.is_some() && mod_ext(&path, "asi") {
+                waiting.push(path);
+            } else if host.as_ref() == Some(&path) {
+                host_loaded = load_one(path, &mut event);
+            } else {
+                load_one(path, &mut event);
+            }
+        }
+        for asi in waiting {
+            match &host {
+                Some(host) if host_loaded => event(ModEvent::LeftToHost { asi, host: host.clone() }),
+                _ => {
+                    load_one(asi, &mut event);
                 }
             }
         }
     }
+}
 
-    let fg_on = frame_generation_on(mivc_core::env("MIVC_FRAME_GENERATION").ok().as_deref());
-    for dll in dlls {
-        let name = dll
-            .file_stem()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if fg_on && is_smooth_motion(&name) {
-            tracing::warn!(
-                mod_name = %name,
-                path = %dll.display(),
-                "mivc: Smooth Motion mod not loaded: MiamiVice frame generation is on (turn it off to use Smooth Motion)"
-            );
-            continue;
-        }
-        match load_library(&dll) {
-            Ok(()) => {
-                mivc_hle::settings::record_loaded_mod(&name);
-                tracing::info!(mod_name = %name, path = %dll.display(), "mod loaded");
-                eprintln!("Mod {name} loaded ({}).", dll.display());
-            }
-            Err(code) => {
-                tracing::warn!(mod_name = %name, path = %dll.display(), error = code, "mod failed to load");
-                eprintln!("Mod {name} did not load (Windows error {code}): running without it.");
-            }
-        }
+#[cfg(test)]
+mod host_tests {
+    use super::{ModEvent, load_folders};
+    use std::path::{Path, PathBuf};
+
+    fn folder(dir: &str, names: &[&str]) -> Vec<PathBuf> {
+        names.iter().map(|n| Path::new(dir).join(n)).collect()
+    }
+
+    fn run(folders: Vec<Vec<PathBuf>>, failing: &[&str]) -> (Vec<PathBuf>, Vec<ModEvent>) {
+        let mut asked = Vec::new();
+        let mut events = Vec::new();
+        load_folders(
+            folders,
+            |p| {
+                asked.push(p.to_path_buf());
+                let fails = p.file_name().is_some_and(|n| failing.iter().any(|f| n.eq_ignore_ascii_case(f)));
+                if fails { Err(126) } else { Ok(()) }
+            },
+            |e| events.push(e),
+        );
+        (asked, events)
+    }
+
+    #[test]
+    fn kerosene_beside_vicehook_is_left_to_it() {
+        let d = r"C:\MiamiVice\mods";
+        let p = |n: &str| Path::new(d).join(n);
+        let (asked, events) = run(vec![folder(d, &["ViceMenu.asi", "ViceHook.dll", "Kerosene.asi"])], &[]);
+        assert_eq!(asked, [p("ViceHook.dll")]);
+        assert_eq!(
+            events,
+            [
+                ModEvent::Loaded(p("ViceHook.dll")),
+                ModEvent::LeftToHost { asi: p("Kerosene.asi"), host: p("ViceHook.dll") },
+                ModEvent::LeftToHost { asi: p("ViceMenu.asi"), host: p("ViceHook.dll") },
+            ]
+        );
+    }
+
+    #[test]
+    fn when_the_host_fails_its_asi_files_are_loaded_here() {
+        let d = r"C:\MiamiVice\mods";
+        let p = |n: &str| Path::new(d).join(n);
+        let (asked, events) =
+            run(vec![folder(d, &["ViceHook.dll", "Kerosene.asi", "ScriptHookVI.dll"])], &["vicehook.dll"]);
+        assert_eq!(asked, [p("ScriptHookVI.dll"), p("ViceHook.dll"), p("Kerosene.asi")]);
+        assert_eq!(
+            events,
+            [
+                ModEvent::Loaded(p("ScriptHookVI.dll")),
+                ModEvent::Failed(p("ViceHook.dll"), 126),
+                ModEvent::Loaded(p("Kerosene.asi")),
+            ]
+        );
+    }
+
+    #[test]
+    fn without_a_host_every_file_loads_once_across_folders() {
+        let a = folder(r"C:\a", &["trainer.asi"]);
+        let b = folder(r"C:\b", &["TRAINER.ASI", "x.dll"]);
+        let (asked, _) = run(vec![a, b], &[]);
+        assert_eq!(asked, [Path::new(r"C:\a").join("trainer.asi"), Path::new(r"C:\b").join("x.dll")]);
     }
 }
 
