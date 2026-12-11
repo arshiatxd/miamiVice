@@ -307,7 +307,7 @@ pub fn load_dlssg_sm86() {
             mivc_hle::mfg::set_sm86_loaded(true);
             tracing::info!(
                 path = %proxy.display(),
-                "mivc: dlssg_sm86 loaded: DLSS frame generation up to 6x on RTX 20/30 (its log: dlssg_sm86\\logs)"
+                "mivc: dlssg_sm86 loaded on RTX 20/30: frame generation and the DLSS upscaler speed-up as its ini says (its log: dlssg_sm86\\logs)"
             );
             eprintln!("dlssg_sm86 loaded ({}).", proxy.display());
         }

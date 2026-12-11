@@ -532,6 +532,26 @@ fn draw_upscaling_tab(
         if f_sm {
             *focus_key = "dlssg_sm86".into();
         }
+        const SR_MODES: [(&str, &str); 3] = [("off", "Off"), ("perf", "Performance"), ("precision", "Precision")];
+        let sr_idx = SR_MODES.iter().position(|(k, _)| *k == cfg.dlssg_sm86_sr.as_str()).unwrap_or(0);
+        let (d_sr, f_sr) = console_stepper_row(
+            ui,
+            pal,
+            focus_key == "dlssg_sm86_sr",
+            !cfg.dlssg_sm86_enabled,
+            "RTX 20/30 DLSS Upscaler Speed-Up",
+            SR_MODES[sr_idx].1,
+            sr_idx,
+            SR_MODES.len(),
+        );
+        if f_sr {
+            *focus_key = "dlssg_sm86_sr".into();
+        }
+        if d_sr != 0 && cfg.dlssg_sm86_enabled {
+            let next = (sr_idx as i32 + d_sr).rem_euclid(SR_MODES.len() as i32) as usize;
+            cfg.dlssg_sm86_sr = SR_MODES[next].0.to_owned();
+            cfg.preset = HardwarePreset::Custom;
+        }
     }
 
     let (c_hud, f_hud) = console_toggle_row(

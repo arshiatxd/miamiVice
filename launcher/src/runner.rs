@@ -712,9 +712,14 @@ pub fn build_launch_env(
 
     // RTX 20/30: sdli1995's dlssg_sm86 runs DLSS frame generation
     // (`crate::sm86`); its ini gets the frame count asked for.
-    if resolved_fg.active && resolved_fg.engine_arg == "dlss" && cfg.dlssg_sm86_ready(hw) {
+    // It also speeds up the DLSS upscaler when that is asked for.
+    let sm86_fg = resolved_fg.active && resolved_fg.engine_arg == "dlss" && cfg.dlssg_sm86_ready(hw);
+    let sm86_sr = up_arg == "dlss" && cfg.dlssg_sm86_sr_ready(hw);
+    if sm86_fg || sm86_sr {
         let dir = crate::sm86::dir(&cfg.runtime_dir);
-        let _ = crate::sm86::set_max_generated(&dir, resolved_fg.effective_mult.saturating_sub(1).max(1));
+        let generated = sm86_fg.then(|| resolved_fg.effective_mult.saturating_sub(1).max(1));
+        let sr = if sm86_sr { crate::sm86::sr_ini_mode(&cfg.dlssg_sm86_sr) } else { "Off" };
+        let _ = crate::sm86::write_settings(&dir, generated, sr);
         env.insert("MIVC_DLSSG_SM86".into(), dir.to_string_lossy().into_owned());
     } else {
         env.insert("MIVC_DLSSG_SM86".into(), "0".into());

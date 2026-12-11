@@ -537,6 +537,25 @@ pub fn describe_setting(
             warning: Some("Unpacked data is larger than the archive data. Use a folder on an SSD; on the same HDD as the game it can load slower.".into()),
             preview_kind: "workload",
         },
+        "dlssg_sm86_sr" => SettingDoc {
+            title: "RTX 20/30 DLSS Upscaler Speed-Up".into(),
+            summary: "Runs the DLSS upscaler on RTX 20 and 30 cards with sdli1995's INT8 kernels instead of NVIDIA's FP16 ones. Performance is the faster tier, Precision the closer one to NVIDIA's picture. Used only when the upscaler is NVIDIA DLSS; the files come with Fetch dlssg_sm86 in Performance > Upscaler SDKs.".into(),
+            value_name: match crate::sm86::sr_ini_mode(&cfg.dlssg_sm86_sr) {
+                "Auto-PERF" => "Performance",
+                "Auto-INT8" => "Precision",
+                _ => "Off",
+            }
+            .into(),
+            value_detail: if crate::sm86::sr_ini_mode(&cfg.dlssg_sm86_sr) == "Off" {
+                "The DLSS upscaler runs as NVIDIA ships it.".into()
+            } else if crate::sm86::sr_installed(&cfg.runtime_dir) {
+                "Applies from the next start when the upscaler is NVIDIA DLSS.".into()
+            } else {
+                "Its files are not installed yet: fetch dlssg_sm86 in Performance > Upscaler SDKs.".into()
+            },
+            warning: (!hw.is_rtx_20_30()).then(|| "This card is not an RTX 20/30, so the setting has no effect.".to_owned()),
+            preview_kind: "workload",
+        },
         "dlssg_sm86" => SettingDoc {
             title: "RTX 20/30 Frame Generation (dlssg_sm86)".into(),
             summary: "Runs NVIDIA DLSS frame generation on RTX 20 and 30 cards through sdli1995's dlssg_sm86, loaded before DLSS starts. Its files are fetched in Performance > Upscaler SDKs. Used only when Frame Generation picks NVIDIA DLSS FG.".into(),

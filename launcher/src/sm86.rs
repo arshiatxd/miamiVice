@@ -1,17 +1,18 @@
-//! RTX 20/30 frame generation through sdli1995's dlssg_sm86
+//! RTX 20/30 DLSS through sdli1995's dlssg_sm86
 //! (<https://github.com/sdli1995/dlssg_for_sm86>, MIT; its NVIDIA files keep
 //! NVIDIA's terms, see `THIRD_PARTY_NOTICES.txt` in the folder), the way
-//! ShyVortex's dlss-unlocked bundles it.
+//! ShyVortex's dlss-unlocked bundles it: DLSS frame generation, and an
+//! optional speed-up of the DLSS upscaler (INT8 kernels).
 //!
 //! Nothing of it is in this repository. On request the launcher downloads
 //! the release from GitHub, checks it against the SHA-256 GitHub publishes
-//! for it, and unpacks only what frame generation needs into
-//! `mfg\dlssg_sm86` beside the runtime: the proxy `version.dll`, its ini,
-//! the backend, the kernel pack, the DLSS-G runtime, the license and the
-//! notices (about 31 MB of the 247 MB package; the super resolution, ray
-//! reconstruction and XeSS-FG parts are left out). The runtime loads the
+//! for it, and unpacks what it uses into `mfg\dlssg_sm86` beside the
+//! runtime: the proxy `version.dll`, its ini, the backend, the kernel pack,
+//! the DLSS-G runtime, the upscaler speed-up files, the license and the
+//! notices (about 129 MB of the 247 MB package; ray reconstruction, which
+//! the game does not use, and XeSS-FG are left out). The runtime loads the
 //! proxy before NGX on RTX 20/30 cards when `MIVC_DLSSG_SM86` names the
-//! folder.
+//! folder; the launcher writes the ini first.
 
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -40,6 +41,8 @@ pub const NEEDED: [&str; 5] = [
     "dlssg_sm86/kernels/fg_kernels.dll",
     "dlssg_sm86/runtime/nvngx_dlssg.dll",
 ];
+/// The DLSS upscaler speed-up: the DLSS snippet and its INT8 kernel pack.
+pub const SR_FILES: [&str; 2] = ["dlssg_sm86/sr/nvngx_dlss.dll", "dlssg_sm86/sr/sr_kernels.dll"];
 /// The license and the notices, kept beside the files.
 const NOTICES: [&str; 2] = ["LICENSE.md", "THIRD_PARTY_NOTICES.txt"];
 
@@ -54,6 +57,12 @@ pub fn installed(runtime_dir: &str) -> bool {
     NEEDED.iter().all(|f| d.join(f).is_file())
 }
 
+/// The upscaler speed-up's files are there too.
+pub fn sr_installed(runtime_dir: &str) -> bool {
+    let d = dir(runtime_dir);
+    installed(runtime_dir) && SR_FILES.iter().all(|f| d.join(f).is_file())
+}
+
 /// Deletes the folder.
 pub fn remove(runtime_dir: &str) -> Result<(), String> {
     let d = dir(runtime_dir);
@@ -63,24 +72,36 @@ pub fn remove(runtime_dir: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `text` (a `dlssg_sm86.ini`) with `[FrameGeneration] MaxGeneratedFrames`
-/// set to `generated` (1 = 2x to 5 = 6x); everything else is kept.
-pub fn ini_with_max_generated(text: &str, generated: u32) -> String {
-    let line = format!("MaxGeneratedFrames={}\r\n", generated.clamp(1, 5));
-    let in_fg = |s: &str| s.eq_ignore_ascii_case("FrameGeneration");
-    let mut out = String::with_capacity(text.len() + line.len());
-    let mut section = String::new();
+/// `[SuperResolution] Mode` for the launcher's setting: `perf` (the
+/// Performance tier), `precision` (the Precision tier), anything else off.
+pub fn sr_ini_mode(value: &str) -> &'static str {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "perf" | "performance" => "Auto-PERF",
+        "precision" => "Auto-INT8",
+        _ => "Off",
+    }
+}
+
+/// `text` (a `dlssg_sm86.ini`) with `key=value` in `[section]`; everything
+/// else is kept. A missing key goes at the end of its section, a missing
+/// section at the end of the file.
+pub fn ini_with(text: &str, section: &str, key: &str, value: &str) -> String {
+    let line = format!("{key}={value}\r\n");
+    let is_section = |s: &str| s.eq_ignore_ascii_case(section);
+    let mut out = String::with_capacity(text.len() + line.len() + section.len() + 4);
+    let mut current = String::new();
     let mut done = false;
     for raw in text.lines() {
         let t = raw.trim();
         if t.starts_with('[') {
-            if in_fg(&section) && !done {
+            if is_section(&current) && !done {
                 out.push_str(&line);
                 done = true;
             }
-            section = t.trim_matches(|c| c == '[' || c == ']').trim().to_owned();
-        } else if in_fg(&section)
-            && t.split('=').next().is_some_and(|k| k.trim().eq_ignore_ascii_case("MaxGeneratedFrames"))
+            current = t.trim_matches(|c| c == '[' || c == ']').trim().to_owned();
+        } else if is_section(&current)
+            && !t.starts_with(';')
+            && t.split('=').next().is_some_and(|k| k.trim().eq_ignore_ascii_case(key))
         {
             if !done {
                 out.push_str(&line);
@@ -92,19 +113,36 @@ pub fn ini_with_max_generated(text: &str, generated: u32) -> String {
         out.push_str("\r\n");
     }
     if !done {
-        if !in_fg(&section) {
-            out.push_str("[FrameGeneration]\r\n");
+        if !is_section(&current) {
+            out.push_str(&format!("[{section}]\r\n"));
         }
         out.push_str(&line);
     }
     out
 }
 
-/// Sets the ini's frame count to the one asked for in the launcher.
-pub fn set_max_generated(dir: &Path, generated: u32) -> std::io::Result<()> {
+/// `text` with `[FrameGeneration] MaxGeneratedFrames` set to `generated`
+/// (1 = 2x to 5 = 6x).
+pub fn ini_with_max_generated(text: &str, generated: u32) -> String {
+    ini_with(text, "FrameGeneration", "MaxGeneratedFrames", &generated.clamp(1, 5).to_string())
+}
+
+/// `text` with what the launcher asks for: frame generation on with
+/// `generated` frames to each of the game's (`None`: off) and the upscaler
+/// speed-up's `[SuperResolution] Mode` ([`sr_ini_mode`]).
+pub fn ini_with_settings(text: &str, generated: Option<u32>, sr_mode: &str) -> String {
+    let mut out = ini_with(text, "General", "Enabled", if generated.is_some() { "1" } else { "0" });
+    if let Some(g) = generated {
+        out = ini_with_max_generated(&out, g);
+    }
+    ini_with(&out, "SuperResolution", "Mode", sr_mode)
+}
+
+/// Writes [`ini_with_settings`] into the folder's ini.
+pub fn write_settings(dir: &Path, generated: Option<u32>, sr_mode: &str) -> std::io::Result<()> {
     let path = dir.join("dlssg_sm86.ini");
     let text = std::fs::read_to_string(&path)?;
-    let new = ini_with_max_generated(&text, generated);
+    let new = ini_with_settings(&text, generated, sr_mode);
     if new != text {
         std::fs::write(&path, new)?;
     }
@@ -203,7 +241,13 @@ fn fetch(runtime_dir: &str, worker: &Arc<Mutex<WorkerState>>) -> Result<String, 
     let dest = dir(runtime_dir);
     std::fs::create_dir_all(&dest).map_err(|e| format!("Creating {}: {e}", dest.display()))?;
     set_status(worker, 0.9, "Unpacking dlssg_sm86...".into());
-    let names = NEEDED.iter().chain(NOTICES.iter()).map(|n| format!("'{n}'")).collect::<Vec<_>>().join(",");
+    let names = NEEDED
+        .iter()
+        .chain(SR_FILES.iter())
+        .chain(NOTICES.iter())
+        .map(|n| format!("'{n}'"))
+        .collect::<Vec<_>>()
+        .join(",");
     let ps = format!(
         "Add-Type -AssemblyName System.IO.Compression.FileSystem; $z = [IO.Compression.ZipFile]::OpenRead('{zip}'); try {{ foreach ($n in @({names})) {{ $e = $z.GetEntry($n); if (-not $e) {{ exit 5 }}; $t = Join-Path '{dest}' ($n -replace '/', '\\'); New-Item -ItemType Directory -Force -Path (Split-Path $t) | Out-Null; [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $t, $true) }} }} finally {{ $z.Dispose() }}; exit 0",
         zip = quoted(&zip),
@@ -220,20 +264,24 @@ fn fetch(runtime_dir: &str, worker: &Arc<Mutex<WorkerState>>) -> Result<String, 
         Some(5) => return Err("The release does not hold the files expected (its layout changed); nothing was installed.".into()),
         _ => return Err("Unpacking dlssg_sm86 failed.".into()),
     }
-    if !installed(runtime_dir) {
+    if !sr_installed(runtime_dir) {
         return Err(format!("Some dlssg_sm86 files are missing in {} after unpacking.", dest.display()));
     }
-    Ok(format!("dlssg_sm86 {RELEASE} installed in {}: DLSS frame generation on RTX 20/30 cards.", dest.display()))
+    Ok(format!(
+        "dlssg_sm86 {RELEASE} installed in {}: DLSS frame generation and the DLSS upscaler speed-up on RTX 20/30 cards.",
+        dest.display()
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const INI: &str = "[General]\r\nEnabled=1\r\n\r\n[FrameGeneration]\r\nEngine=DLSS\r\n; 1=2X\r\nMaxGeneratedFrames=3\r\n\r\n[DLSSG]\r\nOptimized=1\r\n\r\n[SuperResolution]\r\n; Off (default) | Auto-PERF\r\nMode=Off\r\n";
+
     #[test]
     fn the_ini_gets_the_asked_frame_count() {
-        let ini = "[General]\r\nEnabled=1\r\n\r\n[FrameGeneration]\r\nEngine=DLSS\r\n; 1=2X\r\nMaxGeneratedFrames=3\r\n\r\n[DLSSG]\r\nOptimized=1\r\n";
-        let out = ini_with_max_generated(ini, 1);
+        let out = ini_with_max_generated(INI, 1);
         assert!(out.contains("MaxGeneratedFrames=1\r\n"), "{out}");
         assert_eq!(out.matches("MaxGeneratedFrames").count(), 1, "{out}");
         assert!(out.contains("Engine=DLSS\r\n") && out.contains("[DLSSG]\r\nOptimized=1\r\n"), "{out}");
@@ -248,13 +296,33 @@ mod tests {
     }
 
     #[test]
-    fn the_release_is_pinned_and_only_frame_generation_files_are_taken() {
+    fn the_ini_gets_frame_generation_and_the_upscaler_mode() {
+        let sr_only = ini_with_settings(INI, None, sr_ini_mode("perf"));
+        assert!(sr_only.contains("[General]\r\nEnabled=0\r\n"), "{sr_only}");
+        assert!(sr_only.contains("; Off (default) | Auto-PERF\r\nMode=Auto-PERF\r\n"), "{sr_only}");
+        assert!(sr_only.contains("MaxGeneratedFrames=3\r\n"), "{sr_only}");
+
+        let both = ini_with_settings(INI, Some(2), sr_ini_mode("precision"));
+        assert!(both.contains("Enabled=1\r\n") && both.contains("MaxGeneratedFrames=2\r\n"), "{both}");
+        assert!(both.contains("Mode=Auto-INT8\r\n"), "{both}");
+        assert_eq!(both.matches("Mode=").count(), 1, "{both}");
+
+        let fg_only = ini_with_settings(INI, Some(1), sr_ini_mode("off"));
+        assert!(fg_only.contains("[SuperResolution]\r\n; Off (default) | Auto-PERF\r\nMode=Off\r\n"), "{fg_only}");
+        assert_eq!(sr_ini_mode("anything"), "Off");
+    }
+
+    #[test]
+    fn the_release_is_pinned_and_only_the_used_files_are_taken() {
         assert!(URL.starts_with("https://github.com/sdli1995/dlssg_for_sm86/releases/download/"));
         assert!(URL.contains(RELEASE));
         assert_eq!(SHA256.len(), 64);
         assert!(SHA256.chars().all(|c| c.is_ascii_hexdigit()));
-        assert!(NEEDED.iter().chain(NOTICES.iter()).all(|n| !n.contains("..") && !n.starts_with('/') && !n.contains(':')));
-        assert!(!NEEDED.iter().any(|n| n.contains("/sr/") || n.contains("/rr/") || n.contains("/xefg/")));
+        let all = || NEEDED.iter().chain(SR_FILES.iter()).chain(NOTICES.iter());
+        assert!(all().all(|n| !n.contains("..") && !n.starts_with('/') && !n.contains(':')));
+        assert!(!all().any(|n| n.contains("/rr/") || n.contains("/xefg/")));
+        assert!(!NEEDED.iter().any(|n| n.contains("/sr/")));
+        assert!(SR_FILES.iter().all(|n| n.starts_with("dlssg_sm86/sr/")));
     }
 
     #[test]
@@ -263,14 +331,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&rt);
         let rt_s = rt.display().to_string();
         assert!(!installed(&rt_s));
-        for f in NEEDED {
+        let put = |f: &str| {
             let p = dir(&rt_s).join(f);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(&p, b"x").unwrap();
-        }
+        };
+        NEEDED.iter().for_each(|f| put(f));
         assert!(installed(&rt_s));
+        assert!(!sr_installed(&rt_s));
+        SR_FILES.iter().for_each(|f| put(f));
+        assert!(sr_installed(&rt_s));
         std::fs::remove_file(dir(&rt_s).join(NEEDED[3])).unwrap();
-        assert!(!installed(&rt_s));
+        assert!(!installed(&rt_s) && !sr_installed(&rt_s));
         remove(&rt_s).unwrap();
         assert!(!dir(&rt_s).exists());
         let _ = std::fs::remove_dir_all(&rt);

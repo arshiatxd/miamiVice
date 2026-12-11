@@ -1249,17 +1249,19 @@ fn draw_sdk_subtab(
     ui.add_space(8.0);
     let sm86_in = crate::sm86::installed(&cfg.runtime_dir);
     ui.horizontal(|ui| {
-        let (txt, col) = if sm86_in {
-            ("RTX 20/30 Frame Generation (dlssg_sm86): Ready", pal.cyan)
+        let (txt, col) = if sm86_in && crate::sm86::sr_installed(&cfg.runtime_dir) {
+            ("RTX 20/30 DLSS (dlssg_sm86): Ready", pal.cyan)
+        } else if sm86_in {
+            ("RTX 20/30 DLSS (dlssg_sm86): frame generation ready; fetch again for the upscaler speed-up", pal.peach)
         } else {
-            ("RTX 20/30 Frame Generation (dlssg_sm86): Not Installed", pal.text_muted)
+            ("RTX 20/30 DLSS (dlssg_sm86): Not Installed", pal.text_muted)
         };
         ui.label(RichText::new(txt).color(col));
         ui.add_space(14.0);
         let fetch = if sm86_in { "Fetch dlssg_sm86 Again" } else { "Fetch dlssg_sm86 (146 MB)" };
         if ui
             .add_enabled(!busy, soft_btn(fetch, pal))
-            .on_hover_text("Downloads sdli1995's dlssg_sm86 release from GitHub, checks its SHA-256 and keeps the frame generation files (about 31 MB) in mfg\\dlssg_sm86.")
+            .on_hover_text("Downloads sdli1995's dlssg_sm86 release from GitHub, checks its SHA-256 and keeps the frame generation and DLSS upscaler speed-up files (about 129 MB) in mfg\\dlssg_sm86.")
             .clicked()
         {
             crate::sm86::spawn_fetch(cfg.runtime_dir.clone(), Arc::clone(worker));
@@ -1270,7 +1272,7 @@ fn draw_sdk_subtab(
     });
     ui.label(
         RichText::new(if hw.is_rtx_20_30() {
-            "DLSS frame generation on this RTX 20/30 card, up to 4x in the launcher."
+            "DLSS frame generation on this RTX 20/30 card (up to 4x in the launcher) and the DLSS upscaler speed-up (Graphics > Upscaling)."
         } else {
             "Used only on RTX 20/30 cards."
         })

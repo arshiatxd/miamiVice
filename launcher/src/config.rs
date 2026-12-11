@@ -701,6 +701,9 @@ pub struct LauncherConfig {
     /// On RTX 20/30, load sdli1995's dlssg_sm86 for DLSS frame generation
     /// when its files are fetched (`MIVC_DLSSG_SM86`).
     pub dlssg_sm86_enabled: bool,
+    /// dlssg_sm86's DLSS upscaler speed-up on RTX 20/30: `off`, `perf`
+    /// (Performance tier) or `precision` (Precision tier).
+    pub dlssg_sm86_sr: String,
     /// Each Graphics section shows an Advanced dropdown with its in-game
     /// options (`settings-options.txt`).
     pub graphics_advanced: bool,
@@ -872,6 +875,7 @@ impl Default for LauncherConfig {
             zlib_unpack_dir: String::new(),
             ssd_shaders_enabled: true,
             dlssg_sm86_enabled: true,
+            dlssg_sm86_sr: "off".into(),
             graphics_advanced: false,
             pc_presets: false,
             advanced_options: BTreeMap::new(),
@@ -935,6 +939,15 @@ impl LauncherConfig {
     /// setting on and its files fetched (`crate::sm86`).
     pub fn dlssg_sm86_ready(&self, hw: &HardwareInfo) -> bool {
         self.dlssg_sm86_enabled && hw.is_rtx_20_30() && crate::sm86::installed(&self.runtime_dir)
+    }
+
+    /// dlssg_sm86's DLSS upscaler speed-up can run: as above, a mode picked
+    /// and its files fetched.
+    pub fn dlssg_sm86_sr_ready(&self, hw: &HardwareInfo) -> bool {
+        self.dlssg_sm86_enabled
+            && hw.is_rtx_20_30()
+            && crate::sm86::sr_ini_mode(&self.dlssg_sm86_sr) != "Off"
+            && crate::sm86::sr_installed(&self.runtime_dir)
     }
 
     pub fn resolve_frame_gen(&self, hw: &HardwareInfo, sl_ok: bool, fsr_ok: bool) -> ResolvedFrameGen {
