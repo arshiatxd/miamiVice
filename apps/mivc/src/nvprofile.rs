@@ -11,8 +11,11 @@ use anyhow::{Context, Result, bail};
 
 /// The driver setting: the size of the shader heap, in bytes (a DWORD).
 pub const SHADER_HEAP_SETTING: u32 = 0x001A_BC0F;
-/// Our profile's name.
-pub const PROFILE: &str = "Larp (shader heap)";
+/// Our profile's name. The NVIDIA app names its recordings after the
+/// profile that holds the game, so it is the game's name.
+pub const PROFILE: &str = "MiamiVice";
+/// Our profile's earlier names; `install` and `remove` delete them.
+pub const OLD_PROFILES: [&str; 1] = ["Larp (shader heap)"];
 /// The sizes offered, MiB.
 pub const SIZES_MB: [u32; 2] = [1024, 2048];
 
@@ -352,6 +355,12 @@ pub fn install(mb: u32, exes: &[String]) -> Result<()> {
     }
     let bytes = bytes_of(mb);
     let drs = Drs::open()?;
+    for old in OLD_PROFILES {
+        if let Some(handle) = drs.find_profile(old)? {
+            drs.delete_profile(handle)?;
+            println!("removed the old profile \"{old}\"; its programs move to \"{PROFILE}\"");
+        }
+    }
     let ours = match drs.find_profile(PROFILE)? {
         Some(handle) => handle,
         None => drs.create_profile(PROFILE)?,
@@ -374,13 +383,24 @@ pub fn install(mb: u32, exes: &[String]) -> Result<()> {
     }
     drs.save()?;
     println!(
-        "shader heap set to {mb} MiB. Start the game again for it to apply; `larp nv-profile --remove` takes it away."
+        "shader heap set to {mb} MiB. Start the game again for it to apply; `MiamiViceRuntime.exe nv-profile --remove` takes it away."
     );
     Ok(())
 }
 
 pub fn remove() -> Result<()> {
     let drs = Drs::open()?;
+    let mut old_removed = false;
+    for old in OLD_PROFILES {
+        if let Some(handle) = drs.find_profile(old)? {
+            drs.delete_profile(handle)?;
+            old_removed = true;
+            println!("removed the old profile \"{old}\"");
+        }
+    }
+    if old_removed {
+        drs.save()?;
+    }
     match drs.find_profile(PROFILE)? {
         Some(handle) => {
             drs.delete_profile(handle)?;

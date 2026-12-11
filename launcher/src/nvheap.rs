@@ -25,6 +25,9 @@ fn hide_window(cmd: &mut Command) {
 
 /// The heap size the fix sets, in MiB.
 pub const FIX_MB: u32 = 2048;
+/// The runtime's driver profile under its old name. The NVIDIA app names
+/// recordings after the profile, so the fix renames it to MiamiVice.
+pub const OLD_PROFILES: [&str; 1] = ["Larp (shader heap)"];
 
 /// The smallest heap the launcher does not warn about, in MiB.
 pub const HEAP_MIN_MB: u32 = 1024;
@@ -43,6 +46,8 @@ pub enum HeapStatus {
     Default,
     /// Set by a driver profile, in MiB.
     Set(u32),
+    /// Set, in MiB, by our profile under an old name ([`OLD_PROFILES`]).
+    OldName(u32),
     /// The Administrator fix is running.
     Fixing,
     /// The fix did not take; the reason.
@@ -55,6 +60,7 @@ impl HeapStatus {
         match self {
             Self::Default => true,
             Self::Set(mb) => *mb < HEAP_MIN_MB,
+            Self::OldName(_) => true,
             _ => false,
         }
     }
@@ -80,6 +86,10 @@ pub fn parse_status(stdout: &str, exe: &str) -> Option<HeapStatus> {
         }
         let (_, after) = rest.rsplit_once("shader heap ")?;
         let mb: u32 = after.split_whitespace().next()?.parse().ok()?;
+        let profile = rest.strip_prefix("profile \"").and_then(|r| r.split_once('"')).map(|(n, _)| n);
+        if profile.is_some_and(|n| OLD_PROFILES.iter().any(|o| o.eq_ignore_ascii_case(n))) {
+            return Some(HeapStatus::OldName(mb));
+        }
         Some(HeapStatus::Set(mb))
     })
 }
@@ -162,6 +172,7 @@ pub fn spawn_fix(runtime: PathBuf, state: SharedHeap) {
         let ran = run_elevated(&runtime, FIX_MB);
         let status = match check(&runtime) {
             HeapStatus::Set(mb) if mb >= HEAP_MIN_MB => HeapStatus::Set(mb),
+            HeapStatus::OldName(_) => HeapStatus::Failed("the driver profile is still named \"Larp (shader heap)\"".into()),
             _ => HeapStatus::Failed(
                 ran.err().unwrap_or_else(|| "the driver still reports the 512 MiB default".into()),
             ),
@@ -186,9 +197,17 @@ mod tests {
     }
 
     #[test]
+    fn the_old_profile_name_asks_for_the_rename() {
+        let out = "MiamiViceRuntime.exe: profile \"Larp (shader heap)\", shader heap 2048 MiB (0x80000000)\n";
+        let status = parse_status(out, EXE).unwrap();
+        assert_eq!(status, HeapStatus::OldName(2048));
+        assert!(status.needs_fix());
+    }
+
+    #[test]
     fn profile_heap_is_read_in_mib() {
         let out = "larp.exe: in no profile, shader heap not set (the driver's 512 MiB)\n\
-                   MiamiViceRuntime.exe: profile \"Larp (shader heap)\", shader heap 2048 MiB (0x80000000)\n";
+                   MiamiViceRuntime.exe: profile \"MiamiVice\", shader heap 2048 MiB (0x80000000)\n";
         let status = parse_status(out, EXE).unwrap();
         assert_eq!(status, HeapStatus::Set(2048));
         assert!(!status.needs_fix());

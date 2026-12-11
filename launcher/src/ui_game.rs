@@ -128,7 +128,7 @@ pub fn draw_game_panel(
                 pal,
                 "GPU & VRAM",
                 &match heap {
-                    HeapStatus::Set(mb) => format!("{} ({} GB) · shader heap {mb} MiB", hw.gpu_name, vram_gb),
+                    HeapStatus::Set(mb) | HeapStatus::OldName(mb) => format!("{} ({} GB) · shader heap {mb} MiB", hw.gpu_name, vram_gb),
                     HeapStatus::Default => format!("{} ({} GB) · shader heap 512 MiB", hw.gpu_name, vram_gb),
                     _ => format!("{} ({} GB)", hw.gpu_name, vram_gb),
                 },
@@ -167,6 +167,7 @@ pub fn draw_game_panel(
                 HeapStatus::Failed(why) => format!(
                     "The NVIDIA shader heap was not raised: {why}. You can try again, or run MiamiViceRuntime.exe nv-profile --mb {FIX_MB} from an Administrator PowerShell."
                 ),
+                HeapStatus::OldName(_) => "The NVIDIA app names recordings after the driver profile that holds the shader heap setting, still called \"Larp (shader heap)\". Rename it to MiamiVice (needs Administrator; the shader heap stays as it is).".to_owned(),
                 HeapStatus::Set(mb) => format!(
                     "The NVIDIA shader heap is {mb} MiB. Raise it to {FIX_MB} MiB to avoid device lost crashes (0x887A0005) in long sessions."
                 ),
@@ -177,7 +178,7 @@ pub fn draw_game_panel(
             ui.label(RichText::new(msg).size(12.0).color(pal.pink));
             if !matches!(heap, HeapStatus::Fixing) {
                 ui.add_space(4.0);
-                let label = if matches!(heap, HeapStatus::Failed(_)) { "Try Again".to_owned() } else { format!("Raise Shader Heap to {FIX_MB} MiB") };
+                let label = if matches!(heap, HeapStatus::Failed(_)) { "Try Again".to_owned() } else if matches!(heap, HeapStatus::OldName(_)) { "Rename Profile to MiamiVice".to_owned() } else { format!("Raise Shader Heap to {FIX_MB} MiB") };
                 if ui
                     .add(soft_btn(&label, pal))
                     .on_hover_text(format!("Runs MiamiViceRuntime.exe nv-profile --mb {FIX_MB} as Administrator"))
