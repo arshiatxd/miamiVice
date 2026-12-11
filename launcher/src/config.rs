@@ -698,6 +698,9 @@ pub struct LauncherConfig {
     /// Read shaders.rpf from its copy in the cache folder when one is
     /// present; off passes `MIVC_SHADERS_COPY=0`.
     pub ssd_shaders_enabled: bool,
+    /// On RTX 20/30, load sdli1995's dlssg_sm86 for DLSS frame generation
+    /// when its files are fetched (`MIVC_DLSSG_SM86`).
+    pub dlssg_sm86_enabled: bool,
     /// Each Graphics section shows an Advanced dropdown with its in-game
     /// options (`settings-options.txt`).
     pub graphics_advanced: bool,
@@ -868,6 +871,7 @@ impl Default for LauncherConfig {
             zlib_unpack_enabled: false,
             zlib_unpack_dir: String::new(),
             ssd_shaders_enabled: true,
+            dlssg_sm86_enabled: true,
             graphics_advanced: false,
             pc_presets: false,
             advanced_options: BTreeMap::new(),
@@ -927,6 +931,12 @@ impl LauncherConfig {
         (sl_ok, fsr_ok)
     }
 
+    /// DLSS frame generation by dlssg_sm86 can run: an RTX 20/30 card, the
+    /// setting on and its files fetched (`crate::sm86`).
+    pub fn dlssg_sm86_ready(&self, hw: &HardwareInfo) -> bool {
+        self.dlssg_sm86_enabled && hw.is_rtx_20_30() && crate::sm86::installed(&self.runtime_dir)
+    }
+
     pub fn resolve_frame_gen(&self, hw: &HardwareInfo, sl_ok: bool, fsr_ok: bool) -> ResolvedFrameGen {
         let requested_mult = match self.frame_gen_multiplier {
             2 | 3 | 4 | 8 => self.frame_gen_multiplier,
@@ -970,7 +980,7 @@ impl LauncherConfig {
                     ),
                 };
             }
-            if !hw.supports_dlss_fg() {
+            if !hw.supports_dlss_fg() && !self.dlssg_sm86_ready(hw) {
                 return ResolvedFrameGen {
                     active: false,
                     engine_name: "Locked",
@@ -978,7 +988,7 @@ impl LauncherConfig {
                     effective_mult: 2,
                     max_mult: 4,
                     conflict_warning: Some(
-                        "* NVIDIA DLSS FG requires an RTX 40/50 GPU — switch Frame Generation to Auto, AMD FSR 3 FG, or MiamiVice MVFG.".into(),
+                        "* NVIDIA DLSS FG needs an RTX 40/50 GPU, or on RTX 20/30 the dlssg_sm86 files (Performance > Upscaler SDKs). Or switch Frame Generation to Auto, AMD FSR 3 FG, or MiamiVice MVFG.".into(),
                     ),
                 };
             }
@@ -1039,7 +1049,7 @@ impl LauncherConfig {
             };
         }
 
-        if hw.supports_dlss_fg()
+        if (hw.supports_dlss_fg() || self.dlssg_sm86_ready(hw))
             && sl_ok
             && self.upscaler != UpscalerChoice::Native
             && self.upscaler != UpscalerChoice::AmdFsr

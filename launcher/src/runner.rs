@@ -710,6 +710,16 @@ pub fn build_launch_env(
         env.insert("LARP_FRAME_GENERATION".into(), "off".into());
     }
 
+    // RTX 20/30: sdli1995's dlssg_sm86 runs DLSS frame generation
+    // (`crate::sm86`); its ini gets the frame count asked for.
+    if resolved_fg.active && resolved_fg.engine_arg == "dlss" && cfg.dlssg_sm86_ready(hw) {
+        let dir = crate::sm86::dir(&cfg.runtime_dir);
+        let _ = crate::sm86::set_max_generated(&dir, resolved_fg.effective_mult.saturating_sub(1).max(1));
+        env.insert("MIVC_DLSSG_SM86".into(), dir.to_string_lossy().into_owned());
+    } else {
+        env.insert("MIVC_DLSSG_SM86".into(), "0".into());
+    }
+
     let controls_ini = cfg.write_controls_ini();
     let controls_str = controls_ini.to_string_lossy().into_owned();
     env.insert("LARP_CONTROLS_INI".into(), controls_str);

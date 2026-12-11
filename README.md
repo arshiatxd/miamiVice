@@ -216,6 +216,8 @@ MiamiVice builds on the work of these projects:
 - [bymsec/victory-rx580](https://github.com/bymsec/victory-rx580)
 - [arshiatxd/Drift-Lift](https://github.com/arshiatxd/Drift-Lift)
 - [NotHGM/save-garage](https://github.com/NotHGM/save-garage) (GPL-3.0 with the additional terms in [docs/notices/save-garage-NOTICE.txt](docs/notices/save-garage-NOTICE.txt))
+- [ShyVortex/dlss-unlocked](https://github.com/ShyVortex/dlss-unlocked) (MIT): the RTX 20/30 frame generation setup
+- [sdli1995/dlssg_for_sm86](https://github.com/sdli1995/dlssg_for_sm86) (MIT): DLSS frame generation on RTX 20/30. The launcher downloads its release from GitHub on request; its NVIDIA files keep NVIDIA's terms (`THIRD_PARTY_NOTICES.txt` in `mfg\dlssg_sm86`).
 
 The AMD Radeon Anti-Lag 2 integration came to larp-amd from eikkapine/jaxe via RedHex, and the DSP gain switch is an idea from the Gimzzy build (GPL-3.0).
 

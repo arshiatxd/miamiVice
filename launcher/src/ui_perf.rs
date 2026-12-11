@@ -1246,6 +1246,37 @@ fn draw_sdk_subtab(
             spawn_sdk_fetch(cfg.runtime_dir.clone(), false, Arc::clone(worker));
         }
     });
+    ui.add_space(8.0);
+    let sm86_in = crate::sm86::installed(&cfg.runtime_dir);
+    ui.horizontal(|ui| {
+        let (txt, col) = if sm86_in {
+            ("RTX 20/30 Frame Generation (dlssg_sm86): Ready", pal.cyan)
+        } else {
+            ("RTX 20/30 Frame Generation (dlssg_sm86): Not Installed", pal.text_muted)
+        };
+        ui.label(RichText::new(txt).color(col));
+        ui.add_space(14.0);
+        let fetch = if sm86_in { "Fetch dlssg_sm86 Again" } else { "Fetch dlssg_sm86 (146 MB)" };
+        if ui
+            .add_enabled(!busy, soft_btn(fetch, pal))
+            .on_hover_text("Downloads sdli1995's dlssg_sm86 release from GitHub, checks its SHA-256 and keeps the frame generation files (about 31 MB) in mfg\\dlssg_sm86.")
+            .clicked()
+        {
+            crate::sm86::spawn_fetch(cfg.runtime_dir.clone(), Arc::clone(worker));
+        }
+        if sm86_in && ui.add_enabled(!busy, soft_btn("Remove", pal)).clicked() {
+            let _ = crate::sm86::remove(&cfg.runtime_dir);
+        }
+    });
+    ui.label(
+        RichText::new(if hw.is_rtx_20_30() {
+            "DLSS frame generation on this RTX 20/30 card, up to 4x in the launcher."
+        } else {
+            "Used only on RTX 20/30 cards."
+        })
+        .size(11.0)
+        .color(pal.text_muted),
+    );
     ui.add_space(12.0);
     ui.horizontal_wrapped(|ui| {
         if ui.add(soft_btn("Open Active Cache Folder", pal)).clicked() {

@@ -64,6 +64,7 @@ const GATE_DISP32_MAX: i32 = 0x400;
 
 static ARCH: AtomicU8 = AtomicU8::new(ARCH_UNSET);
 static EXTERNAL_LOADED: AtomicBool = AtomicBool::new(false);
+static SM86_LOADED: AtomicBool = AtomicBool::new(false);
 static GATE_PATCHED: AtomicBool = AtomicBool::new(false);
 static GATE_MISSING: AtomicBool = AtomicBool::new(false);
 static GATE_REJECTED: AtomicBool = AtomicBool::new(false);
@@ -87,6 +88,24 @@ pub fn set_external_loaded(loaded: bool) {
 pub fn external_loaded() -> bool {
     EXTERNAL_LOADED.load(Ordering::Acquire)
 }
+
+/// Records that sdli1995's dlssg_sm86 proxy was loaded (`MIVC_DLSSG_SM86`).
+pub fn set_sm86_loaded(loaded: bool) {
+    SM86_LOADED.store(loaded, Ordering::Release);
+}
+
+/// Whether sdli1995's dlssg_sm86 proxy is loaded.
+pub fn sm86_loaded() -> bool {
+    SM86_LOADED.load(Ordering::Acquire)
+}
+
+/// The most frames generated while dlssg_sm86 is loaded on an RTX 20/30
+/// card (5 = 6x, the most of its bundled DLSS-G runtime); `None` elsewhere.
+pub(crate) fn sm86_most(arch: Arch, loaded: bool) -> Option<u32> {
+    (loaded && arch == Arch::AmpereTuring).then_some(5)
+}
+
+const SM86_NOTE: &str = "dlssg_sm86 (sdli1995) loaded: DLSS frame generation up to 6x on RTX 20/30.";
 
 /// Whether the Ada `ngx_mfg_gate` in a loaded `nvngx_dlssg*.dll` has been patched.
 pub fn gate_patched() -> bool {
@@ -787,6 +806,9 @@ pub(crate) fn effective_max_generated_with(
 
 /// Effective maximum generated frames per title frame (`1` = 2x, `5` = 6x).
 pub fn effective_max_generated(native_most: u32) -> u32 {
+    if let Some(most) = sm86_most(arch(), sm86_loaded()) {
+        return most;
+    }
     effective_max_generated_with(
         native_most,
         arch(),
@@ -843,6 +865,9 @@ pub(crate) fn status_note_with(
 
 /// Optional status note for the overlay menu explaining Ada hold, rejection, or active unlocker state.
 pub fn status_note() -> Option<String> {
+    if sm86_most(arch(), sm86_loaded()).is_some() {
+        return Some(SM86_NOTE.to_owned());
+    }
     status_note_with(
         arch(),
         enabled(),
@@ -1124,6 +1149,15 @@ mod tests {
         assert_eq!(effective_max_generated_with(1, Arch::Ada, true, true, false, false, true, 5), 5);
         assert_eq!(effective_max_generated_with(1, Arch::AmpereTuring, true, false, false, false, false, 5), 1);
         assert_eq!(effective_max_generated_with(5, Arch::AmpereTuring, true, false, false, false, false, 5), 5);
+    }
+
+    #[test]
+    fn sm86_lifts_rtx_20_30_to_6x() {
+        assert_eq!(sm86_most(Arch::AmpereTuring, true), Some(5));
+        assert_eq!(sm86_most(Arch::AmpereTuring, false), None);
+        assert_eq!(sm86_most(Arch::Ada, true), None);
+        assert_eq!(sm86_most(Arch::Blackwell, true), None);
+        assert_eq!(sm86_most(Arch::Other, true), None);
     }
 
     #[test]

@@ -11,6 +11,7 @@ mod modmanifest;
 mod nvheap;
 mod runner;
 mod saves;
+mod sm86;
 mod theme;
 mod tour;
 mod ui;

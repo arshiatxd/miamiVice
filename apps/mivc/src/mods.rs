@@ -156,6 +156,10 @@ fn should_use_builtin_unlocker(has_dll: bool, explicit_dll: bool, arch: mivc_hle
 
 /// Loads MFG Unlocker before D3D12 / Streamline initialization and picks Streamline when available.
 pub fn load_mfg() {
+    if mivc_hle::mfg::sm86_loaded() {
+        tracing::info!("mivc: MFG Unlocker not loaded: dlssg_sm86 runs DLSS frame generation on this RTX 20/30");
+        return;
+    }
     if !mfg_asked() {
         return;
     }
@@ -232,6 +236,72 @@ pub fn load_mfg() {
         Err(code) => {
             tracing::warn!(path = %dll.display(), error = code, "MFG Unlocker failed to load");
             eprintln!("MFG Unlocker did not load (Windows error {code}): running without it.");
+        }
+    }
+}
+
+/// Where sdli1995's dlssg_sm86 is, from `MIVC_DLSSG_SM86` (the `LARP_` and
+/// other prefixes are accepted too): a folder, or `1`/`on` for
+/// `mfg\dlssg_sm86` beside the runtime; unset, `0` or `off`: not loaded.
+fn sm86_dir(value: Option<&str>, exe_dir: Option<&Path>) -> Option<PathBuf> {
+    let v = value?.trim();
+    match v.to_ascii_lowercase().as_str() {
+        "" | "0" | "off" | "false" => None,
+        "1" | "on" | "true" => exe_dir.map(|d| d.join("mfg").join("dlssg_sm86")),
+        _ => Some(PathBuf::from(v)),
+    }
+}
+
+/// The files the proxy needs beside it (it finds them from its own folder).
+const SM86_FILES: [&str; 5] = [
+    "version.dll",
+    "dlssg_sm86.ini",
+    r"dlssg_sm86\backend\sm86_backend.dll",
+    r"dlssg_sm86\kernels\fg_kernels.dll",
+    r"dlssg_sm86\runtime\nvngx_dlssg.dll",
+];
+
+/// The first of [`SM86_FILES`] missing in `dir`.
+fn sm86_missing(dir: &Path) -> Option<&'static str> {
+    SM86_FILES.into_iter().find(|f| !dir.join(f).is_file())
+}
+
+/// Loads sdli1995's dlssg_sm86 proxy (DLSS frame generation on RTX 20/30)
+/// by its full path, before the device and NGX are made, so its
+/// `LoadLibrary` hook answers NGX's load of `nvngx_dlssg.dll` with its own
+/// runtime. Ported from ShyVortex's dlss-unlocked, which bundles it.
+pub fn load_dlssg_sm86() {
+    let value = mivc_core::env("MIVC_DLSSG_SM86").ok();
+    let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
+    let Some(dir) = sm86_dir(value.as_deref(), exe_dir.as_deref()) else {
+        return;
+    };
+    let arch = mivc_hle::mfg::arch();
+    if arch != mivc_hle::mfg::Arch::AmpereTuring {
+        tracing::info!(?arch, "mivc: dlssg_sm86 not loaded: it is for RTX 20/30 cards");
+        return;
+    }
+    if let Some(file) = sm86_missing(&dir) {
+        tracing::warn!(
+            folder = %dir.display(),
+            file,
+            "mivc: dlssg_sm86 not loaded: a file is missing (fetch it again in Performance > Upscaler SDKs)"
+        );
+        return;
+    }
+    let proxy = dir.join("version.dll");
+    match load_library(&proxy) {
+        Ok(()) => {
+            mivc_hle::mfg::set_sm86_loaded(true);
+            tracing::info!(
+                path = %proxy.display(),
+                "mivc: dlssg_sm86 loaded: DLSS frame generation up to 6x on RTX 20/30 (its log: dlssg_sm86\\logs)"
+            );
+            eprintln!("dlssg_sm86 loaded ({}).", proxy.display());
+        }
+        Err(code) => {
+            tracing::warn!(path = %proxy.display(), error = code, "mivc: dlssg_sm86 failed to load");
+            eprintln!("dlssg_sm86 did not load (Windows error {code}): running without it.");
         }
     }
 }
@@ -318,6 +388,7 @@ pub fn load_mods() {
 /// called before anything else that can load a mod) is dropped, and the main
 /// module's real name back, when they are loaded.
 pub fn load_all(host: crate::host_name::Guard) {
+    load_dlssg_sm86();
     load_mfg();
     load_winmm(host.shown_as());
     load_mods();
@@ -402,6 +473,32 @@ fn load_winmm(host_name: Option<&str>) {
 
 #[cfg(not(windows))]
 fn load_winmm(_host_name: Option<&str>) {}
+
+#[cfg(test)]
+mod dlssg_sm86_tests {
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn dlssg_sm86_folder_and_files() {
+        let exe = Path::new(r"C:\mv");
+        assert_eq!(super::sm86_dir(None, Some(exe)), None);
+        assert_eq!(super::sm86_dir(Some("off"), Some(exe)), None);
+        assert_eq!(super::sm86_dir(Some(" 0 "), Some(exe)), None);
+        assert_eq!(super::sm86_dir(Some("1"), Some(exe)), Some(exe.join("mfg").join("dlssg_sm86")));
+        assert_eq!(super::sm86_dir(Some("1"), None), None);
+        assert_eq!(super::sm86_dir(Some(r"D:\sm86"), Some(exe)), Some(PathBuf::from(r"D:\sm86")));
+        let dir = std::env::temp_dir().join(format!("mivc-sm86-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(super::sm86_missing(&dir), Some("version.dll"));
+        for f in super::SM86_FILES {
+            let p = dir.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b"x").unwrap();
+        }
+        assert_eq!(super::sm86_missing(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
 
 #[cfg(test)]
 mod fg_choice_tests {

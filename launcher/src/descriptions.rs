@@ -537,6 +537,20 @@ pub fn describe_setting(
             warning: Some("Unpacked data is larger than the archive data. Use a folder on an SSD; on the same HDD as the game it can load slower.".into()),
             preview_kind: "workload",
         },
+        "dlssg_sm86" => SettingDoc {
+            title: "RTX 20/30 Frame Generation (dlssg_sm86)".into(),
+            summary: "Runs NVIDIA DLSS frame generation on RTX 20 and 30 cards through sdli1995's dlssg_sm86, loaded before DLSS starts. Its files are fetched in Performance > Upscaler SDKs. Used only when Frame Generation picks NVIDIA DLSS FG.".into(),
+            value_name: if cfg.dlssg_sm86_enabled { "On" } else { "Off" }.into(),
+            value_detail: if !cfg.dlssg_sm86_enabled {
+                "dlssg_sm86 is not loaded (MIVC_DLSSG_SM86=0).".into()
+            } else if crate::sm86::installed(&cfg.runtime_dir) {
+                format!("dlssg_sm86 {} is installed and loads from the next start.", crate::sm86::RELEASE)
+            } else {
+                "Its files are not installed yet: fetch them in Performance > Upscaler SDKs.".into()
+            },
+            warning: (!hw.is_rtx_20_30()).then(|| "This card is not an RTX 20/30, so the setting has no effect.".to_owned()),
+            preview_kind: "workload",
+        },
         "ssd_shaders" => SettingDoc {
             title: "Shaders From SSD Copy".into(),
             summary: "With a copy of shaders.rpf in the cache folder (made from Choose Archives), the game reads shaders from the copy and the HDD warm-up of the original is skipped, so shader streaming runs on the SSD while textures stream from the HDD. The copy is used only while it matches the original's size and time.".into(),

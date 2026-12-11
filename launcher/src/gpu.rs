@@ -243,6 +243,19 @@ impl HardwareInfo {
         self.total_ram_mb <= 20 * 1024
     }
 
+    /// An NVIDIA RTX 20 or 30 card (Turing, Ampere), where DLSS frame
+    /// generation needs dlssg_sm86 (`crate::sm86`).
+    pub fn is_rtx_20_30(&self) -> bool {
+        if self.vendor != GpuVendor::Nvidia {
+            return false;
+        }
+        let u = self.gpu_name.to_ascii_uppercase();
+        if u.contains("ADA") || u.contains("BLACKWELL") {
+            return false;
+        }
+        u.contains("RTX 20") || u.contains("RTX 30") || u.contains("TITAN RTX") || u.contains("QUADRO RTX") || u.contains("RTX A")
+    }
+
     pub fn supports_dlss_fg(&self) -> bool {
         if self.vendor != GpuVendor::Nvidia {
             return false;

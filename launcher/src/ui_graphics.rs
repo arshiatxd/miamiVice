@@ -520,6 +520,20 @@ fn draw_upscaling_tab(
             });
     }
 
+    if hw.is_rtx_20_30() {
+        let (_, f_sm) = console_toggle_row(
+            ui,
+            pal,
+            focus_key == "dlssg_sm86",
+            false,
+            "RTX 20/30 Frame Generation (dlssg_sm86)",
+            &mut cfg.dlssg_sm86_enabled,
+        );
+        if f_sm {
+            *focus_key = "dlssg_sm86".into();
+        }
+    }
+
     let (c_hud, f_hud) = console_toggle_row(
         ui,
         pal,
