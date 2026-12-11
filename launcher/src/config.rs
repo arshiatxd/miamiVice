@@ -2509,6 +2509,10 @@ pub fn parse_game_options(text: &str) -> Vec<GameOption> {
         .collect()
 }
 
+/// The runtime's option list as of this build, for a data folder the runtime
+/// has not written one to yet (a fresh install).
+const BUILTIN_GAME_OPTIONS: &str = include_str!("settings-options.default.txt");
+
 type GameOptionsCache = (PathBuf, std::time::SystemTime, Vec<GameOption>);
 static GAME_OPTIONS: std::sync::Mutex<Option<GameOptionsCache>> = std::sync::Mutex::new(None);
 
@@ -2523,7 +2527,12 @@ pub fn game_options(data_root: &str) -> Vec<GameOption> {
     {
         return v.clone();
     }
-    let v = parse_game_options(&std::fs::read_to_string(&path).unwrap_or_default());
+    let mut v = parse_game_options(&std::fs::read_to_string(&path).unwrap_or_default());
+    if v.is_empty() {
+        // Before the runtime's first start there is no list yet: use the one
+        // this launcher was built with.
+        v = parse_game_options(BUILTIN_GAME_OPTIONS);
+    }
     *guard = mtime.map(|m| (path, m, v.clone()));
     v
 }
@@ -3071,6 +3080,18 @@ mod tests {
         assert_eq!(group("texture_detail", "picture"), "textures");
         assert_eq!(group("lod_scale", "untested"), "world");
         assert_eq!(group("an_option_added_later", "untested"), "world");
+    }
+
+    #[test]
+    fn a_fresh_data_folder_gets_the_built_in_option_list() {
+        let dir = std::env::temp_dir().join(format!("mivc-fresh-options-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let opts = game_options(dir.to_str().unwrap());
+        assert!(opts.len() > 50, "built-in list has {} options", opts.len());
+        assert!(opts.iter().any(|o| o.key == "upscaler"));
+        for group in ["display", "upscaling", "lighting", "world", "textures"] {
+            assert!(opts.iter().any(|o| o.launcher_group() == group), "no options for {group}");
+        }
     }
 
     #[test]
