@@ -12,7 +12,7 @@
   <a href="#in-game-shortcuts">Shortcuts</a> |
   <a href="#mods">Mods</a> |
   <a href="#system-requirements">Requirements</a> |
-  <a href="#whats-changed">Changes</a> |
+  <a href="#release-notes">Release Notes</a> |
   <a href="#credits">Credits</a> |
   <a href="#license">License</a>
 </p>
@@ -129,37 +129,9 @@ Windows 10/11 64-bit and a DirectX 12 graphics card are needed on every tier. Th
 
 ---
 
-## What's Changed
+## Release Notes
 
-### v1.1.1
-
-- **Mods:** the F2 menu is gone; the Mod Manager installs ScriptHook VI, Kerosene (now on F2), VISE, Modmee Character Editor and No Top Gradient from pinned releases, with on/off, update, uninstall and hook requirements. Mods beside ViceHook are left to it, so Kerosene no longer loads twice or fails with error 126. ScriptHook VI is started by the runtime.
-- **Xbox cloud saves (experimental):** download your cloud saves into the local saves and send them back, through LotteWS's Xbox Save Transfer and the Xbox app's own sign-in.
-- **Intel XeSS frame generation** (2x to 4x) on NVIDIA, AMD and Intel cards, with the SDK fetched from Intel's release.
-- **Auto-Optimize** also sets the advanced in-game options for your card and CPU.
-- **Audio on an HDD:** HDD mode now only shapes reads while loading, and audio archives are read as with HDD mode off, which removes the crackle and noise in play.
-- **AMD Radeon:** driver shader-compiler faults are caught instead of ending the game, cards are recognised by device id, RDNA 2 world-entry and RX 6000 cutscene crashes are worked around, AMD's own frame generation swap chain and Anti-Lag 2 are available, and FSR versions can be pinned.
-- **RTX 20/30:** DLSS frame generation and a faster DLSS upscaler through dlssg_sm86, fetched by the launcher.
-- **Saves:** the editor now also sets time of day, health, armour, ammo, consumables and cheats (from Save Garage).
-- **Launcher:** Advanced options as a dropdown in each Graphics section, the explanation box follows the page as it scrolls, plain explanations for every setting, and a cleaner Save Manager.
-- **Audio:** in-world speaker gain and an off switch against crackling TVs and phone calls.
-
-### v1.1.0
-
-- **6 GB cards:** a larger stream pool floor, an emergency streaming pause against memory-pressure deadlocks, and 2048 textures kept on 6 GB cards with 16 GB of RAM or more.
-- **Stability ports:** fence lifetime, hybrid-laptop adapter choice, Streamline validation, tile unmap ordering, view-heap fallbacks, barrier normalization and more from upstream.
-- **Sharper textures:** the game's own texture bias restored on every preset.
-- **No more crash on closing the launcher** while the game runs; full-session logs.
-
-<details>
-<summary>Earlier releases</summary>
-
-- **v1.0.8:** runtime renamed to `MiamiViceRuntime.exe`; surface flicker fixed; startup pipeline hold fixes; HDD seek detection; NVIDIA shader heap check.
-- **v1.0.7:** warm HDD boot to the world in about 1 to 1.5 minutes; F1 and F3 overlays; uninstaller; in-place updater.
-- **v1.0.6:** no more dropped face and skin bakes; better stream budget for 8 to 12 GB cards.
-- **v1.0.51:** memory reaping, MFG unlocker on RTX 40/50, F8 auto-center.
-
-</details>
+Patch notes for each version are on the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (also in [docs/release-notes](docs/release-notes)).
 
 ---
 
