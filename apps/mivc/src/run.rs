@@ -327,6 +327,7 @@ pub fn run(
     mivc_hle::runtime::set_title_dll_loader(Box::new(move |file| {
         late.load(file, show).map_err(|e| format!("{e:#}"))
     }));
+    crate::scripthook_host::start(title_dir, image.base(), u64::from(image.info().size_of_image), image.info().timestamp);
     // SAFETY: imports are bound; from here on we run title code.
     let main = unsafe { Arc::new(image).spawn_main(dlls, mivc_hle::modules::placement::title_thread)? };
     let code = main
