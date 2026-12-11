@@ -642,7 +642,51 @@ pub fn console_slider_row(
     (changed, focus)
 }
 
-/// Renders the sticky right-hand contextual preview and dynamic value-specific description panel.
+/// How far the explanation box moves down so it stays in view: the part of
+/// the column scrolled above the visible area, within the column's height.
+pub fn sticky_shift(scrolled_above: f32, column_h: f32, pane_h: f32) -> f32 {
+    let room = (column_h - pane_h).max(0.0);
+    (scrolled_above + 8.0).clamp(0.0, room)
+}
+
+/// The explanation box beside a settings column, kept in view while the page
+/// scrolls past the column (`column_h` is the column's height).
+pub fn sticky_detail_pane(
+    ui: &mut Ui,
+    pal: &Palette,
+    doc: &SettingDoc,
+    cfg: &LauncherConfig,
+    hw: &HardwareInfo,
+    column_h: f32,
+    key: &str,
+) {
+    let id = ui.id().with(key);
+    let pane_h: f32 = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(0.0);
+    let shift = sticky_shift(ui.clip_rect().top() - ui.cursor().top(), column_h, pane_h);
+    if shift > 0.0 {
+        ui.add_space(shift);
+    }
+    let h = ui.scope(|ui| console_detail_pane(ui, pal, doc, cfg, hw)).response.rect.height();
+    if (h - pane_h).abs() > 0.5 {
+        ui.ctx().data_mut(|d| d.insert_temp(id, h));
+        ui.ctx().request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod sticky_tests {
+    use super::sticky_shift;
+
+    #[test]
+    fn the_box_follows_the_scroll_and_stops_at_the_column_end() {
+        assert_eq!(sticky_shift(-200.0, 540.0, 300.0), 0.0);
+        assert_eq!(sticky_shift(100.0, 540.0, 300.0), 108.0);
+        assert_eq!(sticky_shift(500.0, 540.0, 300.0), 240.0);
+        assert_eq!(sticky_shift(500.0, 200.0, 300.0), 0.0);
+    }
+}
+
+/// Renders the right-hand preview and the description of the selected value.
 pub fn console_detail_pane(
     ui: &mut Ui,
     pal: &Palette,

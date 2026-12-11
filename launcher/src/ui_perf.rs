@@ -20,7 +20,7 @@ use crate::runner::{
     spawn_preload, spawn_sdk_fetch, stop_worker_process,
 };
 use crate::theme::{
-    Palette, console_detail_pane, console_section_label, console_stepper_row, console_subtabs,
+    Palette, console_section_label, console_stepper_row, console_subtabs,
     console_toggle_row, draw_task_action_icons, primary_btn, rounded_card, save_apply_btn,
     soft_btn, stat_tile,
 };
@@ -587,7 +587,7 @@ fn draw_streaming_subtab(
     let right_w = (avail_w - left_w - 14.0).max(220.0);
 
     ui.horizontal_top(|ui| {
-        ui.allocate_ui_with_layout(
+        let left = ui.allocate_ui_with_layout(
             Vec2::new(left_w, 540.0),
             Layout::top_down(Align::LEFT),
             |ui| {
@@ -917,7 +917,7 @@ fn draw_streaming_subtab(
                 ui.set_min_width(right_w);
                 ui.set_max_width(right_w);
                 let doc = describe_setting(focus_key, cfg, hw, sl_ok, fsr_ok);
-                console_detail_pane(ui, pal, &doc, cfg, hw);
+                crate::theme::sticky_detail_pane(ui, pal, &doc, cfg, hw, left.response.rect.height(), "perf_streaming_detail");
             },
         );
     });
