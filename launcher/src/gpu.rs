@@ -82,6 +82,8 @@ pub struct HardwareInfo {
     pub gpu_tier: GpuTier,
     pub available_resolutions: Vec<(u32, u32)>,
     pub native_resolution: (u32, u32),
+    /// The main display's refresh rate in Hz (60 when unknown).
+    pub refresh_hz: u32,
     pub fastest_ssd: Option<char>,
 }
 
@@ -109,6 +111,7 @@ impl Default for HardwareInfo {
                 (3840, 2160),
             ],
             native_resolution: (1920, 1080),
+            refresh_hz: 60,
             fastest_ssd: Some('C'),
         }
     }
@@ -176,6 +179,7 @@ impl HardwareInfo {
         };
         let avx2_supported = detect_avx2();
         let (available_resolutions, native_resolution) = enumerate_display_resolutions();
+        let refresh_hz = detect_refresh_hz();
         let fastest_ssd = detect_fastest_ssd();
 
         match best {
@@ -195,6 +199,7 @@ impl HardwareInfo {
                     gpu_tier,
                     available_resolutions,
                     native_resolution,
+                    refresh_hz,
                     fastest_ssd,
                 }
             }
@@ -207,6 +212,7 @@ impl HardwareInfo {
                 game_drive_label,
                 available_resolutions,
                 native_resolution,
+                refresh_hz,
                 fastest_ssd,
                 ..Self::default()
             },
@@ -550,6 +556,26 @@ unsafe fn check_dxr(adapter: &IDXGIAdapter1, name: &str) -> bool {
 }
 
 /// Enumerates hardware display resolutions supported by the primary monitor output.
+/// The main display's refresh rate in Hz from its current mode.
+pub fn detect_refresh_hz() -> u32 {
+    use windows_sys::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
+
+    let mut cur: DEVMODEW = unsafe { std::mem::zeroed() };
+    cur.dmSize = size_of::<DEVMODEW>() as u16;
+    let hz = if unsafe { EnumDisplaySettingsW(std::ptr::null(), ENUM_CURRENT_SETTINGS, &mut cur) } != 0 {
+        cur.dmDisplayFrequency
+    } else {
+        0
+    };
+    normalize_refresh_hz(hz)
+}
+
+/// `hz` as a refresh rate to plan for: 60 when Windows reports none (0 and 1
+/// mean the hardware default), else at most 500.
+pub fn normalize_refresh_hz(hz: u32) -> u32 {
+    if hz < 24 { 60 } else { hz.min(500) }
+}
+
 pub fn enumerate_display_resolutions() -> (Vec<(u32, u32)>, (u32, u32)) {
     use std::collections::BTreeSet;
     use windows_sys::Win32::Graphics::Gdi::{

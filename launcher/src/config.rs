@@ -1118,7 +1118,8 @@ impl LauncherConfig {
     pub fn apply_auto_optimize(&mut self, hw: &HardwareInfo, sl_ok: bool, fsr_ok: bool) -> String {
         self.vendor_cache_mode = VendorCacheMode::AutoDetect;
         self.display_mode = DisplayMode::Borderless;
-        self.allow_tearing = true;
+        // The frame lock below matches the screen, so tearing buys nothing.
+        self.allow_tearing = false;
         self.early_depth = true;
         self.shader_replace_enabled = true;
         self.pipeline_binary_cache = true;
@@ -1130,6 +1131,10 @@ impl LauncherConfig {
         self.dstorage_hdd_io = hw.game_is_hdd;
 
         let pick_res = |target_w: u32, target_h: u32| -> DisplayResolution {
+            // Never past the screen: a larger output is scaled down by the
+            // display and costs GPU time it cannot show.
+            let target_w = target_w.min(hw.native_resolution.0.max(1280));
+            let target_h = target_h.min(hw.native_resolution.1.max(720));
             let capped: Option<(u32, u32)> = hw
                 .available_resolutions
                 .iter()
@@ -1195,7 +1200,15 @@ impl LauncherConfig {
             } else {
                 pick_res(1920, 1080)
             };
-            self.upscale_quality = UpscaleQuality::Quality;
+            // At 1080p or less a fast card renders the full output (DLAA or
+            // native AA): the sharpest picture, and a lower render scale saves
+            // little when the CPU is the limit.
+            self.upscale_quality =
+                if u64::from(self.resolution.width) * u64::from(self.resolution.height) <= 1920 * 1080 {
+                    UpscaleQuality::DlaaNative
+                } else {
+                    UpscaleQuality::Quality
+                };
             self.shadow_quality = 3;
             self.reflection_quality = 3;
             self.water_quality = 1;
@@ -1243,6 +1256,20 @@ impl LauncherConfig {
             "Ultra CPU"
         };
         self.thin_threads = 0;
+        // Ultra shadows add shadow-pass draws, which a CPU with 12 threads or
+        // fewer pays for in the open world.
+        if hw.logical_cpus <= 12 {
+            self.shadow_quality = self.shadow_quality.min(2);
+        }
+        // Game frames per second the CPU holds in the open world; frame
+        // generation is paced from it.
+        let title_fps = if hw.logical_cpus <= 12 || !hw.avx2_supported {
+            30
+        } else if hw.logical_cpus <= 16 {
+            45
+        } else {
+            60
+        };
 
         self.texture_max_dim = if hw.vram_mb < 5_500 || (hw.is_8gb_tier() && hw.vram_mb <= 6_500) {
             1024
@@ -1267,24 +1294,42 @@ impl LauncherConfig {
         } else {
             "off".into()
         };
+        // RTX 20/30: dlssg_sm86's upscaler speed-up (used once its files are
+        // fetched); Precision on fast cards, Performance on the others.
+        if hw.is_rtx_20_30() {
+            self.dlssg_sm86_enabled = true;
+            self.dlssg_sm86_sr = if hw.gpu_tier == GpuTier::High { "precision" } else { "perf" }.into();
+        }
+
+        // Frame generation paced to the screen: the game runs at the refresh
+        // rate divided by the multiplier, so no generated frame is thrown away.
         self.frame_lock = FRAME_LOCK_UNLIMITED;
         self.frame_gen = FrameGenChoice::Auto;
-        self.frame_gen_multiplier = if hw.supports_dlss_fg() && hw.gpu_name.to_ascii_uppercase().contains("RTX 50") {
-            3
-        } else {
-            2
-        };
+        self.frame_gen_multiplier = 2;
+        let max_mult = self.resolve_frame_gen(hw, sl_ok, fsr_ok).max_mult;
+        let (fg_mult, lock) = frame_gen_pacing(hw.refresh_hz, title_fps, max_mult);
+        match fg_mult {
+            Some(m) => self.frame_gen_multiplier = m,
+            None => self.frame_gen = FrameGenChoice::Off,
+        }
+        self.frame_lock = lock.min(FRAME_LOCK_MAX_CAP);
 
         let fg = self.resolve_frame_gen(hw, sl_ok, fsr_ok);
+        if fg.active {
+            // Blur smears the generated frames.
+            self.motion_blur = false;
+        }
         let fg_desc = if fg.active {
             format!("{} {}x", fg.engine_name, fg.effective_mult)
         } else {
             "Off".into()
         };
         format!(
-            "Auto-Optimized ({} · {cpu_tier}): {} · {} ({}) · {} · FG: {}",
+            "Auto-Optimized ({} · {cpu_tier}): {} at {} Hz · {} fps lock · {} ({}) · {} · FG: {}",
             self.preset.label(),
             self.resolution.label(),
+            crate::gpu::normalize_refresh_hz(hw.refresh_hz),
+            self.frame_lock,
             self.upscaler.label(),
             self.upscale_quality.label(),
             hw.game_drive_label,
@@ -2213,6 +2258,33 @@ pub const PRESETS: [PresetValues; 6] = [
     },
 ];
 
+/// The lowest game frame rate frame generation is paced to.
+pub const FG_MIN_TITLE_FPS: u32 = 30;
+
+/// Frame generation multiplier (none: frame generation off) and game frame
+/// lock for a screen of `refresh_hz`, so that lock x multiplier is the
+/// refresh rate. The multiplier is the smallest the engine allows (up to 4)
+/// whose lock the CPU holds at `title_fps`, never with a lock under
+/// [`FG_MIN_TITLE_FPS`]. Frame generation is off when the CPU already reaches
+/// the refresh rate or half of it is under that floor.
+pub fn frame_gen_pacing(refresh_hz: u32, title_fps: u32, max_mult: u32) -> (Option<u32>, u32) {
+    let refresh = crate::gpu::normalize_refresh_hz(refresh_hz);
+    if title_fps >= refresh || refresh / 2 < FG_MIN_TITLE_FPS {
+        return (None, refresh);
+    }
+    let mut mult = 2;
+    for m in 2..=max_mult.clamp(2, 4) {
+        if refresh / m < FG_MIN_TITLE_FPS {
+            break;
+        }
+        mult = m;
+        if refresh / m <= title_fps {
+            break;
+        }
+    }
+    (Some(mult), refresh / mult)
+}
+
 /// The table's values for `preset` (none for Custom).
 pub fn preset_values(preset: HardwarePreset) -> Option<&'static PresetValues> {
     PRESETS.iter().find(|v| v.preset == preset)
@@ -2931,6 +3003,65 @@ mod tests {
             assert_eq!(cfg.kept_mips_mb, kept, "kept mips for {vram}");
             assert!(msg.contains("stream budget auto"), "{msg}");
         }
+    }
+
+    #[test]
+    fn frame_gen_pacing_fills_the_screen_without_extra_frames() {
+        assert_eq!(frame_gen_pacing(60, 30, 4), (Some(2), 30));
+        assert_eq!(frame_gen_pacing(60, 60, 4), (None, 60));
+        assert_eq!(frame_gen_pacing(144, 30, 4), (Some(4), 36));
+        assert_eq!(frame_gen_pacing(144, 60, 4), (Some(3), 48));
+        assert_eq!(frame_gen_pacing(144, 30, 2), (Some(2), 72));
+        assert_eq!(frame_gen_pacing(240, 60, 8), (Some(4), 60));
+        assert_eq!(frame_gen_pacing(75, 30, 4), (Some(2), 37));
+        assert_eq!(frame_gen_pacing(50, 30, 4), (None, 50));
+        assert_eq!(frame_gen_pacing(0, 30, 4), (Some(2), 30));
+        assert_eq!(crate::gpu::normalize_refresh_hz(1), 60);
+        assert_eq!(crate::gpu::normalize_refresh_hz(165), 165);
+    }
+
+    #[test]
+    fn auto_optimize_fits_a_six_core_cpu_and_a_60_hz_1080p_screen() {
+        let hw = HardwareInfo {
+            gpu_name: "NVIDIA GeForce RTX 3080".into(),
+            vendor: GpuVendor::Nvidia,
+            vram_mb: 10_051,
+            dxr_supported: true,
+            avx2_supported: true,
+            total_ram_mb: 16_310,
+            logical_cpus: 12,
+            game_is_hdd: true,
+            game_drive_label: "HDD".into(),
+            gpu_tier: GpuTier::High,
+            native_resolution: (1920, 1080),
+            refresh_hz: 60,
+            ..HardwareInfo::default()
+        };
+        let mut cfg = LauncherConfig {
+            resolution: DisplayResolution::new(2560, 1440),
+            motion_blur: true,
+            frame_lock: FRAME_LOCK_VSYNC,
+            ..LauncherConfig::default()
+        };
+        let msg = cfg.apply_auto_optimize(&hw, true, true);
+        assert_eq!(cfg.resolution, DisplayResolution::new(1920, 1080), "{msg}");
+        assert!(cfg.upscale_quality == UpscaleQuality::DlaaNative, "{msg}");
+        let fg = cfg.resolve_frame_gen(&hw, true, true);
+        assert!(fg.active, "{msg}");
+        assert_eq!(cfg.frame_lock * fg.effective_mult, 60, "{msg}");
+        assert!(!cfg.motion_blur, "{msg}");
+        assert!(!cfg.allow_tearing, "{msg}");
+        assert!(cfg.shadow_quality <= 2, "{msg}");
+        assert!(cfg.cpu_draw_boost, "{msg}");
+        assert_eq!(cfg.thin_threads, 0, "{msg}");
+        assert!(cfg.dstorage_staging_mb <= 256, "{msg}");
+        assert_eq!(cfg.dlssg_sm86_sr, "precision", "{msg}");
+        assert!(msg.contains("60 Hz") && msg.contains("30 fps lock"), "{msg}");
+
+        let fast = HardwareInfo { logical_cpus: 24, total_ram_mb: 32_768, refresh_hz: 60, ..hw.clone() };
+        let _ = cfg.apply_auto_optimize(&fast, true, true);
+        assert!(cfg.frame_gen == FrameGenChoice::Off, "a CPU that reaches 60 needs no frame generation");
+        assert_eq!(cfg.frame_lock, 60);
     }
 
     #[test]
