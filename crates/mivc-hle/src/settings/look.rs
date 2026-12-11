@@ -1728,12 +1728,12 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
 
     let cpu_pct = (v.hw.cpu_percent / 100.0).clamp(0.0, 1.0);
     c.text(hw_x0, geo.y(hw_y0 + 78.0), "CPU LOAD", hw_lbl_f, palette::TEXT_MUTED);
-    c.text_right(hw_x1, geo.y(hw_y0 + 78.0), &format!("{:.0}%", v.hw.cpu_percent), hw_val_f, palette::TEXT);
+    c.text_right(hw_x1, geo.y(hw_y0 + 78.0), &load_with_temp(v.hw.cpu_percent, v.hw.cpu_temp_c), hw_val_f, palette::TEXT);
     draw_progress_bar(&mut c, hw_x0, geo.y(hw_y0 + 92.0), hw_w * 0.85, geo.s(8.0), cpu_pct, palette::PINK, geo.s(4.0));
 
     let gpu_pct = (v.hw.gpu_percent / 100.0).clamp(0.0, 1.0);
     c.text(hw_x0, geo.y(hw_y0 + 124.0), "GPU LOAD", hw_lbl_f, palette::TEXT_MUTED);
-    c.text_right(hw_x1, geo.y(hw_y0 + 124.0), &format!("{:.0}%", v.hw.gpu_percent), hw_val_f, palette::TEXT);
+    c.text_right(hw_x1, geo.y(hw_y0 + 124.0), &load_with_temp(v.hw.gpu_percent, v.hw.gpu_temp_c), hw_val_f, palette::TEXT);
     draw_progress_bar(&mut c, hw_x0, geo.y(hw_y0 + 138.0), hw_w * 0.85, geo.s(8.0), gpu_pct, palette::CYAN, geo.s(4.0));
 
     // 6. Footer bar.
@@ -1782,9 +1782,23 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     Some((w, h, c.finish()))
 }
 
+/// `34%`, or `34%  ·  62°C` when the temperature is known.
+fn load_with_temp(percent: f32, temp_c: Option<u32>) -> String {
+    match temp_c {
+        Some(t) => format!("{percent:.0}%  ·  {t}°C"),
+        None => format!("{percent:.0}%"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_shows_the_temperature_when_known() {
+        assert_eq!(load_with_temp(34.4, Some(62)), "34%  ·  62°C");
+        assert_eq!(load_with_temp(34.6, None), "35%");
+    }
 
     #[test]
     fn untested_tabs() {
@@ -1877,6 +1891,7 @@ mod tests {
                 cpu_percent: 34.0,
                 gpu_percent: 54.0,
                 gpu_temp_c: Some(60),
+                cpu_temp_c: Some(55),
             },
             words: Words {
                 options: "Options".into(),

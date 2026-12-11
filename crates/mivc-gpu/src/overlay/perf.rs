@@ -59,6 +59,7 @@ pub struct HardwareSnapshot {
     pub cpu_percent: f32,
     pub gpu_percent: f32,
     pub gpu_temp_c: Option<u32>,
+    pub cpu_temp_c: Option<u32>,
 }
 
 const UNREAD: u32 = u32::MAX;
@@ -368,6 +369,75 @@ fn read_hwinfo() -> Option<Vec<Reading>> {
 
 static CPU_TEMP_CACHE: Mutex<(Option<Instant>, Option<u32>)> = Mutex::new((None, None));
 
+/// A thermal zone reading (`High Precision Temperature`, tenths of a kelvin) in °C, if plausible.
+fn zone_celsius(tenths_kelvin: f64) -> Option<u32> {
+    let c = tenths_kelvin / 10.0 - 273.15;
+    (1.0..=125.0).contains(&c).then(|| c.round() as u32)
+}
+
+/// The warmest ACPI thermal zone from Windows' performance counters, used
+/// when HWiNFO is not running. Many desktop boards have none; the first
+/// failure turns this off for the run.
+fn thermal_zone_temp() -> Option<u32> {
+    use std::sync::atomic::AtomicBool;
+    use windows_sys::Win32::System::Performance::{
+        PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_MORE_DATA, PdhAddEnglishCounterW, PdhCloseQuery,
+        PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW,
+    };
+
+    static OFF: AtomicBool = AtomicBool::new(false);
+    if OFF.load(Ordering::Relaxed) {
+        return None;
+    }
+    let path: Vec<u16> = "\\Thermal Zone Information(*)\\High Precision Temperature\0".encode_utf16().collect();
+    let mut query = std::ptr::null_mut();
+    // SAFETY: an out pointer for the query handle; closed below.
+    if unsafe { PdhOpenQueryW(std::ptr::null(), 0, &mut query) } != 0 {
+        OFF.store(true, Ordering::Relaxed);
+        return None;
+    }
+    let read = || -> Option<u32> {
+        let mut counter = std::ptr::null_mut();
+        // SAFETY: the open query, a NUL-terminated path and an out pointer.
+        if unsafe { PdhAddEnglishCounterW(query, path.as_ptr(), 0, &mut counter) } != 0 {
+            return None;
+        }
+        // SAFETY: the open query.
+        if unsafe { PdhCollectQueryData(query) } != 0 {
+            return None;
+        }
+        let (mut size, mut count) = (0u32, 0u32);
+        // SAFETY: a size query with no buffer.
+        let rc = unsafe { PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut size, &mut count, std::ptr::null_mut()) };
+        if rc != PDH_MORE_DATA || size == 0 {
+            return None;
+        }
+        let mut buf = vec![0u64; (size as usize).div_ceil(8)];
+        let items = buf.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>();
+        // SAFETY: a buffer of `size` bytes, 8-byte aligned.
+        if unsafe { PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut size, &mut count, items) } != 0 {
+            return None;
+        }
+        (0..count as usize)
+            .filter_map(|i| {
+                // SAFETY: `count` items were written at the start of the buffer.
+                let item = unsafe { &*items.add(i) };
+                // SAFETY: PDH_FMT_DOUBLE fills the double.
+                (item.FmtValue.CStatus == 0).then(|| unsafe { item.FmtValue.Anonymous.doubleValue })
+            })
+            .filter_map(zone_celsius)
+            .max()
+    };
+    let val = read();
+    // SAFETY: the query opened above.
+    unsafe { PdhCloseQuery(query) };
+    if val.is_none() {
+        OFF.store(true, Ordering::Relaxed);
+        tracing::info!("mivc: no Windows thermal zone for the CPU temperature; HWiNFO gives it when running");
+    }
+    val
+}
+
 /// The CPU's temperature from HWiNFO, read at most once a second. Windows
 /// itself gives no CPU temperature to a program without a driver.
 fn sample_cpu_temp() -> Option<u32> {
@@ -378,7 +448,7 @@ fn sample_cpu_temp() -> Option<u32> {
     {
         return cache.1;
     }
-    let val = read_hwinfo().and_then(|r| pick_cpu_temp(&r));
+    let val = read_hwinfo().and_then(|r| pick_cpu_temp(&r)).or_else(thermal_zone_temp);
     *cache = (Some(now), val);
     val
 }
@@ -464,12 +534,13 @@ fn fit(c: &mut Canvas, text: &str, font: canvas::Font, max_w: f32) -> String {
     String::new()
 }
 
-/// Returns current VRAM, CPU%, GPU%, and optional GPU temperature without locking GPU submission.
+/// Returns current VRAM, CPU%, GPU% and the GPU and CPU temperatures when known, without locking GPU submission.
 pub fn hardware_snapshot() -> HardwareSnapshot {
     let busy = f32::from_bits(BUSY.load(Ordering::Relaxed));
     let gpu_percent = if busy.is_nan() { 0.0 } else { busy.clamp(0.0, 100.0) };
     let cpu_percent = sample_cpu_percent();
     let gpu_temp_c = sample_gpu_temp();
+    let cpu_temp_c = sample_cpu_temp();
     let (vram_used_mb, vram_budget_mb) = crate::host::host()
         .and_then(|h| h.video_memory_groups())
         .map_or((0, 0), |g| (g[0][1] >> 20, g[0][0] >> 20));
@@ -479,6 +550,7 @@ pub fn hardware_snapshot() -> HardwareSnapshot {
         cpu_percent,
         gpu_percent,
         gpu_temp_c,
+        cpu_temp_c,
     }
 }
 
@@ -1107,6 +1179,13 @@ mod tests {
             b[at + 284..at + 292].copy_from_slice(&value.to_le_bytes());
         }
         b
+    }
+
+    #[test]
+    fn thermal_zone_readings_are_converted_from_tenths_of_a_kelvin() {
+        assert_eq!(zone_celsius(3231.5), Some(50));
+        assert_eq!(zone_celsius(0.0), None);
+        assert_eq!(zone_celsius(4500.0), None);
     }
 
     #[test]
