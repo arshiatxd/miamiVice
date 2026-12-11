@@ -42,9 +42,9 @@ pub fn describe_setting(
             preview_kind: "preset",
         },
         "custom_sku" => SettingDoc {
-            title: "Console SKU Base".into(),
+            title: "Console Profile".into(),
             summary: "Which console the game runs as: Series X (more detail) or Series S (lighter on the graphics card).".into(),
-            value_name: if cfg.custom_console_series_x { "Series X Profile (High)" } else { "Series S Profile (Light)" }.into(),
+            value_name: if cfg.custom_console_series_x { "Xbox Series X" } else { "Xbox Series S" }.into(),
             value_detail: if cfg.custom_console_series_x {
                 "Boots with higher Series X render target precision and shader feature flags.".into()
             } else {
@@ -734,7 +734,7 @@ pub fn describe_setting(
             preview_kind: "workload",
         },
         "preset_family" => SettingDoc {
-            title: "Preset Family".into(),
+            title: "Preset Type".into(),
             summary: "Chooses which presets the Graphics Preset row offers: the consoles (Xbox Series X, Xbox Series S) or PC presets (Low, Medium, High, Ultra).".into(),
             value_name: if cfg.pc_presets { "PC" } else { "Console" }.into(),
             value_detail: if cfg.pc_presets {

@@ -200,18 +200,23 @@ fn draw_display_tab(
 ) {
     console_section_label(ui, pal, "Hardware Profile & Display");
 
-    let (c_fam, f_fam) = console_toggle_row(
+    let fam_values = ["Console", "PC"];
+    let fam_idx = usize::from(cfg.pc_presets);
+    let (d_fam, f_fam) = console_stepper_row(
         ui,
         pal,
         focus_key == "preset_family",
         false,
-        "PC Presets (off: Console)",
-        &mut cfg.pc_presets,
+        "Preset Type",
+        fam_values[fam_idx],
+        fam_idx,
+        fam_values.len(),
     );
     if f_fam {
         *focus_key = "preset_family".into();
     }
-    if c_fam {
+    if d_fam != 0 {
+        cfg.pc_presets = !cfg.pc_presets;
         let first = if cfg.pc_presets { HardwarePreset::High } else { HardwarePreset::XboxSeriesX };
         cfg.apply_preset(first, hw);
     }
@@ -274,18 +279,23 @@ fn draw_display_tab(
     }
 
     if cfg.preset == HardwarePreset::Custom {
-        let sku_lbl = if cfg.custom_console_series_x { "Series X Profile" } else { "Series S Profile" };
-        let (chg, f_sku) = console_toggle_row(
+        let sku_values = ["Xbox Series S", "Xbox Series X"];
+        let sku_idx = usize::from(cfg.custom_console_series_x);
+        let (d_sku, f_sku) = console_stepper_row(
             ui,
             pal,
             focus_key == "custom_sku",
             false,
-            sku_lbl,
-            &mut cfg.custom_console_series_x,
+            "Console Profile",
+            sku_values[sku_idx],
+            sku_idx,
+            sku_values.len(),
         );
-        let _ = chg;
         if f_sku {
             *focus_key = "custom_sku".into();
+        }
+        if d_sku != 0 {
+            cfg.custom_console_series_x = !cfg.custom_console_series_x;
         }
     }
 

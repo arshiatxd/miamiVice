@@ -410,17 +410,14 @@ pub fn console_stepper_row(
     let l_resp = ui.interact(l_arrow, ui.id().with((label, "l")), Sense::click());
     let r_resp = ui.interact(r_arrow, ui.id().with((label, "r")), Sense::click());
 
+    // Only the arrows step the value; a click elsewhere on the row only focuses it.
     let mut delta = 0i32;
-    if !locked && l_resp.clicked() {
-        delta = -1;
-    } else if !locked && (r_resp.clicked() || (row_resp.clicked() && !selected)) {
-        if row_resp.clicked() && selected {
-            delta = 1;
+    if !locked {
+        if l_resp.clicked() {
+            delta = -1;
         } else if r_resp.clicked() {
             delta = 1;
         }
-    } else if !locked && r_resp.clicked() {
-        delta = 1;
     }
 
     ui.painter().text(
