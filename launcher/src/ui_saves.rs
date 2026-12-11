@@ -34,7 +34,7 @@ const LOVE_GLOW_COLORS: [Color32; 4] = [
 ];
 
 // --- Save Manager & Editor ---
-/// Renders the Save Slots inventory, ASAV/JSAV editor with custom glow icons, and Backups.
+/// The save list, the save editor and the backups.
 pub fn draw_saves_panel(
     ui: &mut Ui,
     pal: &Palette,
@@ -195,14 +195,13 @@ pub fn draw_saves_panel(
 
             ui.add_space(6.0);
             let status_txt = if save_draft.loading {
-                "Working on ASAV / JSAV save payload...".to_owned()
+                "Reading the save...".to_owned()
             } else if let Some(ref err) = save_draft.error_message {
-                format!("Save Inspection Warning: {err}")
+                format!("This save could not be read fully: {err}")
             } else if save_draft.stats_loaded {
                 format!(
-                    "Live JSAV Editor Ready · MAC {} · JOAAT {} · Pos ({:.1}, {:.1}, {:.1})",
-                    if save_draft.mac_valid { "OK" } else { "WARN" },
-                    if save_draft.header_joaat_valid { "OK" } else { "WARN" },
+                    "Ready to edit · save checks: {} · player at ({:.0}, {:.0}, {:.0})",
+                    if save_draft.mac_valid && save_draft.header_joaat_valid { "OK" } else { "one does not match, the save may be damaged" },
                     save_draft.pos_x, save_draft.pos_y, save_draft.pos_z
                 )
             } else {
