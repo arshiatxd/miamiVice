@@ -731,6 +731,9 @@ pub fn build_launch_env(
     env.insert("MIVC_PROMPTS".into(), cfg.mod_prompts.clone());
 
     env.insert("MIVC_DYNAMIC_WEATHER".into(), dynamic_weather_value(&cfg.dynamic_weather).into());
+    if crate::modcatalog::is_on(&cfg.runtime_dir, "scripthook") {
+        env.insert("MIVC_SCRIPTHOOK".into(), "1".into());
+    }
     if !cfg.mod_loader_enabled {
         env.insert("MIVC_NO_MODS".into(), "1".into());
     }

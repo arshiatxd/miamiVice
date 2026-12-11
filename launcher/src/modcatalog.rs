@@ -1,0 +1,403 @@
+//! The Mod Manager's catalog: script hooks and mods the launcher installs
+//! from their GitHub release, pinned to a version and its SHA-256, scanned
+//! with Windows Defender, and unpacked beside the runtime. Each one is
+//! switched off by renaming its switch files to `<name>.disabled`, which the
+//! runtime and the hooks do not load. A mod that needs a hook is greyed out
+//! while that hook is not installed and on.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+pub struct CatalogMod {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub author: &'static str,
+    pub license: &'static str,
+    pub version: &'static str,
+    pub page: &'static str,
+    pub about: &'static str,
+    /// The release package; `None` for a mod with no direct download.
+    pub url: Option<&'static str>,
+    pub sha256: &'static str,
+    /// `(entry or entry prefix in the zip, destination beside the runtime)`.
+    pub takes: &'static [(&'static str, &'static str)],
+    /// Destinations kept when they already exist (the user's settings).
+    pub keep: &'static [&'static str],
+    /// Files renamed to `.disabled` to switch it off.
+    pub switch: &'static [&'static str],
+    /// Files and folders deleted on uninstall.
+    pub owns: &'static [&'static str],
+    /// The id of the hook it needs.
+    pub requires: Option<&'static str>,
+}
+
+pub const CATALOG: &[CatalogMod] = &[
+    CatalogMod {
+        id: "scripthook",
+        name: "ScriptHook VI",
+        author: "modpapi",
+        license: "GPL-3.0",
+        version: "0.1.0",
+        page: "https://github.com/modpapi/scripthook-vi",
+        about: "Script hook and native SDK for .asi script mods, started by the runtime. Includes its sample trainer (F4). Its plugins go in scripthook\\shvi\\plugins.",
+        url: Some("https://github.com/modpapi/scripthook-vi/releases/download/v0.1.0/scripthook-vi-0.1.0-runner.zip"),
+        sha256: "a4b0d80f3358ce38572110cadbc290707c349d482645962357a73bb38b0173c5",
+        takes: &[("runner/shvi/", "scripthook/shvi/"), ("LICENSE.txt", "scripthook/LICENSE.txt")],
+        keep: &[],
+        switch: &["scripthook/shvi/ScriptHookVI.dll"],
+        owns: &["scripthook"],
+        requires: None,
+    },
+    CatalogMod {
+        id: "kerosene",
+        name: "Kerosene",
+        author: "ACDevkit",
+        license: "MIT",
+        version: "0.10.2-alpha",
+        page: "https://github.com/ACDevkit/Kerosene",
+        about: "Story-mode mod menu and trainer on the ViceHook script hook (included). Open it with F4, or RB + d-pad left on a controller.",
+        url: Some("https://github.com/ACDevkit/Kerosene/releases/download/v0.10.2-alpha/Kerosene-0.10.2-alpha-larp.zip"),
+        sha256: "09f676c91e06bfd9a51e638588f7f458307cdb94a07adc0d8b2ce0551d1b7c2b",
+        takes: &[("mods/", "mods/")],
+        keep: &[],
+        switch: &["mods/Kerosene.asi", "mods/ViceHook.dll"],
+        owns: &["mods/Kerosene.asi", "mods/ViceHook.dll", "mods/Kerosene"],
+        requires: None,
+    },
+    CatalogMod {
+        id: "vise",
+        name: "VISE",
+        author: "letilav0",
+        license: "MIT",
+        version: "0.4.0",
+        page: "https://github.com/letilav0/VISE",
+        about: "VI Script Extender: loader for C++ .asi and Luau script plugins, with the VISE Menu (F4) and a mouse and keyboard plugin. Loaded through an xinput1_4.dll beside the runtime.",
+        url: Some("https://github.com/letilav0/VISE/releases/download/v0.4.0/VISE-Runner-Bundle-0.4.0-windows-x64.zip"),
+        sha256: "63ff34f61f2b126630fc43480197d867b86408a5a78d6c2753c1d1d8a7e20e6e",
+        takes: &[
+            ("VISE-Runner-Bundle-0.4.0-windows-x64/xinput1_4.dll", "xinput1_4.dll"),
+            ("VISE-Runner-Bundle-0.4.0-windows-x64/vise_core.dll", "vise_core.dll"),
+            ("VISE-Runner-Bundle-0.4.0-windows-x64/vise.ini", "vise.ini"),
+            ("VISE-Runner-Bundle-0.4.0-windows-x64/vise-bundle.json", "vise-bundle.json"),
+            ("VISE-Runner-Bundle-0.4.0-windows-x64/plugins/vise-", "plugins/vise-"),
+            ("VISE-Runner-Bundle-0.4.0-windows-x64/profiles/", "profiles/"),
+            ("VISE-Runner-Bundle-0.4.0-windows-x64/scripts/lib/", "scripts/lib/"),
+            ("VISE-Runner-Bundle-0.4.0-windows-x64/licenses/", "licenses/vise/"),
+        ],
+        keep: &["vise.ini"],
+        switch: &["xinput1_4.dll"],
+        owns: &[
+            "xinput1_4.dll",
+            "vise_core.dll",
+            "vise.ini",
+            "vise-bundle.json",
+            "vise.log",
+            "plugins/vise-luau.asi",
+            "plugins/vise-menu.asi",
+            "plugins/vise-mnk.asi",
+            "plugins/vise-vfs.asi",
+            "profiles",
+            "scripts/lib",
+            "licenses/vise",
+        ],
+        requires: None,
+    },
+    CatalogMod {
+        id: "modmee",
+        name: "Modmee Character Editor",
+        author: "Modmee",
+        license: "GPL-3.0",
+        version: "0.30.1",
+        page: "https://github.com/Modmee/modmee-character-editor",
+        about: "In-game character editor: body, hair, clothes and whole looks. Press F5, or hold RB and press d-pad right. A VISE plugin.",
+        url: Some("https://github.com/Modmee/modmee-character-editor/releases/download/v0.30.1/ModmeeCharacterEditor-0.30.1.zip"),
+        sha256: "4d764aed15611eea7c3d45ef7016d5f6bc79b3fff42d7340bca692fa81110a66",
+        takes: &[("plugins/", "plugins/"), ("LICENSE", "plugins/modmee_core/LICENSE")],
+        keep: &[],
+        switch: &["plugins/modmee.asi"],
+        owns: &[
+            "plugins/modmee.asi",
+            "plugins/modmee_core",
+            "plugins/modmee_controls_default.txt",
+            "plugins/modmee_controls_default_072b3ff4.txt",
+            "plugins/modmee_people.txt",
+            "plugins/modmee_src_shape.txt",
+        ],
+        requires: Some("vise"),
+    },
+    CatalogMod {
+        id: "no_top_gradient",
+        name: "No Top Gradient",
+        author: "SCRAT",
+        license: "not stated",
+        version: "",
+        page: "https://gta6-mods.fr/en/no-top-gradient/",
+        about: "Removes the dark gradient at the top of the screen. Its page has no direct download link: download it there, then add it with Install Mod.",
+        url: None,
+        sha256: "",
+        takes: &[],
+        keep: &[],
+        switch: &[],
+        owns: &[],
+        requires: None,
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Missing,
+    On,
+    Off,
+}
+
+fn disabled(p: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.disabled", p.display()))
+}
+
+pub fn find(id: &str) -> Option<&'static CatalogMod> {
+    CATALOG.iter().find(|m| m.id == id)
+}
+
+pub fn state(runtime_dir: &str, m: &CatalogMod) -> State {
+    let root = Path::new(runtime_dir);
+    if m.switch.is_empty() {
+        return State::Missing;
+    }
+    let files: Vec<PathBuf> = m.switch.iter().map(|f| root.join(f)).collect();
+    if files.iter().all(|f| f.is_file()) {
+        State::On
+    } else if files.iter().all(|f| f.is_file() || disabled(f).is_file()) {
+        State::Off
+    } else {
+        State::Missing
+    }
+}
+
+pub fn is_on(runtime_dir: &str, id: &str) -> bool {
+    find(id).is_some_and(|m| state(runtime_dir, m) == State::On)
+}
+
+/// The hook `m` needs while that hook is not installed and on.
+pub fn blocked_by(runtime_dir: &str, m: &CatalogMod) -> Option<&'static CatalogMod> {
+    let req = find(m.requires?)?;
+    (state(runtime_dir, req) != State::On).then_some(req)
+}
+
+/// A file in `mods\` the catalog installs, kept out of the library list.
+pub fn owned_mod_file(name: &str) -> bool {
+    CATALOG
+        .iter()
+        .flat_map(|m| m.switch.iter())
+        .filter_map(|f| f.strip_prefix("mods/"))
+        .any(|f| f.eq_ignore_ascii_case(name))
+}
+
+pub fn set_enabled(runtime_dir: &str, m: &CatalogMod, on: bool) -> Result<String, String> {
+    let root = Path::new(runtime_dir);
+    for f in m.switch {
+        let plain = root.join(f);
+        let off = disabled(&plain);
+        let (from, to) = if on { (off, plain) } else { (plain, off) };
+        if from.is_file() {
+            std::fs::rename(&from, &to).map_err(|e| format!("Renaming {} (close the game first): {e}", from.display()))?;
+        }
+    }
+    Ok(format!("{} {} from the next launch.", m.name, if on { "is on" } else { "is off" }))
+}
+
+pub fn uninstall(runtime_dir: &str, m: &CatalogMod) -> Result<String, String> {
+    let root = Path::new(runtime_dir);
+    for f in m.owns {
+        let p = root.join(f);
+        let r = if p.is_dir() {
+            std::fs::remove_dir_all(&p)
+        } else {
+            let _ = std::fs::remove_file(disabled(&p));
+            if p.exists() { std::fs::remove_file(&p) } else { Ok(()) }
+        };
+        r.map_err(|e| format!("Removing {} (close the game first): {e}", p.display()))?;
+    }
+    Ok(format!("{} uninstalled.", m.name))
+}
+
+fn quoted(s: &str) -> String {
+    s.replace('\'', "''")
+}
+
+const UNPACK: &str = r#"Add-Type -AssemblyName System.IO.Compression.FileSystem
+$z = [IO.Compression.ZipFile]::OpenRead('@ZIP@')
+$n = 0
+try {
+  foreach ($e in $z.Entries) {
+    if ($e.Length -eq 0) { continue }
+    $f = $e.FullName
+    if ($f -match '(^|/)\.\.(/|$)' -or $f -match '^[\\/]' -or $f -match ':') { exit 3 }
+    foreach ($t in @(@TAKES@)) {
+      $p, $d = $t -split '\|', 2
+      if (-not $f.StartsWith($p)) { continue }
+      $rest = $f.Substring($p.Length)
+      if ($rest -match '(?i)\.(pdb|bat)$' -or $rest -match '(^|/)\.disabled/') { break }
+      $rel = $d + $rest
+      $out = Join-Path '@ROOT@' ($rel -replace '/', '\')
+      if ((Test-Path -LiteralPath $out) -and (@(@KEEP@) -contains $rel)) { break }
+      New-Item -ItemType Directory -Force -Path (Split-Path $out) | Out-Null
+      [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $out, $true)
+      $n++
+      break
+    }
+  }
+} finally { $z.Dispose() }
+if ($n -eq 0) { exit 5 }
+exit 0"#;
+
+fn unpack_script(zip: &Path, root: &Path, m: &CatalogMod) -> String {
+    let list = |items: Vec<String>| items.iter().map(|s| format!("'{}'", quoted(s))).collect::<Vec<_>>().join(",");
+    UNPACK
+        .replace("@ZIP@", &quoted(&zip.display().to_string()))
+        .replace("@ROOT@", &quoted(&root.display().to_string()))
+        .replace("@TAKES@", &list(m.takes.iter().map(|(p, d)| format!("{p}|{d}")).collect()))
+        .replace("@KEEP@", &list(m.keep.iter().map(|k| (*k).to_owned()).collect()))
+}
+
+fn quiet(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+/// Downloads the pinned release, checks its SHA-256, scans it and unpacks it beside the runtime.
+pub fn install(runtime_dir: &str, m: &CatalogMod) -> Result<String, String> {
+    let url = m.url.ok_or_else(|| format!("{} has no direct download: get it from its page.", m.name))?;
+    let tmp = std::env::temp_dir().join("MiamiViceMods").join(m.id);
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).map_err(|e| format!("Creating {}: {e}", tmp.display()))?;
+    let zip = tmp.join("package.zip");
+    let ok = quiet(Command::new("curl.exe").args(["-sSL", "--proto", "=https", "--proto-redir", "=https", "--fail", "--max-time", "900", "-o"]).arg(&zip).arg(url))
+        .status()
+        .map_err(|e| format!("The download of {} did not start: {e}", m.name))?
+        .success();
+    let result = (|| {
+        if !ok || !zip.is_file() {
+            return Err(format!("The download of {} failed: check the connection or GitHub.", m.name));
+        }
+        let got = crate::modmanifest::sha256_file(&zip).map_err(|e| format!("Reading the download: {e}"))?;
+        if !got.eq_ignore_ascii_case(m.sha256) {
+            return Err(format!("The download's SHA-256 ({got}) is not the one pinned for {} {} ({}); nothing was installed.", m.name, m.version, m.sha256));
+        }
+        let scan = crate::modmanifest::defender_scan(&zip)?;
+        let root = Path::new(runtime_dir);
+        for f in m.switch {
+            let _ = std::fs::remove_file(disabled(&root.join(f)));
+        }
+        let status = quiet(Command::new("powershell").args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &unpack_script(&zip, root, m)]))
+            .status()
+            .map_err(|e| format!("Unpacking {}: {e}", m.name))?;
+        match status.code() {
+            Some(0) => {}
+            Some(3) => return Err(format!("{}'s package has a file outside its folder; nothing was installed.", m.name)),
+            Some(5) => return Err(format!("{}'s package does not hold the files expected; nothing was installed.", m.name)),
+            _ => return Err(format!("Unpacking {} failed (close the game first).", m.name)),
+        }
+        if state(runtime_dir, m) != State::On {
+            return Err(format!("Some of {}'s files are missing after unpacking.", m.name));
+        }
+        Ok(format!("{} {} installed. SHA-256 {}... {scan}.", m.name, m.version, &m.sha256[..12]))
+    })();
+    let _ = std::fs::remove_dir_all(&tmp);
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("mivc-catalog-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn put(root: &Path, f: &str) {
+        let p = root.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, b"x").unwrap();
+    }
+
+    #[test]
+    fn every_download_is_pinned_and_stays_in_its_folder() {
+        for m in CATALOG {
+            let paths = m.takes.iter().flat_map(|(p, d)| [*p, *d]).chain(m.owns.iter().copied()).chain(m.switch.iter().copied());
+            for p in paths {
+                assert!(!p.contains("..") && !p.contains(':') && !p.starts_with('/'), "{} {p}", m.id);
+            }
+            match m.url {
+                Some(u) => {
+                    assert!(u.starts_with("https://github.com/") && u.contains("/releases/download/"), "{u}");
+                    assert!(u.contains(m.version), "{u}");
+                    assert!(m.sha256.len() == 64 && m.sha256.chars().all(|c| c.is_ascii_hexdigit()), "{}", m.id);
+                    assert!(!m.takes.is_empty() && !m.switch.is_empty() && !m.owns.is_empty(), "{}", m.id);
+                    assert!(m.switch.iter().all(|s| m.owns.iter().any(|o| s.starts_with(o))), "{}", m.id);
+                }
+                None => assert!(m.takes.is_empty() && m.page.starts_with("https://"), "{}", m.id),
+            }
+            if let Some(r) = m.requires {
+                assert!(find(r).is_some_and(|h| h.requires.is_none()), "{}", m.id);
+            }
+        }
+        assert!(!CATALOG.iter().any(|m| m.takes.iter().any(|(_, d)| d.contains("bin/"))));
+    }
+
+    #[test]
+    fn on_off_uninstall_and_the_hook_a_mod_needs() {
+        let root = tmp("state");
+        let rt = root.display().to_string();
+        let vise = find("vise").unwrap();
+        let modmee = find("modmee").unwrap();
+        assert_eq!(state(&rt, vise), State::Missing);
+        assert_eq!(blocked_by(&rt, modmee).map(|m| m.id), Some("vise"));
+        put(&root, "xinput1_4.dll");
+        put(&root, "vise_core.dll");
+        put(&root, "plugins/modmee.asi");
+        put(&root, "plugins/modmee_core/modmee_core.dll");
+        assert_eq!(state(&rt, vise), State::On);
+        assert!(blocked_by(&rt, modmee).is_none());
+        set_enabled(&rt, vise, false).unwrap();
+        assert_eq!(state(&rt, vise), State::Off);
+        assert!(root.join("xinput1_4.dll.disabled").is_file() && !root.join("xinput1_4.dll").exists());
+        assert!(blocked_by(&rt, modmee).is_some());
+        set_enabled(&rt, vise, true).unwrap();
+        assert!(is_on(&rt, "vise"));
+        uninstall(&rt, modmee).unwrap();
+        assert_eq!(state(&rt, modmee), State::Missing);
+        assert!(!root.join("plugins/modmee_core").exists() && root.join("vise_core.dll").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn kerosene_needs_both_files_and_hides_from_the_library() {
+        let root = tmp("ker");
+        let rt = root.display().to_string();
+        let k = find("kerosene").unwrap();
+        put(&root, "mods/Kerosene.asi");
+        assert_eq!(state(&rt, k), State::Missing);
+        put(&root, "mods/ViceHook.dll");
+        assert_eq!(state(&rt, k), State::On);
+        assert!(owned_mod_file("kerosene.ASI") && owned_mod_file("ViceHook.dll") && !owned_mod_file("trainer.asi"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_unpack_script_names_the_files_taken() {
+        let s = unpack_script(Path::new(r"C:\t\p.zip"), Path::new(r"F:\Miami'Vice"), find("vise").unwrap());
+        assert!(s.contains("'VISE-Runner-Bundle-0.4.0-windows-x64/plugins/vise-|plugins/vise-'"), "{s}");
+        assert!(s.contains("F:\\Miami''Vice") && s.contains("@('vise.ini')"), "{s}");
+        assert!(!s.contains("@ZIP@") && !s.contains("@TAKES@"));
+    }
+}

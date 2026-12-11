@@ -46,9 +46,9 @@ pub fn draw_mods_panel(
     let (sl_ok, fsr_ok) = cfg.sdk_presence();
     if !matches!(
         focus_key.as_str(),
-        "mod_menu" | "first_person" | "direct_mouse" | "map_mouse" | "skip_intro" | "hudless_fg" | "prompts"
+        "first_person" | "direct_mouse" | "map_mouse" | "skip_intro" | "hudless_fg" | "prompts" | "dynamic_weather"
     ) {
-        *focus_key = "mod_menu".into();
+        *focus_key = "first_person".into();
     }
 
     rounded_card(ui, pal, |ui| {
@@ -123,6 +123,9 @@ pub fn draw_mods_panel(
             );
         });
     });
+
+    ui.add_space(12.0);
+    draw_catalog(ui, pal, cfg);
 
     ui.add_space(12.0);
     rounded_card(ui, pal, |ui| {
@@ -223,6 +226,9 @@ pub fn draw_mods_panel(
             let purple = egui::Color32::from_rgb(0x8E, 0x5C, 0xD9);
             let mut shown = 0usize;
             for entry in external_mods.iter() {
+                if crate::modcatalog::owned_mod_file(&entry.display_name) {
+                    continue;
+                }
                 let cat = crate::modlib::category_of(&lib, &entry.display_name);
                 if tab != 0 && crate::modlib::CATEGORIES[tab] != cat {
                     continue;
@@ -267,6 +273,92 @@ pub fn draw_mods_panel(
                     Err(e) => *toast_out = Some(e),
                 }
             }
+        }
+    });
+}
+
+// --- Script Hooks & Mods (catalog) ---
+/// The catalog's hooks and mods: install, on/off, uninstall, and the hook each one needs.
+fn draw_catalog(ui: &mut Ui, pal: &Palette, cfg: &LauncherConfig) {
+    use crate::modcatalog::{CATALOG, State, blocked_by, set_enabled, state, uninstall};
+    use std::sync::atomic::Ordering;
+
+    rounded_card(ui, pal, |ui| {
+        ui.label(RichText::new("Script Hooks & Mods").size(14.5).strong().color(pal.pink));
+        ui.label(
+            RichText::new("Each one is downloaded from its GitHub release, checked against the SHA-256 pinned here and scanned with Windows Defender. Off renames its files to .disabled. Close the game before changing them.")
+                .size(11.0)
+                .color(pal.text_muted),
+        );
+        ui.add_space(6.0);
+        let busy = JOB_BUSY.load(Ordering::Acquire);
+        let warn = egui::Color32::from_rgb(0xE0, 0xA0, 0x40);
+        for m in CATALOG {
+            let st = state(&cfg.runtime_dir, m);
+            let blocked = blocked_by(&cfg.runtime_dir, m);
+            Frame::new()
+                .fill(pal.card_alt.gamma_multiply(0.5))
+                .stroke(Stroke::new(1.0_f32, pal.border.gamma_multiply(0.45)))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let dim = blocked.is_some() && st != State::On;
+                    ui.horizontal_wrapped(|ui| {
+                        let title = RichText::new(m.name).size(13.0).strong();
+                        ui.label(if dim { title.color(pal.text_muted) } else { title });
+                        if !m.version.is_empty() {
+                            ui.label(RichText::new(format!("v{}", m.version)).size(11.0).color(pal.text_muted));
+                        }
+                        ui.label(RichText::new(format!("{} · {}", m.author, m.license)).size(11.0).color(pal.text_muted));
+                        let (txt, col) = match st {
+                            State::On => ("On", pal.cyan),
+                            State::Off => ("Off", pal.text_muted),
+                            State::Missing if m.url.is_none() => ("Manual download", pal.text_muted),
+                            State::Missing => ("Not installed", pal.text_muted),
+                        };
+                        ui.label(RichText::new(txt).size(11.0).color(col));
+                    });
+                    ui.label(RichText::new(m.about).size(11.0).color(pal.text_muted));
+                    if let Some(req) = blocked {
+                        ui.label(
+                            RichText::new(format!("Needs {}: install it and switch it on first.", req.name))
+                                .size(11.0)
+                                .color(warn),
+                        );
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        let rt = cfg.runtime_dir.clone();
+                        match st {
+                            State::Missing if m.url.is_some() => {
+                                let btn = egui::Button::new(RichText::new("Install").color(egui::Color32::WHITE)).fill(pal.pink);
+                                if ui.add_enabled(!busy && blocked.is_none(), btn).clicked() {
+                                    run_mod_job(move || crate::modcatalog::install(&rt, m));
+                                }
+                            }
+                            State::Missing => {}
+                            State::On | State::Off => {
+                                let mut on = st == State::On;
+                                let can = !busy && (blocked.is_none() || on);
+                                if ui.add_enabled(can, egui::Checkbox::new(&mut on, "On")).changed() {
+                                    let rt = rt.clone();
+                                    run_mod_job(move || set_enabled(&rt, m, on));
+                                }
+                                if ui.add_enabled(!busy, soft_btn("Update", pal)).clicked() {
+                                    let rt = rt.clone();
+                                    run_mod_job(move || crate::modcatalog::install(&rt, m));
+                                }
+                                if ui.add_enabled(!busy, soft_btn("Uninstall", pal)).clicked() {
+                                    run_mod_job(move || uninstall(&rt, m));
+                                }
+                            }
+                        }
+                        if ui.add(soft_btn("Open Page", pal)).clicked() {
+                            crate::updater::open_url(m.page);
+                        }
+                    });
+                });
+            ui.add_space(4.0);
         }
     });
 }

@@ -6,6 +6,7 @@ mod descriptions;
 mod embedded;
 mod gpu;
 mod icons;
+mod modcatalog;
 mod modlib;
 mod modmanifest;
 mod nvheap;
