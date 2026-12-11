@@ -142,9 +142,8 @@ MiamiVice builds on the work of these projects and their authors:
 
 **Runtime**
 - [Marvisak/VIctory](https://github.com/Marvisak/VIctory): the original Xbox Series compatibility layer MiamiVice comes from.
-- [larpcity/larp](https://github.com/larpcity/larp), [gamingwithhomie/larp](https://github.com/gamingwithhomie/larp): the larp runtime and its fixes.
+- [larpcity/larp](https://github.com/larpcity/larp): the larp runtime and its fixes.
 - [iceboerg00/larp-amd](https://github.com/iceboerg00/larp-amd): AMD Radeon support and Intel XeSS frame generation (itself from MrEikka/jaxe).
-- [lobomfz/VIctory-xmem](https://github.com/lobomfz/VIctory-xmem), [ToLIManl/VIctory-Hydra](https://github.com/ToLIManl/VIctory-Hydra), [bymsec/victory-rx580](https://github.com/bymsec/victory-rx580): memory, NVIDIA and ScriptHook VI host work.
 - [arshiatxd/Drift-Lift](https://github.com/arshiatxd/Drift-Lift).
 
 **Frame generation and upscaling**
@@ -158,8 +157,6 @@ MiamiVice builds on the work of these projects and their authors:
 - [modpapi/scripthook-vi](https://github.com/modpapi/scripthook-vi), [ACDevkit/Kerosene](https://github.com/ACDevkit/Kerosene), [letilav0/VISE](https://github.com/letilav0/VISE), [Modmee/modmee-character-editor](https://github.com/Modmee/modmee-character-editor), and SCRAT for No Top Gradient. Mods keep their authors' credits and license files in their install folders.
 - [NotHGM/save-garage](https://github.com/NotHGM/save-garage) (GPL-3.0 with the additional terms in [docs/notices/save-garage-NOTICE.txt](docs/notices/save-garage-NOTICE.txt)): the save editor's time of day, health, armour, ammo, consumable and cheat edits are ported from Save Garage 1.56.0. They are a modified version made for MiamiVice, not the official Save Garage, and NotHGM does not make, check or support them. The cheat table comes from EizoVoid's [GTA-VI-61-CheatCodes-Unlocker](https://github.com/Eizovoid/GTA-VI-61-CheatCodes-Unlocker) (GPL-3.0). To support the original: https://savegarage.dev/support
 - [LotteWS/Xbox-Save-Transfer](https://github.com/LotteWS/Xbox-Save-Transfer) (GPL-3.0): Xbox cloud saves.
-
-Based on Save Garage by NotHGM (https://github.com/NotHGM/save-garage)
 
 ---
 
