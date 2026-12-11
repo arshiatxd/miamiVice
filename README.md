@@ -48,7 +48,7 @@ MiamiVice is a Windows / DirectX 12 compatibility runtime (`MiamiViceRuntime.exe
 
 ## Quick Start
 
-1. Download `MiamiVice-Setup-v1.1.1.exe` or `MiamiVice-v1.1.1-win64.zip` from [Releases](https://github.com/arshiatxd/miamiVice/releases) and install it, preferably on an SSD.
+1. Download `MiamiVice-Setup-v1.1.2.exe` or `MiamiVice-v1.1.2-win64.zip` from [Releases](https://github.com/arshiatxd/miamiVice/releases) and install it, preferably on an SSD.
 2. Start `MiamiVice.exe`. A short tour shows where everything is.
 3. Click **Play** and pick the folder with `game_scarlett_master.exe`. Cache and save folders go to your fastest SSD unless you choose others.
 4. *(Optional)* In **Performance > Upscaler SDKs**, fetch NVIDIA DLSS, AMD FSR, the Intel XeSS SDK or, on RTX 20/30, dlssg_sm86.
