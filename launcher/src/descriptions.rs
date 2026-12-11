@@ -27,7 +27,7 @@ pub fn describe_setting(
     match key {
         "preset" => SettingDoc {
             title: "Graphics Preset".into(),
-            summary: "Selects baseline console or PC performance budgets across resolution, lighting, shadows, and world density.".into(),
+            summary: "A starting set of picture and world settings: a console's (Xbox Series X or S) or PC low to ultra.".into(),
             value_name: cfg.preset.label().into(),
             value_detail: match cfg.preset {
                 HardwarePreset::XboxSeriesX => "Full-detail Xbox Series X graphics profile (1080p Quality upscaling, dense crowds, and high shadows/reflections).".into(),
@@ -43,7 +43,7 @@ pub fn describe_setting(
         },
         "custom_sku" => SettingDoc {
             title: "Console SKU Base".into(),
-            summary: "Chooses whether your Custom profile boots using the Series X or Series S hardware shader path.".into(),
+            summary: "Which console the game runs as: Series X (more detail) or Series S (lighter on the graphics card).".into(),
             value_name: if cfg.custom_console_series_x { "Series X Profile (High)" } else { "Series S Profile (Light)" }.into(),
             value_detail: if cfg.custom_console_series_x {
                 "Boots with higher Series X render target precision and shader feature flags.".into()
@@ -55,7 +55,7 @@ pub fn describe_setting(
         },
         "display_mode" => SettingDoc {
             title: "Display Mode".into(),
-            summary: "Controls whether the game window fills the entire display borderless or runs in a resizable window.".into(),
+            summary: "Full screen without borders, or a window you can resize.".into(),
             value_name: match cfg.display_mode {
                 DisplayMode::Borderless => "Borderless Fullscreen".into(),
                 DisplayMode::Windowed => "Windowed".into(),
@@ -69,7 +69,7 @@ pub fn describe_setting(
         },
         "resolution" => SettingDoc {
             title: "Display Resolution".into(),
-            summary: "Sets output resolution from the modes reported by your connected display adapter.".into(),
+            summary: "The size of the picture the game shows, from the sizes your screen supports.".into(),
             value_name: cfg.resolution.label(),
             value_detail: if cfg.resolution.width <= 1280 {
                 "Low pixel count minimizes GPU shader load and improves frame pacing on mid-range GPUs.".into()
@@ -83,7 +83,7 @@ pub fn describe_setting(
         },
         "frame_lock" => SettingDoc {
             title: "Frame Lock".into(),
-            summary: "Controls display V-Sync or sets a numeric host frame cap limit.".into(),
+            summary: "Locks the frame rate to the screen (V-Sync) or caps it at a number you pick.".into(),
             value_name: frame_lock_label(cfg.frame_lock),
             value_detail: if cfg.frame_lock == FRAME_LOCK_VSYNC {
                 "Synchronizes presentation to monitor refresh rate. Locks Frame Generation while active.".into()
@@ -101,7 +101,7 @@ pub fn describe_setting(
         },
         "allow_tearing" => SettingDoc {
             title: "Immediate Present (Allow Tearing)".into(),
-            summary: "Allows immediate DXGI swapchain flips when V-Sync is disabled to cut display queue latency.".into(),
+            summary: "With V-Sync off, each frame is shown the moment it is ready: less input delay, but lines may tear across the screen.".into(),
             value_name: if cfg.allow_tearing { "On" } else { "Off" }.into(),
             value_detail: if cfg.allow_tearing {
                 "Minimizes input lag and prevents DWM compositor stalls when frame pacing varies.".into()
@@ -113,7 +113,7 @@ pub fn describe_setting(
         },
         "upscaler" => SettingDoc {
             title: "Super Resolution Upscaler".into(),
-            summary: "Selects spatial or AI temporal reconstruction to boost FPS while keeping edges crisp.".into(),
+            summary: "Draws the game smaller and scales it up to your resolution: more frames per second at a similar sharpness.".into(),
             value_name: cfg.upscaler.label().into(),
             value_detail: match cfg.upscaler {
                 UpscalerChoice::Auto => "Automatically picks NVIDIA DLSS on RTX hardware or AMD FSR 3 on other GPUs when SDK DLLs are installed.".into(),
@@ -130,7 +130,7 @@ pub fn describe_setting(
         },
         "upscale_quality" => SettingDoc {
             title: "Upscaler Quality Preset".into(),
-            summary: "Determines internal render scale percentage fed into the selected upscaler.".into(),
+            summary: "How small the game draws before the upscaler scales it up: lower is faster, higher is sharper.".into(),
             value_name: cfg.upscale_quality.label().into(),
             value_detail: if cfg.upscaler == UpscalerChoice::Native {
                 "Locked to 100% because Title Native upscaling is active.".into()
@@ -147,7 +147,7 @@ pub fn describe_setting(
         },
         "sharpening" => SettingDoc {
             title: "Upscaler Sharpening".into(),
-            summary: "Adjusts post-upscale clarity pass applied by DLSS or FSR 3.".into(),
+            summary: "How much the upscaled picture is sharpened.".into(),
             value_name: format!("{:.2}", cfg.sharpening),
             value_detail: if cfg.sharpening < 0.2 {
                 "Minimal sharpening preserves soft filmic edges without ringing artifacts.".into()
@@ -175,7 +175,7 @@ pub fn describe_setting(
                     "Frame Generation Engine"
                 }
                 .into(),
-                summary: "Synthesizes intermediate frames to multiply motion fluidity when unlocked from V-Sync.".into(),
+                summary: "Adds generated frames between the game's own, so motion looks smoother. Needs V-Sync off; adds a little input delay.".into(),
                 value_name: active_name,
                 value_detail: if key == "hudless_fg" {
                     if cfg.hudless_fg {
@@ -205,7 +205,7 @@ pub fn describe_setting(
             let idx = (cfg.shadow_quality as usize).min(3);
             SettingDoc {
                 title: "Shadow Quality".into(),
-                summary: "Adjusts directional shadow map resolution, cascade depth, long shadows, and particle shadows.".into(),
+                summary: "How sharp shadows are and how far away they are drawn.".into(),
                 value_name: names[idx].into(),
                 value_detail: match idx {
                     0 => "Disables screen-space and long shadows for minimal pixel shader cost.".into(),
@@ -222,7 +222,7 @@ pub fn describe_setting(
             let idx = (cfg.reflection_quality as usize).min(3);
             SettingDoc {
                 title: "Reflection Quality".into(),
-                summary: "Controls SSRO sample counts across vehicle paint, glass windows, and wet asphalt.".into(),
+                summary: "Quality of reflections on car paint, windows and wet roads.".into(),
                 value_name: names[idx].into(),
                 value_detail: match idx {
                     0 => "Minimal cubemap fallback with zero extra SSRO samples.".into(),
@@ -236,7 +236,7 @@ pub fn describe_setting(
         }
         "water_quality" => SettingDoc {
             title: "Water Reflections".into(),
-            summary: "Toggles high-resolution screen-space reflections (SSR) across ocean, pools, and puddles.".into(),
+            summary: "Sharper reflections on the sea, pools and puddles.".into(),
             value_name: if cfg.water_quality > 0 { "High (SSR)" } else { "Normal" }.into(),
             value_detail: if cfg.water_quality > 0 {
                 "Enables 512x256 SSR water reflections for shoreline palm and skyline mirror highlights.".into()
@@ -248,7 +248,7 @@ pub fn describe_setting(
         },
         "ray_tracing" => SettingDoc {
             title: "Ray-Traced Lighting & Shadows".into(),
-            summary: "Enables hardware DXR BVH ray tracing for dynamic indirect lighting and contact shadows.".into(),
+            summary: "Ray-traced light and shadows: more natural lighting at a large cost in frame rate. Needs a card with ray tracing.".into(),
             value_name: if cfg.ray_tracing { "On" } else { "Off" }.into(),
             value_detail: if !hw.dxr_supported || hw.is_8gb_tier() {
                 "Locked off because GPU DXR support or >8 GB VRAM headroom is required.".into()
@@ -262,7 +262,7 @@ pub fn describe_setting(
         },
         "shader_replace" => SettingDoc {
             title: "Enhanced Surface & Reflection Shaders".into(),
-            summary: "Applies MiamiVice custom shader overrides calibrating wet roughness, wood gloss, glass, and shadow contrast.".into(),
+            summary: "MiamiVice's fixes to how wet surfaces, wood, glass and shadows look.".into(),
             value_name: if cfg.shader_replace_enabled { "On" } else { "Off" }.into(),
             value_detail: if cfg.shader_replace_enabled {
                 "Fixes overly plastic wet wood planks and enhances metallic and glass specular depth.".into()
@@ -274,7 +274,7 @@ pub fn describe_setting(
         },
         "ambient_light" => SettingDoc {
             title: "Soft Ambient Indirect Lighting".into(),
-            summary: "Injects balanced ambient sky/air bounce coefficients when lighting shaders initialize.".into(),
+            summary: "Adds soft light from the sky to shaded places, so they are not too dark.".into(),
             value_name: if cfg.ambient_light { "On" } else { "Off" }.into(),
             value_detail: if cfg.ambient_light {
                 "Preserves atmospheric fill in shaded alleys and indoor interiors.".into()
@@ -286,7 +286,7 @@ pub fn describe_setting(
         },
         "ambient_specular" => SettingDoc {
             title: "Surface Reflection Specular Polish".into(),
-            summary: "Enables indirect specular environment weighting across metallic and wet materials.".into(),
+            summary: "Shine on metal and wet surfaces from the light around them.".into(),
             value_name: if cfg.ambient_specular { "On" } else { "Off" }.into(),
             value_detail: if cfg.ambient_specular {
                 "Enhances vehicle paint clearcoat and architectural glass highlights.".into()
@@ -310,7 +310,7 @@ pub fn describe_setting(
         },
         "population_density" => SettingDoc {
             title: "Population Density (CPU-Bound)".into(),
-            summary: "Scales pedestrian AI crowd density spawned around streets and beaches.".into(),
+            summary: "How many people walk the streets and beaches. Fewer is easier on the CPU.".into(),
             value_name: format!("{:.2}x", cfg.population_density),
             value_detail: if cfg.population_density <= 0.55 {
                 "Quiet street crowds saving substantial main-thread AI and draw-call CPU time.".into()
@@ -324,7 +324,7 @@ pub fn describe_setting(
         },
         "vehicle_density" => SettingDoc {
             title: "Vehicle Traffic Density (CPU-Bound)".into(),
-            summary: "Scales ambient traffic variety and vehicle physics activity.".into(),
+            summary: "How many cars drive around. Fewer is easier on the CPU.".into(),
             value_name: format!("{:.2}x", cfg.vehicle_density),
             value_detail: if cfg.vehicle_density <= 0.55 {
                 "Light highway traffic reducing physics and draw-call overhead during driving.".into()
@@ -338,7 +338,7 @@ pub fn describe_setting(
         },
         "lod_scale" => SettingDoc {
             title: "World LOD Scale".into(),
-            summary: "Controls mesh detail drop-off distance for buildings, props, and distant geometry.".into(),
+            summary: "How far away buildings and objects keep their full detail.".into(),
             value_name: format!("{:.2}x", cfg.lod_scale),
             value_detail: if cfg.lod_scale < 0.7 {
                 "Aggressive distance simplification drastically lowering geometry draw calls.".into()
@@ -350,7 +350,7 @@ pub fn describe_setting(
         },
         "grass_lod" => SettingDoc {
             title: "Grass & Foliage Density".into(),
-            summary: "Controls instanced grass blades, palm fronds, and ground cover draw distance.".into(),
+            summary: "How far away grass, palm leaves and plants are drawn.".into(),
             value_name: format!("{:.2}", cfg.grass_lod),
             value_detail: if cfg.grass_lod < 0.35 {
                 "Sparse grass tufts maximizing outdoor rural frame rate.".into()
@@ -362,7 +362,7 @@ pub fn describe_setting(
         },
         "small_cull" => SettingDoc {
             title: "Small Object Culling".into(),
-            summary: "Skips rendering tiny distant clutter below this screen-space size threshold.".into(),
+            summary: "Small far-away objects under this size are not drawn, which saves CPU time.".into(),
             value_name: format!("{:.2}", cfg.small_cull_threshold),
             value_detail: if cfg.small_cull_threshold >= 2.5 {
                 "Aggressively culls tiny distant props, freeing significant CPU command-list work.".into()
@@ -374,7 +374,7 @@ pub fn describe_setting(
         },
         "cpu_draw_boost" => SettingDoc {
             title: "CPU Draw-Call Reduction".into(),
-            summary: "Disables async/transfer overhead and biases vehicle LODs earlier on CPU-bound systems.".into(),
+            summary: "Cuts work the CPU does each frame, for CPUs that hold the frame rate back.".into(),
             value_name: if cfg.cpu_draw_boost { "On" } else { "Off" }.into(),
             value_detail: if cfg.cpu_draw_boost {
                 "Lowers command-list submission pressure and improves minimum FPS on 6-core CPUs.".into()
@@ -386,7 +386,7 @@ pub fn describe_setting(
         },
         "texture_max_dim" => SettingDoc {
             title: "Texture Detail Cap".into(),
-            summary: "Caps resident decoded texture dimensions to fit comfortably within host VRAM.".into(),
+            summary: "The largest texture size kept on the graphics card, so textures fit in its memory.".into(),
             value_name: match cfg.texture_max_dim {
                 0 => "Native (Full)",
                 4096 => "Ultra (4096 px)",
@@ -404,7 +404,7 @@ pub fn describe_setting(
         },
         "anisotropic" => SettingDoc {
             title: "Anisotropic Filtering".into(),
-            summary: "Sharpens road markings, sidewalks, and textures viewed at steep grazing angles.".into(),
+            summary: "Keeps roads and pavements sharp when seen at a low angle.".into(),
             value_name: if cfg.anisotropic <= 1 { "Off".into() } else { format!("{}x", cfg.anisotropic) },
             value_detail: format!(
                 "{} sampling clarity along distant highways with virtually zero modern GPU cost.",
@@ -415,7 +415,7 @@ pub fn describe_setting(
         },
         "mip_lod_bias" => SettingDoc {
             title: "Texture Mip LOD Bias".into(),
-            summary: "Offsets texture mip selection relative to the title's native -1.5 upscaling bias.".into(),
+            summary: "Makes textures sharper (lower) or softer (higher). Too sharp can shimmer.".into(),
             value_name: if (cfg.mip_lod_bias + 1.5).abs() < 0.05 {
                 "Native (-1.5)".into()
             } else {
@@ -439,7 +439,7 @@ pub fn describe_setting(
         },
         "reflex" => SettingDoc {
             title: "NVIDIA Reflex Low Latency".into(),
-            summary: "Minimizes host-to-GPU render queue latency when NVIDIA Streamline is active.".into(),
+            summary: "NVIDIA Reflex: less delay between your input and the screen. NVIDIA cards only.".into(),
             value_name: cfg.reflex_mode.to_ascii_uppercase(),
             value_detail: match cfg.reflex_mode.as_str() {
                 "boost" => "On + Boost holds higher GPU clocks alongside frame pacing sync for lowest latency.".into(),
@@ -451,7 +451,7 @@ pub fn describe_setting(
         },
         "early_depth" => SettingDoc {
             title: "Early Depth-Stencil Optimization".into(),
-            summary: "Drops hidden pixel shader invocations early behind opaque foreground geometry.".into(),
+            summary: "Skips drawing what is hidden behind other objects. Saves graphics card time.".into(),
             value_name: if cfg.early_depth { "On" } else { "Off" }.into(),
             value_detail: if cfg.early_depth {
                 "Recommended ON — avoids redundant pixel shading over occluded world geometry.".into()
@@ -463,7 +463,7 @@ pub fn describe_setting(
         },
         "dstorage_hdd" => SettingDoc {
             title: "Storage & DirectStorage Reader Mode".into(),
-            summary: "Switches DirectStorage I/O between sequential HDD elevator ordering and parallel SSD handle reads.".into(),
+            summary: "Reads game files in an order that suits a hard disk (HDD) rather than an SSD. Turn it on when the game is on an HDD.".into(),
             value_name: if cfg.dstorage_hdd_io { "HDD Sequential Mode" } else { "SSD Multi-Handle Mode" }.into(),
             value_detail: if cfg.dstorage_hdd_io {
                 "Serializes and elevator-sorts RPF reads to stop mechanical seek thrashing and speed up HDD loading.".into()
@@ -475,7 +475,7 @@ pub fn describe_setting(
         },
         "staging_mb" => SettingDoc {
             title: "DirectStorage Staging Buffer".into(),
-            summary: "Sets host RAM staging ring buffer size for compressed streaming assets.".into(),
+            summary: "Memory set aside for game data on its way from the disk to the graphics card.".into(),
             value_name: format!("{} MB", cfg.dstorage_staging_mb),
             value_detail: format!(
                 "Allocates {} MB of contiguous staging memory for sequential asset decompression bursts.",
@@ -604,7 +604,7 @@ pub fn describe_setting(
         },
         "stage_budget" => SettingDoc {
             title: "Per-Frame Texture Stage Budget".into(),
-            summary: "Caps milliseconds spent uploading newly streamed textures each frame.".into(),
+            summary: "Time each frame may spend moving new textures to the card: more loads textures sooner, less keeps frames smoother.".into(),
             value_name: format!("{} ms", cfg.texture_stage_ms),
             value_detail: format!(
                 "Uploads up to {} ms of resident textures per tick before deferring the rest to avoid frame hitches.",
@@ -615,7 +615,7 @@ pub fn describe_setting(
         },
         "texture_catchup" => SettingDoc {
             title: "Bounded Texture Catch-Up".into(),
-            summary: "Allows transient 200ms upload bursts during cutscene camera cuts.".into(),
+            summary: "Lets textures load in a short burst when a cutscene cuts to a new shot, so it shows fewer blurry textures.".into(),
             value_name: if cfg.texture_catchup { "On" } else { "Off" }.into(),
             value_detail: if cfg.texture_catchup {
                 "Clears blurry cutscene textures slightly faster at the cost of occasional micro-hitches.".into()
@@ -627,7 +627,7 @@ pub fn describe_setting(
         },
         "pipeline_workers" => SettingDoc {
             title: "PSO Background Workers".into(),
-            summary: "Sets host worker threads compiling D3D12 pipelines alongside gameplay.".into(),
+            summary: "CPU threads preparing shaders while you play: more finishes sooner but leaves less CPU for the game.".into(),
             value_name: format!("{} threads", cfg.pipeline_workers),
             value_detail: format!(
                 "Dedicates {} background threads to PSO creation so newly seen materials compile quickly.",
@@ -638,7 +638,7 @@ pub fn describe_setting(
         },
         "skip_pipeline_hold" => SettingDoc {
             title: "Skip Startup Pipeline Hold".into(),
-            summary: "Enters the menu immediately instead of waiting for queued host pipelines to finish.".into(),
+            summary: "Goes to the menu at once instead of waiting for shaders to be prepared. The first minutes may stutter.".into(),
             value_name: if cfg.skip_startup_pipeline_hold { "On" } else { "Off" }.into(),
             value_detail: if cfg.skip_startup_pipeline_hold {
                 "Sets MIVC_HOLD_PIPELINES=0 to skip startup pipeline hold. Entering the world before queued PSOs finish can drop draws (black scene or 1-2 FPS) while PSOs compile on a single steady thread.".into()
@@ -652,7 +652,7 @@ pub fn describe_setting(
         },
         "vendor_cache" => SettingDoc {
             title: "Active GPU Cache Route".into(),
-            summary: "Isolates Wave32 NVIDIA and Wave64 AMD shader caches on disk.".into(),
+            summary: "Keeps NVIDIA and AMD shader caches apart, so switching cards needs no rebuild.".into(),
             value_name: cfg.vendor_cache_mode.label().into(),
             value_detail: match cfg.vendor_cache_mode {
                 VendorCacheMode::AutoDetect => "Matches detected DXGI adapter wave width automatically.".into(),
@@ -664,7 +664,7 @@ pub fn describe_setting(
         },
         "binary_cache" => SettingDoc {
             title: "Pipeline Binary Library".into(),
-            summary: "Caches compiled D3D12 PSO blobs on disk between sessions.".into(),
+            summary: "Keeps prepared shaders on disk, so the next start is faster.".into(),
             value_name: if cfg.pipeline_binary_cache { "On" } else { "Off" }.into(),
             value_detail: if cfg.pipeline_binary_cache {
                 "Significantly shortens subsequent launches and prevents repeat shader compilation stutters.".into()
@@ -676,7 +676,7 @@ pub fn describe_setting(
         },
         "preload_launch" => SettingDoc {
             title: "Verify Shaders Before Launch".into(),
-            summary: "Runs a quick preflight check on boot to ensure new DXIL shaders compile upfront.".into(),
+            summary: "Checks at start that new shaders are prepared, so they do not stutter later.".into(),
             value_name: if cfg.preload_before_launch { "On" } else { "Off" }.into(),
             value_detail: if cfg.preload_before_launch {
                 "Compiles missing shaders automatically before starting gameplay.".into()
@@ -763,7 +763,7 @@ pub fn describe_setting(
         },
         "first_person" => SettingDoc {
             title: "First-Person Camera Mode (F7)".into(),
-            summary: "Installs the in-game First-Person Camera mod toggled with F7.".into(),
+            summary: "First-person view, switched on and off with F7 in game.".into(),
             value_name: if cfg.mod_first_person { "On" } else { "Off" }.into(),
             value_detail: if cfg.mod_first_person {
                 "Starts in normal third-person camera; press F7 anytime in-game to toggle First-Person view.".into()
@@ -775,7 +775,7 @@ pub fn describe_setting(
         },
         "direct_mouse" => SettingDoc {
             title: "Direct 1:1 Mouse Camera Look".into(),
-            summary: "Bypasses console stick curve emulation for raw 1:1 mouse camera tracking.".into(),
+            summary: "The camera follows the mouse exactly, without the controller-stick feel.".into(),
             value_name: if cfg.mod_direct_mouse { "On" } else { "Off" }.into(),
             value_detail: if cfg.mod_direct_mouse {
                 "Translates raw mouse deltas linearly for crisp PC-native aiming and look.".into()
@@ -787,7 +787,7 @@ pub fn describe_setting(
         },
         "map_mouse" => SettingDoc {
             title: "World Map Mouse Navigation".into(),
-            summary: "Enables cursor dragging, hover selection, and wheel zoom inside the pause map.".into(),
+            summary: "Drag, point at and zoom the pause-menu map with the mouse.".into(),
             value_name: if cfg.mod_map_mouse { "On" } else { "Off" }.into(),
             value_detail: if cfg.mod_map_mouse {
                 "Allows full PC mouse control across map waypoints and zoom tiers.".into()
@@ -799,7 +799,7 @@ pub fn describe_setting(
         },
         "skip_intro" => SettingDoc {
             title: "Skip Boot Intro Sequence".into(),
-            summary: "Passes -skipToIIS on launch to bypass opening splash cinematics.".into(),
+            summary: "Skips the intro videos at start.".into(),
             value_name: if cfg.mod_skip_intro { "On" } else { "Off" }.into(),
             value_detail: if cfg.mod_skip_intro {
                 "Jumps rapidly straight to the interactive title screen and Story mode menu.".into()
@@ -811,7 +811,7 @@ pub fn describe_setting(
         },
         "prompts" => SettingDoc {
             title: "On-Screen Button Prompts".into(),
-            summary: "Overrides button glyph icons rendered across menus and gameplay HUD.".into(),
+            summary: "Which button icons the game shows: keyboard, Xbox or PlayStation.".into(),
             value_name: match cfg.mod_prompts.as_str() {
                 "xbox" => "Xbox Icons",
                 "playstation" => "PlayStation Icons",

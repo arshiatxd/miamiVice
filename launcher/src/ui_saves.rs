@@ -64,7 +64,7 @@ pub fn draw_saves_panel(
 
     rounded_card(ui, pal, |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Detected Save Files").size(14.5).strong().color(pal.pink));
+            ui.label(RichText::new("Your Saves").size(14.5).strong().color(pal.pink));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add(soft_btn("Open Saves Folder", pal)).clicked() {
                     let target = save_inv
@@ -108,7 +108,7 @@ pub fn draw_saves_panel(
 
         ui.add_space(6.0);
         if save_inv.slots.is_empty() {
-            ui.label(RichText::new("No story save files detected yet.").size(13.0).color(pal.text_muted));
+            ui.label(RichText::new("No story saves found yet. Play until the game saves once.").size(13.0).color(pal.text_muted));
         } else {
             for (idx, slot) in save_inv.slots.iter().enumerate() {
                 let selected = *selected_save_idx == Some(idx);
@@ -347,7 +347,7 @@ pub fn draw_saves_panel(
                                 ui.label(RichText::new("Jason Meter").color(pal.text_muted));
                                 ui.add(egui::Slider::new(&mut save_draft.jason_meter, -100.0..=100.0).max_decimals(1));
                                 ui.end_row();
-                                ui.label(RichText::new("Relationship Raw").color(pal.text_muted));
+                                ui.label(RichText::new("Relationship value").color(pal.text_muted));
                                 ui.add(egui::Slider::new(&mut save_draft.relationship_raw, -100..=100));
                                 ui.end_row();
                                 ui.label(RichText::new("In-Game Clock").color(pal.text_muted));
@@ -394,7 +394,7 @@ pub fn draw_saves_panel(
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Auto-backups slot, updates JSAV fields, and re-signs MAC & JOAAT checksums.")
+                        RichText::new("Backs this save up first, then writes your changes and updates its checks so the game accepts it.")
                             .size(11.5)
                             .color(pal.text_muted),
                     );
@@ -414,7 +414,7 @@ pub fn draw_saves_panel(
     rounded_card(ui, pal, |ui| {
         section_header(ui, pal, "Save Backups & Restore");
         if save_inv.backups.is_empty() {
-            helper_text(ui, pal, "No backups yet. Use Backup All Saves before modifying slots.");
+            helper_text(ui, pal, "No backups yet. Use Backup All Saves before you edit a save.");
         } else {
             for bkp in &save_inv.backups {
                 ui.horizontal(|ui| {
