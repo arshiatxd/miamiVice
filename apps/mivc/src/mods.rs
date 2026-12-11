@@ -240,6 +240,18 @@ pub fn load_mfg() {
     }
 }
 
+/// A Smooth Motion mod (ItsAdeline's NVSmooth30, as dlss-unlocked ships it):
+/// it makes the driver generate frames, which stacks badly with our own.
+fn is_smooth_motion(stem: &str) -> bool {
+    let s = stem.to_ascii_lowercase();
+    s.contains("nvsmooth") || s.contains("smooth-motion") || s.contains("smooth_motion")
+}
+
+/// `MIVC_FRAME_GENERATION` asks for generated frames (unset, `off` or `0`: none).
+fn frame_generation_on(value: Option<&str>) -> bool {
+    value.is_some_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "off" | "0" | "none" | "1x"))
+}
+
 /// Where sdli1995's dlssg_sm86 is, from `MIVC_DLSSG_SM86` (the `LARP_` and
 /// other prefixes are accepted too): a folder, or `1`/`on` for
 /// `mfg\dlssg_sm86` beside the runtime; unset, `0` or `off`: not loaded.
@@ -364,11 +376,20 @@ pub fn load_mods() {
         }
     }
 
+    let fg_on = frame_generation_on(mivc_core::env("MIVC_FRAME_GENERATION").ok().as_deref());
     for dll in dlls {
         let name = dll
             .file_stem()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        if fg_on && is_smooth_motion(&name) {
+            tracing::warn!(
+                mod_name = %name,
+                path = %dll.display(),
+                "mivc: Smooth Motion mod not loaded: MiamiVice frame generation is on (turn it off to use Smooth Motion)"
+            );
+            continue;
+        }
         match load_library(&dll) {
             Ok(()) => {
                 mivc_hle::settings::record_loaded_mod(&name);
@@ -477,6 +498,18 @@ fn load_winmm(_host_name: Option<&str>) {}
 #[cfg(test)]
 mod dlssg_sm86_tests {
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn smooth_motion_is_skipped_only_with_frame_generation() {
+        assert!(super::is_smooth_motion("nvsmooth30"));
+        assert!(super::is_smooth_motion("Smooth-Motion"));
+        assert!(!super::is_smooth_motion("firstperson"));
+        assert!(super::frame_generation_on(Some("2x")));
+        assert!(super::frame_generation_on(Some("4x")));
+        assert!(!super::frame_generation_on(Some("off")));
+        assert!(!super::frame_generation_on(Some(" OFF ")));
+        assert!(!super::frame_generation_on(None));
+    }
 
     #[test]
     fn dlssg_sm86_folder_and_files() {

@@ -191,6 +191,16 @@ pub fn draw_mods_panel(
                 .size(11.0)
                 .color(pal.text_muted),
         );
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new("Smooth Motion on RTX 30 (NVSmooth30 by ItsAdeline, MIT): download it from Nexus Mods, add its version.dll with Install Mod (renamed, for example nvsmooth30.dll), and turn on Smooth Motion for MiamiViceRuntime.exe in NVIDIA Profile Inspector. The game skips it while MiamiVice frame generation is on.")
+                    .size(11.0)
+                    .color(pal.text_muted),
+            );
+            if ui.add(soft_btn("Open NVSmooth30 Page", pal)).clicked() {
+                crate::updater::open_url("https://www.nexusmods.com/site/mods/2344");
+            }
+        });
         let mut tab = MOD_TAB.load(std::sync::atomic::Ordering::Relaxed).min(crate::modlib::CATEGORIES.len() - 1);
         console_subtabs(ui, pal, &crate::modlib::CATEGORIES, &mut tab);
         MOD_TAB.store(tab, std::sync::atomic::Ordering::Relaxed);
