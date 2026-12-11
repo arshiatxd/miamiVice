@@ -372,7 +372,7 @@ pub fn detect_storage_type(path: &str) -> (bool, String) {
             .map(|d| d.IncursSeekPenalty);
         let trim = query_storage::<DEVICE_TRIM_DESCRIPTOR>(handle, StorageDeviceTrimProperty).map(|d| d.TrimEnabled);
         let _ = CloseHandle(handle);
-        (seek_penalty.map(|b| b), trim.map(|b| b))
+        (seek_penalty, trim)
     };
     match drive_is_hdd(seek_penalty, trim) {
         Some(true) => (true, format!("{letter}: HDD")),

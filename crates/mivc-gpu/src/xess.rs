@@ -18,6 +18,12 @@ use windows::core::Interface;
 use crate::object::This;
 
 type Handle = *mut c_void;
+type CreateFn = unsafe extern "C" fn(*mut c_void, *mut Handle) -> i32;
+type InitFn = unsafe extern "C" fn(Handle, *const InitParams) -> i32;
+type ExecuteFn = unsafe extern "C" fn(Handle, *mut c_void, *const ExecuteParams) -> i32;
+type DestroyFn = unsafe extern "C" fn(Handle) -> i32;
+type OptimalFn = unsafe extern "C" fn(Handle, *const Size, i32, *mut Size, *mut Size, *mut Size) -> i32;
+type VelocityScaleFn = unsafe extern "C" fn(Handle, f32, f32) -> i32;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -105,12 +111,12 @@ const FFX_DEPTH_INVERTED: u32 = 1 << 3;
 const FFX_AUTO_EXPOSURE: u32 = 1 << 5;
 
 struct Api {
-    create: unsafe extern "C" fn(*mut c_void, *mut Handle) -> i32,
-    init: unsafe extern "C" fn(Handle, *const InitParams) -> i32,
-    execute: unsafe extern "C" fn(Handle, *mut c_void, *const ExecuteParams) -> i32,
-    destroy: unsafe extern "C" fn(Handle) -> i32,
-    optimal: unsafe extern "C" fn(Handle, *const Size, i32, *mut Size, *mut Size, *mut Size) -> i32,
-    velocity_scale: unsafe extern "C" fn(Handle, f32, f32) -> i32,
+    create: CreateFn,
+    init: InitFn,
+    execute: ExecuteFn,
+    destroy: DestroyFn,
+    optimal: OptimalFn,
+    velocity_scale: VelocityScaleFn,
 }
 
 static API: OnceLock<Api> = OnceLock::new();
@@ -151,12 +157,12 @@ fn load() -> Result<String, String> {
     // SAFETY: the library's exports, of these signatures (`xess.h`, `xess_d3d12.h`).
     let api = unsafe {
         Api {
-            create: std::mem::transmute::<usize, _>(get(c"xessD3D12CreateContext")?),
-            init: std::mem::transmute::<usize, _>(get(c"xessD3D12Init")?),
-            execute: std::mem::transmute::<usize, _>(get(c"xessD3D12Execute")?),
-            destroy: std::mem::transmute::<usize, _>(get(c"xessDestroyContext")?),
-            optimal: std::mem::transmute::<usize, _>(get(c"xessGetOptimalInputResolution")?),
-            velocity_scale: std::mem::transmute::<usize, _>(get(c"xessSetVelocityScale")?),
+            create: std::mem::transmute::<usize, CreateFn>(get(c"xessD3D12CreateContext")?),
+            init: std::mem::transmute::<usize, InitFn>(get(c"xessD3D12Init")?),
+            execute: std::mem::transmute::<usize, ExecuteFn>(get(c"xessD3D12Execute")?),
+            destroy: std::mem::transmute::<usize, DestroyFn>(get(c"xessDestroyContext")?),
+            optimal: std::mem::transmute::<usize, OptimalFn>(get(c"xessGetOptimalInputResolution")?),
+            velocity_scale: std::mem::transmute::<usize, VelocityScaleFn>(get(c"xessSetVelocityScale")?),
         }
     };
     let mut v = Version::default();
