@@ -1312,6 +1312,24 @@ impl LauncherConfig {
         self.mip_lod_bias = -1.5;
         let _ = self.apply_streaming_auto_optimize(hw);
 
+        // Advanced options (the F1 menu's): picked for the same card, CPU and drive. Written last and only where
+        // the runtime lists the option and the choice (`write_game_settings`).
+        let gfx_tier = if (hw.gpu_tier == GpuTier::Entry && hw.vram_mb < 5_500) || hw.is_8gb_tier() {
+            0
+        } else if hw.gpu_tier == GpuTier::Mid || hw.gpu_tier == GpuTier::Entry {
+            1
+        } else {
+            2
+        };
+        let cpu_low = hw.logical_cpus <= 6 || !hw.avx2_supported;
+        let advanced = auto_advanced_options(gfx_tier, cpu_low, self.ray_tracing);
+        for (key, _) in AUTO_ADVANCED_KEYS {
+            self.advanced_options.remove(&format!("untested.{key}"));
+        }
+        for (key, value) in &advanced {
+            self.advanced_options.insert(format!("untested.{key}"), (*value).to_owned());
+        }
+
         self.upscaler = match hw.vendor {
             GpuVendor::Nvidia if sl_ok => UpscalerChoice::NvidiaDlss,
             GpuVendor::Amd if fsr_ok => UpscalerChoice::AmdFsr,
@@ -1363,7 +1381,7 @@ impl LauncherConfig {
             self.upscale_quality.label(),
             hw.game_drive_label,
             fg_desc,
-        )
+        ) + &format!("; {} advanced options set", advanced.len())
     }
 
     /// Tunes Streaming & Threads settings from the active Game, Cache, CPU, and RAM profile.
@@ -2432,6 +2450,44 @@ impl GameOption {
     }
 }
 
+/// The advanced options Auto-Optimize sets, with their choices for a low, mid and high card.
+pub const AUTO_ADVANCED_KEYS: [(&str, [&str; 3]); 13] = [
+    ("tree_quality", ["low", "medium", "high"]),
+    ("imposter_quality", ["low", "medium", "high"]),
+    ("pom_quality", ["low", "medium", "high"]),
+    ("shadow_soft_shadows", ["low", "medium", "high"]),
+    ("shadow_grass_shadows", ["low", "medium", "high"]),
+    ("shadow_long_shadows", ["off", "on", "on"]),
+    ("shadow_particle_shadows", ["off", "off", "on"]),
+    ("water_reflection_ssr", ["off", "on", "on"]),
+    ("water_simulation_quality", ["low", "medium", "high"]),
+    ("volumetrics_lighting_quality", ["low", "medium", "high"]),
+    ("ped_max_texture_quality", ["medium", "high", "high"]),
+    ("vehicle_hd_count", ["1", "2", "4"]),
+    ("vrs_enabled", ["on", "off", "off"]),
+];
+
+/// Auto-Optimize's advanced options for a card of `tier` (0 low, 1 mid, 2 high): a CPU with 6 threads or fewer (or
+/// no AVX2) keeps few high-detail vehicles and no particle shadows; ray-traced sun shadows only with ray tracing on.
+pub fn auto_advanced_options(tier: usize, cpu_low: bool, ray_tracing: bool) -> Vec<(&'static str, &'static str)> {
+    let tier = tier.min(2);
+    let mut out: Vec<(&str, &str)> = AUTO_ADVANCED_KEYS
+        .iter()
+        .map(|(key, values)| {
+            let value = match *key {
+                "vehicle_hd_count" if cpu_low => "1",
+                "shadow_particle_shadows" if cpu_low => "off",
+                _ => values[tier],
+            };
+            (*key, value)
+        })
+        .collect();
+    if ray_tracing {
+        out.push(("rt_directional_shadows", if tier == 2 { "high" } else { "medium" }));
+    }
+    out
+}
+
 pub fn parse_game_options(text: &str) -> Vec<GameOption> {
     let valid = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     text.lines()
@@ -2917,6 +2973,47 @@ mod tests {
         assert!(!cfg.ray_tracing);
         cfg.apply_preset(HardwarePreset::Ultra, &hw);
         assert!(!cfg.ray_tracing, "Ultra keeps ray tracing for 12 GB cards and up");
+    }
+
+    #[test]
+    fn auto_optimize_sets_advanced_options_the_runtime_lists() {
+        // Choices as the runtime lists them (settings-options.txt).
+        let listed = |key: &str| -> &[&str] {
+            match key {
+                "vehicle_hd_count" => &["0", "1", "2", "3", "4", "6", "8"],
+                "shadow_long_shadows" | "shadow_particle_shadows" | "water_reflection_ssr" | "vrs_enabled" => &["off", "on"],
+                _ => &["low", "medium", "high", "ultra"],
+            }
+        };
+        for tier in 0..3 {
+            for cpu_low in [false, true] {
+                for rt in [false, true] {
+                    let opts = auto_advanced_options(tier, cpu_low, rt);
+                    assert_eq!(opts.len(), AUTO_ADVANCED_KEYS.len() + usize::from(rt));
+                    for (k, v) in &opts {
+                        assert!(listed(k).contains(v), "{k}={v}");
+                    }
+                    if cpu_low {
+                        assert!(opts.contains(&("vehicle_hd_count", "1")) && opts.contains(&("shadow_particle_shadows", "off")));
+                    }
+                }
+            }
+        }
+        assert!(auto_advanced_options(0, false, false).contains(&("tree_quality", "low")));
+        assert!(auto_advanced_options(2, false, false).contains(&("tree_quality", "high")));
+
+        let mut hw = HardwareInfo::default();
+        hw.vram_mb = 16_384;
+        hw.total_ram_mb = 32_768;
+        hw.logical_cpus = 16;
+        hw.gpu_tier = GpuTier::High;
+        let mut cfg = LauncherConfig::default();
+        cfg.advanced_options.insert("untested.tree_quality".into(), "ultra".into());
+        cfg.advanced_options.insert("picture.gamma".into(), "15".into());
+        let msg = cfg.apply_auto_optimize(&hw, true, true);
+        assert!(msg.contains("advanced options set"), "{msg}");
+        assert_eq!(cfg.advanced_options.get("untested.tree_quality").map(String::as_str), Some("high"));
+        assert_eq!(cfg.advanced_options.get("picture.gamma").map(String::as_str), Some("15"));
     }
 
     #[test]
