@@ -121,8 +121,8 @@ pub fn estimated_corner_rect(output_w: u32, output_h: u32) -> Option<(u32, u32, 
     let inset = ((16.0 * (output_h as f32 / 1080.0)).round().clamp(8.0, 48.0)) as u32;
     let (base_w, base_h) = match m {
         Mode::Hidden => return None,
-        Mode::Compact => (296.0, 254.0),
-        Mode::Detailed => (324.0, 566.0),
+        Mode::Compact => (296.0, 284.0),
+        Mode::Detailed => (324.0, 596.0),
     };
     Some((inset, inset, (base_w * s).ceil() as u32, (base_h * s).ceil() as u32))
 }
@@ -271,6 +271,199 @@ fn sample_gpu_temp() -> Option<u32> {
     val
 }
 
+// ------------------------------------------------------------ CPU temperature, GPU/CPU names
+
+/// One reading of HWiNFO's shared memory.
+#[derive(Debug, Clone, PartialEq)]
+struct Reading {
+    kind: u32,
+    label: String,
+    unit: String,
+    value: f64,
+}
+
+/// `HWiS`: HWiNFO's shared memory is live (`DEAD` once it stops).
+const HWINFO_SIGNATURE: u32 = 0x5369_5748;
+/// HWiNFO's reading type for a temperature.
+const READING_TEMP: u32 = 1;
+/// Bytes of a reading up to and including its value.
+const READING_LEAST: usize = 292;
+
+/// The readings in a copy of HWiNFO's shared memory (`HWiNFO_SENS_SM2`,
+/// its public layout: a packed header, then the reading elements).
+fn parse_hwinfo(b: &[u8]) -> Option<Vec<Reading>> {
+    let u32_at = |at: usize| b.get(at..at + 4).and_then(|s| s.try_into().ok()).map(u32::from_le_bytes);
+    if u32_at(0)? != HWINFO_SIGNATURE {
+        return None;
+    }
+    let (off, size, num) = (u32_at(32)? as usize, u32_at(36)? as usize, u32_at(40)? as usize);
+    if size < READING_LEAST || num > 100_000 {
+        return None;
+    }
+    let text = |s: &[u8]| {
+        let end = s.iter().position(|&c| c == 0).unwrap_or(s.len());
+        String::from_utf8_lossy(&s[..end]).trim().to_owned()
+    };
+    let mut out = Vec::with_capacity(num.min(4096));
+    for i in 0..num {
+        let at = off.checked_add(i.checked_mul(size)?)?;
+        let Some(e) = b.get(at..at + READING_LEAST) else { break };
+        out.push(Reading {
+            kind: u32::from_le_bytes(e[0..4].try_into().ok()?),
+            label: text(&e[12..140]),
+            unit: text(&e[268..284]),
+            value: f64::from_le_bytes(e[284..292].try_into().ok()?),
+        });
+    }
+    Some(out)
+}
+
+/// The CPU's temperature among HWiNFO's readings, in °C.
+fn pick_cpu_temp(readings: &[Reading]) -> Option<u32> {
+    const PREFERRED: [&str; 6] =
+        ["CPU Package", "CPU (Tctl/Tdie)", "CPU (Tdie)", "CPU Die (average)", "CPU (Tctl)", "Core Max"];
+    let temps = || readings.iter().filter(|r| r.kind == READING_TEMP);
+    let found = PREFERRED
+        .iter()
+        .find_map(|p| temps().find(|r| r.label.eq_ignore_ascii_case(p)))
+        .or_else(|| temps().find(|r| r.label.to_ascii_uppercase().starts_with("CPU")))?;
+    let c = if found.unit.ends_with('F') { (found.value - 32.0) * 5.0 / 9.0 } else { found.value };
+    (c > 0.0 && c < 150.0).then(|| c.round() as u32)
+}
+
+/// HWiNFO's readings, while it runs with Shared Memory Support on.
+fn read_hwinfo() -> Option<Vec<Reading>> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Memory::{
+        FILE_MAP_READ, MEMORY_BASIC_INFORMATION, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, VirtualQuery,
+    };
+
+    let name: Vec<u16> = "Global\\HWiNFO_SENS_SM2\0".encode_utf16().collect();
+    // SAFETY: NUL-terminated name; a missing mapping returns null.
+    let map = unsafe { OpenFileMappingW(FILE_MAP_READ, 0, name.as_ptr()) };
+    if map.is_null() {
+        return None;
+    }
+    // SAFETY: a read-only view of the whole mapping just opened.
+    let view = unsafe { MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0) };
+    let out = if view.Value.is_null() {
+        None
+    } else {
+        // SAFETY: zeroed plain struct filled by VirtualQuery.
+        let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: queries the view's own region.
+        let got = unsafe { VirtualQuery(view.Value, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) };
+        let len = if got == 0 { 0 } else { info.RegionSize };
+        // SAFETY: the view's committed region, `len` bytes from its start.
+        let bytes = unsafe { std::slice::from_raw_parts(view.Value as *const u8, len) };
+        let r = parse_hwinfo(bytes);
+        // SAFETY: the view mapped above.
+        unsafe { UnmapViewOfFile(view) };
+        r
+    };
+    // SAFETY: the handle opened above.
+    unsafe { CloseHandle(map) };
+    out
+}
+
+static CPU_TEMP_CACHE: Mutex<(Option<Instant>, Option<u32>)> = Mutex::new((None, None));
+
+/// The CPU's temperature from HWiNFO, read at most once a second. Windows
+/// itself gives no CPU temperature to a program without a driver.
+fn sample_cpu_temp() -> Option<u32> {
+    let mut cache = CPU_TEMP_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    if let Some(at) = cache.0
+        && now.duration_since(at) < Duration::from_millis(1000)
+    {
+        return cache.1;
+    }
+    let val = read_hwinfo().and_then(|r| pick_cpu_temp(&r));
+    *cache = (Some(now), val);
+    val
+}
+
+fn short_name(raw: &str, drop: impl Fn(&str) -> bool) -> String {
+    let cleaned = raw.replace("(R)", "").replace("(TM)", "").replace("(tm)", "");
+    let cleaned = cleaned.split(" @ ").next().unwrap_or(&cleaned).to_owned();
+    cleaned.split_whitespace().filter(|w| !drop(w)).collect::<Vec<_>>().join(" ")
+}
+
+/// `AMD Ryzen 5 3600X 6-Core Processor` -> `Ryzen 5 3600X`,
+/// `13th Gen Intel(R) Core(TM) i9-13900K` -> `Core i9-13900K`.
+fn short_cpu_name(raw: &str) -> String {
+    short_name(raw, |w| {
+        let l = w.to_ascii_lowercase();
+        matches!(l.as_str(), "amd" | "intel" | "processor" | "cpu" | "gen")
+            || l.ends_with("-core")
+            || (l.starts_with(|c: char| c.is_ascii_digit())
+                && ["st", "nd", "rd", "th"].iter().any(|s| l.ends_with(s)))
+    })
+}
+
+/// `NVIDIA GeForce RTX 4070` -> `RTX 4070`, `AMD Radeon RX 6700 XT` ->
+/// `Radeon RX 6700 XT`.
+fn short_gpu_name(raw: &str) -> String {
+    short_name(raw, |w| matches!(w.to_ascii_lowercase().as_str(), "nvidia" | "geforce" | "amd" | "intel"))
+}
+
+/// The card's model, once the host device is made.
+fn gpu_name() -> Option<String> {
+    static NAME: OnceLock<String> = OnceLock::new();
+    if let Some(n) = NAME.get() {
+        return Some(n.clone());
+    }
+    let n = crate::host::host().and_then(|h| h.adapter_name()).map(|n| short_gpu_name(&n))?;
+    Some(NAME.get_or_init(|| n).clone())
+}
+
+/// The CPU's model (`ProcessorNameString` of the first processor).
+fn cpu_name() -> Option<String> {
+    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+
+    static NAME: OnceLock<Option<String>> = OnceLock::new();
+    NAME.get_or_init(|| {
+        let key: Vec<u16> = "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0\0".encode_utf16().collect();
+        let value: Vec<u16> = "ProcessorNameString\0".encode_utf16().collect();
+        let mut buf = [0u16; 256];
+        let mut size = (buf.len() * 2) as u32;
+        // SAFETY: NUL-terminated names, our buffer and its size in bytes.
+        let rc = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                key.as_ptr(),
+                value.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        if rc != 0 {
+            return None;
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let name = short_cpu_name(&String::from_utf16_lossy(&buf[..end]));
+        (!name.is_empty()).then_some(name)
+    })
+    .clone()
+}
+
+/// `text`, cut with `...` to fit in `max_w`.
+fn fit(c: &mut Canvas, text: &str, font: canvas::Font, max_w: f32) -> String {
+    if c.width(text, font) <= max_w {
+        return text.to_owned();
+    }
+    let mut chars: Vec<char> = text.chars().collect();
+    while chars.pop().is_some() {
+        let t = format!("{}...", chars.iter().collect::<String>().trim_end());
+        if c.width(&t, font) <= max_w {
+            return t;
+        }
+    }
+    String::new()
+}
+
 /// Returns current VRAM, CPU%, GPU%, and optional GPU temperature without locking GPU submission.
 pub fn hardware_snapshot() -> HardwareSnapshot {
     let busy = f32::from_bits(BUSY.load(Ordering::Relaxed));
@@ -307,6 +500,9 @@ pub(super) struct PerfSnapshot {
     times: Vec<f32>,
     gpu_pct: Option<f32>,
     gpu_temp_c: Option<u32>,
+    gpu_name: Option<String>,
+    cpu_name: Option<String>,
+    cpu_temp_c: Option<u32>,
     cpu_pct: f32,
     vram_used_bytes: u64,
     vram_target_bytes: u64,
@@ -408,7 +604,8 @@ pub(super) fn paint_perf(snap: &PerfSnapshot, out_w: u32, out_h: u32) -> Option<
     }
 
     // 5 primary rows (GPU, CPU, VRAM, RAM, MIVC + subtitle)
-    let compact_rows_h = 5.0 * row_h + 15.0 * s;
+    let names = usize::from(snap.gpu_name.is_some()) + usize::from(snap.cpu_name.is_some());
+    let compact_rows_h = 5.0 * row_h + 15.0 * s + names as f32 * 15.0 * s;
     let card_w = (base_w * s).round().clamp(180.0, out_w as f32 - 32.0) as u32;
     let total_h = (pad_top + compact_rows_h + shaders_extra + graph_hdr_h + graph_h + detail_h + pad_bot)
         .round()
@@ -444,7 +641,13 @@ pub(super) fn paint_perf(snap: &PerfSnapshot, out_w: u32, out_h: u32) -> Option<
         if let Some(temp) = snap.gpu_temp_c {
             draw_value_with_unit(&mut c, col2_right, mid, &temp.to_string(), "°C", metric_font, unit_font, palette::TEXT, s);
         }
-        y += row_h;
+        if let Some(name) = &snap.gpu_name {
+            let shown = fit(&mut c, name, sub_font, cw - 2.0 * pad_x);
+            c.text(x_left, mid + 17.5 * s, &shown, sub_font, palette::TEXT_MUTED);
+            y += row_h + 15.0 * s;
+        } else {
+            y += row_h;
+        }
     }
 
     // 2. CPU
@@ -453,7 +656,16 @@ pub(super) fn paint_perf(snap: &PerfSnapshot, out_w: u32, out_h: u32) -> Option<
         c.text(x_left, mid, "CPU", metric_font, palette::MANGO_BLUE);
         let pct = format!("{:.0}%", snap.cpu_pct);
         c.text_right(col1_right, mid, &pct, metric_font, palette::TEXT);
-        y += row_h;
+        if let Some(temp) = snap.cpu_temp_c {
+            draw_value_with_unit(&mut c, col2_right, mid, &temp.to_string(), "°C", metric_font, unit_font, palette::TEXT, s);
+        }
+        if let Some(name) = &snap.cpu_name {
+            let shown = fit(&mut c, name, sub_font, cw - 2.0 * pad_x);
+            c.text(x_left, mid + 17.5 * s, &shown, sub_font, palette::TEXT_MUTED);
+            y += row_h + 15.0 * s;
+        } else {
+            y += row_h;
+        }
     }
 
     // 3. VRAM
@@ -782,6 +994,7 @@ mod sampler {
             let gpu_pct = (!busy.is_nan()).then(|| busy.clamp(0.0, 100.0));
             let cpu_pct = sample_cpu_percent();
             let gpu_temp_c = sample_gpu_temp();
+            let cpu_temp_c = sample_cpu_temp();
             let ram_bytes = crate::host::private_resident();
 
             let (vram_budget_bytes, vram_used_bytes, shared_budget_bytes, shared_used_bytes) =
@@ -832,6 +1045,9 @@ mod sampler {
                 times: self.times.iter().copied().collect(),
                 gpu_pct,
                 gpu_temp_c,
+                gpu_name: gpu_name(),
+                cpu_name: cpu_name(),
+                cpu_temp_c,
                 cpu_pct,
                 vram_used_bytes,
                 vram_target_bytes,
@@ -876,6 +1092,64 @@ mod tests {
         assert!((pct - 75.0).abs() < 0.01, "pct={pct}");
     }
 
+    fn hwinfo_buffer(signature: u32, readings: &[(u32, &str, &str, f64)]) -> Vec<u8> {
+        let (header, size) = (44usize, 316usize);
+        let mut b = vec![0u8; header + size * readings.len()];
+        b[0..4].copy_from_slice(&signature.to_le_bytes());
+        b[32..36].copy_from_slice(&(header as u32).to_le_bytes());
+        b[36..40].copy_from_slice(&(size as u32).to_le_bytes());
+        b[40..44].copy_from_slice(&(readings.len() as u32).to_le_bytes());
+        for (i, (kind, label, unit, value)) in readings.iter().enumerate() {
+            let at = header + i * size;
+            b[at..at + 4].copy_from_slice(&kind.to_le_bytes());
+            b[at + 12..at + 12 + label.len()].copy_from_slice(label.as_bytes());
+            b[at + 268..at + 268 + unit.len()].copy_from_slice(unit.as_bytes());
+            b[at + 284..at + 292].copy_from_slice(&value.to_le_bytes());
+        }
+        b
+    }
+
+    #[test]
+    fn cpu_temperature_is_read_from_hwinfo_readings() {
+        let b = hwinfo_buffer(
+            HWINFO_SIGNATURE,
+            &[
+                (5, "CPU Package", "W", 88.0),
+                (1, "Motherboard", "°C", 40.0),
+                (1, "CPU (Tctl/Tdie)", "°C", 67.4),
+                (7, "CPU Total", "%", 30.0),
+            ],
+        );
+        let r = parse_hwinfo(&b).expect("parsed");
+        assert_eq!(r.len(), 4);
+        assert_eq!(r[2].label, "CPU (Tctl/Tdie)");
+        assert_eq!(pick_cpu_temp(&r), Some(67));
+
+        let f = parse_hwinfo(&hwinfo_buffer(HWINFO_SIGNATURE, &[(1, "CPU Package", "°F", 149.0)])).unwrap();
+        assert_eq!(pick_cpu_temp(&f), Some(65));
+        let other = parse_hwinfo(&hwinfo_buffer(HWINFO_SIGNATURE, &[(1, "CPU IA Cores", "°C", 52.0)])).unwrap();
+        assert_eq!(pick_cpu_temp(&other), Some(52));
+        let none = parse_hwinfo(&hwinfo_buffer(HWINFO_SIGNATURE, &[(1, "GPU Temperature", "°C", 60.0)])).unwrap();
+        assert_eq!(pick_cpu_temp(&none), None);
+        assert_eq!(parse_hwinfo(&hwinfo_buffer(0x4441_4544, &[(1, "CPU Package", "°C", 50.0)])), None);
+        assert_eq!(parse_hwinfo(&[0u8; 8]), None);
+        let mut cut = hwinfo_buffer(HWINFO_SIGNATURE, &[(1, "CPU Package", "°C", 50.0), (1, "x", "°C", 1.0)]);
+        cut.truncate(44 + 316 + 100);
+        assert_eq!(parse_hwinfo(&cut).map(|r| r.len()), Some(1));
+    }
+
+    #[test]
+    fn model_names_are_shortened() {
+        assert_eq!(short_cpu_name("AMD Ryzen 5 3600X 6-Core Processor             "), "Ryzen 5 3600X");
+        assert_eq!(short_cpu_name("AMD Ryzen 7 7800X3D 8-Core Processor"), "Ryzen 7 7800X3D");
+        assert_eq!(short_cpu_name("Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz"), "Core i7-9700K");
+        assert_eq!(short_cpu_name("13th Gen Intel(R) Core(TM) i9-13900K"), "Core i9-13900K");
+        assert_eq!(short_cpu_name("Intel(R) Core(TM) Ultra 7 155H"), "Core Ultra 7 155H");
+        assert_eq!(short_gpu_name("NVIDIA GeForce RTX 4070"), "RTX 4070");
+        assert_eq!(short_gpu_name("AMD Radeon RX 6700 XT"), "Radeon RX 6700 XT");
+        assert_eq!(short_gpu_name("NVIDIA GeForce RTX 3060 Laptop GPU"), "RTX 3060 Laptop GPU");
+    }
+
     #[test]
     fn paint_compact_and_detailed_produce_translucent_rounded_card_with_green_graph() {
         let mut snap = PerfSnapshot {
@@ -886,6 +1160,9 @@ mod tests {
             times: (0..120).map(|i| if i % 25 == 0 { 32.0 } else { 17.8 }).collect(),
             gpu_pct: Some(54.0),
             gpu_temp_c: Some(60),
+            gpu_name: Some("RTX 4070 Ti SUPER with a very long name that does not fit the card".into()),
+            cpu_name: Some("Ryzen 5 3600X".into()),
+            cpu_temp_c: Some(55),
             cpu_pct: 34.0,
             vram_used_bytes: 4_800_000_000,
             vram_target_bytes: 8_500_000_000,

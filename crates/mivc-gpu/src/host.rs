@@ -14957,6 +14957,16 @@ impl Host {
         })
     }
 
+    /// The adapter's name as DXGI gives it (e.g. `NVIDIA GeForce RTX 4070`).
+    pub(crate) fn adapter_name(&self) -> Option<String> {
+        let adapter = self.adapter.as_ref()?;
+        // SAFETY: plain DXGI descriptor query on live adapter.
+        let desc = unsafe { adapter.GetDesc1() }.ok()?;
+        let len = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+        let name = String::from_utf16_lossy(&desc.Description[..len]).trim().to_owned();
+        (!name.is_empty()).then_some(name)
+    }
+
     /// NVIDIA display driver version (e.g. `61664` for `616.64`) on native
     /// Windows (`VendorId == 0x10de` and `!on_wine()`), via `IDXGIAdapter::CheckInterfaceSupport`.
     pub(crate) fn nvidia_driver_version(&self) -> Option<u32> {
