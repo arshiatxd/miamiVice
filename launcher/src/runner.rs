@@ -638,7 +638,11 @@ pub fn build_launch_env(
             }
         }
     };
-    env.insert("MIVC_UPSCALER".into(), up_arg.into());
+    // `auto` (neither DLSS nor FSR found) is the runtime's own default: not sent, since the in-game option
+    // takes no such value and logged a warning for it.
+    if up_arg != "auto" {
+        env.insert("MIVC_UPSCALER".into(), up_arg.into());
+    }
     if cfg.upscaler != UpscalerChoice::Native {
         env.insert(
             "MIVC_UPSCALER_SCALE".into(),
@@ -738,7 +742,7 @@ pub fn build_launch_env(
         "MIVC_MAP_MOUSE".into(),
         if cfg.mod_map_mouse { "1" } else { "0" }.into(),
     );
-    env.insert("MIVC_PROMPTS".into(), cfg.mod_prompts.clone());
+    env.insert("MIVC_PROMPTS".into(), prompts_value(&cfg.mod_prompts, cfg.controls_mode).into());
 
     env.insert("MIVC_DYNAMIC_WEATHER".into(), dynamic_weather_value(&cfg.dynamic_weather).into());
     if crate::modcatalog::is_on(&cfg.runtime_dir, "scripthook") {
@@ -1530,6 +1534,34 @@ pub fn dynamic_weather_value(raw: &str) -> &'static str {
         "on" => "on",
         "off" => "off",
         _ => "auto",
+    }
+}
+
+/// `MIVC_PROMPTS` from the setting and the controls mode: with Keyboard & Mouse chosen in the launcher, Auto-Detect
+/// shows the keys bound in the launcher (key caps from its controls.ini), even with a controller plugged in;
+/// otherwise the setting is passed as it is (`auto` then picks by the pad connected).
+pub fn prompts_value(raw: &str, mode: ControlsMode) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "keys" | "keycaps" | "keyboard" | "kb" => "keys",
+        "xbox" => "xbox",
+        "playstation" | "ps" | "dualsense" => "playstation",
+        _ if mode == ControlsMode::KeyboardMouse => "keys",
+        _ => "auto",
+    }
+}
+
+#[cfg(test)]
+mod prompts_value_tests {
+    use super::{ControlsMode, prompts_value};
+
+    #[test]
+    fn auto_prompts_follow_the_launcher_controls() {
+        assert_eq!(prompts_value("auto", ControlsMode::KeyboardMouse), "keys");
+        assert_eq!(prompts_value("auto", ControlsMode::GamepadOnly), "auto");
+        assert_eq!(prompts_value("auto", ControlsMode::Auto), "auto");
+        assert_eq!(prompts_value("xbox", ControlsMode::KeyboardMouse), "xbox");
+        assert_eq!(prompts_value("playstation", ControlsMode::GamepadOnly), "playstation");
+        assert_eq!(prompts_value("keys", ControlsMode::GamepadOnly), "keys");
     }
 }
 
