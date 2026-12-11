@@ -4,7 +4,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_FEATURE_DATA_D3D12_OPTIONS5, D3D12_RAYTRACING_TIER_NOT_SUPPORTED, D3D12CreateDevice,
@@ -19,8 +19,8 @@ use windows::Win32::Storage::FileSystem::{
 };
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Ioctl::{
-    DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
-    STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty,
+    DEVICE_SEEK_PENALTY_DESCRIPTOR, DEVICE_TRIM_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
+    STORAGE_PROPERTY_ID, STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty, StorageDeviceTrimProperty,
 };
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::core::PCWSTR;
@@ -98,8 +98,8 @@ impl Default for HardwareInfo {
             total_ram_mb: 16384,
             commit_limit_mb: 0,
             logical_cpus: 12,
-            game_is_hdd: true,
-            game_drive_label: "HDD".into(),
+            game_is_hdd: false,
+            game_drive_label: "Not Selected".into(),
             gpu_tier: GpuTier::Mid,
             available_resolutions: vec![
                 (640, 480),
@@ -322,25 +322,41 @@ fn classify_gpu(name: &str, vram_mb: u64) -> GpuTier {
     if vram_mb >= 11_000 { GpuTier::High } else { GpuTier::Mid }
 }
 
-/// Queries Win32 storage seek penalty to distinguish HDD from SSD/NVMe drives.
+/// The drive letter of `path`: `E:\..`, `e:/..`, `\\?\E:\..`, or a relative path made absolute.
+fn drive_letter_of(path: &str) -> Option<char> {
+    let parse = |p: &str| {
+        let p = p.trim().trim_start_matches(r"\\?\").trim_start_matches("//?/");
+        let mut c = p.chars();
+        let letter = c.next()?;
+        (letter.is_ascii_alphabetic() && c.next() == Some(':')).then(|| letter.to_ascii_uppercase())
+    };
+    parse(path).or_else(|| std::path::absolute(Path::new(path.trim())).ok().and_then(|p| parse(&p.to_string_lossy())))
+}
+
+/// HDD (`Some(true)`), SSD (`Some(false)`) or not known, from the volume's answers: the seek penalty first,
+/// TRIM where the seek penalty query is not answered (an SSD has TRIM on, a hard drive does not).
+fn drive_is_hdd(seek_penalty: Option<bool>, trim: Option<bool>) -> Option<bool> {
+    match (seek_penalty, trim) {
+        (Some(penalty), _) => Some(penalty),
+        (None, Some(trim_on)) => Some(!trim_on),
+        (None, None) => None,
+    }
+}
+
+/// Queries Win32 storage properties to tell HDDs from SSD/NVMe drives. A drive whose type cannot be read
+/// counts as an SSD: the HDD options (sequential reader, elevator, catch-up) slow an SSD down, and a real HDD
+/// can turn them on in the Performance tab.
 pub fn detect_storage_type(path: &str) -> (bool, String) {
     if path.trim().is_empty() {
         return (false, "Not Selected".into());
     }
-    let drive_letter = Path::new(path)
-        .to_string_lossy()
-        .chars()
-        .next()
-        .filter(|c| c.is_ascii_alphabetic())
-        .map(|c| c.to_ascii_uppercase());
-
-    let Some(letter) = drive_letter else {
-        return (true, "Unknown (HDD Safe)".into());
+    let Some(letter) = drive_letter_of(path) else {
+        return (false, "Unknown (SSD assumed)".into());
     };
 
     let vol = format!(r"\\.\{letter}:");
     let wide: Vec<u16> = OsStr::new(&vol).encode_wide().chain(Some(0)).collect();
-    unsafe {
+    let (seek_penalty, trim) = unsafe {
         let Ok(handle) = CreateFileW(
             PCWSTR(wide.as_ptr()),
             0,
@@ -350,36 +366,64 @@ pub fn detect_storage_type(path: &str) -> (bool, String) {
             FILE_FLAGS_AND_ATTRIBUTES(0),
             None,
         ) else {
-            return (true, format!("{letter}: HDD Safe"));
+            return (false, format!("{letter}: Unknown (SSD assumed)"));
         };
+        let seek_penalty = query_storage::<DEVICE_SEEK_PENALTY_DESCRIPTOR>(handle, StorageDeviceSeekPenaltyProperty)
+            .map(|d| d.IncursSeekPenalty);
+        let trim = query_storage::<DEVICE_TRIM_DESCRIPTOR>(handle, StorageDeviceTrimProperty).map(|d| d.TrimEnabled);
+        let _ = CloseHandle(handle);
+        (seek_penalty.map(|b| b), trim.map(|b| b))
+    };
+    match drive_is_hdd(seek_penalty, trim) {
+        Some(true) => (true, format!("{letter}: HDD")),
+        Some(false) => (false, format!("{letter}: SSD/NVMe")),
+        None => (false, format!("{letter}: Unknown (SSD assumed)")),
+    }
+}
 
-        let mut query = STORAGE_PROPERTY_QUERY {
-            PropertyId: StorageDeviceSeekPenaltyProperty,
-            QueryType: PropertyStandardQuery,
-            AdditionalParameters: [0],
-        };
-        let mut out = DEVICE_SEEK_PENALTY_DESCRIPTOR::default();
-        let mut bytes_returned = 0u32;
-        let ok = DeviceIoControl(
+/// One storage property of an open volume, `None` where the driver does not answer.
+///
+/// # Safety
+/// `handle` is an open volume handle.
+unsafe fn query_storage<T: Default>(handle: HANDLE, id: STORAGE_PROPERTY_ID) -> Option<T> {
+    let mut query = STORAGE_PROPERTY_QUERY { PropertyId: id, QueryType: PropertyStandardQuery, AdditionalParameters: [0] };
+    let mut out = T::default();
+    let mut bytes_returned = 0u32;
+    // SAFETY: both buffers are local and sized as given.
+    let ok = unsafe {
+        DeviceIoControl(
             handle,
             IOCTL_STORAGE_QUERY_PROPERTY,
             Some((&raw mut query).cast()),
             size_of::<STORAGE_PROPERTY_QUERY>() as u32,
             Some((&raw mut out).cast()),
-            size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>() as u32,
+            size_of::<T>() as u32,
             Some(&raw mut bytes_returned),
             None,
-        );
-        let _ = CloseHandle(handle);
+        )
+    };
+    (ok.is_ok() && bytes_returned as usize >= size_of::<T>()).then_some(out)
+}
 
-        if ok.is_ok() {
-            if out.IncursSeekPenalty {
-                return (true, format!("{letter}: HDD"));
-            }
-            return (false, format!("{letter}: SSD/NVMe"));
-        }
+#[cfg(test)]
+mod drive_tests {
+    use super::{drive_is_hdd, drive_letter_of};
+
+    #[test]
+    fn drive_letters_from_every_path_form() {
+        assert_eq!(drive_letter_of(r"E:\Games\x.exe"), Some('E'));
+        assert_eq!(drive_letter_of("f:/ggs/videogame2"), Some('F'));
+        assert_eq!(drive_letter_of(r"\\?\D:\Games"), Some('D'));
     }
-    (true, format!("{letter}: HDD Safe"))
+
+    #[test]
+    fn an_unanswered_drive_is_not_taken_for_an_hdd() {
+        assert_eq!(drive_is_hdd(Some(true), None), Some(true));
+        assert_eq!(drive_is_hdd(Some(false), Some(false)), Some(false));
+        assert_eq!(drive_is_hdd(None, Some(true)), Some(false));
+        assert_eq!(drive_is_hdd(None, Some(false)), Some(true));
+        assert_eq!(drive_is_hdd(None, None), None);
+    }
 }
 
 fn detect_avx2() -> bool {

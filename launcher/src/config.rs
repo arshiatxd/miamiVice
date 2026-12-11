@@ -648,6 +648,10 @@ pub struct LauncherConfig {
     pub frame_gen_multiplier: u32,
     pub hudless_fg: bool,
     pub reflex_mode: String,
+    /// AMD Radeon Anti-Lag 2 (`MIVC_ANTILAG2`); sent only on an AMD card.
+    pub amd_antilag2: bool,
+    /// FSR frame generation through AMD's own swap chain (`MIVC_FSR_FG_PROXY`); sent only on an AMD card.
+    pub amd_fsr_fg_proxy: bool,
 
     pub ray_tracing: bool,
     pub ambient_light: bool,
@@ -838,6 +842,8 @@ impl Default for LauncherConfig {
             frame_gen_multiplier: 2,
             hudless_fg: true,
             reflex_mode: "on".into(),
+            amd_antilag2: false,
+            amd_fsr_fg_proxy: false,
             ray_tracing: false,
             ambient_light: true,
             ambient_specular: true,
@@ -976,7 +982,7 @@ impl LauncherConfig {
                 effective_mult: 2,
                 max_mult: 8,
                 conflict_warning: Some(
-                    "* Incompatible with V-Sync ON â€” change Frame Cap to Unlocked or a numeric FPS limit to unlock Frame Generation.".into(),
+                    "* Incompatible with V-Sync ON — change Frame Cap to Unlocked or a numeric FPS limit to unlock Frame Generation.".into(),
                 ),
             };
         }
@@ -990,7 +996,7 @@ impl LauncherConfig {
                     effective_mult: 2,
                     max_mult: 4,
                     conflict_warning: Some(
-                        "* NVIDIA DLSS FG cannot run with Title Native upscaler â€” change Upscaler to Auto / NVIDIA DLSS, or switch Frame Gen to AMD FSR 3 / MVFG.".into(),
+                        "* NVIDIA DLSS FG cannot run with Title Native upscaler — change Upscaler to Auto / NVIDIA DLSS, or switch Frame Gen to AMD FSR 3 / MVFG.".into(),
                     ),
                 };
             }
@@ -1014,7 +1020,7 @@ impl LauncherConfig {
                     effective_mult: 2,
                     max_mult: 4,
                     conflict_warning: Some(
-                        "* NVIDIA Streamline SDK missing â€” install it in Performance > Upscaler SDKs or switch Frame Gen to Auto / MVFG.".into(),
+                        "* NVIDIA Streamline SDK missing — install it in Performance > Upscaler SDKs or switch Frame Gen to Auto / MVFG.".into(),
                     ),
                 };
             }
@@ -1038,7 +1044,7 @@ impl LauncherConfig {
                     effective_mult: 2,
                     max_mult: 2,
                     conflict_warning: Some(
-                        "* AMD FidelityFX SDK missing â€” install it in Performance > Upscaler SDKs or switch Frame Gen to Auto / MiamiVice MVFG.".into(),
+                        "* AMD FidelityFX SDK missing — install it in Performance > Upscaler SDKs or switch Frame Gen to Auto / MiamiVice MVFG.".into(),
                     ),
                 };
             }
@@ -1372,7 +1378,7 @@ impl LauncherConfig {
             "Off".into()
         };
         format!(
-            "Auto-Optimized ({} آ· {cpu_tier}): {} at {} Hz آ· {} fps lock آ· {} ({}) آ· {} آ· FG: {}",
+            "Auto-Optimized ({} · {cpu_tier}): {} at {} Hz · {} fps lock · {} ({}) · {} · FG: {}",
             self.preset.label(),
             self.resolution.label(),
             crate::gpu::normalize_refresh_hz(hw.refresh_hz),
@@ -1418,6 +1424,8 @@ impl LauncherConfig {
         cache_free_gb: Option<f64>,
     ) -> String {
         self.dstorage_hdd_io = game_is_hdd;
+        // The HDD layout only helps a hard drive; on an SSD it is left off.
+        self.hdd_layout_enabled = game_is_hdd;
         self.dstorage_staging_mb = if hw.is_8gb_tier() || hw.total_ram_mb <= 10_000 {
             128
         } else if game_is_hdd || hw.total_ram_mb < 28_000 {
@@ -1452,12 +1460,12 @@ impl LauncherConfig {
             cache_free_gb.map_or(0, |free| crate::gpu::recommended_store_cap_gb(cache_is_hdd, free));
 
         let tip = if cache_is_hdd {
-            " â€” tip: move Cache Folder to an SSD"
+            " — tip: move Cache Folder to an SSD"
         } else {
             ""
         };
         format!(
-            "Streaming Auto-Optimized (Game: {game_drive} آ· Cache: {cache_drive}): HDD Reader {}, {} MB staging, {} ms budget, {} PSO workers, stream budget {}, kept mips {}, store cap {}{tip}",
+            "Streaming Auto-Optimized (Game: {game_drive} · Cache: {cache_drive}): HDD Reader {}, {} MB staging, {} ms budget, {} PSO workers, stream budget {}, kept mips {}, store cap {}{tip}",
             if self.dstorage_hdd_io { "On" } else { "Off" },
             self.dstorage_staging_mb,
             self.texture_stage_ms,

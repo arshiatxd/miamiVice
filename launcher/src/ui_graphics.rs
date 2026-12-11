@@ -6,7 +6,7 @@ use crate::config::{
     GameOption, frame_lock_label,
 };
 use crate::descriptions::describe_setting;
-use crate::gpu::HardwareInfo;
+use crate::gpu::{GpuVendor, HardwareInfo};
 use crate::theme::{
     Palette, console_budget_pane, console_detail_pane, console_section_label, console_slider_row,
     console_dropdown_row, console_stepper_row, console_subtabs, console_toggle_row, primary_btn,
@@ -245,6 +245,32 @@ fn draw_display_tab(
     );
     if f_adv {
         *focus_key = "graphics_advanced".into();
+    }
+
+    // AMD-only options, shown only when an AMD card is detected.
+    if hw.vendor == GpuVendor::Amd {
+        let (_, f_al) = console_toggle_row(
+            ui,
+            pal,
+            focus_key == "amd_antilag2",
+            false,
+            "AMD Anti-Lag 2",
+            &mut cfg.amd_antilag2,
+        );
+        if f_al {
+            *focus_key = "amd_antilag2".into();
+        }
+        let (_, f_px) = console_toggle_row(
+            ui,
+            pal,
+            focus_key == "amd_fsr_fg_proxy",
+            false,
+            "FSR FG via AMD Swap Chain",
+            &mut cfg.amd_fsr_fg_proxy,
+        );
+        if f_px {
+            *focus_key = "amd_fsr_fg_proxy".into();
+        }
     }
 
     if cfg.preset == HardwarePreset::Custom {

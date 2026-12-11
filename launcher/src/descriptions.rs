@@ -437,6 +437,30 @@ pub fn describe_setting(
             },
             preview_kind: "none",
         },
+        "amd_antilag2" => SettingDoc {
+            title: "AMD Anti-Lag 2".into(),
+            summary: "Less delay between your input and the screen. AMD Radeon cards only; shown only on an AMD card.".into(),
+            value_name: if cfg.amd_antilag2 { "On" } else { "Off" }.into(),
+            value_detail: if cfg.amd_antilag2 {
+                "The driver holds each frame's start back so input is read as late as possible.".into()
+            } else {
+                "Off; standard frame timing.".into()
+            },
+            warning: None,
+            preview_kind: "fg",
+        },
+        "amd_fsr_fg_proxy" => SettingDoc {
+            title: "FSR Frame Generation via AMD Swap Chain".into(),
+            summary: "FSR frame generation runs through AMD's own swap chain, which generates and paces the frames. AMD Radeon cards only.".into(),
+            value_name: if cfg.amd_fsr_fg_proxy { "On" } else { "Off" }.into(),
+            value_detail: if cfg.amd_fsr_fg_proxy {
+                "AMD's swap chain paces the generated frames (FSR 3.1 by default). Needs FSR frame generation on.".into()
+            } else {
+                "Off; MiamiVice shows and paces the generated frames itself.".into()
+            },
+            warning: None,
+            preview_kind: "fg",
+        },
         "reflex" => SettingDoc {
             title: "NVIDIA Reflex Low Latency".into(),
             summary: "NVIDIA Reflex: less delay between your input and the screen. NVIDIA cards only.".into(),
