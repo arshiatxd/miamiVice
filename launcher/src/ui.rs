@@ -323,6 +323,9 @@ impl MiamiViceApp {
             spawn_update_check(Arc::clone(&updater), Some(cc.egui_ctx.clone()), false);
         }
 
+        if preview_mode.is_some() && std::env::var("MIVC_PREVIEW_THEME").as_deref() == Ok("light") {
+            cfg.dark_mode = false;
+        }
         let pal = if cfg.dark_mode { Palette::dark() } else { Palette::light() };
         apply_vice_theme(&cc.egui_ctx, &pal);
 
@@ -920,6 +923,28 @@ impl eframe::App for MiamiViceApp {
     /// Drives background worker polling, layout rendering, interactive tour, and screenshot export.
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.frame_tick = self.frame_tick.wrapping_add(1);
+        // Preview runs only (`MIVC_PREVIEW_STATE`): `MIVC_PREVIEW_SHOT=<file.png>` saves the window once it has
+        // settled, then closes it (screenshot review of every page and theme).
+        if let Ok(path) = std::env::var("MIVC_PREVIEW_SHOT")
+            && std::env::var_os("MIVC_PREVIEW_STATE").is_some()
+        {
+            if self.frame_tick == 45 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+            }
+            let shot = ctx.input(|i| {
+                i.raw.events.iter().find_map(|e| match e {
+                    egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                    _ => None,
+                })
+            });
+            if let Some(img) = shot {
+                let [w, h] = img.size;
+                let px: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+                let _ = image::save_buffer(&path, &px, w as u32, h as u32, image::ColorType::Rgba8);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            ctx.request_repaint();
+        }
         let pal = self.palette();
         if self.last_dark_applied != Some(self.cfg.dark_mode) {
             apply_vice_theme(ctx, &pal);
