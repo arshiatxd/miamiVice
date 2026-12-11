@@ -443,6 +443,125 @@ pub fn draw_saves_panel(
             }
         }
     });
+
+    ui.add_space(12.0);
+    draw_xbox_cloud(ui, pal, cfg, save_inv, req_refresh, toast_out, game_running);
+}
+
+/// The Xbox Save Transfer download is running; its result, for the notification.
+static XST_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static XST_RESULT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+// --- Xbox Cloud Saves ---
+/// Xbox cloud saves through Xbox-Save-Transfer: install, start, and saves both ways.
+fn draw_xbox_cloud(
+    ui: &mut Ui,
+    pal: &Palette,
+    cfg: &LauncherConfig,
+    save_inv: &SaveInventory,
+    req_refresh: &mut bool,
+    toast_out: &mut Option<String>,
+    game_running: bool,
+) {
+    use crate::xboxsaves as xst;
+    use std::sync::atomic::Ordering;
+
+    if let Some(msg) = XST_RESULT.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        *toast_out = Some(msg);
+    }
+    let busy = XST_BUSY.load(Ordering::Acquire);
+    if busy {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
+    }
+    let rt = cfg.runtime_dir.clone();
+    let installed = xst::installed(&rt);
+    let data = xst::data_dir(&rt);
+    let download = xst::newest_download(&data);
+    let provider = save_inv.active_saves_dir.as_deref().and_then(xst::provider_dir).unwrap_or_else(|| {
+        Path::new(&cfg.data_root)
+            .join("7952987A")
+            .join("saves")
+            .join("0009000000000001")
+            .join("00000000-0000-0000-0000-00007952987a")
+    });
+
+    rounded_card(ui, pal, |ui| {
+        section_header(ui, pal, "Xbox Cloud Saves (experimental)");
+        helper_text(
+            ui,
+            pal,
+            "Moves saves between your Xbox account's cloud and this PC with LotteWS's Xbox Save Transfer (GPL-3.0). It signs in through the Xbox app on this PC, reads and writes only GTA VI's cloud saves, and keeps a copy of each download. Local saves are already in the Xbox format, so they are copied as they are.",
+        );
+        helper_text(
+            ui,
+            pal,
+            "1. Sign in to the Xbox app with the account you play on; on the console, save, quit GTA VI and let it sync.  2. Open Xbox Save Transfer and use Download cloud saves.  3. Import Newest Download (your saves are backed up first).  To send saves back: Copy Local Saves to Download, then Refresh local files and upload in Xbox Save Transfer. Uploading closes GTA VI on the console.",
+        );
+        ui.add_space(4.0);
+        let status = match (&download, installed) {
+            (_, false) => "Xbox Save Transfer is not installed.".to_owned(),
+            (Some(d), true) => format!("Newest download: {}", d.display()),
+            (None, true) => "No cloud download yet.".to_owned(),
+        };
+        ui.label(RichText::new(status).size(11.5).color(pal.text_muted));
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            if !installed {
+                if ui.add_enabled(!busy, primary_btn(if busy { "Downloading..." } else { "Install Xbox Save Transfer" }, pal)).clicked()
+                    && !XST_BUSY.swap(true, Ordering::AcqRel)
+                {
+                    let rt = rt.clone();
+                    std::thread::spawn(move || {
+                        let msg = match xst::install(&rt) {
+                            Ok(m) | Err(m) => m,
+                        };
+                        *XST_RESULT.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg);
+                        XST_BUSY.store(false, Ordering::Release);
+                    });
+                }
+            } else if ui.add(primary_btn("Open Xbox Save Transfer", pal)).clicked() {
+                *toast_out = Some(match xst::start(&rt) {
+                    Ok(m) | Err(m) => m,
+                });
+            }
+            let can_import = download.is_some() && !game_running;
+            if ui
+                .add_enabled(can_import, soft_btn("Import Newest Download", pal))
+                .on_disabled_hover_text(if game_running { GAME_RUNNING_NOTE } else { "Download cloud saves in Xbox Save Transfer first." })
+                .clicked()
+                && let Some(d) = &download
+            {
+                let backed = if save_inv.active_saves_dir.is_some() {
+                    backup_all_saves(save_inv).map(|p| format!(" Your saves were backed up first to {}.", p.file_name().unwrap_or_default().to_string_lossy()))
+                } else {
+                    Ok(String::new())
+                };
+                *toast_out = Some(match backed.and_then(|b| xst::import_download(d, &provider).map(|n| (n, b))) {
+                    Ok((n, b)) => format!("{n} save container(s) imported from the Xbox cloud download.{b}"),
+                    Err(e) => e,
+                });
+                *req_refresh = true;
+            }
+            if ui
+                .add_enabled(download.is_some() && !game_running, soft_btn("Copy Local Saves to Download", pal))
+                .clicked()
+                && let Some(d) = &download
+            {
+                *toast_out = Some(match xst::export_to_download(d, &provider) {
+                    Ok(n) => format!("{n} file(s) copied into the download's editable files. In Xbox Save Transfer: Refresh local files, then Preview and upload."),
+                    Err(e) => e,
+                });
+            }
+            if let Some(d) = &download
+                && ui.add(soft_btn("Open Download Folder", pal)).clicked()
+            {
+                open_folder(d);
+            }
+            if ui.add(soft_btn("Open Page", pal)).clicked() {
+                crate::updater::open_url(xst::PAGE);
+            }
+        });
+    });
 }
 
 /// Renders transparent icon items with zero borders/boxes and a layered colored radial outer glow.

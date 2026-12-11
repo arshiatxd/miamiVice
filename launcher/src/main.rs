@@ -26,6 +26,7 @@ mod ui_perf;
 mod ui_saves;
 mod updater;
 mod win_proc;
+mod xboxsaves;
 
 use std::path::Path;
 use std::process::Command;
