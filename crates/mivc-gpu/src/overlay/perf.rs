@@ -1105,9 +1105,13 @@ mod sampler {
             };
 
             let [made, loaded, making, waiting] = crate::pipeline::host_counts();
-            let fg_label = crate::dlssfg::running()
-                .filter(|_| each > 0)
-                .map(|fg_gen| format!("{} {}x", fg_gen.name(), each + 1));
+            let fg_label = match crate::xefg::status() {
+                Some((version, shown)) => Some(format!("XeSS {version} {shown}x")),
+                None if crate::xefg::presents() => Some("XeSS (waiting)".to_owned()),
+                None => crate::dlssfg::running()
+                    .filter(|_| each > 0)
+                    .map(|fg_gen| format!("{} {}x", fg_gen.name(), each + 1)),
+            };
 
             PerfSnapshot {
                 mode,

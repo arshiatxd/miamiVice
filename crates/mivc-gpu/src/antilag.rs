@@ -113,7 +113,9 @@ fn wanted() -> bool {
 /// Whether frames are being generated: our own NGX/FSR path took a count at
 /// a present, or Streamline's DLSS-G is live and a count is asked for.
 fn fg_enabled() -> bool {
-    crate::dlssfg::generated_each() != 0 || (crate::slfg::live() && crate::dlssfg::asked_count() != 0)
+    crate::dlssfg::generated_each() != 0
+        || (crate::slfg::live() && crate::dlssfg::asked_count() != 0)
+        || crate::xefg::presents()
 }
 
 /// Made once on the host device, at the first frame without frame

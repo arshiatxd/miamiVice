@@ -14298,6 +14298,32 @@ impl Host {
                 unread.extend(from);
             }
             crate::barriers::record_textures(list, &read);
+            // Intel's swap chain takes the HUD-less picture as a legacy COPY_SOURCE state and moves it with legacy
+            // barriers, so the picture must be in exactly the COPY_SOURCE layout; taken there for the tag and back below.
+            let exact: Vec<[crate::barriers::Texture; 2]> = if whole && crate::xefg::presents() {
+                shown
+                    .layouts()
+                    .into_iter()
+                    .filter(|&(_, layout)| {
+                        layout != crate::barriers::LAYOUT_COPY_SOURCE
+                            && crate::barriers::holds(layout, crate::barriers::ACCESS_COPY_SOURCE)
+                    })
+                    .map(|(sub, layout)| crate::barriers::around(texture, sub, layout, crate::barriers::ACCESS_COPY_SOURCE))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if !exact.is_empty() {
+                crate::barriers::record_textures(list, &exact.iter().map(|b| b[0]).collect::<Vec<_>>());
+            }
+            // XeSS frame generation: the frame's inputs, with the picture before the interface planes as the
+            // HUD-less one. Copied whole, that is the game's picture; else the back buffer once the first plane is
+            // drawn on it, below (Intel's swap chain takes no HUD-less picture of another size than its back buffer).
+            if whole
+                && let Some(inputs) = crate::xefg::tag(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height])
+            {
+                copy.hold(Box::new(inputs));
+            }
             // The picture: the first plane, then the others over it. With
             // planes drawn, a saved frame is read from the picture.
             let drawn = !whole || !over.is_empty();
@@ -14314,6 +14340,10 @@ impl Host {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 if !whole {
                     crate::planes::record(self, list, &back, [width, height], format, texture, format, false);
+                    // Taken now (valid only now), before the interface planes go over it; left as a render target.
+                    if let Some(inputs) = crate::xefg::tag(list, &back, D3D12_RESOURCE_STATE_RENDER_TARGET, [width, height]) {
+                        copy.hold(Box::new(inputs));
+                    }
                 }
                 for plane in &over {
                     crate::planes::record(self, list, &back, [width, height], format, &plane.0.texture, plane.1, true);
@@ -14340,6 +14370,9 @@ impl Host {
             // Diagnostics: rows for the pass recorder's flash detector.
             #[cfg(feature = "diagnostics")]
             let rows = crate::passrec::rows(list, texture, frame);
+            if !exact.is_empty() {
+                crate::barriers::record_textures(list, &exact.iter().map(|b| b[1]).collect::<Vec<_>>());
+            }
             crate::barriers::record_textures(list, &unread);
             to(&mut state, D3D12_RESOURCE_STATE_PRESENT);
             if !p.uses_present_queue {
@@ -14492,7 +14525,9 @@ impl Host {
                 }
                 {
                     let _zone = mivc_tracy::zone!("swap chain Present");
+                    crate::xefg::before_present();
                     presented(p.swap_chain.Present(0, present_flags()));
+                    crate::xefg::after_present();
                 }
                 p.meter.frame(p.hwnd);
                 #[cfg(feature = "diagnostics")]
@@ -14526,7 +14561,9 @@ impl Host {
                 if streamline {
                     crate::slfg::before_present(crate::reflex::presenting(), [width, height]);
                 }
+                crate::xefg::before_present();
                 presented(p.swap_chain.Present(0, present_flags()));
+                crate::xefg::after_present();
                 if streamline {
                     crate::slfg::after_present();
                 }
@@ -14614,12 +14651,23 @@ impl Host {
             };
             // With Streamline's frame generation: through its factory proxy
             // and on its queue proxy, so the swap chain is its proxy.
-            let proxied = crate::slfg::swap_chain_factory(&factory).map(|(proxy, queue)| {
-                proxy.CreateSwapChainForHwnd(&queue, hwnd, &desc, None, None).and_then(|s| s.cast::<IDXGISwapChain3>())
-            });
+            // Intel's XeSS frame generation swap chain where it is asked for and can be made (`crate::xefg`); it
+            // generates and paces itself, so Streamline's and AMD's are not made over it.
+            let intel = crate::xefg::swap_chain(&factory, &self.device, &self.queues[crate::queues::GRAPHICS], hwnd, &desc);
+            let xess = intel.is_some();
+            let proxied = if xess {
+                None
+            } else {
+                crate::slfg::swap_chain_factory(&factory).map(|(proxy, queue)| {
+                    proxy.CreateSwapChainForHwnd(&queue, hwnd, &desc, None, None).and_then(|s| s.cast::<IDXGISwapChain3>())
+                })
+            };
             let present_queue = self.present_queue.as_ref().unwrap_or(&self.queues[crate::queues::GRAPHICS]);
             let streamline = matches!(proxied, Some(Ok(_)));
-            let (swap_chain, uses_present_queue) = match proxied {
+            let (swap_chain, uses_present_queue) = if let Some(intel) = intel {
+                (intel, false)
+            } else {
+                match proxied {
                 Some(Ok(swap_chain)) => {
                     crate::slfg::swap_chain_made(true, None);
                     (swap_chain, false)
@@ -14639,12 +14687,13 @@ impl Host {
                         .cast::<IDXGISwapChain3>()?,
                     self.present_queue.is_some(),
                 ),
+                }
             };
             // AMD's frame generation swap chain over ours, when asked for
             // (`crate::fsrfg::wrap`, never over Streamline's): FSR frame
             // generation then shows and paces its frames itself.
             // Where AMD's runtime took ours and failed, ours is made again.
-            let swap_chain = if streamline {
+            let swap_chain = if streamline || xess {
                 swap_chain
             } else {
                 match crate::fsrfg::wrap(swap_chain, present_queue) {
