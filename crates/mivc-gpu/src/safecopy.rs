@@ -44,10 +44,10 @@
 std::arch::global_asm!(
     ".section .text,\"xr\"",
     ".p2align 4",
-    ".globl larp_read_in_place",
-    ".def larp_read_in_place; .scl 2; .type 32; .endef",
-    ".seh_proc larp_read_in_place",
-    "larp_read_in_place:",
+    ".globl mivc_read_in_place",
+    ".def mivc_read_in_place; .scl 2; .type 32; .endef",
+    ".seh_proc mivc_read_in_place",
+    "mivc_read_in_place:",
     "push rdi",
     ".seh_pushreg rdi",
     "push rsi",
@@ -56,15 +56,15 @@ std::arch::global_asm!(
     "mov rdi, rcx",
     "mov rsi, rdx",
     "mov rcx, r8",
-    ".globl larp_read_in_place_at",
-    "larp_read_in_place_at:",
+    ".globl mivc_read_in_place_at",
+    "mivc_read_in_place_at:",
     "rep movsb",
     "xor eax, eax",
     "pop rsi",
     "pop rdi",
     "ret",
-    ".globl larp_read_in_place_fault",
-    "larp_read_in_place_fault:",
+    ".globl mivc_read_in_place_fault",
+    "mivc_read_in_place_fault:",
     "mov eax, 1",
     "pop rsi",
     "pop rdi",
@@ -76,10 +76,10 @@ std::arch::global_asm!(
 unsafe extern "C" {
     /// Copies `len` bytes from `src` to `dst`; 0 if done, 1 if a page
     /// faulted (part of `dst` may be written).
-    fn larp_read_in_place(dst: *mut u8, src: *const u8, len: usize) -> u32;
+    fn mivc_read_in_place(dst: *mut u8, src: *const u8, len: usize) -> u32;
     /// The copy instruction, and where a fault in it goes on.
-    static larp_read_in_place_at: u8;
-    static larp_read_in_place_fault: u8;
+    static mivc_read_in_place_at: u8;
+    static mivc_read_in_place_fault: u8;
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -98,12 +98,12 @@ fn install() {
                 return EXCEPTION_CONTINUE_SEARCH;
             }
             let context = &mut *(*info).ContextRecord;
-            if context.Rip as usize != std::ptr::addr_of!(larp_read_in_place_at) as usize {
+            if context.Rip as usize != std::ptr::addr_of!(mivc_read_in_place_at) as usize {
                 return EXCEPTION_CONTINUE_SEARCH;
             }
             // Not expected (the source is known readable, the destination
             // is ours): the kernel reads the range, as it would have.
-            context.Rip = std::ptr::addr_of!(larp_read_in_place_fault) as u64;
+            context.Rip = std::ptr::addr_of!(mivc_read_in_place_fault) as u64;
             EXCEPTION_CONTINUE_EXECUTION
         }
     }
@@ -276,7 +276,7 @@ pub(crate) fn copy_known(src: *const u8, dst: *mut u8, len: usize) -> bool {
         install();
         // SAFETY: `dst` is the caller's mapped writable memory of `len`
         // bytes; a fault reading the source goes to the failure return.
-        unsafe { larp_read_in_place(dst, src, len) == 0 }
+        unsafe { mivc_read_in_place(dst, src, len) == 0 }
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
@@ -321,7 +321,7 @@ pub(crate) fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
             // bytes; the source is committed readable memory of the
             // title's for the run (a fault goes to the failure return).
             let done = crate::vmcalls::timed(
-                || unsafe { larp_read_in_place(dst, src, len) } == 0,
+                || unsafe { mivc_read_in_place(dst, src, len) } == 0,
                 |_| crate::vmcalls::Vm::ReadInPlace,
             );
             step_read(if done { how::HEAPS } else { how::FAULTED });
@@ -354,7 +354,7 @@ pub(crate) fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
         // hand, or shown by views the runtime mapped committed, and stay
         // committed while `_held` is held.
         let done = crate::vmcalls::timed(
-            || unsafe { larp_read_in_place(dst, src, len) } == 0,
+            || unsafe { mivc_read_in_place(dst, src, len) } == 0,
             |_| crate::vmcalls::Vm::ReadInPlace,
         );
         step_read(if done { taken } else { how::FAULTED });

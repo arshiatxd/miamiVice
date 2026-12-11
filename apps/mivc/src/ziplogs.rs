@@ -1,4 +1,4 @@
-//! `larp zip-logs`: bundles the latest logs and settings into a single `.zip`
+//! `MiamiViceRuntime zip-logs`: bundles the latest logs and settings into a single `.zip`
 //! with the Windows username stripped out for safe bug reporting.
 
 use std::fs::{self, File};
@@ -135,8 +135,8 @@ fn write_zip(dest: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
     Ok(())
 }
 
-/// The controls file larp reads, the first of its places that is a file,
-/// in the order `gameinput::mouse` tries them: `LARP_CONTROLS_INI`
+/// The controls file MiamiVice reads, the first of its places that is a file,
+/// in the order `gameinput::mouse` tries them: `MIVC_CONTROLS_INI`
 /// (`explicit`, trimmed), `<root>\controls.ini`,
 /// `<root>\data\7952987A\controls.ini`, `<bin>\controls.ini`, then the working folder's (`cwd`).
 fn controls_file(
@@ -158,15 +158,15 @@ fn controls_file(
 }
 
 /// The data folders to take each title's `crashes.log` and `settings.ini`
-/// from, with the folder name they get in the zip: the one larp uses
-/// (`configured`, `mivc_core::Config`'s: `LARP_DATA_DIR`, else the user's
+/// from, with the folder name they get in the zip: the one MiamiVice uses
+/// (`configured`, `mivc_core::Config`'s: `MIVC_DATA_DIR`, else the user's
 /// folder) as `data`, and without the variable (`env_set`) the folder beside
-/// larp as well, which the launchers point the variable at.
+/// MiamiVice as well, which the launchers point the variable at.
 fn data_dirs(configured: Option<PathBuf>, env_set: bool, root: &Path) -> Vec<(&'static str, PathBuf)> {
     let beside = root.join("data");
     match configured {
         Some(dir) if env_set || dir == beside => vec![("data", dir)],
-        Some(dir) => vec![("data", dir), ("data-beside-larp", beside)],
+        Some(dir) => vec![("data", dir), ("data-beside-runtime", beside)],
         None => vec![("data", beside)],
     }
 }
@@ -179,7 +179,7 @@ pub fn run() -> Result<()> {
     let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
     let mut add_file = |zip_name: String, path: &Path| add_text_file(&mut entries, zip_name, path);
 
-    // 1. logs\*.log beside larp
+    // 1. logs\*.log beside MiamiVice
     for dir in [root.join("logs"), bin_dir.join("logs")] {
         if let Ok(rd) = fs::read_dir(&dir) {
             for ent in rd.flatten() {
@@ -315,7 +315,7 @@ mod place_tests {
         dir
     }
 
-    /// The controls file larp loads, in larp's order: `LARP_CONTROLS_INI`,
+    /// The controls file MiamiVice loads, in MiamiVice's order: `MIVC_CONTROLS_INI`,
     /// beside the folder of `bin`, the title's data folder there, then `bin`.
     #[test]
     fn the_controls_file_is_the_one_larp_reads() {
@@ -341,26 +341,26 @@ mod place_tests {
         std::fs::write(&elsewhere, "d").unwrap();
         let given = format!(" {} ", elsewhere.display());
         assert_eq!(controls_file(Some(&given), &root, &bin, None), Some(elsewhere.clone()));
-        // A path given that is not there: larp goes on to its own places.
+        // A path given that is not there: MiamiVice goes on to its own places.
         let missing = root.join("missing.ini").display().to_string();
         assert_eq!(controls_file(Some(&missing), &root, &bin, None), Some(root.join("controls.ini")));
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Without `LARP_DATA_DIR` larp keeps its data in the user's folder
-    /// (`mivc_core::Config`): that one is taken, and the folder beside larp
+    /// Without `MIVC_DATA_DIR` MiamiVice keeps its data in the user's folder
+    /// (`mivc_core::Config`): that one is taken, and the folder beside MiamiVice
     /// too, as the launchers use it. With the variable, that folder only.
     #[test]
     fn the_data_folders_are_the_ones_larp_writes() {
-        let root = Path::new("L:/Larp");
-        let user = PathBuf::from("U:/AppData/Local/larp/data");
+        let root = Path::new("L:/MiamiVice");
+        let user = PathBuf::from("U:/AppData/Local/miamivice/data");
         assert_eq!(
             data_dirs(Some(user.clone()), false, root),
-            vec![("data", user.clone()), ("data-beside-larp", root.join("data"))]
+            vec![("data", user.clone()), ("data-beside-runtime", root.join("data"))]
         );
         let set = PathBuf::from("D:/saves");
         assert_eq!(data_dirs(Some(set.clone()), true, root), vec![("data", set)]);
-        // The launchers point the variable beside larp: one folder, once.
+        // The launchers point the variable beside MiamiVice: one folder, once.
         assert_eq!(data_dirs(Some(root.join("data")), false, root), vec![("data", root.join("data"))]);
         assert_eq!(data_dirs(None, false, root), vec![("data", root.join("data"))]);
     }

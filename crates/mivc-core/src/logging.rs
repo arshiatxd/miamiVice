@@ -1,7 +1,7 @@
 //! One tracing setup for every binary.
 //!
-//! Filter with `LARP_LOG` (falls back to `RUST_LOG`), e.g.
-//! `LARP_LOG=mivc_loader=trace,info`. A plain release build logs info
+//! Filter with `MIVC_LOG` (falls back to `RUST_LOG`), e.g.
+//! `MIVC_LOG=mivc_loader=trace,info`. A plain release build logs info
 //! and above whatever the filter asks for; a build with the `diagnostics`
 //! feature can log every level and by default logs the layer's own debug
 //! lines too.
@@ -23,7 +23,7 @@
 //!   counters, once-per-kind notes, the debugging switches' states, and
 //!   events that come at most a few hundred times a run.
 //! - `trace`: one line per object, call or frame beyond that; shown only
-//!   when `LARP_LOG` asks for it.
+//!   when `MIVC_LOG` asks for it.
 //!
 //! # Form
 //!
@@ -52,8 +52,8 @@ const CAP: LevelFilter = if cfg!(feature = "diagnostics") {
     LevelFilter::INFO
 };
 
-/// The filter without `LARP_LOG`: info, and in a diagnostics build the
-/// debug lines of the layer's own crates (every target starting `larp`).
+/// The filter without `MIVC_LOG`: info, and in a diagnostics build the
+/// debug lines of the layer's own crates (every target starting `MiamiVice`).
 const DEFAULT: &str = if cfg!(feature = "diagnostics") {
     "info,mivc=debug"
 } else {

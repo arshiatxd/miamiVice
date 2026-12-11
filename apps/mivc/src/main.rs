@@ -1,4 +1,4 @@
-//! `larp`: the command-line front end.
+//! `MiamiVice`: the command-line front end.
 //!
 //! Every command reads the user's own files and writes only to stdout or to
 //! the user's cache directory (outside the repository).
@@ -86,7 +86,7 @@ enum Command {
     },
     /// Aggregate the imports of every PE image under the given paths and
     /// show which ones our runtime covers. Defaults to the game directory
-    /// (`LARP_GAME_DIR`).
+    /// (`MIVC_GAME_DIR`).
     Census {
         paths: Vec<PathBuf>,
         /// Do not count host pass-through as covered.
@@ -118,7 +118,7 @@ enum Command {
     /// translator and report what it cannot handle yet.
     Translate {
         paths: Vec<PathBuf>,
-        /// Check emitted DXIL with dxil.dll's validator (`LARP_DXIL`,
+        /// Check emitted DXIL with dxil.dll's validator (`MIVC_DXIL`,
         /// else the newest Windows SDK's).
         #[arg(long)]
         validate: bool,
@@ -187,8 +187,8 @@ enum Command {
         #[arg(last = true)]
         title_args: Vec<String>,
     },
-    /// Show the paths the environment gives (`LARP_GAME_DIR`,
-    /// `LARP_CACHE_DIR`, `LARP_DATA_DIR`) and check them.
+    /// Show the paths the environment gives (`MIVC_GAME_DIR`,
+    /// `MIVC_CACHE_DIR`, `MIVC_DATA_DIR`) and check them.
     Config,
     /// Bundle the latest logs and settings into a `.zip` with the Windows
     /// username stripped out for safe bug reports.
@@ -203,7 +203,7 @@ enum Command {
         /// Remove the "MiamiVice" profile and its old name "Larp (shader heap)" (requires Administrator).
         #[arg(long)]
         remove: bool,
-        /// Extra executable names to include alongside `larp.exe`.
+        /// Extra executable names to include alongside `MiamiViceRuntime.exe`.
         #[arg(long = "exe", value_name = "EXE")]
         exes: Vec<String>,
     },
@@ -336,10 +336,10 @@ fn main() -> Result<()> {
             anyhow::ensure!(title.is_file(), "title executable not found at {}", title.display());
             if let Some(j) = jobs {
                 // SAFETY: single-threaded before spawning child process.
-                unsafe { std::env::set_var("LARP_PRELOAD_THREADS", j.to_string()) };
+                unsafe { std::env::set_var("MIVC_PRELOAD_THREADS", j.to_string()) };
             }
             // SAFETY: single-threaded before spawning child process.
-            unsafe { std::env::set_var("LARP_PRELOAD", "1") };
+            unsafe { std::env::set_var("MIVC_PRELOAD", "1") };
             let exe = std::env::current_exe()?;
             let status = std::process::Command::new(exe)
                 .args(["run", "--execute"])
@@ -489,17 +489,17 @@ fn show_config() -> Result<()> {
     Ok(())
 }
 
-/// Paths given on the command line, or the game directory (`LARP_GAME_DIR`).
+/// Paths given on the command line, or the game directory (`MIVC_GAME_DIR`).
 pub(crate) fn default_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     if !paths.is_empty() {
         return Ok(paths);
     }
     let game = mivc_core::Config::load()?.game_dir;
-    anyhow::ensure!(game.is_some(), "no paths given and LARP_GAME_DIR is not set");
+    anyhow::ensure!(game.is_some(), "no paths given and MIVC_GAME_DIR is not set");
     Ok(game.into_iter().collect())
 }
 
-/// Parses the diagnostic null-slot override. Trim shell-added whitespace, as other LARP switches do.
+/// Parses the diagnostic null-slot override. Trim shell-added whitespace, as other MIVC switches do.
 fn view_limit_from_env(value: Option<&str>) -> Option<u32> {
     value.and_then(|value| value.trim().parse().ok())
 }

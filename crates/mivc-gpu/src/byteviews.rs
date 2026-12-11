@@ -21,7 +21,7 @@
 //! it every buffer view is made that way; where it has not (vkd3d-proton),
 //! by element as before.
 //!
-//! `LARP_BYTE_VIEWS=0` makes every buffer view by element, as on a device
+//! `MIVC_BYTE_VIEWS=0` makes every buffer view by element, as on a device
 //! without them, so a device removal that goes with this path can be told
 //! from one that does not (a view ending past 4 GiB is then refused again).
 

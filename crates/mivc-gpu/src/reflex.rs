@@ -197,7 +197,7 @@ fn wanted_now() -> u8 {
         static PAUSED_SAID: AtomicBool = AtomicBool::new(false);
         if !PAUSED_SAID.swap(true, Relaxed) {
             tracing::info!(
-                "Reflex: paused while external frame generation is active (set LARP_REFLEX_SLEEP=1 to force on)"
+                "Reflex: paused while external frame generation is active (set MIVC_REFLEX_SLEEP=1 to force on)"
             );
         }
     }
@@ -410,7 +410,7 @@ fn should_sleep(override_val: Option<bool>, streamline: bool, external_fg_active
 }
 
 /// Optional explicit override for pre-tick Reflex sleep (`MIVC_REFLEX_SLEEP` /
-/// `LARP_REFLEX_SLEEP`). When unset, pre-tick sleep stays enabled normally and
+/// `MIVC_REFLEX_SLEEP`). When unset, pre-tick sleep stays enabled normally and
 /// under Streamline DLSS FG, and is skipped during external FSR/MVFG frame
 /// generation because out-of-band pacer presents confuse NVAPI sleep timing.
 fn sleep_override() -> Option<bool> {

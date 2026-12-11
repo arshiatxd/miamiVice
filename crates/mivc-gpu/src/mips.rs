@@ -110,7 +110,7 @@
 //! host texture of a description and first level is one shape,
 //! `crate::texevents::handle_shape`; the kind and `shifted` change only
 //! where the read's bytes lie, which the detiling undoes). That is a
-//! premise, checked by `LARP_KEPT_CHECK` ([`kept_check`]).
+//! premise, checked by `MIVC_KEPT_CHECK` ([`kept_check`]).
 //!
 //! The store ([`Store`], under the handles' lock) indexes every complete
 //! such texture on the card by its name, with its users: the handles that
@@ -224,7 +224,7 @@
 //! name; a name found with another description than the change's (the name
 //! does not name one texture); a read made for a change answered from the
 //! store; levels detiled again that differ from what filled the found
-//! texture (`LARP_KEPT_CHECK`); no budget reported for the card.
+//! texture (`MIVC_KEPT_CHECK`); no budget reported for the card.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -1702,7 +1702,7 @@ impl Store {
         self.going.retain(|&(started, at, _)| finished < started || frame < at + GOING_FRAMES);
         let Some(f) = crate::cardmem::figures() else {
             premise(KEPT_NO_BUDGET, || {
-                "the system reports no budget for the card's memory: nothing is kept, or up to LARP_KEPT_MIPS_MB if set"
+                "the system reports no budget for the card's memory: nothing is kept, or up to MIVC_KEPT_MIPS_MB if set"
                     .into()
             });
             self.limit = kept_limit(None, kept_cap());
@@ -1828,7 +1828,7 @@ pub(crate) fn submission() {
     with_mips(|m| m.store.trim());
 }
 
-/// Diagnostics builds with `LARP_KEPT_CHECK=1` (read once): a change
+/// Diagnostics builds with `MIVC_KEPT_CHECK=1` (read once): a change
 /// answered from the store is still read and detiled as before, and the
 /// hash of each piece it detiles is compared with the hash of what filled
 /// the found texture there ([`Stored::hashes`], made at its fill and
@@ -2629,7 +2629,7 @@ const PREMISE_NAMES: [&str; PREMISES] = [
     "a mip texture with no name (no file record for its texinfo, or the texinfo before its file's table): never kept",
     "a name found in the store with another description than the change's (the name does not name one texture)",
     "a read made for a change answered from the store",
-    "a piece of a found texture detiled again differs from what filled it (LARP_KEPT_CHECK; expected 0)",
+    "a piece of a found texture detiled again differs from what filled it (MIVC_KEPT_CHECK; expected 0)",
     "no budget reported for the card's memory (nothing is kept)",
 ];
 /// Since the start, in every build.

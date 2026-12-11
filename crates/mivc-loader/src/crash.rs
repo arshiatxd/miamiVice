@@ -382,7 +382,7 @@ fn writes_zero(record: &windows_sys::Win32::System::Diagnostics::Debug::EXCEPTIO
         && record.ExceptionInformation[1] == 0
 }
 
-/// `LARP_STACKS_AT_KILL=1`: on the first such write, every other thread's
+/// `MIVC_STACKS_AT_KILL=1`: on the first such write, every other thread's
 /// stack, to name what the frame loop was stuck in.
 fn stacks_at_kill() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

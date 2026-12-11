@@ -1,4 +1,4 @@
-//! `larp nv-profile`: NVIDIA's shader heap for the game, through the driver's own profiles.
+//! `MiamiViceRuntime nv-profile`: NVIDIA's shader heap for the game, through the driver's own profiles.
 //!
 //! Ported from Darner (`nvprofile.rs`, GPL-3.0-or-later).
 //! The driver keeps the compiled code of every pipeline in a heap of 512 MiB by default.

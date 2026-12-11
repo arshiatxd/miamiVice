@@ -35,7 +35,7 @@ const LOW: u32 = 1 << 24;
 /// Input bytes per schedule round.
 const ROUND_BYTES: usize = 8;
 
-/// The tables larp ships with (see [`Tables::parse`]).
+/// The tables MiamiVice ships with (see [`Tables::parse`]).
 const BUILTIN: &[u8] = include_bytes!("bcpack-tables.bin");
 
 /// Explicit output-compatibility version bumped only when decoded output
@@ -129,7 +129,7 @@ impl Reader<'_> {
 }
 
 impl Tables {
-    /// The tables larp ships with.
+    /// The tables MiamiVice ships with.
     pub fn builtin() -> Result<Tables, Error> {
         Tables::parse(BUILTIN)
     }
@@ -1223,7 +1223,7 @@ mod tests {
     /// The BC7 dictionary as the console's decoder reads it: the word after
     /// the widths is pixel 0's index (the widths again in all entries but the
     /// first), so set 1 holds only the spilled 32nd word. The old reading
-    /// (`LARP_BCPACK_OLD_BC7=1`) is the same words one pixel earlier.
+    /// (`MIVC_BCPACK_OLD_BC7=1`) is the same words one pixel earlier.
     #[test]
     fn bc7_dictionary_indices_line_up() {
         let (new, old) = (

@@ -276,7 +276,7 @@ fn budget_from(from: u8) -> &'static str {
     }
 }
 
-/// The budget the launch asked for (`larp run --stream-budget`) takes
+/// The budget the launch asked for (`MiamiViceRuntime run --stream-budget`) takes
 /// the place of the title's, with the category budgets lowered in its
 /// ratio. Where the launch asked for none and the adapter's dedicated
 /// memory is under 11.5 GB, [`auto_stream_budget`] picks a lowered budget.

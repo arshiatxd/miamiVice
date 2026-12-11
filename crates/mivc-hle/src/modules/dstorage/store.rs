@@ -24,7 +24,7 @@
 //!
 //! Entries are written by one thread from a queue of at most 256 MiB of
 //! decoded bytes; a result that does not fit is not stored (counted). The
-//! store stops taking entries at `LARP_DSTORAGE_CACHE_GB` of data
+//! store stops taking entries at `MIVC_DSTORAGE_CACHE_GB` of data
 //! (256 by default).
 
 use std::cell::RefCell;
@@ -41,7 +41,7 @@ use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 
 use super::{BCPACK, MEMORY_SOURCE, Request, ZLIB};
 
-/// `LARP_DSTORAGE_CACHE_CHECK=1`, diagnostics builds: a hit is decoded
+/// `MIVC_DSTORAGE_CACHE_CHECK=1`, diagnostics builds: a hit is decoded
 /// as well and the two compared.
 pub(crate) fn check() -> bool {
     static CHECK: OnceLock<bool> = OnceLock::new();
@@ -781,7 +781,7 @@ fn write(store: &Store, mut files: Files) {
                 if !FULL.swap(true, Relaxed) {
                     tracing::debug!(
                         cap_mb = store.cap >> 20,
-                        "dstorage store: full (LARP_DSTORAGE_CACHE_GB); nothing more is stored"
+                        "dstorage store: full (MIVC_DSTORAGE_CACHE_GB); nothing more is stored"
                     );
                 }
                 OVER_CAP.fetch_add(1, Relaxed);

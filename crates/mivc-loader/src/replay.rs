@@ -202,10 +202,10 @@ macro_rules! run {
 std::arch::global_asm!(
     concat!(
         "
-        .globl larp_replay_thunk
-        .def larp_replay_thunk; .scl 2; .type 32; .endef
-        .seh_proc larp_replay_thunk
-    larp_replay_thunk:
+        .globl mivc_replay_thunk
+        .def mivc_replay_thunk; .scl 2; .type 32; .endef
+        .seh_proc mivc_replay_thunk
+    mivc_replay_thunk:
         mov rax, gs:[0x58]
         test rax, rax
         jz 5f
@@ -290,7 +290,7 @@ std::arch::global_asm!(
 );
 
 unsafe extern "C" {
-    fn larp_replay_thunk();
+    fn mivc_replay_thunk();
 }
 
 /// The first whole instructions of the function at `target`, five bytes or
@@ -413,7 +413,7 @@ pub unsafe fn replay_install(functions: &[(usize, usize, u32)]) -> Vec<(usize, D
         code[..2].copy_from_slice(&[0x49, 0xBB]);
         code[2..10].copy_from_slice(&(entry as *const Entry as u64).to_le_bytes());
         code[10..12].copy_from_slice(&[0x48, 0xB8]);
-        code[12..20].copy_from_slice(&(larp_replay_thunk as *const () as u64).to_le_bytes());
+        code[12..20].copy_from_slice(&(mivc_replay_thunk as *const () as u64).to_le_bytes());
         code[20..22].copy_from_slice(&[0xFF, 0xE0]);
         // SAFETY: inside the allocation above, still writable.
         unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), (stubs + i * STUB) as *mut u8, STUB) };

@@ -1,5 +1,5 @@
 // The layer's use of D3D12 Memory Allocator (D3D12MemAlloc.h, D3D12MemAlloc.cpp: AMD's, v3.3.0, as
-// released; LICENSE.txt, NOTICES.txt), as C functions for `larp_gpu::texheap`.
+// released; LICENSE.txt, NOTICES.txt), as C functions for `mivc_gpu::texheap`.
 //
 // A texture is placed in a piece of a heap of one of three pools of the allocator's: by what the heap
 // may hold (textures that are targets, and those that are not: as the lowest heap tier wants them),
@@ -38,7 +38,7 @@ static D3D12_HEAP_FLAGS holds(int target) {
 }
 
 // The allocator and its pools of heaps of `block` bytes.
-extern "C" HRESULT larp_d3d12ma_create(ID3D12Device* device, IDXGIAdapter* adapter, UINT64 block, Heaps** heaps) {
+extern "C" HRESULT mivc_d3d12ma_create(ID3D12Device* device, IDXGIAdapter* adapter, UINT64 block, Heaps** heaps) {
     *heaps = nullptr;
     D3D12MA::ALLOCATOR_DESC desc = {};
     desc.pDevice = device;
@@ -94,7 +94,7 @@ static bool on_4k(ID3D12Device* device, D3D12_RESOURCE_DESC* desc, D3D12_RESOURC
 
 // A texture of `desc` in `state`, placed in a piece of `info`'s size and alignment (what the device
 // answered for `desc`) of a heap, of the pool of the textures on 4 KiB with `on_small`; `how` as
-// `larp_d3d12ma_texture`'s, without the 4.
+// `mivc_d3d12ma_texture`'s, without the 4.
 static HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DESC* desc,
                      const D3D12_RESOURCE_ALLOCATION_INFO* info, bool on_small, D3D12_RESOURCE_STATES state, BOOL grow,
                      ID3D12Resource** texture, UINT32* how) {
@@ -139,7 +139,7 @@ static HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DE
 // larger than a heap gets a heap of its own (`how` 2). `how` has 4 added for a texture placed on
 // 4 KiB, and `saved` is what that took less than the default alignment would have. A texture the
 // device said it places on 4 KiB and then does not is placed at the default alignment.
-extern "C" HRESULT larp_d3d12ma_texture(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DESC* asked,
+extern "C" HRESULT mivc_d3d12ma_texture(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DESC* asked,
                                            D3D12_RESOURCE_STATES state, BOOL grow, ID3D12Resource** texture,
                                            UINT64* bytes, UINT32* how, UINT64* saved) {
     *texture = nullptr;
@@ -164,7 +164,7 @@ extern "C" HRESULT larp_d3d12ma_texture(Heaps* heaps, ID3D12Device* device, cons
 
 // The bytes of the allocator's heaps of the card's own memory, and those of them in pieces taken (the
 // allocator's own counts; no pass over its heaps).
-extern "C" void larp_d3d12ma_bytes(Heaps* heaps, UINT64* all, UINT64* taken) {
+extern "C" void mivc_d3d12ma_bytes(Heaps* heaps, UINT64* all, UINT64* taken) {
     D3D12MA::Budget own = {};
     heaps->allocator->GetBudget(&own, nullptr);
     *all = own.Stats.BlockBytes;
@@ -172,8 +172,8 @@ extern "C" void larp_d3d12ma_bytes(Heaps* heaps, UINT64* all, UINT64* taken) {
 }
 
 // The pools' heaps: their count and bytes (a pass over them, for a line said now and then). What
-// `larp_d3d12ma_bytes` counts beyond these bytes is in heaps of one texture.
-extern "C" void larp_d3d12ma_blocks(Heaps* heaps, UINT64* count, UINT64* bytes) {
+// `mivc_d3d12ma_bytes` counts beyond these bytes is in heaps of one texture.
+extern "C" void mivc_d3d12ma_blocks(Heaps* heaps, UINT64* count, UINT64* bytes) {
     *count = 0;
     *bytes = 0;
     for (D3D12MA::Pool* pool : heaps->pools) {

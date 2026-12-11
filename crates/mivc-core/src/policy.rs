@@ -1,6 +1,6 @@
 //! Rule #1, enforced at runtime: game-derived data never lands in the repo.
 //!
-//! Everything larp produces from the user's files (converted assets,
+//! Everything MiamiVice produces from the user's files (converted assets,
 //! prepared images, shader caches, crash dumps) is as much "from the game"
 //! as the files themselves. Every tool that writes such output must call
 //! [`ensure_outside_repo`] on the destination first.

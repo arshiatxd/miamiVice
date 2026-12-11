@@ -1,4 +1,4 @@
-//! HDR10 presentation (`LARP_HDR=1`): queries the host display's HDR luminance
+//! HDR10 presentation (`MIVC_HDR=1`): queries the host display's HDR luminance
 //! via `IDXGIOutput6::GetDesc1` for `XDisplayTryEnableHdrMode` and configures
 //! the swap chain color space (`DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020`).
 //!
@@ -32,7 +32,7 @@ pub fn hdr_active() -> bool {
     HDR_ACTIVE.load(Ordering::Relaxed)
 }
 
-/// SDR UI paper white brightness in nits on an HDR10 output (`LARP_HDR_PAPER_WHITE`, 80..=500, default 150).
+/// SDR UI paper white brightness in nits on an HDR10 output (`MIVC_HDR_PAPER_WHITE`, 80..=500, default 150).
 pub fn paper_white() -> f32 {
     static NITS: OnceLock<f32> = OnceLock::new();
     *NITS.get_or_init(|| {
@@ -57,7 +57,7 @@ fn output_desc() -> Option<DXGI_OUTPUT_DESC1> {
 }
 
 /// Host display HDR luminance `[min, max, max_full_frame]` in nits when
-/// `LARP_HDR=1` and the Windows display is in HDR mode.
+/// `MIVC_HDR=1` and the Windows display is in HDR mode.
 pub fn display_info() -> Option<[f32; 3]> {
     static INFO: OnceLock<Option<[f32; 3]>> = OnceLock::new();
     *INFO.get_or_init(|| {
@@ -110,7 +110,7 @@ pub fn display_info() -> Option<[f32; 3]> {
     })
 }
 
-/// Configures the swap chain color space for HDR10 when `LARP_HDR=1` is active
+/// Configures the swap chain color space for HDR10 when `MIVC_HDR=1` is active
 /// and the back buffer is 10-bit (`DXGI_FORMAT_R10G10B10A2_UNORM`).
 pub(crate) fn apply_swap_chain(swap_chain: &IDXGISwapChain3, format: DXGI_FORMAT) {
     let want_hdr = display_info().is_some() && format == DXGI_FORMAT_R10G10B10A2_UNORM;

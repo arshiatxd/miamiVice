@@ -46,7 +46,7 @@ pub(crate) fn counts() -> (u64, u64) {
 /// program's key takes its own, [`cached`]), of this file (the entries' encoding), of
 /// the package version, and of the translation settings it runs with (the loop limit, the view heap's null slot and the
 /// end of the title's slots there, the clean-up passes, and every
-/// `LARP_` switch a translation reads, `mivc_shader::SWITCHES`).
+/// `MIVC_` switch a translation reads, `mivc_shader::SWITCHES`).
 fn build() -> &'static [u8; 32] {
     static BUILD: OnceLock<[u8; 32]> = OnceLock::new();
     BUILD.get_or_init(|| {
@@ -54,7 +54,7 @@ fn build() -> &'static [u8; 32] {
         if limit != mivc_shader::emit::DEFAULT_LOOP_LIMIT {
             tracing::info!(
                 limit,
-                "LARP_SHADER_LOOP_LIMIT: translated loops stop sooner"
+                "MIVC_SHADER_LOOP_LIMIT: translated loops stop sooner"
             );
         }
         let mut hash = blake3::Hasher::new();
@@ -79,7 +79,7 @@ fn build() -> &'static [u8; 32] {
         hash.update(&[u8::from(mivc_shader::emit::host_nvidia())]);
         hash.update(&[u8::from(mivc_shader::emit::host_is_amd())]);
         // And whether the BVH builder's atomics are fenced (on by default on
-        // AMD; `MIVC_BVH_FENCES` is not one of the `LARP_` names below).
+        // AMD; `MIVC_BVH_FENCES` is not one of the `MIVC_` names below).
         hash.update(&[u8::from(mivc_shader::emit::bvh_fences_enabled())]);
         // And whether heap indices are read as one value for the wave (on by
         // default on AMD; `MIVC_HEAP_FIRST_LANE` overrides).
@@ -97,7 +97,7 @@ fn build() -> &'static [u8; 32] {
         for name in mivc_shader::SWITCHES {
             hash.update(name.as_bytes());
             hash.update(b"=");
-            if let Some(value) = std::env::var_os(name) {
+            if let Some(value) = mivc_core::env_os(name) {
                 hash.update(value.as_encoded_bytes());
             }
             hash.update(&[0]);

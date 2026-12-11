@@ -1,4 +1,4 @@
-//! PIX on Windows (`LARP_PIX=1`): Microsoft's capture libraries loaded
+//! PIX on Windows (`MIVC_PIX=1`): Microsoft's capture libraries loaded
 //! before the host device is made.
 //!
 //! PIX takes a GPU capture (a frame's D3D12 calls, each timed when it is
@@ -53,12 +53,12 @@ pub(crate) fn load() {
         let module = unsafe { LoadLibraryW(wide.as_ptr()) };
         if module.is_null() {
             let error = std::io::Error::last_os_error();
-            tracing::warn!(path = %path.display(), %error, "PIX (LARP_PIX): a capture library did not load");
+            tracing::warn!(path = %path.display(), %error, "PIX (MIVC_PIX): a capture library did not load");
         } else {
             if name == "WinPixGpuCapturer.dll" {
                 CAPTURING.store(true, Ordering::Relaxed);
             }
-            tracing::debug!(path = %path.display(), "PIX (LARP_PIX): capture library loaded; PIX can attach to the process");
+            tracing::debug!(path = %path.display(), "PIX (MIVC_PIX): capture library loaded; PIX can attach to the process");
         }
     }
 }

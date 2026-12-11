@@ -197,7 +197,7 @@ impl MiamiViceApp {
         };
         let mut bind_context = BindContext::OnFoot;
 
-        let preview_mode = std::env::var("MIAMIVICE_PREVIEW_STATE").ok();
+        let preview_mode = std::env::var("MIVC_PREVIEW_STATE").or_else(|_| std::env::var("MIAMIVICE_PREVIEW_STATE")).ok();
         let mut tab = Tab::Home;
         let mut gfx_subtab = 0usize;
         let mut gfx_focus_key = String::from("preset");
@@ -371,7 +371,7 @@ impl MiamiViceApp {
         }
 
         let mut worker_state = WorkerState::default();
-        if std::env::var("MIAMIVICE_PREVIEW_STATE").as_deref() == Ok("performance_paused") {
+        if std::env::var("MIVC_PREVIEW_STATE").or_else(|_| std::env::var("MIAMIVICE_PREVIEW_STATE")).as_deref() == Ok("performance_paused") {
             worker_state.paused = true;
             worker_state.progress = 0.92;
             worker_state.status = "Paused at 92% — click Play to resume".into();
@@ -1042,7 +1042,7 @@ impl eframe::App for MiamiViceApp {
                         }
                         ui.add_space(12.0);
                         let mut scroll = ScrollArea::vertical().id_salt("main_scroll");
-                        if std::env::var("MIAMIVICE_PREVIEW_STATE").as_deref() == Ok("saves_editor") {
+                        if std::env::var("MIVC_PREVIEW_STATE").or_else(|_| std::env::var("MIAMIVICE_PREVIEW_STATE")).as_deref() == Ok("saves_editor") {
                             scroll = scroll.vertical_scroll_offset(265.0);
                         }
                         scroll.show(ui, |ui| {
@@ -1267,7 +1267,7 @@ impl eframe::App for MiamiViceApp {
 
         self.refresh_dirty();
 
-        if let Ok(shot_path) = std::env::var("MIAMIVICE_SCREENSHOT") {
+        if let Ok(shot_path) = std::env::var("MIVC_SCREENSHOT").or_else(|_| std::env::var("MIAMIVICE_SCREENSHOT")) {
             let captured = ctx.input(|i| {
                 i.events.iter().find_map(|ev| match ev {
                     egui::Event::Screenshot { image, .. } => Some(image.clone()),

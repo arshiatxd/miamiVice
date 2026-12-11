@@ -4,7 +4,7 @@
 //! while none is connected, the keyboard drives one
 //! stand-in gamepad (`FALLBACK_BUTTONS`). The keyboard is a device of its own
 //! too. A poll thread turns host state into readings (a new one per change)
-//! and runs device callbacks on connect and disconnect. `LARP_INPUT_SCRIPT`
+//! and runs device callbacks on connect and disconnect. `MIVC_INPUT_SCRIPT`
 //! plays a script of presses on host slot 0 (`script`).
 #![allow(non_snake_case)]
 // Title code calls these through the objects, passing pointers the real API
@@ -67,7 +67,7 @@ pub fn xinput_pad_present() -> bool {
     false
 }
 
-/// Installs the DualSense adaptive-trigger hook when `LARP_DS_TRIGGERS=1` is set.
+/// Installs the DualSense adaptive-trigger hook when `MIVC_DS_TRIGGERS=1` is set.
 pub fn install_dualsense_triggers() {
     playstation::install_hook();
 }
@@ -855,7 +855,7 @@ impl Hub {
             let mut source = lock(&self.source);
             let wait = asked.elapsed();
             let mut pads: [_; PADS] = std::array::from_fn(|slot| source.pad(slot));
-            // `LARP_TRAINER=1`: publish host pad buttons to Z-ROX's shared page and hold menu buttons while open.
+            // `MIVC_TRAINER=1`: publish host pad buttons to Z-ROX's shared page and hold menu buttons while open.
             let all_buttons = pads.iter().flatten().fold(0u32, |b, p| b | p.buttons);
             let held_by_trainer = menu_share::exchange(all_buttons);
             if held_by_trainer != 0 {
@@ -1838,7 +1838,7 @@ mod host {
 
 }
 
-/// `LARP_TRAINER=1` (off by default): a page shared with a mod menu running inside the title
+/// `MIVC_TRAINER=1` (off by default): a page shared with a mod menu running inside the title
 /// (the Z-ROX trainer). We publish the host pads' buttons there, and while the menu says it is
 /// open, the buttons that drive it (D-pad, A, B, LB, RB) are held back from the title, so they
 /// move the menu and not the game. The menu writes a heartbeat; one that stops (the menu gone)
@@ -1882,7 +1882,7 @@ mod menu_share {
         let page = unsafe { &*(at as *const Page) };
         page.version.store(1, Ordering::Relaxed);
         page.magic.store(MAGIC, Ordering::Release);
-        tracing::info!("trainer menu page mapped (LARP_TRAINER=1)");
+        tracing::info!("trainer menu page mapped (MIVC_TRAINER=1)");
         Some(page)
     }
 

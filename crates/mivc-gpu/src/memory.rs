@@ -152,7 +152,7 @@ fn orphaned(holders: usize, used: u64, now: u64) -> bool {
     holders == 1 && used + IDLE_FRAMES <= now
 }
 
-/// Whether [`Memory::orphans`] runs: `LARP_MEMORY_ORPHANS=1`, off unless
+/// Whether [`Memory::orphans`] runs: `MIVC_MEMORY_ORPHANS=1`, off unless
 /// set. A shader that reaches such a copy's pages after it is let go reads
 /// zeros for a frame where it read the copy's last contents, which no run
 /// in the world has been checked for yet (#468).

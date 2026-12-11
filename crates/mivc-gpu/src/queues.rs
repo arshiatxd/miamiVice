@@ -87,7 +87,7 @@ pub(crate) fn for_kind(kind: u32) -> usize {
     if kind == 2 && !one() { COMPUTE } else { GRAPHICS }
 }
 
-/// `LARP_ONE_QUEUE=1`: the title's compute queues' submissions run on
+/// `MIVC_ONE_QUEUE=1`: the title's compute queues' submissions run on
 /// the graphics host queue too, in the order they are submitted, to tell
 /// whether a fault needs the two queues.
 fn one() -> bool {

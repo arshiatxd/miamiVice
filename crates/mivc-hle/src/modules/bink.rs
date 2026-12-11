@@ -1,10 +1,10 @@
-//! Skipping the title's Bink movies (`LARP_SKIP_BINK`). The title's own
+//! Skipping the title's Bink movies (`MIVC_SKIP_BINK`). The title's own
 //! Bink DLL stays loaded and opens every movie as before, but a movie that is
 //! skipped is put on its last frame before its first one is shown and no
 //! frame of it is decoded, so the title's own end-of-movie check ends it at
 //! once. Off unless asked for: `1` skips the movies that do not loop (logos,
 //! intros), `all` those that loop too (menu backgrounds, which then stay
-//! dark). `LARP_SKIP_INTRO=1` skips only the intro, straight to the menu:
+//! dark). `MIVC_SKIP_INTRO=1` skips only the intro, straight to the menu:
 //! the title opens its movies from memory, so no name reaches the DLL, and
 //! the intro is the first movie, skipped only when its size and length are
 //! the intro's ([`INTRO`]); no later movie is skipped.
@@ -24,7 +24,7 @@
 //! Written by C-GDev (fork PR 613, 75fe122c; the idea from XCL PR #1053,
 //! code written anew for VIctory's loader), as carried in
 //! CuteBooty/victory-8gb and lobomfz/VIctory-xmem (0a4aadf, 25b1a09);
-//! the `VICTORY_` switches renamed `LARP_` for this tree.
+//! the `VICTORY_` switches renamed `MIVC_` for this tree.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -63,7 +63,7 @@ fn parse_mode(value: Option<&OsStr>) -> Mode {
         v => {
             tracing::warn!(
                 value = v,
-                "LARP_SKIP_BINK: expected 1 or all; not skipping"
+                "MIVC_SKIP_BINK: expected 1 or all; not skipping"
             );
             Mode::Off
         }
@@ -252,7 +252,7 @@ wrapper!(next_frame, 7, 0);
 wrapper!(goto, 8, 0);
 
 /// Resolves through `inner`, binding the title's Bink exports to the
-/// wrappers above when `LARP_SKIP_BINK` asks for it.
+/// wrappers above when `MIVC_SKIP_BINK` asks for it.
 pub struct SkipMovies<'a> {
     pub inner: &'a dyn ImportResolver,
 }

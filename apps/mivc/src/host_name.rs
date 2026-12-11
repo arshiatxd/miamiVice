@@ -1,4 +1,4 @@
-//! `LARP_HOST_NAME=<file name>`: the name the process' main module goes by
+//! `MIVC_HOST_NAME=<file name>`: the name the process' main module goes by
 //! while mods load.
 //!
 //! Some proxy DLLs and mods only start in a host program they know: in
@@ -6,9 +6,9 @@
 //! and stay inactive in any other process. Windows takes that name from the
 //! loader's entry for the main module (`PEB.Ldr`, the entry whose base is
 //! `PEB.ImageBaseAddress`). While `mods::load_all` loads `winmm.dll` (a
-//! proxy beside `larp.exe`), MFG Unlocker and `mods\`, that entry's
+//! proxy beside `MiamiViceRuntime.exe`), MFG Unlocker and `mods\`, that entry's
 //! `FullDllName` and `BaseDllName` carry the configured file name, in the
-//! same folder; afterwards they are put back, so `larp.exe`'s own later
+//! same folder; afterwards they are put back, so `MiamiViceRuntime.exe`'s own later
 //! uses of its path (`std::env::current_exe`, a relaunch) see the real one.
 //! Unset (the default), nothing changes.
 
@@ -22,9 +22,9 @@ pub fn configured() -> Option<String> {
     if !valid(name) {
         tracing::warn!(
             value = name,
-            "LARP_HOST_NAME is not a plain file name (e.g. `host.exe`): ignored"
+            "MIVC_HOST_NAME is not a plain file name (e.g. `host.exe`): ignored"
         );
-        eprintln!("LARP_HOST_NAME={name} is not a plain file name: ignored.");
+        eprintln!("MIVC_HOST_NAME={name} is not a plain file name: ignored.");
         return None;
     }
     Some(name.to_owned())
@@ -64,7 +64,7 @@ fn rename_main_module(_name: &str) -> Option<()> {
     None
 }
 
-/// Keeps the main module under `LARP_HOST_NAME` until dropped (see `apply`).
+/// Keeps the main module under `MIVC_HOST_NAME` until dropped (see `apply`).
 pub struct Guard {
     /// Held for its drop, which restores the main module's name.
     #[cfg(windows)]
@@ -73,17 +73,17 @@ pub struct Guard {
 }
 
 impl Guard {
-    /// The name the main module is shown under, if `LARP_HOST_NAME` took effect.
+    /// The name the main module is shown under, if `MIVC_HOST_NAME` took effect.
     pub fn shown_as(&self) -> Option<&str> {
         self.name.as_deref()
     }
 }
 
-/// Shows the main module as `LARP_HOST_NAME` when that is set and usable.
+/// Shows the main module as `MIVC_HOST_NAME` when that is set and usable.
 ///
 /// Call this before anything that can load a mod: a library loaded early (the
 /// NVIDIA API in `advisor::check`, for one) can pull in a `winmm.dll` proxy
-/// beside `larp.exe` as its own dependency, and the proxy reads the host's
+/// beside `MiamiViceRuntime.exe` as its own dependency, and the proxy reads the host's
 /// name once, when it loads.
 pub fn apply() -> Guard {
     let Some(name) = configured() else {
@@ -95,9 +95,9 @@ pub fn apply() -> Guard {
     };
     let renamed = rename_main_module(&name);
     if renamed.is_some() {
-        tracing::info!(name = %name, "main module shown under LARP_HOST_NAME until the mods are loaded");
+        tracing::info!(name = %name, "main module shown under MIVC_HOST_NAME until the mods are loaded");
     } else {
-        tracing::warn!(name = %name, "LARP_HOST_NAME: main module entry not found, name unchanged");
+        tracing::warn!(name = %name, "MIVC_HOST_NAME: main module entry not found, name unchanged");
     }
     Guard {
         name: renamed.is_some().then_some(name),

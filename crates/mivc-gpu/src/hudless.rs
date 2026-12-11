@@ -39,7 +39,7 @@ pub(crate) const INTERFACE_COMPOSITE: [&str; 2] = ["0602c2384acbb3b2", "a78d088f
 
 /// Whether draws are looked at for the colour without the interface:
 /// frame generation is on (`crate::dlssfg`), and the capture has not been
-/// switched off with `LARP_FG_HUDLESS=0` (the escape hatch if the composite
+/// switched off with `MIVC_FG_HUDLESS=0` (the escape hatch if the composite
 /// detection ever misbehaves on a machine: frame generation then works
 /// exactly as it did before this capture existed).
 #[inline]
@@ -52,7 +52,7 @@ pub(crate) fn wanted() -> bool {
         OFF.store(off, Ordering::Relaxed);
         CHECKED.store(true, Ordering::Relaxed);
         if off {
-            tracing::info!("hudless: LARP_FG_HUDLESS=0, interface capture off");
+            tracing::info!("hudless: MIVC_FG_HUDLESS=0, interface capture off");
         }
     }
     !OFF.load(Ordering::Relaxed) && crate::dlssfg::generated_each() != 0

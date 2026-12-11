@@ -2361,7 +2361,7 @@ mod tests {
             );
             bad += u32::from(walked != counted || errors > 0);
         }
-        assert!(streams > 0, "LARP_XMA_STREAMS contains no .xma files");
+        assert!(streams > 0, "MIVC_XMA_STREAMS contains no .xma files");
         assert_eq!(bad, 0);
     }
 

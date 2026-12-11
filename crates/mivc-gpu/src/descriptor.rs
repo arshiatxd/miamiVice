@@ -807,7 +807,7 @@ fn mip_words(shape: u32, handle: u64) -> [u32; 2] {
 /// Kept for the run they took 16.7 GB after 70 minutes and the frame time
 /// doubled, which is the slowdown and the stuttering sound after long play.
 /// A descriptor names the view it was written with for a frame or a few, so
-/// the oldest of a million are long out of use. `LARP_OWNERLESS_VIEWS=<n>`
+/// the oldest of a million are long out of use. `MIVC_OWNERLESS_VIEWS=<n>`
 /// keeps `n` (0: all, as before).
 fn ownerless_cap() -> usize {
     static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();

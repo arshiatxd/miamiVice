@@ -1,4 +1,4 @@
-//! Startup hardware & driver health advisor for `larp`.
+//! Startup hardware & driver health advisor for `MiamiVice`.
 //!
 //! Checks (read-only, sub-millisecond, no admin required):
 //! 1. Whether an NVIDIA GPU still has the default 512 MiB shader heap (`0x001ABC0F`),

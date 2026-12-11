@@ -1,5 +1,5 @@
 //! Diagnostics: why the refreshes of host copies ask what was written
-//! (`LARP_ASK_WHY=1`, diagnostics builds; off by default). Nothing here
+//! (`MIVC_ASK_WHY=1`, diagnostics builds; off by default). Nothing here
 //! changes what the layer does.
 //!
 //! The unit is one call of `Shadow::update` (or `Shadow::take_exact`, the
@@ -154,7 +154,7 @@ mod on {
 
     use super::{Ask, WHO_WORDS, WHOS, Who};
 
-    /// Whether the table is kept (`LARP_ASK_WHY=1`). Off, nothing here
+    /// Whether the table is kept (`MIVC_ASK_WHY=1`). Off, nothing here
     /// is reached past this test.
     #[inline]
     pub(crate) fn on() -> bool {
@@ -727,7 +727,7 @@ mod on {
         let distinct: u64 = res.values().map(|r| r.copies).sum();
         let sum = |f: fn(&Row) -> u64| rows.values().map(f).sum::<u64>();
         tracing::debug!(
-            "  why refreshes ask (LARP_ASK_WHY), per frame: {:.0} refreshes (calls of Shadow::update and take_exact, \
+            "  why refreshes ask (MIVC_ASK_WHY), per frame: {:.0} refreshes (calls of Shadow::update and take_exact, \
              each the merged steps of one copy) of {:.0} distinct host copies ({:.1} a copy), {:.0} asked what was \
              written in {:.0} askings, {:.1} ms, about {:.1} MB; {:.0} repeat a (copy, range) refreshed earlier in the \
              frame, {:.0} of those asked, {:.0} of those found nothing written (asked for nothing); since the start \

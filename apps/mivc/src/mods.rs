@@ -1,23 +1,23 @@
-//! Native mod DLL/ASI loader and MFG Unlocker loader for `larp`.
+//! Native mod DLL/ASI loader and MFG Unlocker loader for `MiamiVice`.
 //!
-//! - `LARP_MFG_UNLOCKER=1` (or `true`/`on`) or `LARP_MFG_UNLOCKER_DLL=<path>`: enables the
+//! - `MIVC_MFG_UNLOCKER=1` (or `true`/`on`) or `MIVC_MFG_UNLOCKER_DLL=<path>`: enables the
 //!   built-in native MFG unlocker (`2x`–`6x` on RTX 40 Ada / RTX 50 Blackwell) and also loads
 //!   an external MFG Unlocker DLL (`winmm.dll` or `MFGUnlocker.dll`) before the D3D12 device or
 //!   Streamline initializes when present (picking Streamline automatically if external proxy +
 //!   Streamline files exist on RTX 30/20-series GPUs via `fg_choice`).
-//! - Built-in `mods\` loader: loads every `.dll` / `.asi` in `<larp-root>\mods`, `<exe-dir>\mods`,
-//!   and `%LOCALAPPDATA%\larp\mods` (deduplicated by filename). Set `LARP_NO_MODS=1` to disable.
-//! - A `winmm.dll` proxy beside `larp.exe`: `winmm.dll` is delay-loaded (`build.rs`), so it is
+//! - Built-in `mods\` loader: loads every `.dll` / `.asi` in `<install-root>\mods`, `<exe-dir>\mods`,
+//!   and `%LOCALAPPDATA%\miamivice\mods` (deduplicated by filename). Set `MIVC_NO_MODS=1` to disable.
+//! - A `winmm.dll` proxy beside `MiamiViceRuntime.exe`: `winmm.dll` is delay-loaded (`build.rs`), so it is
 //!   loaded here, first, by its full path, instead of while Windows starts the process (the
 //!   log and the run summary say which `winmm.dll` was loaded and from where).
-//! - `LARP_HOST_NAME=<file name>` (`host_name`): the main module goes by that name while all of
+//! - `MIVC_HOST_NAME=<file name>` (`host_name`): the main module goes by that name while all of
 //!   the above load, for mods that only start in a host program they know.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// Non-system `winmm.dll` proxy loaded beside `larp.exe` by [`load_winmm`].
+/// Non-system `winmm.dll` proxy loaded beside `MiamiViceRuntime.exe` by [`load_winmm`].
 static WINMM_PROXY: OnceLock<PathBuf> = OnceLock::new();
 
 #[cfg(windows)]
@@ -74,8 +74,8 @@ fn mfg_candidates() -> Vec<PathBuf> {
     if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
         dirs.push(local.join("miamivice").join("mfg"));
         dirs.push(local.join("miamivice").join("mfg-unlocker"));
-        dirs.push(local.join("larp").join("mfg"));
-        dirs.push(local.join("larp").join("mfg-unlocker"));
+        dirs.push(local.join("miamivice").join("mfg"));
+        dirs.push(local.join("miamivice").join("mfg-unlocker"));
         dirs.push(local.join("darner").join("mfg"));
         dirs.push(local.join("darner").join("mfg-unlocker"));
     }
@@ -252,7 +252,7 @@ fn frame_generation_on(value: Option<&str>) -> bool {
     value.is_some_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "" | "off" | "0" | "none" | "1x"))
 }
 
-/// Where sdli1995's dlssg_sm86 is, from `MIVC_DLSSG_SM86` (the `LARP_` and
+/// Where sdli1995's dlssg_sm86 is, from `MIVC_DLSSG_SM86` (the `MIVC_` and
 /// other prefixes are accepted too): a folder, or `1`/`on` for
 /// `mfg\dlssg_sm86` beside the runtime; unset, `0` or `off`: not loaded.
 fn sm86_dir(value: Option<&str>, exe_dir: Option<&Path>) -> Option<PathBuf> {
@@ -331,7 +331,7 @@ fn warn_ampere_external_unlocker_dlss() {
     );
 }
 
-/// Loads `.dll` and `.asi` mods from `<larp-root>\mods`, `<exe-dir>\mods`, and `%LOCALAPPDATA%\larp\mods`.
+/// Loads `.dll` and `.asi` mods from `<install-root>\mods`, `<exe-dir>\mods`, and `%LOCALAPPDATA%\miamivice\mods`.
 pub fn load_mods() {
     if mivc_core::env("MIVC_NO_MODS").is_ok_and(|v| v.trim() == "1") {
         return;
@@ -346,7 +346,7 @@ pub fn load_mods() {
         }
     }
     if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
-        dirs.push(local.join("larp").join("mods"));
+        dirs.push(local.join("miamivice").join("mods"));
     }
 
     let mut seen_names: HashSet<String> = HashSet::new();
@@ -404,7 +404,7 @@ pub fn load_mods() {
     }
 }
 
-/// Loads MFG Unlocker, `winmm.dll` (a proxy beside `larp.exe`, else Windows'
+/// Loads MFG Unlocker, `winmm.dll` (a proxy beside `MiamiViceRuntime.exe`, else Windows'
 /// own), and `mods\`, in that order. `host` (from `host_name::apply`,
 /// called before anything else that can load a mod) is dropped, and the main
 /// module's real name back, when they are loaded.
@@ -417,7 +417,7 @@ pub fn load_all(host: crate::host_name::Guard) {
 }
 
 /// Loads (or finds) `winmm.dll` and says which one it is: the proxy beside
-/// `larp.exe`, loaded by its full path, or Windows' own. Skips loading if
+/// `MiamiViceRuntime.exe`, loaded by its full path, or Windows' own. Skips loading if
 /// an external MFG Unlocker already loaded.
 #[cfg(windows)]
 fn load_winmm(host_name: Option<&str>) {
@@ -476,14 +476,14 @@ fn load_winmm(host_name: Option<&str>) {
     if !is_system {
         let _ = WINMM_PROXY.set(PathBuf::from(&path));
     }
-    let kind = if is_system { "Windows' own" } else { "proxy beside larp" };
+    let kind = if is_system { "Windows' own" } else { "proxy beside MiamiVice" };
     let when = if already { "already loaded at startup" } else { "loaded now" };
     let host = host_name.map_or("real name".to_owned(), |n| format!("shown as {n}"));
     tracing::info!(path = %path, kind, when, host = %host, "winmm.dll");
     println!("mods           winmm.dll: {path} ({kind}, {when}); program {host} while it loaded");
     if !is_system && !mfg_asked() {
         tracing::info!(
-            "if this winmm.dll is MFG Unlocker, enable F10 -> Start -> MFG Unlocker (or LARP_MFG_UNLOCKER=1) and place Streamline DLLs in bin\\streamline\\"
+            "if this winmm.dll is MFG Unlocker, enable F10 -> Start -> MFG Unlocker (or MIVC_MFG_UNLOCKER=1) and place Streamline DLLs in bin\\streamline\\"
         );
     }
     if is_system && beside.is_some() {
@@ -597,10 +597,10 @@ mod fg_choice_tests {
 
     #[test]
     fn the_warning_names_the_missing_streamline_file_and_its_folders() {
-        let streamline = missed("sl.interposer.dll", &[r"C:\larp\bin\streamline", r"C:\larp\bin\dlss"]);
+        let streamline = missed("sl.interposer.dll", &[r"C:\MiamiVice\bin\streamline", r"C:\MiamiVice\bin\dlss"]);
         let text = fg_warning(Missing::Streamline, Some(&streamline), &[]);
         assert!(text.contains("Streamline's sl.interposer.dll was not found"), "{text}");
-        assert!(text.contains(r"C:\larp\bin\streamline, C:\larp\bin\dlss"), "{text}");
+        assert!(text.contains(r"C:\MiamiVice\bin\streamline, C:\MiamiVice\bin\dlss"), "{text}");
         assert!(text.contains("MIVC_STREAMLINE_DIR"), "{text}");
         assert!(!text.contains("winmm.dll"), "{text}");
         assert_eq!(text.lines().count(), 2, "{text}");
@@ -615,9 +615,9 @@ mod fg_choice_tests {
 
     #[test]
     fn the_warning_names_the_missing_proxy_and_where_it_was_looked_for() {
-        let proxy = [PathBuf::from(r"C:\larp\bin\mfg\winmm.dll"), PathBuf::from(r"C:\larp\mfg\winmm.dll")];
+        let proxy = [PathBuf::from(r"C:\MiamiVice\bin\mfg\winmm.dll"), PathBuf::from(r"C:\MiamiVice\mfg\winmm.dll")];
         let text = fg_warning(Missing::Proxy, None, &proxy);
-        assert!(text.contains(r"looked for: C:\larp\bin\mfg\winmm.dll, C:\larp\mfg\winmm.dll"), "{text}");
+        assert!(text.contains(r"looked for: C:\MiamiVice\bin\mfg\winmm.dll, C:\MiamiVice\mfg\winmm.dll"), "{text}");
         assert!(text.contains("MIVC_MFG_UNLOCKER_DLL"), "{text}");
         assert!(!text.contains("Streamline"), "{text}");
         assert_eq!(text.lines().count(), 2, "{text}");
@@ -625,8 +625,8 @@ mod fg_choice_tests {
 
     #[test]
     fn the_warning_of_both_says_each_and_what_to_do_on_indented_lines() {
-        let streamline = missed("sl.interposer.dll", &[r"C:\larp\bin\streamline"]);
-        let proxy = [PathBuf::from(r"C:\larp\bin\mfg\winmm.dll")];
+        let streamline = missed("sl.interposer.dll", &[r"C:\MiamiVice\bin\streamline"]);
+        let proxy = [PathBuf::from(r"C:\MiamiVice\bin\mfg\winmm.dll")];
         let text = fg_warning(Missing::Both, Some(&streamline), &proxy);
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 4, "{text}");

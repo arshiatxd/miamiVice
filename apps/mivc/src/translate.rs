@@ -574,7 +574,7 @@ fn check(
     if t.list && shader.root_srvs.contains(&emit::SLOT_SHIFTS) {
         t.lines.push(format!("{}  adds raw view shifts (t253)", label()));
     }
-    // `LARP_EMIT_DUMP` with `--list`: every emitted shader as a file.
+    // `MIVC_EMIT_DUMP` with `--list`: every emitted shader as a file.
     if t.list
         && let Ok(dir) = mivc_core::env("MIVC_EMIT_DUMP")
     {

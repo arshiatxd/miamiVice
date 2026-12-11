@@ -7,7 +7,7 @@
 //! independent CPU-visible VRAM path for those NVIDIA configurations.
 //!
 //! Opt-in via the F10 menu (`nvapi_cvv = on` in `settings.ini`, takes effect on next start) or
-//! `LARP_CVV=1` (off by default; when off, `nvapi64.dll` is not loaded and default behaviour is
+//! `MIVC_CVV=1` (off by default; when off, `nvapi64.dll` is not loaded and default behaviour is
 //! unchanged).
 
 use std::ffi::c_void;
@@ -152,7 +152,7 @@ pub(crate) fn has_expanded_bar(total: u64) -> bool {
 }
 
 /// Total bytes of NVAPI CPU-visible video memory reported for `device`, cached once per process.
-/// Opt-in via F10 (`nvapi_cvv = on`) or `LARP_CVV=1`.
+/// Opt-in via F10 (`nvapi_cvv = on`) or `MIVC_CVV=1`.
 pub(crate) fn cpu_visible_vidmem(device: &ID3D12Device) -> Option<u64> {
     static TOTAL: OnceLock<Option<u64>> = OnceLock::new();
     *TOTAL.get_or_init(|| {

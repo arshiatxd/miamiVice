@@ -1,5 +1,5 @@
 //! NVIDIA DLSS or AMD FSR in place of the title's FidelityFX upscaler
-//! (on by default; `LARP_UPSCALER=off` leaves the title as it is).
+//! (on by default; `MIVC_UPSCALER=off` leaves the title as it is).
 //!
 //! The title calls FidelityFX through four imports of
 //! `amd_fidelityfx_loader_xbox.dll`; `apps/mivc` puts [`create_context`],
@@ -817,7 +817,7 @@ fn export(module: usize, name: &std::ffi::CStr) -> Result<usize, String> {
     }
 }
 
-/// The model folder (`LARP_DLSS_PATH`), or `dlss\` beside `larp.exe` if present:
+/// The model folder (`MIVC_DLSS_PATH`), or `dlss\` beside `MiamiViceRuntime.exe` if present:
 /// NGX looks for its models there after the program's own folder.
 pub(crate) fn model_folder() -> Option<String> {
     folder_of(mivc_core::env("MIVC_DLSS_PATH").ok()).or_else(|| {
@@ -841,18 +841,18 @@ fn a_variable_that_is_unset_empty_or_blank_names_no_folder() {
     for value in [None, Some(""), Some("  "), Some("\t")] {
         assert_eq!(folder_of(value.map(str::to_owned)), None, "{value:?}");
     }
-    let named = Some(r"C:\Larp\bin\dlss".to_owned());
+    let named = Some(r"C:\MiamiVice\bin\dlss".to_owned());
     assert_eq!(folder_of(named.clone()), named);
 }
 
-/// NGX's own log lines (`LARP_DLSS_LOG=1`).
+/// NGX's own log lines (`MIVC_DLSS_LOG=1`).
 unsafe extern "C" fn ngx_log(message: *const u8, _level: u32, _feature: i32) {
     if message.is_null() {
         return;
     }
     // SAFETY: NGX passes a terminated string, valid for the call.
     let text = unsafe { std::ffi::CStr::from_ptr(message.cast()) };
-    // This callback is registered only when LARP_DLSS_LOG=1. Keep it at INFO
+    // This callback is registered only when MIVC_DLSS_LOG=1. Keep it at INFO
     // so an opt-in NGX capture is available in ordinary release builds too;
     // the release logging cap intentionally filters DEBUG events.
     tracing::info!(
@@ -871,10 +871,10 @@ fn probe(allocate: GetParams, destroy: DestroyParams) -> Option<Layout> {
             return None;
         }
         let map = Map { params, layout };
-        map.set_u32(c"larp.probe.u32", 0x1234_5678);
-        map.set_f32(c"larp.probe.f32", 2.5);
-        let whole = map.get_u32(c"larp.probe.u32") == Some(0x1234_5678)
-            && map.get(layout.get_f32, c"larp.probe.f32").map(|v| v as u32) == Some(2.5f32.to_bits());
+        map.set_u32(c"mivc.probe.u32", 0x1234_5678);
+        map.set_f32(c"mivc.probe.f32", 2.5);
+        let whole = map.get_u32(c"mivc.probe.u32") == Some(0x1234_5678)
+            && map.get(layout.get_f32, c"mivc.probe.f32").map(|v| v as u32) == Some(2.5f32.to_bits());
         // SAFETY: a map from `allocate`.
         unsafe { destroy(params) };
         if whole {
@@ -884,7 +884,7 @@ fn probe(allocate: GetParams, destroy: DestroyParams) -> Option<Layout> {
     None
 }
 
-/// The preset asked (`LARP_DLSS_PRESET`: a letter or the number), else
+/// The preset asked (`MIVC_DLSS_PRESET`: a letter or the number), else
 /// [`AUTO`] (each mode's own preset).
 fn preset() -> u32 {
     match mivc_core::env("MIVC_DLSS_PRESET") {
@@ -1027,7 +1027,7 @@ pub fn prepare() -> Result<String, String> {
             "DLSS is not available (SuperSampling.Available {available:?}, FeatureInitResult {}; \
              model folder {})",
             init_result_text(init_result),
-            model.as_deref().unwrap_or("none: LARP_DLSS_PATH unset")
+            model.as_deref().unwrap_or("none: MIVC_DLSS_PATH unset")
         ));
     }
     let preset = preset();
@@ -1048,7 +1048,7 @@ pub fn prepare() -> Result<String, String> {
         model.as_deref().unwrap_or("none (the program's own)"),
         preset_name(preset),
         layout.name,
-        if negate_jitter { ", jitter negated (LARP_DLSS_JITTER=negate)" } else { "" }
+        if negate_jitter { ", jitter negated (MIVC_DLSS_JITTER=negate)" } else { "" }
     ))
 }
 
@@ -1848,7 +1848,7 @@ pub(crate) fn report(frames: f64) {
     let pre = pre.map_or("none".to_owned(), |(p, bad)| format!("{}..{}, {bad} not finite", p[0], p[1]));
     let fsr = crate::fsr::report(frames);
     tracing::debug!(
-        "  upscaler (LARP_UPSCALER) per frame: DLSS {:.2} evaluated, {:.2} failed, {:.2} resets, {:.2} dispatches \
+        "  upscaler (MIVC_UPSCALER) per frame: DLSS {:.2} evaluated, {:.2} failed, {:.2} resets, {:.2} dispatches \
          with nothing recorded (no host list or resource), {:.2} without an exposure texture; {fsr}; queries {:.2} \
          phase counts, {:.2} jitters, {:.2} memory, {:.2} other; jitter passed {jitter}; pre-exposure passed {pre}; \
          last render {}x{}, output {}x{}; since the start {} DLSS features made, {} released, {} mode picks answered \

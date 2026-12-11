@@ -273,7 +273,7 @@ pub(crate) fn report(frames: f64) {
     crate::memory::report(frames);
 }
 
-/// The title's programs that walk structures (`image_bvh*`): larp hash,
+/// The title's programs that walk structures (`image_bvh*`): MiamiVice hash,
 /// name.
 #[cfg(feature = "diagnostics")]
 const WALKERS: [(&str, &str); 13] = [
@@ -292,7 +292,7 @@ const WALKERS: [(&str, &str); 13] = [
     ("f607780aa8e502d0", "IrradianceCache_ShadowTrace_WithFar"),
 ];
 
-/// In the timing run (`LARP_GPU_TIMING`): the card's time of each program that walks
+/// In the timing run (`MIVC_GPU_TIMING`): the card's time of each program that walks
 /// structures (diagnostics). `by`: the commands' time by what they ran (`copystat.rs`): count,
 /// microseconds, the longest.
 #[cfg(feature = "diagnostics")]

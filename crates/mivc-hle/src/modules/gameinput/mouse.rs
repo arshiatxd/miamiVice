@@ -1,10 +1,10 @@
-//! Full Mouse & Keyboard support for `larp` (`LARP_CONTROLS=auto|mnk|pad`).
+//! Full Mouse & Keyboard support for `MiamiVice` (`MIVC_CONTROLS=auto|mnk|pad`).
 //!
 //! - Raw Input (`WM_INPUT`) mouse look mapped smoothly to the right analog stick
 //! - Mouse buttons: LMB = Right Trigger (Shoot/Gas), RMB = Left Trigger (Aim/Brake),
 //!   MMB = Right Stick Click, XButton1 = LB, XButton2 = RB
-//! - Scroll wheel (`WM_MOUSEWHEEL`) for weapon/radio cycling (`LARP_WHEEL_SENS`, `LARP_WHEEL_SCROLL_INVERT`)
-//! - Natural PC action-game keybinds + customizable `controls.ini` beside `larp`
+//! - Scroll wheel (`WM_MOUSEWHEEL`) for weapon/radio cycling (`MIVC_WHEEL_SENS`, `MIVC_WHEEL_SCROLL_INVERT`)
+//! - Natural PC action-game keybinds + customizable `controls.ini` beside `MiamiVice`
 //! - Auto cursor capture on window click (when in `mnk` mode or no controller used),
 //!   auto release on focus loss, `F10` menu open, or `Alt+Tab`
 //! - While captured, the OS cursor is centre-locked (`ClipCursor` 1×1) so relative
@@ -70,21 +70,21 @@ static CONFIG_REV: AtomicU64 = AtomicU64::new(0);
 static SENS_BITS: AtomicU32 = AtomicU32::new(0);
 static INVERT_Y: AtomicBool = AtomicBool::new(false);
 static WHEEL_INVERT: AtomicBool = AtomicBool::new(false);
-/// `lmb_melee` / `LARP_LMB_MELEE` (on by default): on foot and unarmed, the
+/// `lmb_melee` / `MIVC_LMB_MELEE` (on by default): on foot and unarmed, the
 /// left mouse button also presses X (melee). Needs the weapon read
 /// (`crate::vehicle::is_unarmed`, build 1.0.2.1).
 static LMB_MELEE: AtomicBool = AtomicBool::new(true);
 /// `scroll_weapons` (on by default): the mouse wheel presses D-pad Left / Right.
 static SCROLL_WEAPONS: AtomicBool = AtomicBool::new(true);
-/// `ads_sensitivity` / `LARP_ADS_SENS` (1.0 by default: no change): the look
+/// `ads_sensitivity` / `MIVC_ADS_SENS` (1.0 by default: no change): the look
 /// sensitivity multiplier while aiming a weapon on foot (stick and direct camera).
 static ADS_SENS_BITS: AtomicU32 = AtomicU32::new(0);
 /// Aiming a weapon on foot now (set by `mnk_pad`).
 static ARMED_AIMING: AtomicBool = AtomicBool::new(false);
-/// `walk_scale` / `LARP_WALK_SCALE`: the left stick's length while the walk key is held.
+/// `walk_scale` / `MIVC_WALK_SCALE`: the left stick's length while the walk key is held.
 static WALK_SCALE_BITS: AtomicU32 = AtomicU32::new(0);
 const DEFAULT_WALK_SCALE: f32 = 0.4;
-/// Vehicle camera auto-center mode (`vehicle_auto_center` / `LARP_VEHICLE_AUTO_CENTER`).
+/// Vehicle camera auto-center mode (`vehicle_auto_center` / `MIVC_VEHICLE_AUTO_CENTER`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum AutoCenterMode {
@@ -133,7 +133,7 @@ impl AutoCenterMode {
 }
 
 static VEHICLE_AUTO_CENTER_MODE: AtomicU8 = AtomicU8::new(AutoCenterMode::On as u8);
-/// `keyboard_driving` / `LARP_KEYBOARD_DRIVING` (off by default; `crate::vehicle`).
+/// `keyboard_driving` / `MIVC_KEYBOARD_DRIVING` (off by default; `crate::vehicle`).
 static KEYBOARD_DRIVING: AtomicBool = AtomicBool::new(false);
 /// The capture was let go because the world map opened; taken back when it closes.
 static MAP_RELEASED: AtomicBool = AtomicBool::new(false);
@@ -145,7 +145,7 @@ const MENU_CAP_F10_PENDING: u8 = 1;
 const MENU_CAP_OPEN: u8 = 2;
 static MENU_CAPTURE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(MENU_CAP_IDLE);
 /// True while the player holds `right_stick_mouse` (default Alt) under
-/// `LARP_MOUSE_CAMERA=direct` to steer the 360-degree Right Stick with the mouse.
+/// `MIVC_MOUSE_CAMERA=direct` to steer the 360-degree Right Stick with the mouse.
 static RIGHT_STICK_MOUSE_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Cached map-open flag updated every 8 ms poll so high-rate `WM_INPUT` packets
 /// avoid calling `mapmouse::is_map_active()` during live captured gameplay (with
@@ -337,14 +337,14 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         key: "right_stick_mouse",
         aliases: &["rightstickmouse"],
         label: "Mouse -> Right stick",
-        about: "Hold under LARP_MOUSE_CAMERA=direct to steer the 360-degree Right Stick with mouse (minigames).",
+        about: "Hold under MIVC_MOUSE_CAMERA=direct to steer the 360-degree Right Stick with mouse (minigames).",
         default_text: "RAlt",
     },
     ControlMeta {
         key: "walk",
         aliases: &[],
         label: "Walk (hold)",
-        about: "Hold to walk slowly: the left stick is shortened to walk_scale (LARP_WALK_SCALE, 0.4). Set to none to unbind.",
+        about: "Hold to walk slowly: the left stick is shortened to walk_scale (MIVC_WALK_SCALE, 0.4). Set to none to unbind.",
         default_text: "LAlt",
     },
     ControlMeta {
@@ -391,11 +391,11 @@ struct Bindings {
     /// Vehicle handbrake key when `keyboard_driving = 1` (default Space -> Xbox A,
     /// yielding back to Xbox X in Cinematic Camera so holding Space enables Auto Drive).
     handbrake_vk: u8,
-    /// Modifier held under `LARP_MOUSE_CAMERA=direct` to steer the analog Right Stick
+    /// Modifier held under `MIVC_MOUSE_CAMERA=direct` to steer the analog Right Stick
     /// with the mouse (carjacking, lockpicking, fishing; default Alt).
     right_stick_mouse_vk: u8,
     /// Held: walk (the left stick shortened to `walk_scale`). None unless
-    /// `walk` in controls.ini or `LARP_WALK_KEY` names keys.
+    /// `walk` in controls.ini or `MIVC_WALK_KEY` names keys.
     walk_vks: Vec<u8>,
     /// Held while driving (`keyboard_driving`): sounds the horn (presses LS). None by default.
     horn_vks: Vec<u8>,
@@ -649,7 +649,7 @@ fn default_controls_save_path() -> PathBuf {
     PathBuf::from("controls.ini")
 }
 
-/// The walk keys: `walk` in controls.ini, else `LARP_WALK_KEY`, else LAlt (`0xA4`).
+/// The walk keys: `walk` in controls.ini, else `MIVC_WALK_KEY`, else LAlt (`0xA4`).
 fn walk_keys(custom: &HashMap<String, String>) -> Vec<u8> {
     let raw = custom
         .get("walk")
@@ -698,7 +698,7 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
         defaults.to_vec()
     };
 
-    // Supports both larp controls.ini names (sprint, jump, enter_vehicle, ...)
+    // Supports both MiamiVice controls.ini names (sprint, jump, enter_vehicle, ...)
     // and Darner bindings.ini names (A, X, Y, B, LB, RB, LS, RS, Menu, View, DpadUp, MoveUp, ...),
     // including comma-separated multi-key binds (e.g. `A = Shift, Enter`).
     let mut buttons: Vec<(u8, u32)> = Vec::new();
@@ -804,7 +804,7 @@ fn upsert_ini_key(text: &str, key: &str, aliases: &[&str], value: &str) -> Strin
     }
     if !replaced {
         if out_lines.is_empty() {
-            out_lines.push("# Mouse & Keyboard controls for larp (editable live via F10 -> Controls)".to_owned());
+            out_lines.push("# Mouse & Keyboard controls for MiamiVice (editable live via F10 -> Controls)".to_owned());
         }
         out_lines.push(format!("{key} = {value}"));
     }
@@ -900,7 +900,7 @@ fn store() -> &'static Mutex<LiveStore> {
         if custom.is_empty() {
             tracing::warn!(
                 searched = %tried.join("; "),
-                "no controls.ini found (default keybinds in use). To customise keys, copy controls.example.ini to controls.ini in your Larp folder (next to options.ini), or set LARP_CONTROLS_INI to its full path"
+                "no controls.ini found (default keybinds in use). To customise keys, copy controls.example.ini to controls.ini in your MiamiVice folder (next to options.ini), or set MIVC_CONTROLS_INI to its full path"
             );
         }
 
@@ -951,14 +951,14 @@ fn store() -> &'static Mutex<LiveStore> {
             .get("ads_sensitivity")
             .and_then(|v| v.parse::<f32>().ok())
             .filter(|v| v.is_finite())
-            .or_else(|| env_f32("LARP_ADS_SENS"))
+            .or_else(|| env_f32("MIVC_ADS_SENS"))
             .unwrap_or(1.0)
             .clamp(0.1, 2.0);
         let walk_scale = custom
             .get("walk_scale")
             .and_then(|v| v.parse::<f32>().ok())
             .filter(|v| v.is_finite())
-            .or_else(|| env_f32("LARP_WALK_SCALE"))
+            .or_else(|| env_f32("MIVC_WALK_SCALE"))
             .unwrap_or(DEFAULT_WALK_SCALE)
             .clamp(0.1, 0.95);
         LMB_MELEE.store(lmb_melee, Ordering::Relaxed);
@@ -1064,7 +1064,7 @@ pub(crate) fn live_enabled() -> bool {
 
 pub(crate) fn set_live_enabled(on: bool) -> Result<PathBuf, String> {
     if controls_mode() == ControlsMode::Pad {
-        return Err("fixed by LARP_CONTROLS=pad".to_owned());
+        return Err("fixed by MIVC_CONTROLS=pad".to_owned());
     }
     mutate_and_save(|s| {
         s.enabled = on;
@@ -1409,7 +1409,7 @@ pub(crate) fn set_profile(p: Profile) -> Result<PathBuf, String> {
 
 fn default_controls_ini_text(keyboard_driving: bool) -> String {
     let mut lines = vec![
-        "# Mouse & Keyboard controls for larp (editable live via F10 -> Controls)".to_owned(),
+        "# Mouse & Keyboard controls for MiamiVice (editable live via F10 -> Controls)".to_owned(),
         "enabled = 1".to_owned(),
         "sensitivity = 1.00".to_owned(),
         "invert_y = 0".to_owned(),
@@ -1552,7 +1552,7 @@ pub(super) fn discard_motion() {
     f.last_motion = None;
 }
 
-/// The saved look sensitivity (`controls.ini` `sensitivity`, `LARP_MOUSE_SENS`;
+/// The saved look sensitivity (`controls.ini` `sensitivity`, `MIVC_MOUSE_SENS`;
 /// 1.0 by default). Used by F10 Controls and the `[` / `]` adjustment; this is
 /// never multiplied by `ads_sensitivity`.
 pub fn look_sensitivity() -> f32 {
@@ -1641,7 +1641,7 @@ fn walk_stick(x: f32, y: f32, scale: f32) -> (f32, f32) {
     (x / len * scale, y / len * scale)
 }
 
-/// Vehicle camera auto-center mode (`vehicle_auto_center`, `LARP_VEHICLE_AUTO_CENTER`).
+/// Vehicle camera auto-center mode (`vehicle_auto_center`, `MIVC_VEHICLE_AUTO_CENTER`).
 pub fn vehicle_auto_center_mode() -> AutoCenterMode {
     let _ = load_config();
     AutoCenterMode::from_u8(VEHICLE_AUTO_CENTER_MODE.load(Ordering::Relaxed))
@@ -1653,7 +1653,7 @@ pub fn vehicle_auto_center() -> bool {
 }
 
 /// Whether keyboard driving is asked for (`keyboard_driving`,
-/// `LARP_KEYBOARD_DRIVING`; off by default). `crate::vehicle::keyboard_driving`
+/// `MIVC_KEYBOARD_DRIVING`; off by default). `crate::vehicle::keyboard_driving`
 /// says whether it is on.
 pub fn keyboard_driving_wanted() -> bool {
     let _ = load_config();
@@ -1994,7 +1994,7 @@ pub fn handle_window_message(
                         if m.lLastX != 0 || m.lLastY != 0 {
                             crate::vehicle::note_mouse_motion();
                         }
-                        // The direct camera's share (LARP_MOUSE_CAMERA=direct; nothing otherwise).
+                        // The direct camera's share (MIVC_MOUSE_CAMERA=direct; nothing otherwise).
                         if !RIGHT_STICK_MOUSE_ACTIVE.load(Ordering::Relaxed) {
                             crate::mousehook::add_motion(m.lLastX, m.lLastY);
                         }
@@ -2209,7 +2209,7 @@ fn apply_driving_overrides(
     *left_y = on(0x10) - on(0x11);
 }
 
-/// Builds a `PadState` from PC Mouse & Keyboard when `LARP_CONTROLS=mnk` or mouse is captured.
+/// Builds a `PadState` from PC Mouse & Keyboard when `MIVC_CONTROLS=mnk` or mouse is captured.
 pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let cfg = load_config();
     let on = |vk: u8| -> f32 {
@@ -2234,7 +2234,7 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     };
 
     // Right-Stick mouse hold (default Alt) for carjacking / lockpicking / fishing
-    // under `LARP_MOUSE_CAMERA=direct`: temporarily pauses direct camera look and
+    // under `MIVC_MOUSE_CAMERA=direct`: temporarily pauses direct camera look and
     // steers the 360-degree analog right stick directly with the mouse.
     let rs_mouse_held = direct_active
         && captured
@@ -2328,7 +2328,7 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let dx = RAW_DX.swap(0, Ordering::Relaxed) as f32;
     let dy = RAW_DY.swap(0, Ordering::Relaxed) as f32;
     let sens = camera_look_sensitivity();
-    // With the direct camera (LARP_MOUSE_CAMERA=direct) live, the mouse turns the camera
+    // With the direct camera (MIVC_MOUSE_CAMERA=direct) live, the mouse turns the camera
     // itself (`mousehook`), not the stick; in menus, the map, the weapon wheel, and while
     // holding `right_stick_mouse` (Alt) for minigames it stays here.
     let (mut rx, mut ry) = if !rs_mouse_held && crate::mousehook::camera_live() {

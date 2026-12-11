@@ -63,7 +63,7 @@ const F_DEPTH_INVERTED: u32 = 1;
 const F_HDR: u32 = 2;
 const F_SHOW_B: u32 = 4;
 
-/// The rules turned off for comparing, as the shader's flag bits: `LARP_MVFG_OFF`, names separated by commas
+/// The rules turned off for comparing, as the shader's flag bits: `MIVC_MVFG_OFF`, names separated by commas
 /// (nogap, noedge, noshade, nocore, noboth, nofringe), and `mvflip` for vectors that point the other way.
 fn switches() -> u32 {
     static FLAGS: OnceLock<u32> = OnceLock::new();
@@ -83,7 +83,7 @@ fn switches() -> u32 {
             };
         }
         if flags != 0 {
-            tracing::info!(flags = format_args!("{flags:#x}"), "MVFG frame generation: rules off by LARP_MVFG_OFF={list}");
+            tracing::info!(flags = format_args!("{flags:#x}"), "MVFG frame generation: rules off by MIVC_MVFG_OFF={list}");
         }
         flags
     })

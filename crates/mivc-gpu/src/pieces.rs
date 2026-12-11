@@ -271,7 +271,7 @@ struct Upload {
 }
 
 /// Objects removed from `State` during [`State::settle`] to be dropped
-/// after releasing `STATE` (and offloaded to `larp-reaper` on the submit path).
+/// after releasing `STATE` (and offloaded to `mivc-reaper` on the submit path).
 #[allow(dead_code)]
 enum SettledDrop {
     Span(crate::sparse::Span),

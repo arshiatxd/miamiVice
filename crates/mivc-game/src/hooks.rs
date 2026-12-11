@@ -338,7 +338,7 @@ pub struct Capacities {
     pub alias_page_table_uses: [(usize, [u8; 3]); 4],
 }
 
-/// The title's pick of its upscaler (`LARP_UPSCALER`, `mivc_gpu::dlss`).
+/// The title's pick of its upscaler (`MIVC_UPSCALER`, `mivc_gpu::dlss`).
 #[derive(Debug, Clone, Copy)]
 pub struct UpscalerMode {
     /// `frame_upscaler_pick_mode() -> u32`: 7 (FidelityFX) when the device

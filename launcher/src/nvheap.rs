@@ -206,7 +206,7 @@ mod tests {
 
     #[test]
     fn profile_heap_is_read_in_mib() {
-        let out = "larp.exe: in no profile, shader heap not set (the driver's 512 MiB)\n\
+        let out = "OtherGame.exe: in no profile, shader heap not set (the driver's 512 MiB)\n\
                    MiamiViceRuntime.exe: profile \"MiamiVice\", shader heap 2048 MiB (0x80000000)\n";
         let status = parse_status(out, EXE).unwrap();
         assert_eq!(status, HeapStatus::Set(2048));
@@ -231,7 +231,7 @@ mod tests {
 
     #[test]
     fn output_without_the_runtime_line_reads_nothing() {
-        assert_eq!(parse_status("larp.exe: in no profile, shader heap not set", EXE), None);
+        assert_eq!(parse_status("OtherGame.exe: in no profile, shader heap not set", EXE), None);
         assert_eq!(parse_status("", EXE), None);
     }
 

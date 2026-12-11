@@ -478,7 +478,7 @@ pub fn menu_value(settings: &Path, key: &str) -> Option<String> {
 }
 
 /// The settings file's keys that are the layer's own and no option of the
-/// menu: `larp run` reads them before the title starts ([`layer_value`]).
+/// menu: `MiamiViceRuntime run` reads them before the title starts ([`layer_value`]).
 pub const LAYER_KEYS: &[&str] = &["pipeline_cache_dir", "keep_graphics_pipelines"];
 
 /// The value of one of the layer's own keys ([`LAYER_KEYS`]) in the
@@ -506,8 +506,8 @@ mod layer_tests {
 
     #[test]
     fn a_layer_key_is_read_as_written_whatever_its_section() {
-        let text = "[picture]\nresolution = default\n\n[layer]\npipeline_cache_dir = D:\\larp cache\\pipelines ; mine\n";
-        assert_eq!(layer_value_in(text, "pipeline_cache_dir").as_deref(), Some(r"D:\larp cache\pipelines"));
+        let text = "[picture]\nresolution = default\n\n[layer]\npipeline_cache_dir = D:\\MiamiVice cache\\pipelines ; mine\n";
+        assert_eq!(layer_value_in(text, "pipeline_cache_dir").as_deref(), Some(r"D:\MiamiVice cache\pipelines"));
     }
 
     #[test]
@@ -556,7 +556,7 @@ fn save(path: &Path, text: &str) -> std::io::Result<()> {
 /// if there is none, and says in the log what it changes. Call before the
 /// title runs.
 /// Returns the explicitly requested output resolution `(width, height)` from
-/// `LARP_RESOLUTION` or `settings.ini`, or `None` when left at default.
+/// `MIVC_RESOLUTION` or `settings.ini`, or `None` when left at default.
 pub fn requested_resolution() -> Option<(u32, u32)> {
     let guard = state();
     let s = guard.as_ref()?;
@@ -651,7 +651,7 @@ pub fn load(path: PathBuf) {
         );
     }
     for e in file.entries() {
-        // Read by `larp run` before the title starts.
+        // Read by `MiamiViceRuntime run` before the title starts.
         if LAYER_KEYS.contains(&e.key) {
             continue;
         }
@@ -1020,9 +1020,9 @@ pub unsafe fn applying(block: *mut u8) {
                         o.number(was)
                     ));
                 }
-                if o.def.env == Some("LARP_FRAME_RATE") && o.env.is_some() && was != v {
+                if o.def.env == Some("MIVC_FRAME_RATE") && o.env.is_some() && was != v {
                     mivc_core::safe_println!(
-                        "frame rate     the title's settings held a cap of {was} frames a second: made {v} (LARP_FRAME_RATE)"
+                        "frame rate     the title's settings held a cap of {was} frames a second: made {v} (MIVC_FRAME_RATE)"
                     );
                 }
             }

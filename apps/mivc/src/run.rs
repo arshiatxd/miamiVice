@@ -164,7 +164,7 @@ pub fn run(
         dlls: &dlls,
     };
     // The title's Bink exports go through the movie skipper when
-    // LARP_SKIP_BINK / LARP_SKIP_INTRO ask for it (bound as before otherwise).
+    // MIVC_SKIP_BINK / MIVC_SKIP_INTRO ask for it (bound as before otherwise).
     let with_dlls = mivc_hle::modules::bink::SkipMovies { inner: &with_dlls };
     let show = |name: &str, report: BindReport| {
         mivc_core::safe_println!(
@@ -191,10 +191,10 @@ pub fn run(
     let _timer_guard = TimerResolutionGuard::enable();
     // Native PlayStation button prompts (Cross / Circle / Square / Triangle / L1-R2 / Touchpad)
     // and PC Keyboard key-cap prompts:
-    //   LARP_PROMPTS=auto (default), chosen once at start:
-    //     LARP_CONTROLS=mnk                      -> keyboard key caps
+    //   MIVC_PROMPTS=auto (default), chosen once at start:
+    //     MIVC_CONTROLS=mnk                      -> keyboard key caps
     //     a DualSense/DS4 pad is connected       -> PlayStation prompts
-    //     LARP_CONTROLS=pad, or an XInput pad    -> stock Xbox prompts
+    //     MIVC_CONTROLS=pad, or an XInput pad    -> stock Xbox prompts
     //     no controller at all                   -> keyboard key caps
     //   LARP_PROMPTS=playstation|ps|dualsense: force PlayStation prompts
     //   LARP_PROMPTS=keys|keycaps|keyboard|kb: force PC keyboard key-cap prompts
@@ -310,7 +310,7 @@ pub fn run(
     crate::hooks::speech(&hash, image.base());
     crate::hooks::video_planes(&hash, image.base());
     crate::heap_events::heap_events(&hash, image.base());
-    // Direct 1:1 mouse camera (`LARP_MOUSE_CAMERA=direct`), before the title runs.
+    // Direct 1:1 mouse camera (`MIVC_MOUSE_CAMERA=direct`), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { mivc_hle::mousehook::install(image.base()) };
     // Keyboard driving and the vehicle camera auto-center switch (both opt-in).
@@ -342,7 +342,7 @@ pub fn run(
     Ok(())
 }
 
-/// The folder compiled pipelines are kept in: `LARP_PIPELINE_CACHE_DIR`,
+/// The folder compiled pipelines are kept in: `MIVC_PIPELINE_CACHE_DIR`,
 /// else `pipeline_cache_dir` of the title's settings file (read here, before
 /// the title starts), else the cache's `pipelines`. A folder asked for that
 /// is inside the source tree or cannot be made is said once, and the
@@ -353,7 +353,7 @@ fn pipelines_dir(cfg: &mivc_core::Config, settings: &Path) -> Result<std::path::
     let env = mivc_core::env_os("MIVC_PIPELINE_CACHE_DIR");
     if let Some((dir, from)) = pipelines_override(env.as_deref(), setting.as_deref()) {
         let by = match from {
-            PipelinesFrom::Env => "LARP_PIPELINE_CACHE_DIR".to_owned(),
+            PipelinesFrom::Env => "MIVC_PIPELINE_CACHE_DIR".to_owned(),
             PipelinesFrom::Settings => format!("pipeline_cache_dir in {}", settings.display()),
         };
         match cache_dir_at(&dir) {
@@ -362,7 +362,7 @@ fn pipelines_dir(cfg: &mivc_core::Config, settings: &Path) -> Result<std::path::
                 mivc_core::safe_println!(
                     "pipelines      kept in {} (from {by}){}",
                     dir.display(),
-                    if fixed { "; fixed by the environment: pipeline_cache_dir (LARP_PIPELINE_CACHE_DIR)" } else { "" }
+                    if fixed { "; fixed by the environment: pipeline_cache_dir (MIVC_PIPELINE_CACHE_DIR)" } else { "" }
                 );
                 return Ok(dir);
             }
@@ -436,7 +436,7 @@ fn bvh_builder(image: &mivc_loader::LoadedImage, hash: &str) -> Result<()> {
     Ok(())
 }
 
-/// Unless `LARP_UPSCALER=off`: the title's FidelityFX upscaler is answered
+/// Unless `MIVC_UPSCALER=off`: the title's FidelityFX upscaler is answered
 /// by DLSS, FSR or DittoSR (`mivc_gpu::dlss`, `mivc_gpu::fsr`): the four
 /// FidelityFX imports go to the layer and the title's upscaler pick is
 /// detoured to the FidelityFX path. Everything is checked first (the build's
@@ -502,7 +502,7 @@ fn dlss(hash: &str, image: &mivc_loader::LoadedImage) -> Result<()> {
     // never called.
     for (symbol, entry) in imports {
         image.hook_import(DLL, symbol, entry)?;
-        tracing::debug!("hook: {symbol} (LARP_UPSCALER)");
+        tracing::debug!("hook: {symbol} (MIVC_UPSCALER)");
     }
     if crate::hooks::upscaler_mode(image.base(), &mode) {
         // Frame generation goes by the upscaler dispatch's inputs.
@@ -650,8 +650,8 @@ impl LoaderLock {
     }
 }
 
-/// The prompt style `LARP_PROMPTS=auto` picks, once at start: key caps when
-/// mouse & keyboard is asked for (`LARP_CONTROLS=mnk`) or no controller is
+/// The prompt style `MIVC_PROMPTS=auto` picks, once at start: key caps when
+/// mouse & keyboard is asked for (`MIVC_CONTROLS=mnk`) or no controller is
 /// connected, PlayStation symbols for a DualSense/DS4, else the stock Xbox
 /// prompts (`None`).
 fn auto_prompt_style() -> Option<mivc_game::prompts::Style> {
@@ -673,7 +673,7 @@ fn auto_prompt_style() -> Option<mivc_game::prompts::Style> {
             Some(mivc_game::prompts::Style::PlayStation) => "PlayStation",
             None => "Xbox",
         },
-        "prompts: LARP_PROMPTS=auto picked the button style"
+        "prompts: MIVC_PROMPTS=auto picked the button style"
     );
     style
 }
@@ -759,24 +759,24 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let settings = storage.with_file_name("settings.ini");
     let value = |key: &str| mivc_hle::settings::menu_value(&settings, key);
     let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 9] = [
-        ("controls", "LARP_CONTROLS", |v| match v {
+        ("controls", "MIVC_CONTROLS", |v| match v {
             "mnk" => Some("mnk"),
             "pad" => Some("pad"),
             _ => None,
         }),
-        ("prompts", "LARP_PROMPTS", |v| match v {
+        ("prompts", "MIVC_PROMPTS", |v| match v {
             "xbox" => Some("xbox"),
             "playstation" => Some("playstation"),
             "keys" => Some("keys"),
             _ => None,
         }),
-        ("ds_triggers", "LARP_DS_TRIGGERS", |v| (v == "1").then_some("1")),
-        ("mfg_unlocker", "LARP_MFG_UNLOCKER", |v| (v == "1").then_some("1")),
-        ("fg_backend", "LARP_FG_BACKEND", |v| (v == "streamline").then_some("streamline")),
-        ("perf_overlay", "LARP_PERF_OVERLAY", |v| (v == "1").then_some("1")),
-        ("advisor", "LARP_NO_ADVISOR", |v| (v == "0").then_some("1")),
-        ("stretch", "LARP_STRETCH", |v| (v == "1").then_some("1")),
-        ("display_mode", "LARP_DISPLAY_MODE", |v| (v == "borderless").then_some("borderless")),
+        ("ds_triggers", "MIVC_DS_TRIGGERS", |v| (v == "1").then_some("1")),
+        ("mfg_unlocker", "MIVC_MFG_UNLOCKER", |v| (v == "1").then_some("1")),
+        ("fg_backend", "MIVC_FG_BACKEND", |v| (v == "streamline").then_some("streamline")),
+        ("perf_overlay", "MIVC_PERF_OVERLAY", |v| (v == "1").then_some("1")),
+        ("advisor", "MIVC_NO_ADVISOR", |v| (v == "0").then_some("1")),
+        ("stretch", "MIVC_STRETCH", |v| (v == "1").then_some("1")),
+        ("display_mode", "MIVC_DISPLAY_MODE", |v| (v == "borderless").then_some("borderless")),
     ];
     for (key, var, to) in vars {
         if std::env::var_os(var).is_some() {
@@ -792,9 +792,9 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let budget = |key: &str| value(key).and_then(|v| crate::parse_budget_mb(&v).ok());
     (stream.or_else(|| budget("stream_budget")), card.or_else(|| budget("card_budget")))
 }
-/// `LARP_TITLE_WATCHDOG=0`: the title's watchdog is told to quit. It ends
+/// `MIVC_TITLE_WATCHDOG=0`: the title's watchdog is told to quit. It ends
 /// the process when its heartbeat has not changed for 30 one-second ticks,
-/// by writing to address 0 (`+0x23cf683`, which reads as a crash); larp
+/// by writing to address 0 (`+0x23cf683`, which reads as a crash); MiamiVice
 /// feeds the heartbeat while a draw waits for its pipeline, but a stall
 /// elsewhere (stream-in, a long driver call) still trips it. In
 /// VIctory-NVIDIA every run on an RTX 5060 Laptop that ended at

@@ -46,7 +46,7 @@ diagnostics = [
 # thread names for `tracy-profiler` or `tracy-capture` to read. Off in the
 # release and diag builds.
 tracy = ["mivc-tracy/tracy"]
-# NVIDIA's Aftermath on Windows (`mivc-gpu` `aftermath.rs`, `LARP_AFTERMATH`): built only
+# NVIDIA's Aftermath on Windows (`mivc-gpu` `aftermath.rs`, `MIVC_AFTERMATH`): built only
 # when asked for (`--features aftermath`).
 aftermath = ["mivc-hle/aftermath"]
 

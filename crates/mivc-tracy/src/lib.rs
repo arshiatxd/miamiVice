@@ -1,6 +1,6 @@
 //! Instrumentation for the Tracy profiler, in one place.
 //!
-//! With the `tracy` feature (`larp`'s `tracy`, which turns this crate's
+//! With the `tracy` feature (`MiamiVice`'s `tracy`, which turns this crate's
 //! on) the process is a Tracy client: it listens on 127.0.0.1 (port 8086,
 //! `TRACY_PORT` to change it) and gathers nothing until a profiler
 //! (`tracy-profiler`, `tracy-capture -a 127.0.0.1`) connects. Without the
@@ -12,7 +12,7 @@
 //!   only while a profiler is connected.
 //! - [`zone_fine!`]: the same in paths that run thousands of times a frame
 //!   (a list call, a draw's tables): recorded only with
-//!   `LARP_TRACY_FINE=1`, read once.
+//!   `MIVC_TRACY_FINE=1`, read once.
 //! - [`location!`] and [`Zone::at`]: a zone whose name is picked at run time
 //!   from a fixed set (one `location!` per name, in a `match`);
 //!   [`Zone::named`]: one whose name is made at run time.
@@ -288,7 +288,7 @@ macro_rules! zone {
 }
 
 /// [`zone!`] in a path that runs thousands of times a frame: recorded only
-/// with `LARP_TRACY_FINE=1`.
+/// with `MIVC_TRACY_FINE=1`.
 #[cfg(feature = "tracy")]
 #[macro_export]
 macro_rules! zone_fine {
@@ -300,7 +300,7 @@ macro_rules! zone_fine {
     };
 }
 /// [`zone!`] in a path that runs thousands of times a frame: recorded only
-/// with `LARP_TRACY_FINE=1`.
+/// with `MIVC_TRACY_FINE=1`.
 #[cfg(not(feature = "tracy"))]
 #[macro_export]
 macro_rules! zone_fine {

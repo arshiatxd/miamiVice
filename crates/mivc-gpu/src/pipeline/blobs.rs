@@ -153,7 +153,7 @@ fn store() -> Option<&'static Store> {
 }
 
 /// Whether compiled pipelines are kept on disk and loaded from there
-/// (`LARP_PIPELINE_BLOBS=0` turns that off). Off, every pipeline is made
+/// (`MIVC_PIPELINE_BLOBS=0` turns that off). Off, every pipeline is made
 /// without a blob and none is kept, while the lists of the title's
 /// creations are still read and written. Under Wine with Mesa RADV on
 /// RDNA2, pipelines made from their blobs drew corrupted geometry and hung
@@ -169,7 +169,7 @@ fn blobs_on() -> bool {
     })
 }
 
-/// `LARP_PIPELINE_BLOBS`: `0` or `off` turns the blobs off; unset or any
+/// `MIVC_PIPELINE_BLOBS`: `0` or `off` turns the blobs off; unset or any
 /// other value keeps them.
 fn blobs_switch(value: Option<&str>) -> bool {
     !value.map(str::trim).is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("off"))

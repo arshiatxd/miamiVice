@@ -1,9 +1,9 @@
 //! The new look's rows for what the layer reads at its start from
 //! elsewhere than the settings file: the start options kept in the menu's
-//! own file (read by `larp run` before the title starts, the environment
+//! own file (read by `MiamiViceRuntime run` before the title starts, the environment
 //! and the command line going first), the mouse and camera lines of
 //! `controls.ini` (read by `crate::modules::gameinput`), and NVIDIA's
-//! shader heap (read at the start, set by `larp nv-profile` as
+//! shader heap (read at the start, set by `MiamiViceRuntime nv-profile` as
 //! Administrator).
 
 use std::path::PathBuf;
@@ -41,45 +41,45 @@ pub(super) const STARTS: &[Start] = &[
         key: "vehicle_auto_center",
         store: Store::Controls,
         values: &[("1", "menu.choice.on"), ("auto", "menu.choice.auto"), ("0", "menu.choice.off")],
-        first: Some("LARP_VEHICLE_AUTO_CENTER"),
+        first: Some("MIVC_VEHICLE_AUTO_CENTER"),
     },
     Start {
         key: "sensitivity",
         store: Store::Controls,
         values: &[("1", "1"), ("0.25", "0.25"), ("0.5", "0.5"), ("0.75", "0.75"), ("1.25", "1.25"), ("1.5", "1.5"), ("2", "2"), ("3", "3")],
-        first: Some("LARP_MOUSE_SENS"),
+        first: Some("MIVC_MOUSE_SENS"),
     },
-    Start { key: "invert_y", store: Store::Controls, values: OFF_ON, first: Some("LARP_MOUSE_INVERT_Y") },
-    Start { key: "wheel_invert", store: Store::Controls, values: OFF_ON, first: Some("LARP_WHEEL_SCROLL_INVERT") },
+    Start { key: "invert_y", store: Store::Controls, values: OFF_ON, first: Some("MIVC_MOUSE_INVERT_Y") },
+    Start { key: "wheel_invert", store: Store::Controls, values: OFF_ON, first: Some("MIVC_WHEEL_SCROLL_INVERT") },
     Start {
         key: "controls",
         store: Store::Menu,
         values: &[("auto", "menu.choice.auto"), ("mnk", "look.controls.mnk"), ("pad", "look.controls.pad")],
-        first: Some("LARP_CONTROLS"),
+        first: Some("MIVC_CONTROLS"),
     },
     Start {
         key: "prompts",
         store: Store::Menu,
         values: &[("auto", "menu.choice.auto"), ("xbox", "Xbox"), ("playstation", "PlayStation"), ("keys", "look.prompts.keys")],
-        first: Some("LARP_PROMPTS"),
+        first: Some("MIVC_PROMPTS"),
     },
-    Start { key: "ds_triggers", store: Store::Menu, values: OFF_ON, first: Some("LARP_DS_TRIGGERS") },
-    Start { key: "mfg_unlocker", store: Store::Menu, values: OFF_ON, first: Some("LARP_MFG_UNLOCKER") },
+    Start { key: "ds_triggers", store: Store::Menu, values: OFF_ON, first: Some("MIVC_DS_TRIGGERS") },
+    Start { key: "mfg_unlocker", store: Store::Menu, values: OFF_ON, first: Some("MIVC_MFG_UNLOCKER") },
     Start {
         key: "fg_backend",
         store: Store::Menu,
-        values: &[("ngx", "look.fg_backend.larp"), ("streamline", "Streamline")],
-        first: Some("LARP_FG_BACKEND"),
+        values: &[("ngx", "look.fg_backend.own"), ("streamline", "Streamline")],
+        first: Some("MIVC_FG_BACKEND"),
     },
-    Start { key: "perf_overlay", store: Store::Menu, values: OFF_ON, first: Some("LARP_PERF_OVERLAY") },
-    Start { key: "advisor", store: Store::Menu, values: ON_OFF, first: Some("LARP_NO_ADVISOR") },
+    Start { key: "perf_overlay", store: Store::Menu, values: OFF_ON, first: Some("MIVC_PERF_OVERLAY") },
+    Start { key: "advisor", store: Store::Menu, values: ON_OFF, first: Some("MIVC_NO_ADVISOR") },
     Start {
         key: "display_mode",
         store: Store::Menu,
         values: &[("windowed", "look.display.windowed"), ("borderless", "look.display.borderless")],
-        first: Some("LARP_DISPLAY_MODE"),
+        first: Some("MIVC_DISPLAY_MODE"),
     },
-    Start { key: "stretch", store: Store::Menu, values: OFF_ON, first: Some("LARP_STRETCH") },
+    Start { key: "stretch", store: Store::Menu, values: OFF_ON, first: Some("MIVC_STRETCH") },
     Start {
         key: "stream_budget",
         store: Store::Menu,
@@ -113,7 +113,7 @@ pub(super) fn name(text: &'static str) -> &'static str {
 }
 
 /// The `controls.ini` the layer reads: the first of its places that is
-/// there (as `crate::modules::gameinput` looks), else one beside larp.exe.
+/// there (as `crate::modules::gameinput` looks), else one beside MiamiViceRuntime.exe.
 fn controls_path() -> PathBuf {
     let mut places = Vec::new();
     if let Ok(p) = mivc_core::env("MIVC_CONTROLS_INI")
@@ -201,7 +201,7 @@ pub(super) fn fixed(i: usize) -> bool {
     }
 }
 
-/// The variables `larp run` set from the menu's file (not fixed by the user).
+/// The variables `MiamiViceRuntime run` set from the menu's file (not fixed by the user).
 static SET_BY_MENU: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 
 /// Notes that `var` was set from the menu's file at the start.
@@ -319,8 +319,8 @@ pub(super) fn toggle_performance_preset(s: &mut State) {
 
 // ---------------------------------------------------------------- restart
 
-/// Starts larp again with the same command line and ends this run. The
-/// variables `larp run` set from the menu's file are left out, so the new
+/// Starts MiamiVice again with the same command line and ends this run. The
+/// variables `MiamiViceRuntime run` set from the menu's file are left out, so the new
 /// run reads that file again. False if the new run could not be started.
 pub(super) fn restart() -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
@@ -343,12 +343,12 @@ pub(super) fn restart() -> bool {
 
 // ------------------------------------------------------------ shader heap
 
-/// NVIDIA's shader heap for larp.exe as read at the start: none if it
+/// NVIDIA's shader heap for MiamiViceRuntime.exe as read at the start: none if it
 /// could not be read (no NVIDIA driver), else the profile's size in MiB
 /// (none: the driver's default, 512).
 static HEAP: Mutex<Option<Option<u32>>> = Mutex::new(None);
 
-/// The shader heap as `larp run` read it at the start; logged so
+/// The shader heap as `MiamiViceRuntime run` read it at the start; logged so
 /// device-removed reports confirm whether the 512 MiB default is active.
 pub fn shader_heap_is(read: Option<Option<u32>>) {
     if let Some(line) = heap_line(read) {
@@ -368,10 +368,10 @@ pub(super) fn heap() -> Option<Option<u32>> {
     *HEAP.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The sizes `larp nv-profile` sets.
+/// The sizes `MiamiViceRuntime nv-profile` sets.
 pub(super) const HEAPS: [u32; 2] = [1024, 2048];
 
-/// The heap's size asked of `larp nv-profile` in this run, if any.
+/// The heap's size asked of `MiamiViceRuntime nv-profile` in this run, if any.
 static ASKED: Mutex<Option<u32>> = Mutex::new(None);
 
 pub(super) fn asked() -> Option<u32> {
@@ -390,12 +390,12 @@ unsafe extern "system" {
     ) -> isize;
 }
 
-/// Runs `larp nv-profile --mb <mb>` as Administrator (Windows asks first)
-/// for larp.exe and the title's executable. True if it was started.
+/// Runs `MiamiViceRuntime nv-profile --mb <mb>` as Administrator (Windows asks first)
+/// for MiamiViceRuntime.exe and the title's executable. True if it was started.
 pub(super) fn set_heap(mb: u32) -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     let mut params = format!("nv-profile --mb {mb}");
-    // `larp run <title exe> ...`: the title's executable by its name.
+    // `MiamiViceRuntime run <title exe> ...`: the title's executable by its name.
     if let Some(title) = std::env::args().nth(2).as_deref().and_then(|a| std::path::Path::new(a).file_name().map(|n| n.to_string_lossy().into_owned()))
         && title.to_ascii_lowercase().ends_with(".exe")
     {

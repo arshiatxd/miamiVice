@@ -1,4 +1,4 @@
-//! In-game `F2` Mod Menu overlay for MiamiVice (`MIAMIVICE_MOD_MENU=1` or `LARP_TRAINER=1`).
+//! In-game `F2` Mod Menu overlay for MiamiVice (`MIVC_MOD_MENU=1` or `MIVC_TRAINER=1`).
 //!
 //! Provides quick live toggles for built-in QoL/gameplay mods and shows
 //! Z-ROX trainer bridge & external `mods\` DLL/ASI status.
@@ -26,7 +26,7 @@ pub fn loaded_mods() -> Vec<String> {
 }
 
 pub fn trainer_enabled() -> bool {
-    std::env::var("MIAMIVICE_MOD_MENU")
+    mivc_core::env("MIVC_MOD_MENU")
         .or_else(|_| mivc_core::env("MIVC_TRAINER"))
         .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "on"))
 }

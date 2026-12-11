@@ -2,7 +2,7 @@
 //!
 //! Adding an API: write an `extern "system"` function named exactly like
 //! the import, then list it with `hle_export!` in the module's `module()`.
-//! Run `larp census` over your titles to see what is still missing.
+//! Run `MiamiViceRuntime census` over your titles to see what is still missing.
 //!
 //! Planned areas (driven by census results, not by completeness):
 //! `file` (package paths), `thread` (TLS callbacks for title threads),
@@ -64,7 +64,7 @@ pub(crate) fn all() -> Vec<HleModule> {
     ]
 }
 
-/// `LARP_TRAINER=1` (off by default): maps a shared controller page at `0x5A52_4F58_0000`
+/// `MIVC_TRAINER=1` (off by default): maps a shared controller page at `0x5A52_4F58_0000`
 /// for mod menus (Z-ROX) so controller navigation inside the menu is held back from the title.
 pub(crate) fn trainer() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

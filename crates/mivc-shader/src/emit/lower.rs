@@ -2035,7 +2035,7 @@ pub fn host_is_amd() -> bool {
 /// before an atomic are seen across thread groups: on by default on AMD hosts, off
 /// elsewhere; `MIVC_BVH_FENCES=0|1` (or `LARP_BVH_FENCES`) overrides.
 pub fn bvh_fences_enabled() -> bool {
-    bvh_fences_for(crate::env_var("LARP_BVH_FENCES").as_deref(), host_is_amd())
+    bvh_fences_for(crate::env_var("MIVC_BVH_FENCES").as_deref(), host_is_amd())
 }
 
 fn bvh_fences_for(asked: Option<&str>, amd: bool) -> bool {
@@ -2096,7 +2096,7 @@ fn host_rdna2() -> bool {
 /// divergent code the test makes faulted even with a non-uniform index (RX 6750 XT), and with
 /// heap indices read as one value ([`heap_first_lane`]) an RX 6800 XT still lost the device.
 pub fn quad_live_on() -> bool {
-    quad_live_for(crate::env_var("LARP_QUAD_LIVE").as_deref(), host_rdna2())
+    quad_live_for(crate::env_var("MIVC_QUAD_LIVE").as_deref(), host_rdna2())
 }
 
 fn quad_live_for(asked: Option<&str>, rdna2: bool) -> bool {
@@ -2122,7 +2122,7 @@ fn quad_live_for(asked: Option<&str>, rdna2: bool) -> bool {
 pub fn heap_nonuniform_programs() -> Vec<u64> {
     const RDNA2: &[u64] = &[0x3e28_ebd6_128b_d351];
     let host = if host_is_amd() && host_rdna2() { RDNA2.to_vec() } else { Vec::new() };
-    parse_heap_nonuniform(&crate::env_var("LARP_HEAP_NONUNIFORM").unwrap_or_default(), host, RDNA2)
+    parse_heap_nonuniform(&crate::env_var("MIVC_HEAP_NONUNIFORM").unwrap_or_default(), host, RDNA2)
 }
 
 /// [`heap_nonuniform_programs`] of `value`, with `host` the host's default list and `forced` the

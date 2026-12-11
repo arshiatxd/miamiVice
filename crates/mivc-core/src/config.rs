@@ -10,13 +10,13 @@ use crate::policy::ensure_outside_repo;
 
 #[derive(Debug, Default, Clone)]
 pub struct Config {
-    /// The user's dump of the title (`LARP_GAME_DIR`).
+    /// The user's dump of the title (`MIVC_GAME_DIR`).
     pub game_dir: Option<PathBuf>,
-    /// Root for all derived data (`LARP_CACHE_DIR`). Always outside the
+    /// Root for all derived data (`MIVC_CACHE_DIR`). Always outside the
     /// repository.
     pub cache_dir: PathBuf,
     /// What titles write and must keep, persistent local storage
-    /// (`LARP_DATA_DIR`). Never inside the cache, which may be deleted at
+    /// (`MIVC_DATA_DIR`). Never inside the cache, which may be deleted at
     /// any time.
     pub data_dir: PathBuf,
 }
@@ -71,7 +71,7 @@ fn unquoted(value: &str) -> &str {
 }
 
 /// An environment value as a path: surrounding spaces and quotes go, as cmd
-/// keeps them (`set LARP_CACHE_DIR="D:\my cache"`); a value that is not
+/// keeps them (`set MIVC_CACHE_DIR="D:\my cache"`); a value that is not
 /// Unicode is taken as it is. Empty after that, as unset.
 fn env_path_value(v: &OsStr) -> Option<PathBuf> {
     let v = v.to_str().map_or(v, |s| OsStr::new(unquoted(s)));

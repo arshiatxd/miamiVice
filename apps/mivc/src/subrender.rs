@@ -1,5 +1,5 @@
 //! More recording threads than the title's build has: eight, or what
-//! `LARP_SUBRENDER_WORKERS` asks (6 to 8; 5 leaves the title as it is).
+//! `MIVC_SUBRENDER_WORKERS` asks (6 to 8; 5 leaves the title as it is).
 //!
 //! The title records its parallel render phases on five threads, a count
 //! compiled into it: its per-thread data are static arrays of five (by the
@@ -160,26 +160,26 @@ extern "C" fn shadow_view(row: usize, scaled: usize, index: usize) -> usize {
 }
 
 unsafe extern "C" {
-    fn larp_shadow_view_r12();
-    fn larp_shadow_view_r15();
-    fn larp_track_load_first();
-    fn larp_track_store_first();
-    fn larp_track_clear_second();
-    fn larp_track_load_second();
-    fn larp_track_store_second();
-    fn larp_track_clear_first();
+    fn mivc_shadow_view_r12();
+    fn mivc_shadow_view_r15();
+    fn mivc_track_load_first();
+    fn mivc_track_store_first();
+    fn mivc_track_clear_second();
+    fn mivc_track_load_second();
+    fn mivc_track_store_second();
+    fn mivc_track_clear_first();
 }
 
 // One routine for each of the six instructions (`track_slots`), called in
 // its place: the instruction itself for a slot below five, else the same
-// on the cell `track_cell` gives. `larp_track_cell` takes the record,
+// on the cell `track_cell` gives. `mivc_track_cell` takes the record,
 // the slot and the kind on the stack, returns the cell in rax and keeps
 // every other register and the flags; the two that clear keep the flags
 // themselves, the others stand before a `test` or a `cmp`.
 std::arch::global_asm!(
     "
-    .globl larp_track_cell
-larp_track_cell:
+    .globl mivc_track_cell
+mivc_track_cell:
     pushfq
     push rbp
     mov rbp, rsp
@@ -218,8 +218,8 @@ larp_track_cell:
     popfq
     ret
 
-    .globl larp_shadow_view
-larp_shadow_view:
+    .globl mivc_shadow_view
+mivc_shadow_view:
     pushfq
     push rbp
     mov rbp, rsp
@@ -258,8 +258,8 @@ larp_shadow_view:
     popfq
     ret
 
-    .globl larp_shadow_view_r12
-larp_shadow_view_r12:
+    .globl mivc_shadow_view_r12
+mivc_shadow_view_r12:
     pushfq
     cmp eax, 80
     jae 1f
@@ -270,14 +270,14 @@ larp_shadow_view_r12:
 1:  push rdx
     push rax
     push rcx
-    call larp_shadow_view
+    call mivc_shadow_view
     lea rsp, [rsp + 24]
     mov r12, rax
     popfq
     ret
 
-    .globl larp_shadow_view_r15
-larp_shadow_view_r15:
+    .globl mivc_shadow_view_r15
+mivc_shadow_view_r15:
     pushfq
     cmp eax, 80
     jae 1f
@@ -288,14 +288,14 @@ larp_shadow_view_r15:
 1:  push rdx
     push rax
     push rcx
-    call larp_shadow_view
+    call mivc_shadow_view
     lea rsp, [rsp + 24]
     mov r15, rax
     popfq
     ret
 
-    .globl larp_track_load_first
-larp_track_load_first:
+    .globl mivc_track_load_first
+mivc_track_load_first:
     cmp edi, 5
     jae 1f
     mov r12, [r13 + rdi*8]
@@ -304,14 +304,14 @@ larp_track_load_first:
     push r13
     push rdi
     push 0
-    call larp_track_cell
+    call mivc_track_cell
     lea rsp, [rsp + 24]
     mov r12, [rax]
     pop rax
     ret
 
-    .globl larp_track_store_first
-larp_track_store_first:
+    .globl mivc_track_store_first
+mivc_track_store_first:
     cmp edi, 5
     jae 1f
     mov [r13 + rdi*8], r12
@@ -320,14 +320,14 @@ larp_track_store_first:
     push r13
     push rdi
     push 0
-    call larp_track_cell
+    call mivc_track_cell
     lea rsp, [rsp + 24]
     mov [rax], r12
     pop rax
     ret
 
-    .globl larp_track_clear_second
-larp_track_clear_second:
+    .globl mivc_track_clear_second
+mivc_track_clear_second:
     pushfq
     cmp edi, 5
     jae 1f
@@ -338,15 +338,15 @@ larp_track_clear_second:
     push r13
     push rdi
     push 1
-    call larp_track_cell
+    call mivc_track_cell
     lea rsp, [rsp + 24]
     mov qword ptr [rax], 0
     pop rax
     popfq
     ret
 
-    .globl larp_track_load_second
-larp_track_load_second:
+    .globl mivc_track_load_second
+mivc_track_load_second:
     cmp r12d, 5
     jae 1f
     mov rbx, [r14 + r12*8 + 0x28]
@@ -355,14 +355,14 @@ larp_track_load_second:
     push r14
     push r12
     push 1
-    call larp_track_cell
+    call mivc_track_cell
     lea rsp, [rsp + 24]
     mov rbx, [rax]
     pop rax
     ret
 
-    .globl larp_track_store_second
-larp_track_store_second:
+    .globl mivc_track_store_second
+mivc_track_store_second:
     cmp r12d, 5
     jae 1f
     mov [r14 + r12*8 + 0x28], rbx
@@ -371,14 +371,14 @@ larp_track_store_second:
     push r14
     push r12
     push 1
-    call larp_track_cell
+    call mivc_track_cell
     lea rsp, [rsp + 24]
     mov [rax], rbx
     pop rax
     ret
 
-    .globl larp_track_clear_first
-larp_track_clear_first:
+    .globl mivc_track_clear_first
+mivc_track_clear_first:
     pushfq
     cmp r12d, 5
     jae 1f
@@ -389,7 +389,7 @@ larp_track_clear_first:
     push r14
     push r12
     push 0
-    call larp_track_cell
+    call mivc_track_cell
     lea rsp, [rsp + 24]
     mov qword ptr [rax], 0
     pop rax
@@ -620,7 +620,7 @@ fn tag_stub(s: &Subrender) -> Vec<u8> {
 }
 
 /// The recording threads to run, if more than the build's: what
-/// `LARP_SUBRENDER_WORKERS` asks for, else `most`.
+/// `MIVC_SUBRENDER_WORKERS` asks for, else `most`.
 fn asked(most: usize) -> Option<usize> {
     let Ok(text) = mivc_core::env("MIVC_SUBRENDER_WORKERS") else {
         return (most > BUILT).then_some(most);
@@ -629,7 +629,7 @@ fn asked(most: usize) -> Option<usize> {
         Ok(n) if n == BUILT => None,
         Ok(n) if (BUILT + 1..=most).contains(&n) => Some(n),
         _ => {
-            tracing::warn!("recording threads: LARP_SUBRENDER_WORKERS={text} is not {BUILT} to {most}; the title keeps its {BUILT}");
+            tracing::warn!("recording threads: MIVC_SUBRENDER_WORKERS={text} is not {BUILT} to {most}; the title keeps its {BUILT}");
             None
         }
     }
@@ -765,12 +765,12 @@ fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result
         patch("a rank bound", bound.rva, bound.old, &with_last(bound, &[(BUILT + s.added.len() - 1) as u8]))?;
     }
     let routines: [unsafe extern "C" fn(); 6] = [
-        larp_track_load_first,
-        larp_track_store_first,
-        larp_track_clear_second,
-        larp_track_load_second,
-        larp_track_store_second,
-        larp_track_clear_first,
+        mivc_track_load_first,
+        mivc_track_store_first,
+        mivc_track_clear_second,
+        mivc_track_load_second,
+        mivc_track_store_second,
+        mivc_track_clear_first,
     ];
     for (site, routine) in s.track_slots.iter().zip(routines) {
         // `jmp [rip]` and the routine's address: the title's call of the
@@ -780,7 +780,7 @@ fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result
         unsafe { mivc_loader::call_stub(base + site.rva, site.old, &stub) }
             .map_err(|e| format!("a state record's slot at title+{:#x} not patched: {e}", site.rva))?;
     }
-    let views: [unsafe extern "C" fn(); 2] = [larp_shadow_view_r12, larp_shadow_view_r15];
+    let views: [unsafe extern "C" fn(); 2] = [mivc_shadow_view_r12, mivc_shadow_view_r15];
     for (site, routine) in s.shadow_views.iter().zip(views) {
         let mut stub = vec![0xFF, 0x25, 0, 0, 0, 0];
         stub.extend((routine as usize as u64).to_le_bytes());

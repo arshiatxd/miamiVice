@@ -1945,7 +1945,7 @@ extern "system" fn fsr_render_size(fsr: usize, width: *mut i32, height: *mut i32
 
 /// Detours only `frame_upscaler_pick_mode` in the image at `base` so that
 /// Series S falls back from FidelityFX (7) to the title's own TAA2 (6)
-/// when no PC upscaler is active (`LARP_UPSCALER=off` or none ready).
+/// when no PC upscaler is active (`MIVC_UPSCALER=off` or none ready).
 pub fn upscaler_mode_pick_only(base: usize, mode: &mivc_game::hooks::UpscalerMode) -> bool {
     if PICK_MODE.load(Ordering::Acquire) != 0 {
         return true;
@@ -1971,7 +1971,7 @@ pub fn upscaler_mode_pick_only(base: usize, mode: &mivc_game::hooks::UpscalerMod
 }
 
 /// Detours the title's upscaler pick in the image at `base` so that the
-/// FidelityFX path is taken (`LARP_UPSCALER`), and that path's render size;
+/// FidelityFX path is taken (`MIVC_UPSCALER`), and that path's render size;
 /// false if not placed, which leaves the pick as it was. Call before the
 /// title runs.
 pub fn upscaler_mode(base: usize, mode: &mivc_game::hooks::UpscalerMode) -> bool {
@@ -1983,7 +1983,7 @@ pub fn upscaler_mode(base: usize, mode: &mivc_game::hooks::UpscalerMode) -> bool
     // `base`, and no title code runs yet.
     match unsafe { mivc_loader::detour(base + f.rva, f.entry, f.rip_relative, entry, &FSR_RENDER_SIZE) } {
         Ok(()) => tracing::debug!(
-            "hook: frame_upscaler_fsr_render_size at title+{:#x} (LARP_UPSCALER): the settings' part of the output size",
+            "hook: frame_upscaler_fsr_render_size at title+{:#x} (MIVC_UPSCALER): the settings' part of the output size",
             f.rva
         ),
         Err(e) => {
@@ -1999,7 +1999,7 @@ pub fn upscaler_mode(base: usize, mode: &mivc_game::hooks::UpscalerMode) -> bool
     match unsafe { mivc_loader::detour(base + f.rva, f.entry, f.rip_relative, entry, &PICK_MODE) } {
         Ok(()) => {
             tracing::debug!(
-                "hook: frame_upscaler_pick_mode at title+{:#x} (LARP_UPSCALER): the FidelityFX path, answered by DLSS or FSR",
+                "hook: frame_upscaler_pick_mode at title+{:#x} (MIVC_UPSCALER): the FidelityFX path, answered by DLSS or FSR",
                 f.rva
             );
             // The frame reset last: a change of the settings while the
@@ -2011,7 +2011,7 @@ pub fn upscaler_mode(base: usize, mode: &mivc_game::hooks::UpscalerMode) -> bool
                 Ok(()) => {
                     mivc_hle::dlss::reset_hooked(base + mode.reset_request);
                     tracing::debug!(
-                        "hook: frame_reset_cb_output_render_size at title+{:#x} (LARP_UPSCALER): the settings' \
+                        "hook: frame_reset_cb_output_render_size at title+{:#x} (MIVC_UPSCALER): the settings' \
                          upscaler and render size taken at the title's frame reset",
                         f.rva
                     );
@@ -2312,7 +2312,7 @@ pub fn rain_height_range(blake3_hex: &str, base: usize) {
 /// Detours the title's settings apply and its settings manager's update
 /// in the image at `base`, if it is a build we have them for: the layer's
 /// settings (the settings file and the menu, `mivc_hle::settings`,
-/// among them the frame-rate cap of `LARP_FRAME_RATE`) reach the title
+/// among them the frame-rate cap of `MIVC_FRAME_RATE`) reach the title
 /// at its own points. Call before the title runs, after the settings are
 /// loaded.
 pub fn settings(blake3_hex: &str, base: usize) {

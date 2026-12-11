@@ -86,7 +86,7 @@ float4 texel(Corner c) : SV_Target {
 }
 "#;
 
-/// Live exposure offset in EV (`LARP_EXPOSURE`, -2.0 to +2.0, 0.0 = off), stored as f32 bits.
+/// Live exposure offset in EV (`MIVC_EXPOSURE`, -2.0 to +2.0, 0.0 = off), stored as f32 bits.
 static EXPOSURE_EV: AtomicU32 = AtomicU32::new(0);
 
 /// Sets the live exposure offset in EV (clamped to `-2.0..=2.0`, 0.0 = off).
@@ -300,7 +300,7 @@ impl Pass {
 /// client size `win` (`[win_w, win_h]`) so DWM's stretch onto 16:10 (`1920x1200`),
 /// 21:9 (`3440x1440`), or 32:9 (`5120x1440`) monitors produces unstretched square pixels
 /// with black letterbox/pillarbox bars (Issue #22). Returns `None` when the aspect ratio
-/// already matches within 1% (all 16:9 monitors) or when `LARP_STRETCH=1` is set.
+/// already matches within 1% (all 16:9 monitors) or when `MIVC_STRETCH=1` is set.
 fn aspect_viewport_for(buf: [u32; 2], win: [u32; 2]) -> Option<D3D12_VIEWPORT> {
     if buf[0] == 0 || buf[1] == 0 || win[0] == 0 || win[1] == 0 {
         return None;

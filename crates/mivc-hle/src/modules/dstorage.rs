@@ -161,7 +161,7 @@ fn hdd_override() -> Option<bool> {
             "MIVC_DSTORAGE_HDD",
             "LARP_DSTORAGE_HDD_MODE",
             "LARP_DSTORAGE_HDD",
-            "LARP_DSTORAGE_HDD_ELEVATOR",
+            "MIVC_DSTORAGE_HDD_ELEVATOR",
         ]
         .into_iter()
         .filter_map(|k| std::env::var(k).ok())
@@ -2449,7 +2449,7 @@ fn bcpack_tables() -> Result<&'static Tables, HRESULT> {
     }
 }
 
-/// The tables larp ships with.
+/// The tables MiamiVice ships with.
 fn load_bcpack_tables() -> Result<Tables, String> {
     Tables::builtin().map_err(|e| format!("the built-in BCPack tables: {e}"))
 }

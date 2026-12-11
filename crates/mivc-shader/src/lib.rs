@@ -87,31 +87,33 @@ pub fn sources() -> &'static [&'static str] {
     ]
 }
 
-/// The switches the translation of a shader reads (`LARP_...`): part of
+/// The switches the translation of a shader reads (`MIVC_...`): part of
 /// what a kept translation was made with.
 pub const SWITCHES: &[&str] = &[
-    "LARP_BVH_FENCES",
-    "LARP_HEAP_NONUNIFORM",
-    "LARP_LOOP_REPORT",
-    "LARP_MESH_EDGE_FLAGS",
-    "LARP_QUAD_LIVE",
-    "LARP_SHADER_LOOP_LIMIT",
-    "LARP_SHADER_OPT",
+    "MIVC_BVH_FENCES",
+    "MIVC_HEAP_NONUNIFORM",
+    "MIVC_LOOP_REPORT",
+    "MIVC_MESH_EDGE_FLAGS",
+    "MIVC_QUAD_LIVE",
+    "MIVC_SHADER_LOOP_LIMIT",
+    "MIVC_SHADER_OPT",
 ];
 
 // --- Environment Fallback Helpers ---
-/// Reads a runtime environment variable checking `MIVC_`, `MIAMIVICE_`, `LARP_`, and `VICTORY_` prefixes.
-pub(crate) fn env_var(suffix: &str) -> Option<String> {
-    let suffix = suffix.strip_prefix("LARP_").unwrap_or(suffix);
-    ["MIVC_", "MIAMIVICE_", "LARP_", "VICTORY_"]
-        .into_iter()
-        .find_map(|prefix| std::env::var(format!("{prefix}{suffix}")).ok())
+const PREFIXES: [&str; 4] = ["MIVC_", "MIAMIVICE_", "LARP_", "VICTORY_"];
+
+fn env_suffix(name: &str) -> &str {
+    PREFIXES.iter().find_map(|p| name.strip_prefix(p)).unwrap_or(name)
 }
 
-/// Reads an OS environment variable checking `MIVC_`, `MIAMIVICE_`, `LARP_`, and `VICTORY_` prefixes.
-pub(crate) fn env_var_os(suffix: &str) -> Option<std::ffi::OsString> {
-    let suffix = suffix.strip_prefix("LARP_").unwrap_or(suffix);
-    ["MIVC_", "MIAMIVICE_", "LARP_", "VICTORY_"]
-        .into_iter()
-        .find_map(|prefix| std::env::var_os(format!("{prefix}{suffix}")))
+/// Reads a runtime environment variable: `MIVC_` first, then the older `MIAMIVICE_`, `LARP_` and `VICTORY_` names.
+pub(crate) fn env_var(name: &str) -> Option<String> {
+    let suffix = env_suffix(name);
+    PREFIXES.into_iter().find_map(|prefix| std::env::var(format!("{prefix}{suffix}")).ok())
+}
+
+/// Reads an OS environment variable: `MIVC_` first, then the older `MIAMIVICE_`, `LARP_` and `VICTORY_` names.
+pub(crate) fn env_var_os(name: &str) -> Option<std::ffi::OsString> {
+    let suffix = env_suffix(name);
+    PREFIXES.into_iter().find_map(|prefix| std::env::var_os(format!("{prefix}{suffix}")))
 }

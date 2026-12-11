@@ -5,7 +5,7 @@ use super::dispatch::{Operation, boundary_shader};
 use mivc_shader::emit::translate;
 
 fn disassemble(bytes: &[u8]) -> String {
-    let path = std::env::temp_dir().join(format!("larp-page-boundary-{}.dxil", std::process::id()));
+    let path = std::env::temp_dir().join(format!("mivc-page-boundary-{}.dxil", std::process::id()));
     std::fs::write(&path, bytes).expect("write emitted DXIL");
     let result = Command::new("dxc").arg("-dumpbin").arg(&path).output();
     std::fs::remove_file(path).expect("remove emitted DXIL");

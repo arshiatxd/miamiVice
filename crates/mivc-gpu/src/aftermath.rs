@@ -1,4 +1,4 @@
-//! NVIDIA's Aftermath on Windows (`LARP_AFTERMATH=<folder>`): the card
+//! NVIDIA's Aftermath on Windows (`MIVC_AFTERMATH=<folder>`): the card
 //! driver's own record of a fault, taken by the program itself.
 //!
 //! For a device that asked, the driver keeps what the card was at when it
@@ -12,7 +12,7 @@
 //! running, with the driver's setting changed for the whole machine.
 //!
 //! The folder then holds, for a fault:
-//! - `larp-<pid>-<date>_<time>.nv-gpudmp`: the dump, as Nsight Graphics
+//! - `MiamiVice-<pid>-<date>_<time>.nv-gpudmp`: the dump, as Nsight Graphics
 //!   opens it;
 //! - the same name with `.json`: the dump decoded by the library, without
 //!   the shaders' lines (that needs each shader's code by the driver's hash
@@ -21,7 +21,7 @@
 //!   dump, which Nsight Graphics reads beside it.
 //!
 //! Built only with the `aftermath` feature. The library is looked for in
-//! `LARP_AFTERMATH_PATH`, else beside the program. Nothing is loaded
+//! `MIVC_AFTERMATH_PATH`, else beside the program. Nothing is loaded
 //! without the switch. Not under Wine, where
 //! D3D12 is vkd3d-proton and not NVIDIA's driver: the library loads there
 //! and refuses to enable crash dumps (driver version not supported, in a
@@ -175,7 +175,7 @@ pub(crate) fn enable() {
         tracing::warn!(
             path = %path.display(),
             %error,
-            "Aftermath: the library did not load (LARP_AFTERMATH_PATH names its folder, else it lies beside the program); off"
+            "Aftermath: the library did not load (MIVC_AFTERMATH_PATH names its folder, else it lies beside the program); off"
         );
         return;
     }
@@ -404,5 +404,5 @@ unsafe extern "C" fn on_debug_info(data: *const c_void, size: u32, _user: *mut c
 unsafe extern "C" fn on_description(add: AddDescription, _user: *mut c_void) {
     // SAFETY: the library's function, called on this thread before the
     // callback returns, as it asks.
-    unsafe { add(KEY_APPLICATION, c"larp".as_ptr()) };
+    unsafe { add(KEY_APPLICATION, c"MiamiVice".as_ptr()) };
 }

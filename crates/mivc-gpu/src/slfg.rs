@@ -3,7 +3,7 @@
 //! its Linux/NVIDIA fork "ultimate"), where it is the path that shows
 //! generated frames under Proton.
 //!
-//! `LARP_FG_BACKEND` picks the backend of DLSS frame generation:
+//! `MIVC_FG_BACKEND` picks the backend of DLSS frame generation:
 //!
 //! - `streamline` (opt-in, never the default): Streamline's `sl.interposer.dll`
 //!   and its plugins (`sl.dlss_g.dll`, `sl.reflex.dll`, `sl.pcl.dll`,
@@ -16,27 +16,27 @@
 //!   [`crate::dlssfg`] takes at the title's upscaler dispatch, and with
 //!   constants made from the same camera. Reflex's sleep and PCL markers
 //!   ([`crate::reflex`]) go through Streamline (DLSS-G needs them).
-//! - `ngx` (the default, on Windows and under Wine alike): larp's own path, NGX's frame generation
+//! - `ngx` (the default, on Windows and under Wine alike): MiamiVice's own path, NGX's frame generation
 //!   evaluated by the layer and paced by its own thread ([`crate::dlssfg`]).
 //!
-//! `LARP_STREAMLINE_DIR` names the folder; without it the first of
+//! `MIVC_STREAMLINE_DIR` names the folder; without it the first of
 //! `<exe>\streamline` and `<exe>\dlss` that
-//! holds `sl.interposer.dll`. `LARP_STREAMLINE_VERIFY=0` skips the
-//! signature check of the interposer. `LARP_STREAMLINE_LOG=<folder>`:
-//! Streamline's own verbose log there. `LARP_SL_BUFFERS` (2..8, default 4):
+//! holds `sl.interposer.dll`. `MIVC_STREAMLINE_VERIFY=0` skips the
+//! signature check of the interposer. `MIVC_STREAMLINE_LOG=<folder>`:
+//! Streamline's own verbose log there. `MIVC_SL_BUFFERS` (2..8, default 4):
 //! back buffers of the swap chain while Streamline owns it.
 //!
 //! How many frames are generated follows the layer's frame generation
 //! setting (its menu: 2x to 6x), within what DLSS-G says this card gives.
 //! Anything missing leaves our plain present as it was, with a warning.
 //!
-//! With MFG Unlocker asked for (`LARP_MFG_UNLOCKER`), `LARP_FG_BACKEND` not
-//! set and Streamline's files found ([`find_runtime`]), `larp run` picks
+//! With MFG Unlocker asked for (`MIVC_MFG_UNLOCKER`), `MIVC_FG_BACKEND` not
+//! set and Streamline's files found ([`find_runtime`]), `MiamiViceRuntime run` picks
 //! this backend itself ([`prefer`]): the unlocker lets DLSS frame generation
 //! through only once Streamline has started (`slInit`, `slSetD3DDevice`),
 //! and refuses every creation on the `ngx` path (`0xBAD00001`).
 //!
-//! Without `LARP_FG_BACKEND=streamline` (or that pick) nothing of this module runs:
+//! Without `MIVC_FG_BACKEND=streamline` (or that pick) nothing of this module runs:
 //! [`init`] is not called, nothing is loaded, and every hook in
 //! `crate::host`, `crate::dlssfg` and `crate::reflex` sees it as off.
 
@@ -71,8 +71,8 @@ macro_rules! once {
 }
 
 /// Whether DLSS frame generation goes through Streamline: only with
-/// `LARP_FG_BACKEND=streamline` (or `sl`), or when `larp run` picked it for
-/// MFG Unlocker ([`prefer`]). Else larp's own NGX path, on Windows and
+/// `MIVC_FG_BACKEND=streamline` (or `sl`), or when `MiamiViceRuntime run` picked it for
+/// MFG Unlocker ([`prefer`]). Else MiamiVice's own NGX path, on Windows and
 /// under Wine alike.
 pub fn backend_streamline() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -82,7 +82,7 @@ pub fn backend_streamline() -> bool {
             .map(|v| v.trim().to_ascii_lowercase())
             .is_some_and(|v| v == "streamline" || v == "sl");
         if on {
-            tracing::info!("frame generation: Streamline backend asked for (LARP_FG_BACKEND=streamline)");
+            tracing::info!("frame generation: Streamline backend asked for (MIVC_FG_BACKEND=streamline)");
         }
         on || PREFERRED.load(Acquire)
     })
@@ -91,7 +91,7 @@ pub fn backend_streamline() -> bool {
 /// [`prefer`] was called.
 static PREFERRED: AtomicBool = AtomicBool::new(false);
 
-/// Picks the Streamline backend without `LARP_FG_BACKEND`: `larp run` does
+/// Picks the Streamline backend without `MIVC_FG_BACKEND`: `MiamiViceRuntime run` does
 /// when MFG Unlocker is asked for, the variable is not set and
 /// [`find_runtime`] found Streamline (the unlocker lets DLSS frame
 /// generation through only after Streamline's start). Call before the host
@@ -190,7 +190,7 @@ pub(crate) fn buffers() -> u32 {
     })
 }
 
-/// The folder Streamline is loaded from: `LARP_STREAMLINE_DIR`, else the
+/// The folder Streamline is loaded from: `MIVC_STREAMLINE_DIR`, else the
 /// first of the usual places that holds the interposer.
 pub fn dir() -> Option<PathBuf> {
     if let Some(v) = mivc_core::env_os("MIVC_STREAMLINE_DIR").filter(|v| !v.is_empty()) {
@@ -248,7 +248,7 @@ pub(crate) fn init() {
         match load_and_init() {
             Ok(()) => {}
             Err(why) => {
-                tracing::warn!("Streamline frame generation (LARP_FG_BACKEND=streamline): {why}; larp's own present stays");
+                tracing::warn!("Streamline frame generation (MIVC_FG_BACKEND=streamline): {why}; MiamiVice's own present stays");
                 let _ = WHY_NOT.set(why);
             }
         }
@@ -257,7 +257,7 @@ pub(crate) fn init() {
 
 fn load_and_init() -> Result<(), String> {
     let dir = dir().ok_or_else(|| {
-        format!("no {INTERPOSER} found (LARP_STREAMLINE_DIR, <exe>\\streamline, <exe>\\dlss)")
+        format!("no {INTERPOSER} found (MIVC_STREAMLINE_DIR, <exe>\\streamline, <exe>\\dlss)")
     })?;
     let path = std::path::absolute(dir.join(INTERPOSER)).map_err(|e| e.to_string())?;
     if !path.is_file() {
@@ -442,10 +442,10 @@ fn wide(path: &Path) -> Vec<u16> {
 
 /// Plugin and NGX feature search folders passed to `slInit`: Streamline's own
 /// folder always comes first (so Streamline loads its plugins from there),
-/// followed by the DLSS model folder (`LARP_DLSS_PATH` / `<exe>\dlss`) when
+/// followed by the DLSS model folder (`MIVC_DLSS_PATH` / `<exe>\dlss`) when
 /// distinct. Streamline's `sl.common` forwards all `paths_to_plugins` entries
 /// to `NVSDK_NGX_FeatureCommonInfo::PathListInfo` on `slSetD3DDevice`, so
-/// omitting the DLSS folder causes larp's subsequent NGX DLSS Super Resolution
+/// omitting the DLSS folder causes MiamiVice's subsequent NGX DLSS Super Resolution
 /// init to fail with `0xBAD00004` (`FeatureNotFound`) unless `nvngx_dlss.dll`
 /// is duplicated into `<exe>\streamline` (issue #1080).
 fn plugin_search_paths(streamline_dir: &Path, dlss_dir: Option<&Path>) -> Vec<PathBuf> {
@@ -503,7 +503,7 @@ fn verify_signature(path: &Path) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "{} is not validly signed ({:#x}; LARP_STREAMLINE_VERIFY=0 skips the check)",
+            "{} is not validly signed ({:#x}; MIVC_STREAMLINE_VERIFY=0 skips the check)",
             path.display(),
             code as u32
         ))
@@ -1117,8 +1117,8 @@ mod tests {
 
     #[test]
     fn plugin_search_paths_includes_distinct_dlss_folder_second() {
-        let sl = Path::new(r"C:\Larp\bin\streamline");
-        let dlss = Path::new(r"C:\Larp\bin\dlss");
+        let sl = Path::new(r"C:\MiamiVice\bin\streamline");
+        let dlss = Path::new(r"C:\MiamiVice\bin\dlss");
         let paths = plugin_search_paths(sl, Some(dlss));
         assert_eq!(paths.len(), 2);
         assert!(same_path(&paths[0], sl));
@@ -1127,8 +1127,8 @@ mod tests {
 
     #[test]
     fn plugin_search_paths_deduplicates_same_folder_and_omits_none() {
-        let sl = Path::new(r"C:\Larp\bin\streamline");
-        let sl_variant = Path::new(r"c:/larp/bin/streamline/");
+        let sl = Path::new(r"C:\MiamiVice\bin\streamline");
+        let sl_variant = Path::new(r"c:/MiamiVice/bin/streamline/");
         assert_eq!(plugin_search_paths(sl, Some(sl_variant)).len(), 1);
         assert_eq!(plugin_search_paths(sl, None).len(), 1);
     }

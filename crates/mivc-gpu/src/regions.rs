@@ -992,7 +992,7 @@ pub fn mapped_pages_from(pages: MappedPages) {
 /// resources whose passes do not overlap; a host copy is memory of its own
 /// per resource.
 ///
-/// `LARP_ALIAS_POOL_DUMP=1`: with it, a line for each resource of the
+/// `MIVC_ALIAS_POOL_DUMP=1`: with it, a line for each resource of the
 /// pool the layer knows (`all`: every texture whose object lies in it,
 /// with its host copy's bytes or 0 and its kind; and the buffers' host
 /// copies), with the physical pages under it as numbers of this dump's own

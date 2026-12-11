@@ -489,7 +489,7 @@ pub fn build_launch_env(
     let toml_path = Path::new(&cfg.runtime_dir).join("miamivice.toml");
     if toml_path.is_file() {
         env.insert(
-            "MIAMIVICE_CONFIG".into(),
+            "MIVC_CONFIG".into(),
             toml_path.to_string_lossy().into_owned(),
         );
     }
@@ -498,48 +498,28 @@ pub fn build_launch_env(
         game_dir.to_string_lossy().into_owned(),
     );
     env.insert(
-        "LARP_GAME_DIR".into(),
-        game_dir.to_string_lossy().into_owned(),
-    );
-    env.insert(
-        "MIAMIVICE_GAME_DIR".into(),
-        game_dir.to_string_lossy().into_owned(),
-    );
-    env.insert(
         "MIVC_CACHE_DIR".into(),
         cache_dir.to_string_lossy().into_owned(),
     );
-    env.insert(
-        "LARP_CACHE_DIR".into(),
-        cache_dir.to_string_lossy().into_owned(),
-    );
-    env.insert(
-        "MIAMIVICE_CACHE_DIR".into(),
-        cache_dir.to_string_lossy().into_owned(),
-    );
     env.insert("MIVC_DATA_DIR".into(), cfg.data_root.clone());
-    env.insert("LARP_DATA_DIR".into(), cfg.data_root.clone());
-    env.insert("MIAMIVICE_DATA_DIR".into(), cfg.data_root.clone());
 
     env.insert(
-        "MIAMIVICE_MENU_FILE".into(),
+        "MIVC_MENU_FILE".into(),
         cfg.menu_file_path().to_string_lossy().into_owned(),
     );
     if let Ok(self_exe) = std::env::current_exe() {
         env.insert(
-            "MIAMIVICE_MENU_PLAY".into(),
+            "MIVC_MENU_PLAY".into(),
             self_exe.to_string_lossy().into_owned(),
         );
-        env.insert("MIAMIVICE_MENU_ARGS".into(), "--launch".into());
+        env.insert("MIVC_MENU_ARGS".into(), "--launch".into());
     }
 
     let is_borderless = cfg.display_mode == DisplayMode::Borderless;
     env.insert("MIVC_DISPLAY_MODE".into(), if is_borderless { "borderless" } else { "windowed" }.into());
-    env.insert("LARP_DISPLAY_MODE".into(), if is_borderless { "borderless" } else { "windowed" }.into());
 
     let res_str = cfg.resolution.env_str();
-    env.insert("LARP_RESOLUTION".into(), res_str.clone());
-    env.insert("MIAMIVICE_RESOLUTION".into(), res_str);
+    env.insert("MIVC_RESOLUTION".into(), res_str.clone());
 
     let fps_env = if cfg.frame_lock > FRAME_LOCK_MAX_CAP {
         "1000".to_owned()
@@ -548,7 +528,7 @@ pub fn build_launch_env(
     } else {
         cfg.frame_lock.clamp(1, 1000).to_string()
     };
-    env.insert("LARP_FRAME_RATE".into(), fps_env);
+    env.insert("MIVC_FRAME_RATE".into(), fps_env);
 
     let no_tearing = !cfg.allow_tearing || cfg.frame_lock == FRAME_LOCK_VSYNC;
     env.insert("MIVC_NO_TEARING".into(), if no_tearing { "1" } else { "0" }.into());
@@ -561,21 +541,14 @@ pub fn build_launch_env(
     let ds_workers = (hw.logical_cpus / 2).clamp(4, 8);
     env.insert("MIVC_DSTORAGE_WORKERS".into(), ds_workers.to_string());
     env.insert("MIVC_DSTORAGE_HDD_MODE".into(), hdd_flag.into());
-    env.insert("LARP_DSTORAGE_HDD_MODE".into(), hdd_flag.into());
-    env.insert("MIAMIVICE_DSTORAGE_HDD_MODE".into(), hdd_flag.into());
-    env.insert("LARP_DSTORAGE_HDD_ELEVATOR".into(), hdd_flag.into());
-    env.insert("MIAMIVICE_DSTORAGE_HDD_ELEVATOR".into(), hdd_flag.into());
+    env.insert("MIVC_DSTORAGE_HDD_ELEVATOR".into(), hdd_flag.into());
     if cfg.dstorage_hdd_io {
         env.insert("MIVC_DSTORAGE_HDD_CONCURRENCY".into(), "4".into());
         env.insert("MIVC_DSTORAGE_HDD_OVERLAPPED_QD".into(), "16".into());
         env.insert("MIVC_DSTORAGE_HDD_FLAGS".into(), "seq".into());
         env.insert("MIVC_DSTORAGE_HDD_CACHE_MB".into(), "2560".into());
     }
-    env.insert("LARP_DSTORAGE_STAGING_MB".into(), cfg.dstorage_staging_mb.to_string());
-    env.insert(
-        "MIAMIVICE_DSTORAGE_STAGING_MB".into(),
-        cfg.dstorage_staging_mb.to_string(),
-    );
+    env.insert("MIVC_DSTORAGE_STAGING_MB".into(), cfg.dstorage_staging_mb.to_string());
     if hw.is_16gb_or_less() {
         env.insert("MIVC_HOST_RAM_FLOOR_MB".into(), "768".into());
     }
@@ -603,21 +576,16 @@ pub fn build_launch_env(
         let sr_dir = Path::new(&cfg.runtime_dir).join("shader-replace");
         if sr_dir.is_dir() {
             let sr_str = sr_dir.to_string_lossy().into_owned();
-            env.insert("LARP_SHADER_REPLACE".into(), sr_str.clone());
-            env.insert("MIAMIVICE_SHADER_REPLACE".into(), sr_str);
+            env.insert("MIVC_SHADER_REPLACE".into(), sr_str.clone());
         }
     } else {
-        env.insert("LARP_SHADER_REPLACE".into(), "0".into());
-        env.insert("MIAMIVICE_SHADER_REPLACE".into(), "0".into());
     }
 
     let blobs_flag = if cfg.pipeline_binary_cache { "1" } else { "0" };
     env.insert("MIVC_PIPELINE_BLOBS".into(), blobs_flag.into());
-    env.insert("LARP_PIPELINE_BLOBS".into(), blobs_flag.into());
     let workers_str = cfg.pipeline_workers.max(1).to_string();
     env.insert("MIVC_PIPELINE_WORKERS".into(), workers_str.clone());
     env.insert("MIVC_PRELOAD_THREADS".into(), workers_str.clone());
-    env.insert("LARP_PRELOAD_THREADS".into(), workers_str);
 
     // --- Upscalers & Frame Gen ---
     let rt_path = Path::new(&cfg.runtime_dir);
@@ -644,13 +612,12 @@ pub fn build_launch_env(
 
     if sl_ok {
         let sl_str = sl_dir.to_string_lossy().into_owned();
-        env.insert("LARP_DLSS_PATH".into(), sl_str.clone());
+        env.insert("MIVC_DLSS_PATH".into(), sl_str.clone());
         env.insert("MIVC_STREAMLINE_DIR".into(), sl_str.clone());
-        env.insert("MIAMIVICE_STREAMLINE_DIR".into(), sl_str);
     }
     if fsr_up_ok || fsr_fg_ok {
         let fx_str = fx_dir.to_string_lossy().into_owned();
-        env.insert("LARP_FSR_PATH".into(), fx_str);
+        env.insert("MIVC_FSR_PATH".into(), fx_str);
     }
 
     let up_arg = match cfg.upscaler {
@@ -671,22 +638,22 @@ pub fn build_launch_env(
             }
         }
     };
-    env.insert("LARP_UPSCALER".into(), up_arg.into());
+    env.insert("MIVC_UPSCALER".into(), up_arg.into());
     if cfg.upscaler != UpscalerChoice::Native {
         env.insert(
-            "LARP_UPSCALER_SCALE".into(),
+            "MIVC_UPSCALER_SCALE".into(),
             cfg.upscale_quality.scale_arg().into(),
         );
     }
-    env.insert("LARP_SHARPENING".into(), format!("{:.2}", cfg.sharpening));
+    env.insert("MIVC_SHARPENING".into(), format!("{:.2}", cfg.sharpening));
     // DLSS render preset: unset means each mode's own (runtime `dlss::preset_for`).
     let dlss_preset = cfg.dlss_preset.trim();
     if !dlss_preset.is_empty() && !dlss_preset.eq_ignore_ascii_case("auto") {
         env.insert("MIVC_DLSS_PRESET".into(), dlss_preset.to_ascii_uppercase());
     }
-    env.insert("LARP_REFLEX".into(), cfg.reflex_mode.clone());
+    env.insert("MIVC_REFLEX".into(), cfg.reflex_mode.clone());
     env.insert(
-        "LARP_TEXTURE_DETAIL".into(),
+        "MIVC_TEXTURE_DETAIL".into(),
         match cfg.texture_max_dim {
             0 => "full",
             1024 => "2 levels down",
@@ -699,15 +666,15 @@ pub fn build_launch_env(
     let resolved_fg = cfg.resolve_frame_gen(hw, sl_ok, fsr_fg_ok || fsr_up_ok);
     if resolved_fg.active {
         let mult_s = format!("{}x", resolved_fg.effective_mult);
-        env.insert("LARP_FRAME_GENERATION".into(), mult_s);
-        env.insert("LARP_FRAME_GENERATOR".into(), resolved_fg.engine_arg.into());
-        env.insert("LARP_FG_BACKEND".into(), resolved_fg.engine_arg.into());
+        env.insert("MIVC_FRAME_GENERATION".into(), mult_s);
+        env.insert("MIVC_FRAME_GENERATOR".into(), resolved_fg.engine_arg.into());
+        env.insert("MIVC_FG_BACKEND".into(), resolved_fg.engine_arg.into());
         env.insert(
-            "LARP_FG_HUDLESS".into(),
+            "MIVC_FG_HUDLESS".into(),
             if cfg.hudless_fg { "1" } else { "0" }.into(),
         );
     } else {
-        env.insert("LARP_FRAME_GENERATION".into(), "off".into());
+        env.insert("MIVC_FRAME_GENERATION".into(), "off".into());
     }
 
     // RTX 20/30: sdli1995's dlssg_sm86 runs DLSS frame generation
@@ -727,17 +694,17 @@ pub fn build_launch_env(
 
     let controls_ini = cfg.write_controls_ini();
     let controls_str = controls_ini.to_string_lossy().into_owned();
-    env.insert("LARP_CONTROLS_INI".into(), controls_str);
-    let larp_ctrl = match cfg.controls_mode {
+    env.insert("MIVC_CONTROLS_INI".into(), controls_str);
+    let mivc_ctrl = match cfg.controls_mode {
         ControlsMode::GamepadOnly => "pad",
         ControlsMode::KeyboardMouse => {
             if cfg.use_both_inputs { "auto" } else { "mnk" }
         }
         ControlsMode::Auto => "auto",
     };
-    env.insert("LARP_CONTROLS".into(), larp_ctrl.into());
+    env.insert("MIVC_CONTROLS".into(), mivc_ctrl.into());
     env.insert("MIVC_MOUSE_SENS".into(), format!("{:.3}", cfg.mouse_sensitivity));
-    env.insert("LARP_MOUSE_CAMERA_SENS".into(), format!("{:.3}", cfg.mouse_sensitivity));
+    env.insert("MIVC_MOUSE_CAMERA_SENS".into(), format!("{:.3}", cfg.mouse_sensitivity));
     env.insert("MIVC_MOUSE_INVERT_Y".into(), if cfg.invert_y { "1" } else { "0" }.into());
     env.insert(
         "MIVC_VEHICLE_AUTO_CENTER".into(),
@@ -754,20 +721,18 @@ pub fn build_launch_env(
 
     let fp_mod = if cfg.mod_first_person { "1" } else { "0" };
     env.insert("MIVC_FIRST_PERSON_MOD".into(), fp_mod.into());
-    env.insert("LARP_FIRST_PERSON_MOD".into(), fp_mod.into());
     if cfg.mod_direct_mouse {
-        env.insert("LARP_MOUSE_CAMERA".into(), "direct".into());
+        env.insert("MIVC_MOUSE_CAMERA".into(), "direct".into());
     }
     env.insert(
-        "LARP_MAP_MOUSE".into(),
+        "MIVC_MAP_MOUSE".into(),
         if cfg.mod_map_mouse { "1" } else { "0" }.into(),
     );
-    env.insert("LARP_PROMPTS".into(), cfg.mod_prompts.clone());
+    env.insert("MIVC_PROMPTS".into(), cfg.mod_prompts.clone());
 
     let mm_flag = if cfg.enable_mod_menu { "1" } else { "0" };
-    env.insert("MIAMIVICE_MOD_MENU".into(), mm_flag.into());
+    env.insert("MIVC_MOD_MENU".into(), mm_flag.into());
     env.insert("MIVC_TRAINER".into(), mm_flag.into());
-    env.insert("LARP_TRAINER".into(), mm_flag.into());
     env.insert("MIVC_DYNAMIC_WEATHER".into(), dynamic_weather_value(&cfg.dynamic_weather).into());
     if !cfg.mod_loader_enabled {
         env.insert("MIVC_NO_MODS".into(), "1".into());
@@ -776,17 +741,14 @@ pub fn build_launch_env(
     let hold_flag = if cfg.skip_startup_pipeline_hold { "0" } else { "1" };
     let skip_hold = if cfg.skip_startup_pipeline_hold { "1" } else { "0" };
     env.insert("MIVC_HOLD_PIPELINES".into(), hold_flag.into());
-    env.insert("LARP_HOLD_PIPELINES".into(), hold_flag.into());
     env.insert("MIVC_SKIP_HOLD".into(), skip_hold.into());
-    env.insert("LARP_SKIP_HOLD".into(), skip_hold.into());
     env.insert("MIVC_AUDIO_LOCK".into(), "1".into());
-    env.insert("LARP_AUDIO_LOCK".into(), "1".into());
 
     if cfg.dred {
-        env.insert("LARP_D3D12_DRED".into(), "1".into());
+        env.insert("MIVC_D3D12_DRED".into(), "1".into());
     }
     if cfg.gpu_timing {
-        env.insert("LARP_GPU_TIMING".into(), "1".into());
+        env.insert("MIVC_GPU_TIMING".into(), "1".into());
     }
 
     let mivc_mirror: Vec<(String, String)> = env
@@ -884,10 +846,6 @@ pub fn spawn_preload(
         let mut env = build_launch_env(&cfg, &hw, Some(vendor));
         let game_dir = effective_compiler_target(&cfg);
         env.insert(
-            "MIAMIVICE_GAME_DIR".into(),
-            game_dir.to_string_lossy().into_owned(),
-        );
-        env.insert(
             "MIVC_GAME_DIR".into(),
             game_dir.to_string_lossy().into_owned(),
         );
@@ -941,13 +899,13 @@ pub fn spawn_preload(
                 st.push_log(format!("=== Auto-preloading & warming {} PSO pipelines ===", vendor.label()));
             }
             let mut warm_env = env.clone();
-            for k in ["MIVC_PRELOAD", "MIAMIVICE_PRELOAD", "LARP_PRELOAD"] {
+            for k in ["MIVC_PRELOAD"] {
                 warm_env.insert(k.into(), "1".into());
             }
-            for k in ["MIVC_HOLD_PIPELINES", "MIAMIVICE_HOLD_PIPELINES", "LARP_HOLD_PIPELINES"] {
+            for k in ["MIVC_HOLD_PIPELINES"] {
                 warm_env.insert(k.into(), "1".into());
             }
-            for k in ["MIVC_SKIP_HOLD", "MIAMIVICE_SKIP_HOLD", "LARP_SKIP_HOLD"] {
+            for k in ["MIVC_SKIP_HOLD"] {
                 warm_env.insert(k.into(), "0".into());
             }
             let warm_jobs = cfg.pipeline_workers.clamp(2, 8).to_string();
@@ -1056,10 +1014,6 @@ fn spawn_compile_shaders_inner(
         }
         let mut env = build_launch_env(&cfg, &hw, Some(vendor));
         let game_dir = effective_compiler_target(&cfg);
-        env.insert(
-            "MIAMIVICE_GAME_DIR".into(),
-            game_dir.to_string_lossy().into_owned(),
-        );
         env.insert(
             "MIVC_GAME_DIR".into(),
             game_dir.to_string_lossy().into_owned(),
@@ -1189,20 +1143,16 @@ pub fn spawn_warm_psos_only(
         let mut warm_env = build_launch_env(&cfg, &hw, Some(vendor));
         let game_dir = effective_compiler_target(&cfg);
         warm_env.insert(
-            "MIAMIVICE_GAME_DIR".into(),
-            game_dir.to_string_lossy().into_owned(),
-        );
-        warm_env.insert(
             "MIVC_GAME_DIR".into(),
             game_dir.to_string_lossy().into_owned(),
         );
-        for k in ["MIVC_PRELOAD", "MIAMIVICE_PRELOAD", "LARP_PRELOAD"] {
+        for k in ["MIVC_PRELOAD"] {
             warm_env.insert(k.into(), "1".into());
         }
-        for k in ["MIVC_HOLD_PIPELINES", "MIAMIVICE_HOLD_PIPELINES", "LARP_HOLD_PIPELINES"] {
+        for k in ["MIVC_HOLD_PIPELINES"] {
             warm_env.insert(k.into(), "1".into());
         }
-        for k in ["MIVC_SKIP_HOLD", "MIAMIVICE_SKIP_HOLD", "LARP_SKIP_HOLD"] {
+        for k in ["MIVC_SKIP_HOLD"] {
             warm_env.insert(k.into(), "0".into());
         }
         let work_dir = exe
@@ -2650,15 +2600,15 @@ mod tests {
         cfg_on.mod_first_person = true;
         let env_on = build_launch_env(&cfg_on, &hw, Some(GpuVendor::Nvidia));
         assert_eq!(env_on.get("MIVC_FIRST_PERSON_MOD").map(String::as_str), Some("1"));
-        assert_eq!(env_on.get("LARP_FIRST_PERSON_MOD").map(String::as_str), Some("1"));
-        assert!(!env_on.contains_key("LARP_FIRST_PERSON"));
+        assert_eq!(env_on.get("MIVC_FIRST_PERSON_MOD").map(String::as_str), Some("1"));
+        assert!(!env_on.contains_key("MIVC_FIRST_PERSON"));
 
         let mut cfg_off = LauncherConfig::default();
         cfg_off.mod_first_person = false;
         let env_off = build_launch_env(&cfg_off, &hw, Some(GpuVendor::Nvidia));
         assert_eq!(env_off.get("MIVC_FIRST_PERSON_MOD").map(String::as_str), Some("0"));
-        assert_eq!(env_off.get("LARP_FIRST_PERSON_MOD").map(String::as_str), Some("0"));
-        assert!(!env_off.contains_key("LARP_FIRST_PERSON"));
+        assert_eq!(env_off.get("MIVC_FIRST_PERSON_MOD").map(String::as_str), Some("0"));
+        assert!(!env_off.contains_key("MIVC_FIRST_PERSON"));
     }
 
     #[test]
