@@ -27,10 +27,11 @@ MiamiVice is a Windows / DirectX 12 compatibility runtime (`MiamiViceRuntime.exe
 ## Features
 
 **Graphics**
-- Upscaling: NVIDIA DLSS, AMD FSR (FSR 4 on AMD cards that have it, else FSR 3.1), or the game's own.
+- Upscaling: NVIDIA DLSS, AMD FSR (FSR 4 on AMD cards that have it, else FSR 3.1), Intel XeSS (any card), or the game's own.
+- Dynamic Resolution: the render scale follows a frame rate you pick, with a lowest scale you set; it steps back when the CPU, not the card, is the limit.
 - Frame generation: NVIDIA DLSS FG (RTX 40/50, and RTX 20/30 through [dlssg_sm86](https://github.com/sdli1995/dlssg_for_sm86)), AMD FSR 3 FG, Intel XeSS FG (2x to 4x on any card) and MiamiVice MVFG (2x to 8x on any card). The HUD is kept out of generated frames.
 - NVIDIA Reflex, AMD Anti-Lag 2, HDR, borderless or windowed, any resolution your screen offers.
-- Auto-Optimize: reads your card, video memory, CPU, RAM, screen and drive, and sets resolution, upscaler, frame generation paced to your refresh rate, shadows, world density, streaming and the advanced in-game options.
+- Auto-Optimize: reads your card, video memory, CPU, RAM, screen and drive, and sets resolution, upscaler, frame generation paced to your refresh rate, Dynamic Resolution, shadows, world density, streaming and the advanced in-game options.
 - An Advanced dropdown in each Graphics section with every in-game option that belongs there.
 
 **Performance and streaming**
