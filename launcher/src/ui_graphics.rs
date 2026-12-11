@@ -516,7 +516,7 @@ fn draw_upscaling_tab(
         ("J", "J"),
         ("E", "E (older, softer)"),
     ];
-    let dp_locked = matches!(cfg.upscaler, UpscalerChoice::Native | UpscalerChoice::AmdFsr);
+    let dp_locked = matches!(cfg.upscaler, UpscalerChoice::Native | UpscalerChoice::AmdFsr | UpscalerChoice::IntelXess);
     let dp_idx = DLSS_PRESETS
         .iter()
         .position(|(k, _)| k.eq_ignore_ascii_case(cfg.dlss_preset.trim()))

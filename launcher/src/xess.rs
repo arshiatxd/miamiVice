@@ -1,10 +1,10 @@
 //! Intel XeSS frame generation: Intel's XeSS SDK (Intel Simplified Software
 //! License: may be used and redistributed unmodified, with its notice) is
 //! fetched from Intel's GitHub release on request, checked against the
-//! SHA-256 GitHub publishes, and the two files frame generation uses
-//! (`libxess_fg.dll`, `libxell.dll`) are kept in `xess` beside the runtime
-//! with the license. The runtime loads them from `MIVC_XESS_PATH` when
-//! `MIVC_XESS_FG` asks for 2x to 4x.
+//! SHA-256 GitHub publishes, and the files the runtime uses are kept in
+//! `xess` beside it with the license: `libxess_fg.dll` and `libxell.dll`
+//! for frame generation (`MIVC_XESS_FG`, 2x to 4x) and `libxess.dll` for
+//! the upscaler (`MIVC_UPSCALER=xess`), all loaded from `MIVC_XESS_PATH`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -22,8 +22,13 @@ pub const RELEASE: &str = "3.0.2";
 pub const URL: &str = "https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip";
 pub const SHA256: &str = "88b8a373f30e33f3558a77a93e634f11b8132fc3047ea1a8edeead32b8471990";
 /// `(entry in the package, file kept)`.
-pub const FILES: [(&str, &str); 3] =
-    [("bin/libxess_fg.dll", "libxess_fg.dll"), ("bin/libxell.dll", "libxell.dll"), ("LICENSE.txt", "LICENSE.txt")];
+/// The first two are frame generation's ([`installed`]); the third the upscaler's ([`upscaler_installed`]).
+pub const FILES: [(&str, &str); 4] = [
+    ("bin/libxess_fg.dll", "libxess_fg.dll"),
+    ("bin/libxell.dll", "libxell.dll"),
+    ("bin/libxess.dll", "libxess.dll"),
+    ("LICENSE.txt", "LICENSE.txt"),
+];
 
 pub fn dir(runtime_dir: &str) -> PathBuf {
     Path::new(runtime_dir).join("xess")
@@ -32,6 +37,11 @@ pub fn dir(runtime_dir: &str) -> PathBuf {
 pub fn installed(runtime_dir: &str) -> bool {
     let d = dir(runtime_dir);
     FILES[..2].iter().all(|(_, f)| d.join(f).is_file())
+}
+
+/// The XeSS upscaler's library; a folder fetched before 1.1.2 has frame generation's files only.
+pub fn upscaler_installed(runtime_dir: &str) -> bool {
+    dir(runtime_dir).join("libxess.dll").is_file()
 }
 
 pub fn remove(runtime_dir: &str) -> Result<(), String> {
@@ -78,7 +88,7 @@ fn fetch(runtime_dir: &str) -> Result<String, String> {
             .status()
             .map_err(|e| format!("Unpacking the XeSS SDK: {e}"))?;
         match status.code() {
-            Some(0) if installed(runtime_dir) => Ok(format!("Intel XeSS SDK {RELEASE} installed in {}: XeSS frame generation.", dest.display())),
+            Some(0) if installed(runtime_dir) => Ok(format!("Intel XeSS SDK {RELEASE} installed in {}: XeSS upscaler and frame generation.", dest.display())),
             Some(5) => Err("The XeSS SDK does not hold the files expected; nothing was installed.".to_owned()),
             _ => Err("Unpacking the XeSS SDK failed (close the game first).".to_owned()),
         }
@@ -119,11 +129,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_sdk_is_pinned_and_only_frame_generation_is_kept() {
+    fn the_sdk_is_pinned_and_its_upscaler_and_frame_generation_are_kept() {
         assert!(URL.starts_with("https://github.com/intel/xess/releases/download/") && URL.contains(RELEASE));
         assert!(SHA256.len() == 64 && SHA256.chars().all(|c| c.is_ascii_hexdigit()));
         assert!(FILES.iter().all(|(e, f)| !e.contains("..") && !f.contains(['/', '\\'])));
-        assert!(!FILES.iter().any(|(e, _)| e.ends_with("libxess.dll")));
+        assert!(FILES.iter().any(|(e, f)| *e == "bin/libxess.dll" && *f == "libxess.dll"));
         let rt = std::env::temp_dir().join(format!("mivc-xess-{}", std::process::id()));
         let rt_s = rt.display().to_string();
         let _ = std::fs::remove_dir_all(&rt);
@@ -133,6 +143,9 @@ mod tests {
             std::fs::write(dir(&rt_s).join(f), b"x").unwrap();
         }
         assert!(installed(&rt_s));
+        assert!(!upscaler_installed(&rt_s));
+        std::fs::write(dir(&rt_s).join("libxess.dll"), b"x").unwrap();
+        assert!(upscaler_installed(&rt_s));
         remove(&rt_s).unwrap();
         assert!(!installed(&rt_s));
         let _ = std::fs::remove_dir_all(&rt);

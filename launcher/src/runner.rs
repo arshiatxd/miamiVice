@@ -620,6 +620,7 @@ pub fn build_launch_env(
         env.insert("MIVC_FSR_PATH".into(), fx_str);
     }
 
+    let xess_up_ok = crate::xess::upscaler_installed(&cfg.runtime_dir);
     let up_arg = match cfg.upscaler {
         UpscalerChoice::Native => "off",
         UpscalerChoice::NvidiaDlss => {
@@ -627,6 +628,9 @@ pub fn build_launch_env(
         }
         UpscalerChoice::AmdFsr => {
             if fsr_up_ok { "fsr" } else { "off" }
+        }
+        UpscalerChoice::IntelXess => {
+            if xess_up_ok { "xess" } else { "off" }
         }
         UpscalerChoice::Auto => {
             if vendor == GpuVendor::Nvidia && sl_ok {
@@ -642,6 +646,10 @@ pub fn build_launch_env(
     // takes no such value and logged a warning for it.
     if up_arg != "auto" {
         env.insert("MIVC_UPSCALER".into(), up_arg.into());
+    }
+    if up_arg == "xess" {
+        // The runtime loads libxess.dll from this folder (the SDK fetched in Performance > Upscaler SDKs).
+        env.insert("MIVC_XESS_PATH".into(), crate::xess::dir(&cfg.runtime_dir).to_string_lossy().into_owned());
     }
     if cfg.upscaler != UpscalerChoice::Native {
         env.insert(

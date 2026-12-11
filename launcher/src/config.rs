@@ -175,14 +175,16 @@ pub enum UpscalerChoice {
     Auto,
     NvidiaDlss,
     AmdFsr,
+    IntelXess,
     Native,
 }
 
 impl UpscalerChoice {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Auto,
         Self::NvidiaDlss,
         Self::AmdFsr,
+        Self::IntelXess,
         Self::Native,
     ];
 
@@ -191,6 +193,7 @@ impl UpscalerChoice {
             Self::Auto => "Auto (DLSS / FSR)",
             Self::NvidiaDlss => "NVIDIA DLSS",
             Self::AmdFsr => "AMD FidelityFX FSR",
+            Self::IntelXess => "Intel XeSS",
             Self::Native => "Title Native",
         }
     }
@@ -1066,7 +1069,7 @@ impl LauncherConfig {
 
         if self.frame_gen == FrameGenChoice::XessFg {
             let warn = if self.upscaler == UpscalerChoice::Native {
-                Some("* Intel XeSS FG takes its inputs from the upscaler: change Upscaler to Auto, NVIDIA DLSS or AMD FSR.")
+                Some("* Intel XeSS FG takes its inputs from the upscaler: change Upscaler to Auto, NVIDIA DLSS, AMD FSR or Intel XeSS.")
             } else if !crate::xess::installed(&self.runtime_dir) {
                 Some("* Intel XeSS SDK missing: fetch it in Performance > Upscaler SDKs, or switch Frame Generation to another engine.")
             } else {
@@ -1107,6 +1110,7 @@ impl LauncherConfig {
             && sl_ok
             && self.upscaler != UpscalerChoice::Native
             && self.upscaler != UpscalerChoice::AmdFsr
+            && self.upscaler != UpscalerChoice::IntelXess
         {
             return ResolvedFrameGen {
                 active: true,
@@ -1345,6 +1349,7 @@ impl LauncherConfig {
         self.upscaler = match hw.vendor {
             GpuVendor::Nvidia if sl_ok => UpscalerChoice::NvidiaDlss,
             GpuVendor::Amd if fsr_ok => UpscalerChoice::AmdFsr,
+            GpuVendor::Intel if crate::xess::upscaler_installed(&self.runtime_dir) => UpscalerChoice::IntelXess,
             _ if fsr_ok => UpscalerChoice::AmdFsr,
             _ => UpscalerChoice::Auto,
         };

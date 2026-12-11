@@ -119,11 +119,15 @@ pub fn describe_setting(
                 UpscalerChoice::Auto => "Automatically picks NVIDIA DLSS on RTX hardware or AMD FSR 3 on other GPUs when SDK DLLs are installed.".into(),
                 UpscalerChoice::NvidiaDlss => "Uses NVIDIA DLSS Super Resolution via Streamline for temporal anti-aliasing and sharpness.".into(),
                 UpscalerChoice::AmdFsr => "Uses AMD FidelityFX Super Resolution 3 across NVIDIA, AMD, and Intel GPUs.".into(),
+                UpscalerChoice::IntelXess => "Uses Intel XeSS Super Resolution on NVIDIA, AMD and Intel cards (libxess.dll from the Intel XeSS SDK). Frame generation works with it.".into(),
                 UpscalerChoice::Native => "Disables upscaling and renders at 100% Title Native scale, locking the Quality selector.".into(),
             },
             warning: match cfg.upscaler {
                 UpscalerChoice::NvidiaDlss if !sl_ok => Some("* NVIDIA Streamline SDK DLLs not found yet (see Performance > Upscaler SDKs).".into()),
                 UpscalerChoice::AmdFsr if !fsr_ok => Some("* AMD FidelityFX FSR DLLs not found yet (see Performance > Upscaler SDKs).".into()),
+                UpscalerChoice::IntelXess if !crate::xess::upscaler_installed(&cfg.runtime_dir) => {
+                    Some("* Intel XeSS upscaler not found yet: Performance > Upscaler SDKs > Fetch Intel XeSS SDK (the game uses its own upscaler until then).".into())
+                }
                 _ => None,
             },
             preview_kind: "display",
