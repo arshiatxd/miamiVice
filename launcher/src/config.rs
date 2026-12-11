@@ -3002,11 +3002,7 @@ mod tests {
         assert!(auto_advanced_options(0, false, false).contains(&("tree_quality", "low")));
         assert!(auto_advanced_options(2, false, false).contains(&("tree_quality", "high")));
 
-        let mut hw = HardwareInfo::default();
-        hw.vram_mb = 16_384;
-        hw.total_ram_mb = 32_768;
-        hw.logical_cpus = 16;
-        hw.gpu_tier = GpuTier::High;
+        let hw = HardwareInfo { vram_mb: 16_384, total_ram_mb: 32_768, logical_cpus: 16, gpu_tier: GpuTier::High, ..Default::default() };
         let mut cfg = LauncherConfig::default();
         cfg.advanced_options.insert("untested.tree_quality".into(), "ultra".into());
         cfg.advanced_options.insert("picture.gamma".into(), "15".into());
