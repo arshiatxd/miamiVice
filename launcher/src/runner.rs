@@ -734,6 +734,7 @@ pub fn build_launch_env(
     if crate::modcatalog::is_on(&cfg.runtime_dir, "scripthook") {
         env.insert("MIVC_SCRIPTHOOK".into(), "1".into());
     }
+    let _ = crate::modcatalog::apply_kerosene_keys(&cfg.runtime_dir);
     if !cfg.mod_loader_enabled {
         env.insert("MIVC_NO_MODS".into(), "1".into());
     }

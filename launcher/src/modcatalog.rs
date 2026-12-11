@@ -61,7 +61,7 @@ pub const CATALOG: &[CatalogMod] = &[
         license: "MIT",
         version: "0.10.2-alpha",
         page: "https://github.com/ACDevkit/Kerosene",
-        about: "Story-mode mod menu and trainer on the ViceHook script hook (included). Open it with F4, or RB + d-pad left on a controller.",
+        about: "Story-mode mod menu and trainer on the ViceHook script hook (included). Open it with F2, or RB + d-pad left on a controller.",
         url: Some("https://github.com/ACDevkit/Kerosene/releases/download/v0.10.2-alpha/Kerosene-0.10.2-alpha-larp.zip"),
         sha256: "09f676c91e06bfd9a51e638588f7f458307cdb94a07adc0d8b2ce0551d1b7c2b",
         takes: &[("mods/", "mods/")],
@@ -189,6 +189,60 @@ pub fn blocked_by(runtime_dir: &str, m: &CatalogMod) -> Option<&'static CatalogM
     (state(runtime_dir, req) != State::On).then_some(req)
 }
 
+/// Kerosene's hotkeys as the launcher sets them: the menu on F2, the rest on keys
+/// the runtime (F1, F3, F7 to F10) and VISE's menu (F4) do not use. Kerosene does
+/// not know the runtime by its program name, so its automatic keys would clash.
+pub const KEROSENE_KEYS: [(&str, &str); 5] = [
+    ("menu_key", "F2"),
+    ("clean_key", "End"),
+    ("ghost_key", "Home"),
+    ("noclip_key", "F11"),
+    ("first_person_key", "F12"),
+];
+
+/// `text` (Kerosene's `settings.ini`) with `key=value`; a line for `key` is
+/// replaced, else the line is added at the end. Everything else is kept.
+pub fn ini_key(text: &str, key: &str, value: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 24);
+    let mut done = false;
+    for line in text.lines() {
+        let t = line.trim_start();
+        let is_key = !t.starts_with('#')
+            && !t.starts_with(';')
+            && t.split('=').next().is_some_and(|k| k.trim().eq_ignore_ascii_case(key))
+            && t.contains('=');
+        if is_key {
+            if !done {
+                out.push_str(&format!("{key}={value}\r\n"));
+                done = true;
+            }
+            continue;
+        }
+        out.push_str(line);
+        out.push_str("\r\n");
+    }
+    if !done {
+        out.push_str(&format!("{key}={value}\r\n"));
+    }
+    out
+}
+
+/// Writes [`KEROSENE_KEYS`] into `mods\Kerosene\settings.ini` when Kerosene is installed.
+pub fn apply_kerosene_keys(runtime_dir: &str) -> std::io::Result<bool> {
+    let dir = Path::new(runtime_dir).join("mods").join("Kerosene");
+    let Some(k) = find("kerosene") else { return Ok(false) };
+    if state(runtime_dir, k) == State::Missing || !dir.is_dir() {
+        return Ok(false);
+    }
+    let path = dir.join("settings.ini");
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let new = KEROSENE_KEYS.iter().fold(text.clone(), |t, (key, value)| ini_key(&t, key, value));
+    if new != text {
+        std::fs::write(&path, new)?;
+    }
+    Ok(true)
+}
+
 /// A file in `mods\` the catalog installs, kept out of the library list.
 pub fn owned_mod_file(name: &str) -> bool {
     CATALOG
@@ -307,6 +361,9 @@ pub fn install(runtime_dir: &str, m: &CatalogMod) -> Result<String, String> {
         if state(runtime_dir, m) != State::On {
             return Err(format!("Some of {}'s files are missing after unpacking.", m.name));
         }
+        if m.id == "kerosene" {
+            let _ = apply_kerosene_keys(runtime_dir);
+        }
         Ok(format!("{} {} installed. SHA-256 {}... {scan}.", m.name, m.version, &m.sha256[..12]))
     })();
     let _ = std::fs::remove_dir_all(&tmp);
@@ -390,6 +447,33 @@ mod tests {
         put(&root, "mods/ViceHook.dll");
         assert_eq!(state(&rt, k), State::On);
         assert!(owned_mod_file("kerosene.ASI") && owned_mod_file("ViceHook.dll") && !owned_mod_file("trainer.asi"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn kerosene_gets_the_menu_on_f2_and_keys_clear_of_the_runtime() {
+        let text = "# Kerosene settings\r\nlanguage=en-US\r\nmenu_key = F4\r\n# menu_key=F9\r\nghost_key=auto\r\n";
+        let out = KEROSENE_KEYS.iter().fold(text.to_owned(), |t, (k, v)| ini_key(&t, k, v));
+        assert!(out.contains("menu_key=F2\r\n") && !out.contains("menu_key = F4"), "{out}");
+        assert!(out.contains("# menu_key=F9\r\n") && out.contains("language=en-US\r\n"), "{out}");
+        assert!(out.contains("ghost_key=Home\r\n") && out.contains("noclip_key=F11\r\n"), "{out}");
+        assert_eq!(out.matches("menu_key=").count(), 2, "{out}");
+        let used = ["F1", "F3", "F4", "F7", "F8", "F9", "F10"];
+        assert!(KEROSENE_KEYS.iter().all(|(_, v)| !used.contains(v)));
+        let mut keys: Vec<_> = KEROSENE_KEYS.iter().map(|(_, v)| *v).collect();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), KEROSENE_KEYS.len());
+
+        let root = tmp("kkeys");
+        let rt = root.display().to_string();
+        assert!(!apply_kerosene_keys(&rt).unwrap());
+        put(&root, "mods/Kerosene.asi");
+        put(&root, "mods/ViceHook.dll");
+        put(&root, "mods/Kerosene/peds.txt");
+        assert!(apply_kerosene_keys(&rt).unwrap());
+        let ini = std::fs::read_to_string(root.join("mods/Kerosene/settings.ini")).unwrap();
+        assert!(ini.starts_with("menu_key=F2\r\n"), "{ini}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
