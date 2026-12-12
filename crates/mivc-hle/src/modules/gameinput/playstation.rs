@@ -1350,6 +1350,8 @@ mod host {
             let state = if dongle && dongle_empty(report) {
                 Some(None)
             } else {
+                // Battery for F10 > Pad and the F3 PAD row.
+                crate::modules::gameinput::padcfg::ps_report(matches!(kind, Sony::DualSense), report, bluetooth);
                 parse(kind, report, bluetooth).map(Some)
             };
             if let Some(state) = state

@@ -25,6 +25,8 @@ use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleExport, HleModule};
 
 pub mod mouse;
+// --- Pad config: F10 > Pad binds, vibration, dead zone, pad kind and battery ---
+pub mod padcfg;
 mod taps;
 mod playstation;
 mod script;
@@ -880,6 +882,9 @@ impl Hub {
         // Neutralise mapped mouse buttons as well as host keys/pads while
         // the settings overlay or pipeline prewarm owns input.
         let blocked = menu_input(&pads, &keys) || mivc_gpu::pipeline::holding_input();
+        // --- F10 > Pad: raw buttons for binding, then the player's binds and dead zone (the menu read the pad as is) ---
+        padcfg::set_menu_raw(pads.iter().flatten().fold(0, |b, p| b | p.buttons));
+        let pads = padcfg::apply(pads);
         let events = self.state().poll(&self.devices, pads, keys, blocked);
         stats::polled();
         self.deliver(events);
@@ -1449,7 +1454,8 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     if playstation::enabled() {
         playstation::set_levels(left_trigger, right_trigger);
     }
-    let speed = |level: f32| (level.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
+    // F10 > Pad vibration strength scales the title's levels.
+    let speed = |level: f32| (padcfg::scaled(level).clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
     // The call returns at once, as the API's does: the levels are left for
     // the rumble thread, which sets the newest on the host. The title calls
     // this from its input update; the host's call can block, and under the

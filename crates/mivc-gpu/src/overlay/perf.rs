@@ -554,6 +554,56 @@ pub fn hardware_snapshot() -> HardwareSnapshot {
     }
 }
 
+// ------------------------------------------------------------ Pad line (F10 > Pad watch)
+
+/// The pad and its battery for the PAD row (`mivc_hle`'s F10 > Pad watch, every few seconds): `MAX` for no pad;
+/// else the percent in the low byte (255: the pad does not say), the power above it (1 battery, 2 charging,
+/// 3 full, 4 wired), the kind above that (1 Xbox, 2 PlayStation, 3 other) and 1 << 16 for a level XInput guesses.
+static PAD_STATE: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// Stores the pad state the PAD row shows.
+pub fn set_pad(value: u32) {
+    PAD_STATE.store(value, Ordering::Relaxed);
+}
+
+/// How the PAD row is tinted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PadTone {
+    Normal,
+    Low,
+    Powered,
+}
+
+/// The PAD row's text and tint (`XBOX 85% CHG`); `None` with no pad.
+fn pad_line(v: u32) -> Option<(String, PadTone)> {
+    if v == u32::MAX {
+        return None;
+    }
+    let kind = match (v >> 12) & 0xF {
+        1 => "XBOX",
+        2 => "PS",
+        _ => "PAD",
+    };
+    let percent = v & 0xFF;
+    let power = (v >> 8) & 0xF;
+    let mut text = kind.to_owned();
+    if percent <= 100 {
+        text.push_str(&format!(" {}{percent}%", if v & 1 << 16 != 0 { "~" } else { "" }));
+    }
+    match power {
+        2 => text.push_str(" CHG"),
+        3 => text.push_str(" FULL"),
+        4 => text.push_str(" WIRED"),
+        _ => {}
+    }
+    let tone = match (percent, power) {
+        (0..=30, 1) => PadTone::Low,
+        (_, 2..=4) => PadTone::Powered,
+        _ => PadTone::Normal,
+    };
+    Some((text, tone))
+}
+
 // ------------------------------------------------------------ Snapshot & Painting
 
 #[derive(Clone)]
@@ -592,6 +642,8 @@ pub(super) struct PerfSnapshot {
     pools: Vec<PoolBar>,
     unnamed_vram: u64,
     smaller_pools: u64,
+    /// [`PAD_STATE`] when the snapshot was taken.
+    pad_state: u32,
 }
 
 fn hud_scale(out_h: u32) -> f32 {
@@ -671,6 +723,9 @@ pub(super) fn paint_perf(snap: &PerfSnapshot, out_w: u32, out_h: u32) -> Option<
         }
         if snap.fg_label.is_some() {
             detail_h += 20.0 * s;
+        }
+        if pad_line(snap.pad_state).is_some() {
+            detail_h += 20.0 * s; // pad
         }
         detail_h += 20.0 * s; // pipelines
     }
@@ -918,6 +973,18 @@ pub(super) fn paint_perf(snap: &PerfSnapshot, out_w: u32, out_h: u32) -> Option<
             c.text_right(col2_right, mid, fg, detail_val, palette::MANGO_GREEN);
             y += 20.0 * s;
         }
+        // --- Pad row: kind, battery, power ---
+        if let Some((text, tone)) = pad_line(snap.pad_state) {
+            let mid = y + 9.0 * s;
+            let rgb = match tone {
+                PadTone::Low => palette::PEACH,
+                PadTone::Powered => palette::MANGO_GREEN,
+                PadTone::Normal => palette::TEXT,
+            };
+            c.text(x_left, mid, "PAD", detail_label, palette::TEXT_MUTED);
+            c.text_right(col2_right, mid, &text, detail_val, rgb);
+            y += 20.0 * s;
+        }
         let mid = y + 9.0 * s;
         c.text(x_left, mid, mivc_core::i18n::text("perf.pipelines"), detail_label, palette::TEXT_MUTED);
         c.text_right(col2_right, mid, &snap.pipelines_total.to_string(), detail_val, palette::CYAN);
@@ -1141,6 +1208,7 @@ mod sampler {
                 pools,
                 unnamed_vram,
                 smaller_pools,
+                pad_state: PAD_STATE.load(Ordering::Relaxed),
             }
         }
     }
@@ -1267,6 +1335,7 @@ mod tests {
             }],
             unnamed_vram: 400_000_000,
             smaller_pools: 50_000_000,
+            pad_state: 85 | 2 << 8 | 1 << 12,
         };
         let (cw, ch, cpx) = paint_perf(&snap, 1920, 1080).expect("compact painted");
         assert_eq!(cpx.len(), (cw * ch) as usize);
@@ -1277,6 +1346,15 @@ mod tests {
         let (dw, dh, dpx) = paint_perf(&snap, 1920, 1080).expect("detailed painted");
         assert_eq!(dpx.len(), (dw * dh) as usize);
         assert!(dw >= cw && dh > ch, "detailed card ({dw}x{dh}) should exceed compact ({cw}x{ch})");
+    }
+
+    #[test]
+    fn pad_line_names_kind_battery_and_power() {
+        assert_eq!(pad_line(u32::MAX), None);
+        assert_eq!(pad_line(85 | 2 << 8 | 1 << 12), Some(("XBOX 85% CHG".to_owned(), PadTone::Powered)));
+        assert_eq!(pad_line(20 | 1 << 8 | 2 << 12), Some(("PS 20%".to_owned(), PadTone::Low)));
+        assert_eq!(pad_line(255 | 4 << 8 | 3 << 12), Some(("PAD WIRED".to_owned(), PadTone::Powered)));
+        assert_eq!(pad_line(75 | 1 << 8 | 1 << 12 | 1 << 16), Some(("XBOX ~75%".to_owned(), PadTone::Normal)));
     }
 
     #[test]
