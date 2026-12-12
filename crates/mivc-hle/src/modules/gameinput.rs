@@ -881,9 +881,10 @@ impl Hub {
         let keys = perf_key(keys);
         // Neutralise mapped mouse buttons as well as host keys/pads while
         // the settings overlay or pipeline prewarm owns input.
-        let blocked = menu_input(&pads, &keys) || mivc_gpu::pipeline::holding_input();
-        // --- F10 > Controls: raw buttons for binding, then the player's binds and dead zone (the menu read the pad as is) ---
+        // --- F10 > Controls: the raw buttons before the menu reads them, so a pad bind sees this poll's press ---
         padcfg::set_menu_raw(pads.iter().flatten().fold(0, |b, p| b | p.buttons));
+        let blocked = menu_input(&pads, &keys) || mivc_gpu::pipeline::holding_input();
+        // Then the player's binds and dead zone (the menu read the pad as is).
         let pads = padcfg::apply(pads);
         let events = self.state().poll(&self.devices, pads, keys, blocked);
         stats::polled();
@@ -1452,7 +1453,8 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
         unsafe { *params }
     };
     if playstation::enabled() {
-        playstation::set_levels(left_trigger, right_trigger);
+        // The trigger motors at the F10 > Controls strength too (0 % stills them).
+        playstation::set_levels(padcfg::scaled(left_trigger), padcfg::scaled(right_trigger));
     }
     // F10 > Controls vibration strength scales the title's levels.
     let speed = |level: f32| (padcfg::scaled(level).clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
@@ -1472,14 +1474,26 @@ const RUMBLE_SET: u64 = 1 << 32;
 /// Half a second of rumble on the first pad at the strength picked in F10 > Controls,
 /// so the player feels what the title's rumble will be.
 pub fn test_rumble() {
+    // --- Rumble test: only the newest test's stop counts ---
+    // The newest test: an older test's stop must not cut a newer one short.
+    static TESTS: AtomicU64 = AtomicU64::new(0);
     let hub: &'static Hub = *HUB;
     let speed = u64::from((padcfg::scaled(0.6).clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16);
+    let mine = TESTS.fetch_add(1, Ordering::Relaxed) + 1;
     hub.rumble[0].store(RUMBLE_SET | speed << 16 | speed, Ordering::Relaxed);
-    // The motors stop again after the test (the rumble thread sets the newest levels).
-    let _ = std::thread::Builder::new().name("gameinput: rumble test".to_owned()).spawn(move || {
+    // The motors stop again after the test on a thread of their own, so closing the menu leaves none running
+    // (the rumble thread sets the newest levels).
+    let stop = std::thread::Builder::new().name("gameinput: rumble test".to_owned()).spawn(move || {
         std::thread::sleep(Duration::from_millis(500));
-        hub.rumble[0].store(RUMBLE_SET, Ordering::Relaxed);
+        if TESTS.load(Ordering::Relaxed) == mine {
+            hub.rumble[0].store(RUMBLE_SET, Ordering::Relaxed);
+        }
     });
+    if let Err(e) = stop {
+        // No thread to stop it: no test rather than a rumble that never ends.
+        hub.rumble[0].store(RUMBLE_SET, Ordering::Relaxed);
+        tracing::warn!("rumble test: no thread ({e})");
+    }
 }
 extern "system" fn unsupported<const SLOT: usize>(_: *const c_void) -> HRESULT {
     tracing::warn!(

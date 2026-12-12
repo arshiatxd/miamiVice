@@ -71,13 +71,18 @@ pub fn bound(target: usize) -> usize {
 /// Button `target` pressed by the pad's button `source` from now on; the button that `source` pressed before gets
 /// `target`'s old one (a swap, so every button stays reachable).
 pub fn bind(target: usize, source: usize) {
-    let mut map = MAP.load(Ordering::Relaxed);
+    MAP.store(swapped(MAP.load(Ordering::Relaxed), target, source), Ordering::Relaxed);
+}
+
+/// `map` with button `target` pressed by the pad's `source`, and the button `source` pressed before given
+/// `target`'s old one: a permutation stays one.
+fn swapped(map: u64, target: usize, source: usize) -> u64 {
     let old = source_of(map, target);
+    let mut map = map;
     if let Some(other) = (0..BUTTONS.len()).find(|&t| t != target && source_of(map, t) == source) {
         map = (map & !(0xF << (other * 4))) | ((old as u64) << (other * 4));
     }
-    map = (map & !(0xF << (target * 4))) | ((source as u64) << (target * 4));
-    MAP.store(map, Ordering::Relaxed);
+    (map & !(0xF << (target * 4))) | ((source as u64) << (target * 4))
 }
 
 pub fn reset() {
@@ -181,65 +186,99 @@ pub fn button_in(buttons: u32) -> Option<usize> {
 /// Reads pad.ini beside the settings file at `settings`; no file, the defaults.
 pub fn load(settings: &Path) {
     let path = settings.with_file_name("pad.ini");
-    if let Ok(text) = std::fs::read_to_string(&path) {
-        let mut map = IDENTITY;
-        for line in text.lines() {
-            let line = line.trim();
-            if line.starts_with(';') || line.starts_with('#') {
-                continue;
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            // A damaged file is read as far as its lines make sense; the rest keeps the defaults.
+            let p = parse(&String::from_utf8_lossy(&bytes));
+            if let Some(i) = p.layout {
+                set_layout(i);
             }
-            let Some((key, value)) = line.split_once('=') else { continue };
-            let (key, value) = (key.trim().to_ascii_lowercase(), value.trim().to_ascii_lowercase());
-            match key.as_str() {
-                "layout" => {
-                    if let Some(i) = LAYOUTS.iter().position(|&l| l == value) {
-                        set_layout(i);
-                    }
-                }
-                "vibration" => {
-                    if let Ok(v) = value.trim_end_matches('%').parse() {
-                        set_vibration(v);
-                    }
-                }
-                "dead_zone" => {
-                    if let Ok(v) = value.trim_end_matches('%').parse() {
-                        set_dead_zone(v);
-                    }
-                }
-                _ => {
-                    let target = BUTTONS.iter().position(|b| b.1 == key);
-                    let source = BUTTONS.iter().position(|b| b.1 == value);
-                    if let (Some(t), Some(s)) = (target, source) {
-                        map = (map & !(0xF << (t * 4))) | ((s as u64) << (t * 4));
-                    }
-                }
+            if let Some(v) = p.vibration {
+                set_vibration(v);
             }
+            if let Some(d) = p.dead_zone {
+                set_dead_zone(d);
+            }
+            if is_permutation(p.map) {
+                MAP.store(p.map, Ordering::Relaxed);
+            } else {
+                tracing::warn!(path = %path.display(), "pad.ini: two buttons bound to one; binds left as on the pad");
+            }
+            println!("settings       pad binds, vibration and dead zone from {}", path.display());
         }
-        // A file edited by hand into something that is not a permutation: the binds are left as they were.
-        let mut seen = 0u32;
-        for t in 0..BUTTONS.len() {
-            seen |= 1 << source_of(map, t);
-        }
-        if seen == (1 << BUTTONS.len()) - 1 {
-            MAP.store(map, Ordering::Relaxed);
-        } else {
-            tracing::warn!(path = %path.display(), "pad.ini: two buttons bound to one; binds left as on the pad");
-        }
-        println!("settings       pad binds, vibration and dead zone from {}", path.display());
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => tracing::warn!(path = %path.display(), "pad.ini: not read ({e}); pad defaults"),
     }
     let _ = FILE.set(path);
+}
+
+// --- pad.ini: parse, check and write ---
+
+/// What pad.ini says; `None` where it says nothing usable.
+#[derive(Debug)]
+struct Parsed {
+    map: u64,
+    layout: Option<usize>,
+    vibration: Option<u32>,
+    dead_zone: Option<u32>,
+}
+
+/// The offered value nearest `v` (a hand-edited 33 reads as 25, so the menu shows what is applied).
+fn nearest(offered: &[u32], v: u32) -> u32 {
+    offered.iter().copied().min_by_key(|&x| x.abs_diff(v)).unwrap_or(v)
+}
+
+/// pad.ini's lines. Each bind is applied as a swap, as the menu does, so a partial file or one that names a pad
+/// button twice still leaves every button reachable; the last line for a button wins.
+fn parse(text: &str) -> Parsed {
+    let mut p = Parsed { map: IDENTITY, layout: None, vibration: None, dead_zone: None };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with(';') || line.starts_with('#') || line.starts_with('[') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else { continue };
+        let (key, value) = (key.trim().to_ascii_lowercase(), value.trim().to_ascii_lowercase());
+        let percent = || value.trim_end_matches('%').trim().parse::<u32>().ok();
+        match key.as_str() {
+            "layout" => p.layout = LAYOUTS.iter().position(|&l| l == value).or(p.layout),
+            "vibration" => p.vibration = percent().map(|v| nearest(&VIBRATIONS, v)).or(p.vibration),
+            "dead_zone" => p.dead_zone = percent().map(|v| nearest(&DEAD_ZONES, v)).or(p.dead_zone),
+            _ => {
+                let target = BUTTONS.iter().position(|b| b.1 == key);
+                let source = BUTTONS.iter().position(|b| b.1 == value);
+                if let (Some(t), Some(s)) = (target, source) {
+                    p.map = swapped(p.map, t, s);
+                }
+            }
+        }
+    }
+    p
+}
+
+/// Whether every pad button presses exactly one of the title's.
+fn is_permutation(map: u64) -> bool {
+    let seen = (0..BUTTONS.len()).fold(0u32, |seen, t| seen | 1 << source_of(map, t));
+    seen == (1 << BUTTONS.len()) - 1
+}
+
+/// pad.ini's text for these settings.
+fn render(map: u64, layout: usize, vibration: u32, dead_zone: u32) -> String {
+    let mut text = String::from("; mivc: F10 > Controls. <button the game gets> = <button on the pad>.\n");
+    text.push_str(&format!("layout = {}\n", LAYOUTS[layout % LAYOUTS.len()]));
+    text.push_str(&format!("vibration = {vibration}\n"));
+    text.push_str(&format!("dead_zone = {dead_zone}\n"));
+    for (t, b) in BUTTONS.iter().enumerate() {
+        text.push_str(&format!("{} = {}\n", b.1, BUTTONS[source_of(map, t)].1));
+    }
+    text
 }
 
 /// Writes pad.ini; its name, or why it was not written.
 pub fn save() -> Result<String, String> {
     let Some(path) = FILE.get() else { return Err("pad.ini".to_owned()) };
-    let mut text = String::from("; mivc: F10 > Controls. <button the game gets> = <button on the pad>.\n");
-    text.push_str(&format!("layout = {}\n", LAYOUTS[layout()]));
-    text.push_str(&format!("vibration = {}\n", vibration()));
-    text.push_str(&format!("dead_zone = {}\n", dead_zone()));
-    for (t, b) in BUTTONS.iter().enumerate() {
-        text.push_str(&format!("{} = {}\n", b.1, BUTTONS[bound(t)].1));
-    }
+    let text = render(MAP.load(Ordering::Relaxed), layout(), vibration(), dead_zone());
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -435,32 +474,6 @@ fn hud_value(i: &Info) -> u32 {
     u32::from(i.percent.unwrap_or(255)) | power << 8 | kind << 12 | u32::from(i.approx) << 16
 }
 
-/// The pad as one line for the menu: `Xbox  85%  charging`.
-pub fn describe(i: &Info) -> String {
-    let t = mivc_core::i18n::text;
-    if i.kind == Kind::None {
-        return t("menu.pad.none").to_owned();
-    }
-    let mut out = match i.kind {
-        Kind::Xbox => "Xbox".to_owned(),
-        Kind::PlayStation => "PlayStation".to_owned(),
-        _ => i.name.clone(),
-    };
-    if let Some(p) = i.percent {
-        out.push_str(&format!("  {}{p}%", if i.approx { "~" } else { "" }));
-    }
-    let power = match i.power {
-        Power::Charging => Some("menu.pad.charging"),
-        Power::Full => Some("menu.pad.full"),
-        Power::Wired => Some("menu.pad.wired"),
-        _ => None,
-    };
-    if let Some(key) = power {
-        out.push_str("  ");
-        out.push_str(t(key));
-    }
-    out
-}
 
 #[cfg(test)]
 mod tests {
@@ -497,5 +510,33 @@ mod tests {
         ps_report(true, &r, false);
         let raw = PS_BATTERY.load(Ordering::Relaxed);
         assert_eq!((raw & 0xFF, raw >> 8), (55, Power::Charging as u32));
+    }
+
+    #[test]
+    fn pad_ini_partial_damaged_out_of_range_and_duplicates() {
+        // Notepad's BOM, a section, out-of-range values, one bind, junk lines.
+        let p = parse("\u{feff}; note\n[pad]\nvibration = 330%\ndead_zone = 12\nlayout = PlayStation\na = b\ngarbage\nzz = a\nx = qq\n");
+        assert_eq!((p.vibration, p.dead_zone, p.layout), (Some(200), Some(10), Some(2)));
+        assert_eq!((source_of(p.map, 0), source_of(p.map, 1)), (1, 0));
+        assert!(is_permutation(p.map));
+        // One pad button named twice: still a permutation, the last line wins.
+        let p = parse("a = b\nx = b\n");
+        assert!(is_permutation(p.map));
+        assert_eq!(source_of(p.map, 2), 1);
+        // Negative, empty, unknown and binary: nothing taken.
+        let p = parse("vibration = -5\ndead_zone =\nlayout = sega\n");
+        assert_eq!((p.vibration, p.dead_zone, p.layout), (None, None, None));
+        assert_eq!(parse(&String::from_utf8_lossy(&[0xFF, 0xFE, 0x00, 0x3D, 0x0A])).map, IDENTITY);
+    }
+
+    #[test]
+    fn pad_ini_reads_back_what_it_saved() {
+        let mut map = IDENTITY;
+        for (t, s) in [(0, 5), (3, 13), (9, 0), (13, 7), (5, 5)] {
+            map = swapped(map, t, s);
+            assert!(is_permutation(map));
+        }
+        let p = parse(&render(map, 2, 150, 20));
+        assert_eq!((p.map, p.layout, p.vibration, p.dead_zone), (map, Some(2), Some(150), Some(20)));
     }
 }
