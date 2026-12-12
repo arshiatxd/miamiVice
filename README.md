@@ -28,15 +28,17 @@ MiamiVice is a Windows / DirectX 12 compatibility runtime (`MiamiViceRuntime.exe
 
 **Graphics**
 - Upscaling: NVIDIA DLSS, AMD FSR (FSR 4 on AMD cards that have it, else FSR 3.1), Intel XeSS (any card), or the game's own.
-- Dynamic Resolution: the render scale follows a frame rate you pick, with a lowest scale you set; it steps back when the CPU, not the card, is the limit.
+- Dynamic Resolution: the render scale follows a frame rate you pick, with a lowest scale you set; it steps back when the CPU, not the card, is the limit, never goes below the point where the card stops being the bottleneck, and applies without a white flash.
 - Frame generation: NVIDIA DLSS FG (RTX 40/50, and RTX 20/30 through [dlssg_sm86](https://github.com/sdli1995/dlssg_for_sm86)), AMD FSR 3 FG, Intel XeSS FG (2x to 4x on any card) and MiamiVice MVFG (2x to 8x on any card). The HUD is kept out of generated frames.
 - NVIDIA Reflex, AMD Anti-Lag 2, HDR, borderless or windowed, any resolution your screen offers.
-- Auto-Optimize: reads your card, video memory, CPU, RAM, screen and drive, and sets resolution, upscaler, frame generation paced to your refresh rate, Dynamic Resolution, shadows, world density, streaming and the advanced in-game options.
+- Auto-Optimize: reads your card (the one Windows ranks high-performance, so an integrated GPU is not taken for the discrete one), video memory, CPU, RAM, screen and drive, and sets resolution, upscaler, frame generation paced to your refresh rate, Dynamic Resolution, shadows, world density, streaming and the advanced in-game options.
 - An Advanced dropdown in each Graphics section with every in-game option that belongs there.
 
 **Performance and streaming**
 - Built-in shader translator with separate NVIDIA and AMD caches, pipeline warm-up before play, and Pause / Resume / Cancel for every job.
+- Pipeline workers sized to your CPU and RAM: extra workers pause when free memory runs low, and AMD cards get at most eight at once (their shader compiler is less stable with more).
 - HDD mode: reads in an order that suits a mechanical disk while loading, and an optional HDD layout that copies streamed data in read order to an SSD cache.
+- Slow-drive Auto-Optimize: on an HDD it lowers streaming load and can keep the pipeline cache on an SSD (Pipelines On SSD).
 - A disk texture store, so decoded textures load without being decoded again.
 
 **Launcher**
@@ -44,6 +46,8 @@ MiamiVice is a Windows / DirectX 12 compatibility runtime (`MiamiViceRuntime.exe
 - Save Manager: save list, editor (cash, Criminal Status, Love Meter, health, armour, ammo, time of day, cheats), one-click backups and restore, and Xbox cloud saves (experimental).
 - Mod Manager: install, switch on or off, update and remove mods and script hooks (see [Mods](#mods)). Every download is checked against a fixed SHA-256 and scanned with Windows Defender.
 - Plain explanations beside every setting, dark and light themes, a guided tour, updater and uninstaller.
+- The Auto upscaler and the missing-SDK download follow the card actually in your PC (NVIDIA, AMD or Intel).
+- Setup and updater unpack with .NET, so they work on non-English Windows too.
 
 ---
 
