@@ -1129,6 +1129,58 @@ impl History {
     }
 }
 
+// --- Upscaler handoff ---
+
+/// What every upscaler (DLSS, FSR, XeSS) is handed at a dispatch beyond the title's description, made
+/// sound across a change of size. Dynamic resolution ([`crate::drs`]) changes the render size at the
+/// title's frame reset: the title need not ask a reset on that dispatch, and its pre-exposure may still
+/// be 0 there (its new targets start zeroed). A history of the old size reprojected into the new one, or
+/// a colour divided by a pre-exposure of 0, is the one frame much too bright or empty.
+#[derive(Debug, Default)]
+struct Handoff {
+    /// Render and output size of the last dispatch.
+    sizes: Option<[u32; 4]>,
+    /// A reset asked (by the title, or by a change of size) that no evaluation has taken yet.
+    reset_owed: bool,
+    /// The last pre-exposure that was finite and above 0.
+    pre_exposure: Option<f32>,
+}
+
+/// A dispatch's reset and pre-exposure, as [`Handoff`] made them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Handed {
+    pub reset: bool,
+    pub pre_exposure: f32,
+}
+
+impl Handoff {
+    /// The title's dispatch of `render` into `upscale`, with its reset and pre-exposure.
+    fn take(&mut self, render: [u32; 2], upscale: [u32; 2], title_reset: bool, pre_exposure: f32) -> Handed {
+        let sizes = [render[0], render[1], upscale[0], upscale[1]];
+        // A new size: the history is of the old one. The context's first dispatch the same: the title may
+        // make its context anew at the frame reset, and frame generation must not blend across that.
+        if self.sizes.replace(sizes) != Some(sizes) {
+            self.reset_owed = true;
+        }
+        self.reset_owed |= title_reset;
+        // Not sound (0 from a zeroed exposure, not finite): the last sound one, else 1 (the runtimes' default).
+        let pre_exposure = if pre_exposure.is_finite() && pre_exposure > 0.0 {
+            self.pre_exposure = Some(pre_exposure);
+            pre_exposure
+        } else {
+            self.pre_exposure.unwrap_or(1.0)
+        };
+        Handed { reset: self.reset_owed, pre_exposure }
+    }
+
+    /// The dispatch was evaluated (`ok`) or recorded nothing: only an evaluation takes the reset owed.
+    fn evaluated(&mut self, ok: bool) {
+        if ok {
+            self.reset_owed = false;
+        }
+    }
+}
+
 impl Drop for Feature {
     fn drop(&mut self) {
         let Some(ngx) = NGX.get() else { return };
@@ -1162,6 +1214,15 @@ struct Context {
     fsr: Option<crate::fsr::Context>,
     /// Made for XeSS ([`crate::xess`]).
     xess: Option<crate::xess::Context>,
+    /// The reset and pre-exposure each dispatch hands its upscaler ([`Handoff`]).
+    handoff: Mutex<Handoff>,
+}
+
+impl Context {
+    /// A dispatch's upscaler evaluated (`ok`) or did not ([`Handoff::evaluated`]).
+    fn handed(&self, ok: bool) {
+        self.handoff.lock().unwrap_or_else(|e| e.into_inner()).evaluated(ok);
+    }
 }
 
 /// Since the start: features made and released, the detour's answers that
@@ -1293,6 +1354,7 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
         refused: Mutex::new(None),
         fsr,
         xess,
+        handoff: Mutex::new(Handoff::default()),
     };
     tracing::info!(
         upscaler = name(upscaler),
@@ -1661,11 +1723,19 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         pre_exposure,
         frame_ms,
     );
+    // --- Handoff ---
+    // A change of the render or output size resets history on its own dispatch, and an unsound
+    // pre-exposure is not passed on ([`Handoff`]); for every upscaler and the frame generation after it.
+    let handed = ctx.handoff.lock().unwrap_or_else(|e| e.into_inner()).take(render, upscale, reset, pre_exposure);
     if let Some(xess) = &ctx.xess {
-        return crate::xess::dispatch(xess, desc, title_list);
+        let code = crate::xess::dispatch(xess, desc, title_list, handed);
+        ctx.handed(code == FFX_OK);
+        return code;
     }
     if let Some(fsr) = &ctx.fsr {
-        return crate::fsr::dispatch(fsr, ctx.flags, desc, title_list);
+        let code = crate::fsr::dispatch(fsr, ctx.flags, desc, title_list, handed);
+        ctx.handed(code == FFX_OK);
+        return code;
     }
     let Some(ngx) = NGX.get() else { return FFX_ERROR };
     let dispatch = ctx.dispatches.fetch_add(1, Relaxed).wrapping_add(1);
@@ -1742,7 +1812,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
         let (result, reset) = {
             let _held = lock();
-            if feature.history.skipped(dispatch) && !reset {
+            if feature.history.skipped(dispatch) && !handed.reset {
                 // Said for the first few: a release build counts resets nowhere else.
                 static SAID: AtomicU64 = AtomicU64::new(0);
                 if SAID.fetch_add(1, Relaxed) < 3 {
@@ -1752,7 +1822,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                     );
                 }
             }
-            let reset = feature.history.needs_reset(dispatch, reset);
+            let reset = feature.history.needs_reset(dispatch, handed.reset);
             map.set_resource(c"Color", color);
             map.set_resource(c"Output", out);
             map.set_resource(c"Depth", depth);
@@ -1766,12 +1836,13 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             map.set_f32(c"Sharpness", 0.0);
             map.set_u32(c"DLSS.Render.Subrect.Dimensions.Width", render[0]);
             map.set_u32(c"DLSS.Render.Subrect.Dimensions.Height", render[1]);
-            map.set_f32(c"DLSS.Pre.Exposure", if pre_exposure == 0.0 { 1.0 } else { pre_exposure });
+            map.set_f32(c"DLSS.Pre.Exposure", handed.pre_exposure);
             map.set_f32(c"DLSS.Exposure.Scale", 1.0);
             map.set_f32(c"FrameTimeDeltaInMsec", frame_ms);
             // SAFETY: an open host list, a live feature and its map.
             let result = unsafe { (ngx.evaluate)(raw, feature.handle as *const c_void, map.params, std::ptr::null()) };
             feature.history.evaluated(dispatch, result);
+            ctx.handed(succeeded(result));
             (result, reset)
         };
         // NGX left the list in a state of its own.
@@ -1823,7 +1894,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
 
 #[cfg(test)]
 mod tests {
-    use super::History;
+    use super::{Handoff, History};
 
     const NGX_SUCCESS: u32 = 1;
     const NGX_FAIL: u32 = 0xBAD0_0000;
@@ -1864,6 +1935,57 @@ mod tests {
         assert!(history.skipped(3));
         history.evaluated(3, NGX_FAIL);
         assert!(!history.skipped(4));
+    }
+
+    // --- Handoff across a change of size ---
+
+    #[test]
+    fn a_size_change_resets_history_on_its_own_dispatch() {
+        let mut handoff = Handoff::default();
+        // The context's first dispatch: no history of its own, and frame generation's is of another context.
+        assert!(handoff.take([1280, 720], [2560, 1440], false, 1.0).reset);
+        handoff.evaluated(true);
+        assert!(!handoff.take([1280, 720], [2560, 1440], false, 1.0).reset);
+        handoff.evaluated(true);
+        // Dynamic resolution lowered the scale; the title asked no reset.
+        assert!(handoff.take([1152, 648], [2560, 1440], false, 1.0).reset);
+        handoff.evaluated(true);
+        assert!(!handoff.take([1152, 648], [2560, 1440], false, 1.0).reset);
+        handoff.evaluated(true);
+        // A change of the output size the same.
+        assert!(handoff.take([1152, 648], [1920, 1080], false, 1.0).reset);
+    }
+
+    #[test]
+    fn a_reset_is_owed_until_an_evaluation_takes_it() {
+        let mut handoff = Handoff::default();
+        handoff.take([1280, 720], [2560, 1440], false, 1.0);
+        handoff.evaluated(true);
+        // The new size's dispatch recorded nothing (no host copy yet, a failed call).
+        assert!(handoff.take([1152, 648], [2560, 1440], false, 1.0).reset);
+        handoff.evaluated(false);
+        assert!(handoff.take([1152, 648], [2560, 1440], false, 1.0).reset);
+        handoff.evaluated(true);
+        assert!(!handoff.take([1152, 648], [2560, 1440], false, 1.0).reset);
+        handoff.evaluated(true);
+        // The title's own reset (a camera cut) is owed the same way.
+        assert!(handoff.take([1152, 648], [2560, 1440], true, 1.0).reset);
+        handoff.evaluated(false);
+        assert!(handoff.take([1152, 648], [2560, 1440], false, 1.0).reset);
+    }
+
+    #[test]
+    fn an_unsound_pre_exposure_is_not_passed_on() {
+        let mut handoff = Handoff::default();
+        let pre = |h: &mut Handoff, p: f32| h.take([1280, 720], [2560, 1440], false, p).pre_exposure;
+        // None sound yet: 1, the runtimes' default.
+        assert_eq!(pre(&mut handoff, 0.0), 1.0);
+        assert_eq!(pre(&mut handoff, 0.25), 0.25);
+        // Zero (a zeroed exposure after the frame reset), negative, not finite: the last sound one.
+        for unsound in [0.0, -0.5, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(pre(&mut handoff, unsound), 0.25);
+        }
+        assert_eq!(pre(&mut handoff, 2.0), 2.0);
     }
 }
 

@@ -314,7 +314,7 @@ fn raw(r: Option<&ID3D12Resource>) -> *mut c_void {
 
 /// The title's `ffxDispatchDescUpscale` (its layout: `crate::fsr`'s `DispatchUpscale`) evaluated by XeSS on the
 /// title's host list.
-pub(crate) fn dispatch(ctx: &Context, desc: *const u8, title_list: This) -> u32 {
+pub(crate) fn dispatch(ctx: &Context, desc: *const u8, title_list: This, handed: crate::dlss::Handed) -> u32 {
     const FFX_OK: u32 = 0;
     const FFX_ERROR: u32 = 1;
     let _zone = mivc_tracy::zone!("upscaler: XeSS dispatch");
@@ -341,8 +341,9 @@ pub(crate) fn dispatch(ctx: &Context, desc: *const u8, title_list: This) -> u32 
     let scale = [f32_at(0x170), f32_at(0x174)];
     let render = [u32_at(0x178), u32_at(0x17C)];
     let upscale = [u32_at(0x180), u32_at(0x184)];
-    // SAFETY: a byte of the title's description.
-    let reset = unsafe { desc.add(0x198).read() } != 0;
+    // --- Handoff ---
+    // The title's reset, or a change of size since the last dispatch (`crate::dlss::Handed`).
+    let reset = handed.reset;
     let output = Size { x: upscale[0], y: upscale[1] };
     let runtime = {
         let mut held = ctx.runtime.lock().unwrap_or_else(|e| e.into_inner());

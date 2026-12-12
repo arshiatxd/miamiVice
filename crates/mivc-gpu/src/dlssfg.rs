@@ -898,19 +898,33 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     };
     let key = title_list as usize;
     let mut pending = held(&PENDING);
-    // A list may record another upscaler dispatch before it is submitted.
-    pending.retain(|(k, _)| *k != key);
-    if pending.len() >= 8 {
-        pending.remove(0);
+    // A list may record another upscaler dispatch before it is submitted: the later is kept with the
+    // earlier's reset (a change of size's), so no frame is generated across the change.
+    if replace_pending(&mut pending, key, inputs, |later, earlier| later.reset |= earlier.reset) {
         UNSUBMITTED.fetch_add(1, Relaxed);
     }
-    pending.push((key, inputs));
     PENDING_ANY.store(true, Relaxed);
 }
 
 fn take_pending<T>(pending: &mut Vec<(usize, T)>, list: usize) -> Option<T> {
     let index = pending.iter().position(|(key, _)| *key == list)?;
     Some(pending.remove(index).1)
+}
+
+// --- Pending inputs ---
+
+/// `later` as `list`'s inputs in place of any it had, `carry` taking over what of the earlier still
+/// counts; true where the oldest of eight lists never submitted was dropped for it.
+fn replace_pending<T>(pending: &mut Vec<(usize, T)>, list: usize, mut later: T, carry: impl FnOnce(&mut T, T)) -> bool {
+    if let Some(earlier) = take_pending(pending, list) {
+        carry(&mut later, earlier);
+    }
+    let dropped = pending.len() >= 8;
+    if dropped {
+        pending.remove(0);
+    }
+    pending.push((list, later));
+    dropped
 }
 
 /// The title discards this recording on list reset or destruction. Inputs
@@ -950,6 +964,23 @@ fn a_discarded_recording_has_no_inputs_when_its_list_is_reused() {
     assert_eq!(take_pending(&mut pending, 1), Some("discarded recording"));
     assert_eq!(take_pending(&mut pending, 1), None);
     assert_eq!(take_pending(&mut pending, 2), Some("another list"));
+}
+
+#[cfg(test)]
+#[test]
+fn a_second_dispatch_on_a_list_keeps_the_first_ones_reset() {
+    let carry = |later: &mut (bool, u32), earlier: (bool, u32)| later.0 |= earlier.0;
+    let mut pending = vec![(2, (false, 20))];
+    // The change of size's dispatch (reset), then another on the same list before it is submitted.
+    assert!(!replace_pending(&mut pending, 1, (true, 10), carry));
+    assert!(!replace_pending(&mut pending, 1, (false, 11), carry));
+    assert_eq!(take_pending(&mut pending, 1), Some((true, 11)));
+    assert_eq!(take_pending(&mut pending, 2), Some((false, 20)));
+    // Eight lists never submitted: the oldest goes.
+    let mut full: Vec<(usize, (bool, u32))> = (0..8).map(|k| (k, (false, 0))).collect();
+    assert!(replace_pending(&mut full, 9, (false, 9), carry));
+    assert_eq!(full.len(), 8);
+    assert_eq!(take_pending(&mut full, 0), None);
 }
 
 /// What XeSS frame generation ([`crate::xefg`]) takes of the frame the title presents next: our copies of its depth
