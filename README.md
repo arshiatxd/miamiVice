@@ -135,13 +135,6 @@ Windows 10/11 64-bit and a DirectX 12 graphics card are needed on every tier. Th
 
 ---
 
-## Current known issues:
-
-- **Dynamic Resolution flashes bright white when it switches.** Addressed in 1.1.3: the upscaler now resets its history and keeps a valid exposure on the frame the size changes. Not yet confirmed in game, so please report it if you still see it.
-- **Slow texture loading on an HDD.** Addressed in 1.1.3: reads sweep one way across the disk, and slow-drive Auto-Optimize and Pipelines On SSD lower the load. Not yet confirmed on a real hard disk. An SSD is still much faster.
-
----
-
 ## Release Notes
 
 Patch notes for each version are on the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (also in [docs/release-notes](docs/release-notes)).
