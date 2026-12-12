@@ -1955,15 +1955,29 @@ fn worker_count() -> (usize, usize) {
         None => None,
     };
     let (workers, while_held) = resolve_worker_counts(logical, ram_gib, asked, hold_pipelines_enabled());
-    let amd = asked.is_none() && crate::host::host().is_some_and(|h| h.is_amd());
-    let (workers, while_held) = amd_worker_cap(workers, while_held, amd);
-    tracing::info!(workers, while_held, logical, ram_gib = ?ram_gib, amd, "host pipeline workers: started");
+    // --- AMD worker cap ---
+    // The launcher always sets MIVC_PIPELINE_WORKERS, so a count being asked for is no
+    // reason to skip the cap (1.1.2 logs: amd=false on an RX 6700 XT). Applied to both
+    // counts, said only where it lowers one (larp fb2ae77, af7c67d); MIVC_AMD_WORKER_CAP=0 lifts it.
+    let is_amd = crate::host::host().is_some_and(|h| h.is_amd());
+    let lifted = mivc_core::env("MIVC_AMD_WORKER_CAP").ok().is_some_and(|v| v.trim() == "0");
+    let (capped, capped_held) = amd_worker_cap(workers, while_held, is_amd && !lifted);
+    if (capped, capped_held) != (workers, while_held) {
+        tracing::info!(
+            asked = workers,
+            asked_while_held = while_held,
+            cap = AMD_WORKER_CAP,
+            "host pipeline workers: AMD cap lowered the count (amdxc64 crashes with many compiles at once; MIVC_AMD_WORKER_CAP=0 lifts it)"
+        );
+    }
+    let (workers, while_held) = (capped, capped_held);
+    tracing::info!(workers, while_held, logical, ram_gib = ?ram_gib, amd = is_amd, "host pipeline workers: started");
     (workers, while_held)
 }
 
 /// The most pipeline workers an AMD host gets by default: its driver's compiler
-/// (`amdxc64`) crashes more often with many pipelines compiled at once. A count
-/// asked for (`MIVC_PRELOAD_THREADS`) is not capped.
+/// (`amdxc64`) crashes more often with many pipelines compiled at once. Applied to a
+/// count asked for too (the launcher always asks); `MIVC_AMD_WORKER_CAP=0` lifts it.
 const AMD_WORKER_CAP: usize = 8;
 
 fn amd_worker_cap(workers: usize, while_held: usize, amd: bool) -> (usize, usize) {
@@ -2302,7 +2316,7 @@ fn amd_rx9000(device_id: u32) -> bool {
 }
 
 /// The programs `MIVC_AMD_LEAVE_OUT` (or `LARP_AMD_LEAVE_OUT`) leaves out on an AMD card: unset
-/// or `default`, [`AMD_MESH_RX9000`] on an RX 9000 card and none on others; `off` (or `0`,
+/// or `default`, all three known programs on any AMD card (RX 6000, 7000 and 9000 logs alike); `off` (or `0`,
 /// `none`), none; else a list of `default`, `on` (or `1`: that program on any AMD card) and
 /// 16-digit hashes, as `default,4cc64e0e379e2541`. A list without `default` replaces it.
 fn amd_leave_out_list(value: Option<&str>, _rx9000: bool) -> Vec<String> {
@@ -2342,7 +2356,8 @@ fn amd_leave_out() -> &'static [String] {
 /// Why [`amd_leave_out`] leaves `hash` out, for the log.
 fn amd_leave_out_why(hash: &str) -> &'static str {
     match hash {
-        AMD_MESH_RX9000 => "AMD RX 9000: the driver loses the device at this mesh program's dispatch (MIVC_AMD_LEAVE_OUT=off draws it)",
+        // Seen first on RX 9000, then on RX 7600 XT too: left out on every AMD card, so say so.
+        AMD_MESH_RX9000 => "AMD: the driver loses the device at this mesh program's dispatch (RX 7000/9000 crash logs; MIVC_AMD_LEAVE_OUT=off draws it)",
         AMD_MESH_ASKED => "AMD: the driver loses the device at this mesh program (hospital scene; MIVC_AMD_LEAVE_OUT=off draws it)",
         AMD_DIVE => "AMD: the card hung at this draw in a story mission's dive (MIVC_AMD_LEAVE_OUT=off draws it)",
         _ => "AMD: named in MIVC_AMD_LEAVE_OUT",
