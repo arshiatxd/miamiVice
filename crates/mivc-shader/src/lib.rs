@@ -92,6 +92,7 @@ pub fn sources() -> &'static [&'static str] {
 pub const SWITCHES: &[&str] = &[
     "MIVC_BVH_FENCES",
     "MIVC_HEAP_NONUNIFORM",
+    "MIVC_LOOP_FOLD",
     "MIVC_LOOP_REPORT",
     "MIVC_MESH_EDGE_FLAGS",
     "MIVC_QUAD_LIVE",

@@ -174,6 +174,62 @@ pub fn loop_report() -> bool {
     })
 }
 
+/// Which programs have their loops closed by a jump tested against the iteration limit at a way out of their own
+/// (`lower`'s `fold_limits`) instead of at the jump, by a second way out to the program's end. `MIVC_LOOP_FOLD`:
+/// unset (or `lights`), only the light gather's programs ([`FOLDED_PROGRAMS`], where the second way out cost
+/// registers and time); `all`, every program; `0`, none. Part of the shader cache's key ([`crate::SWITCHES`]).
+pub fn loop_fold() -> bool {
+    static ASKED: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    let asked = *ASKED.get_or_init(|| match crate::env_var("MIVC_LOOP_FOLD").as_deref().map(str::trim) {
+        Some("0") | Some("off") => 0,
+        Some("all") | Some("1") => 2,
+        _ => 1,
+    });
+    match asked {
+        0 => false,
+        2 => true,
+        _ => FOLDED_PROGRAMS.binary_search(&by_hash::current_hash()).is_ok(),
+    }
+}
+
+/// The light gather's programs (`Gather_Classified_*`, by their hash as the logs name it): with the iteration
+/// limit at the jump back, the host's compiler kept the whole program's values live in each loop (192 VGPRs where
+/// 144 do on AMD), the slow 20 ms passes. Sorted, for [`loop_fold`].
+const FOLDED_PROGRAMS: &[u64] = &[
+    0x0184869d6e47e5fa,
+    0x037ba4fa5aecbf89,
+    0x0a4eca09cad151c0,
+    0x26cf79a814c4a7c8,
+    0x2862e80ae0bfbd1f,
+    0x481d8caa494c661c,
+    0x5d31643ffcd84085,
+    0x756fa3f4e4b4e935,
+    0x776d835da5ffa646,
+    0x7c1419b5888b6d38,
+    0x84eafa50504bc9ef,
+    0x85f8e9aba7fde2a6,
+    0x87df99711607dd60,
+    0x8a7b68076089f7a8,
+    0x8bbcbda6008eaa37,
+    0x90f66a7ce8cd6085,
+    0x915ed81ea580a276,
+    0x919bafe017d59512,
+    0x9c6637ef8c1f1d96,
+    0xa76402b7158613cf,
+    0xb3077d23eaff71b8,
+    0xb4939788e50c1ed7,
+    0xbba90b2f0ff2eada,
+    0xbc6ca78d5425c179,
+    0xc33149466b5352ed,
+    0xc7feccae4e01e454,
+    0xce30cb330ef34306,
+    0xdb18772fff8e2c62,
+    0xdd1a1a8167ae636e,
+    0xdf3aef23e6df0b24,
+    0xe5008781a83e9e6d,
+    0xede59e0c382bd4d9,
+];
+
 /// The clean-up passes that run over a translated program before it is
 /// written (`bitcode::opt`): a set of that module's pass bits. Every pass
 /// is exact, so the switch is for telling a translator fault from a
