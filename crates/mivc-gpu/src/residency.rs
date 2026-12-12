@@ -100,7 +100,7 @@ pub(crate) fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let on = flag_on(mivc_core::env_os("MIVC_RESIDENCY_PRIORITY").as_deref());
-        tracing::info!(on, "residency: WDDM tiered residency priorities (LARP_RESIDENCY_PRIORITY)");
+        tracing::info!(on, "residency: WDDM tiered residency priorities (MIVC_RESIDENCY_PRIORITY)");
         on
     })
 }

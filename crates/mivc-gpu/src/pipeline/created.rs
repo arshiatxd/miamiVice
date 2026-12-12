@@ -1115,7 +1115,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "offline timing: LARP_LIST_BENCH_DIR is a private, populated pipeline cache"]
+    #[ignore = "offline timing: MIVC_LIST_BENCH_DIR is a private, populated pipeline cache"]
     fn compare_listed_shader_resolution() {
         use std::time::Instant;
         let Some(dir) = mivc_core::env_os("MIVC_LIST_BENCH_DIR").map(std::path::PathBuf::from) else { return };

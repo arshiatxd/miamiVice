@@ -419,7 +419,7 @@ fn sleep_override() -> Option<bool> {
         let ov = parse_sleep_override(mivc_core::env("MIVC_REFLEX_SLEEP").ok().as_deref());
         if ov == Some(false) {
             tracing::info!(
-                "Reflex: pre-tick CPU sleep disabled (LARP_REFLEX_SLEEP=0); Streamline Reflex & PCL markers remain active for frame generation"
+                "Reflex: pre-tick CPU sleep disabled (MIVC_REFLEX_SLEEP=0); Streamline Reflex & PCL markers remain active for frame generation"
             );
         }
         ov

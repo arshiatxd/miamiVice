@@ -696,7 +696,7 @@ fn quad_variant_waits() -> bool {
     *ON.get_or_init(|| {
         let on = mivc_core::env("MIVC_QUAD_VARIANT_WAIT").as_deref() == Ok("1");
         if on {
-            tracing::info!("pipelines: draws wait for their quad mask variant being made (LARP_QUAD_VARIANT_WAIT)");
+            tracing::info!("pipelines: draws wait for their quad mask variant being made (MIVC_QUAD_VARIANT_WAIT)");
         }
         on
     })

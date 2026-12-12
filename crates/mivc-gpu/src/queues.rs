@@ -95,7 +95,7 @@ fn one() -> bool {
     *ON.get_or_init(|| {
         let on = mivc_core::env_os("MIVC_ONE_QUEUE").is_some_and(|v| v == "1");
         if on {
-            tracing::info!("host queues: one (LARP_ONE_QUEUE=1); the title's compute queues' submissions run on the graphics host queue");
+            tracing::info!("host queues: one (MIVC_ONE_QUEUE=1); the title's compute queues' submissions run on the graphics host queue");
         }
         on
     })

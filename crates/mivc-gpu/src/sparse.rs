@@ -236,7 +236,7 @@ fn tier(device: &ID3D12Device) -> i32 {
     if tier >= D3D12_TILED_RESOURCES_TIER_1.0 && mivc_core::env_os("MIVC_RT_WHOLE").is_some() {
         tracing::info!(
             tier,
-            "LARP_RT_WHOLE: ray tracing's structure memory and positions' pool are made whole although the host \
+            "MIVC_RT_WHOLE: ray tracing's structure memory and positions' pool are made whole although the host \
              device has tiled resources"
         );
         tier = 0;

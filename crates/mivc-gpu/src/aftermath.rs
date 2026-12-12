@@ -117,7 +117,7 @@ fn folder() -> Option<&'static PathBuf> {
         .get_or_init(|| {
             let folder = mivc_core::env_os("MIVC_AFTERMATH").filter(|v| !v.is_empty())?;
             if crate::host::on_wine() {
-                tracing::warn!("Aftermath (LARP_AFTERMATH): not under Wine; off");
+                tracing::warn!("Aftermath (MIVC_AFTERMATH): not under Wine; off");
                 return None;
             }
             Some(PathBuf::from(folder))

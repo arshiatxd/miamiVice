@@ -163,7 +163,7 @@ mod on {
             let on = mivc_core::env_os("MIVC_ASK_WHY").is_some_and(|v| v == "1");
             if on {
                 tracing::debug!(
-                    "why refreshes ask (LARP_ASK_WHY=1): every refresh of a host copy is classified by who asked \
+                    "why refreshes ask (MIVC_ASK_WHY=1): every refresh of a host copy is classified by who asked \
                      for it, its declared bytes and the title's events over the bytes it asks about (diagnostics)"
                 );
             }

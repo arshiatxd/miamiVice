@@ -163,7 +163,7 @@ fn blobs_on() -> bool {
     *ON.get_or_init(|| {
         let on = blobs_switch(mivc_core::env("MIVC_PIPELINE_BLOBS").ok().as_deref());
         if !on {
-            tracing::info!("pipeline blobs: off (LARP_PIPELINE_BLOBS=0), every pipeline is made anew");
+            tracing::info!("pipeline blobs: off (MIVC_PIPELINE_BLOBS=0), every pipeline is made anew");
         }
         on
     })

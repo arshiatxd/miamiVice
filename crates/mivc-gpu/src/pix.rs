@@ -43,7 +43,7 @@ pub(crate) fn load() {
         return;
     }
     let Some(folder) = installed() else {
-        tracing::warn!("PIX (LARP_PIX): no WinPixGpuCapturer.dll under %ProgramFiles%\\Microsoft PIX; not loaded");
+        tracing::warn!("PIX (MIVC_PIX): no WinPixGpuCapturer.dll under %ProgramFiles%\\Microsoft PIX; not loaded");
         return;
     };
     for name in ["WinPixGpuCapturer.dll", "WinPixTimingCapturer.dll"] {

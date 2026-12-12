@@ -72,7 +72,7 @@ fn by_offset(device: &ID3D12Device) -> Option<&'static ByOffset> {
         .get_or_init(|| {
             if mivc_core::env("MIVC_BYTE_VIEWS").is_ok_and(|v| matches!(v.trim(), "0" | "off")) {
                 tracing::info!(
-                    "buffer views by byte offset: off (LARP_BYTE_VIEWS=0), every buffer view is made by element"
+                    "buffer views by byte offset: off (MIVC_BYTE_VIEWS=0), every buffer view is made by element"
                 );
                 return None;
             }

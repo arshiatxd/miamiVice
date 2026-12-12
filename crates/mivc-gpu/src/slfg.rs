@@ -264,7 +264,7 @@ fn load_and_init() -> Result<(), String> {
         return Err(format!("no {INTERPOSER} in {}", dir.display()));
     }
     if mivc_core::env("MIVC_STREAMLINE_VERIFY").is_ok_and(|v| v.trim() == "0") {
-        tracing::warn!("Streamline: the interposer's signature is not checked (LARP_STREAMLINE_VERIFY=0)");
+        tracing::warn!("Streamline: the interposer's signature is not checked (MIVC_STREAMLINE_VERIFY=0)");
     } else {
         verify_signature(&path)?;
     }

@@ -1792,7 +1792,7 @@ fn kept_cap() -> Option<u64> {
     *CAP.get_or_init(|| {
         let cap = parse_kept_cap(mivc_core::env("MIVC_KEPT_MIPS_MB").ok().as_deref());
         if let Some(bytes) = cap {
-            tracing::info!(mb = bytes >> 20, "kept mip levels: no more than this kept (LARP_KEPT_MIPS_MB)");
+            tracing::info!(mb = bytes >> 20, "kept mip levels: no more than this kept (MIVC_KEPT_MIPS_MB)");
         }
         cap
     })
