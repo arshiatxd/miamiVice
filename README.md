@@ -28,7 +28,7 @@ MiamiVice is a Windows / DirectX 12 compatibility runtime (`MiamiViceRuntime.exe
 
 **Graphics**
 - Upscaling: NVIDIA DLSS, AMD FSR (FSR 4 on AMD cards that have it, else FSR 3.1), Intel XeSS (any card), or the game's own.
-- Dynamic Resolution: the render scale follows a frame rate you pick, with a lowest scale you set; it steps back when the CPU, not the card, is the limit, never goes below the point where the card stops being the bottleneck, and applies without a white flash.
+- Dynamic Resolution: the render scale follows a frame rate you pick, with a lowest scale you set. It lowers the scale only while the card is the limit and steps back up when the CPU is, changes at most every 10 seconds, and resets the upscaler's history on the frame the size changes, so no bright or blank frame shows.
 - Frame generation: NVIDIA DLSS FG (RTX 40/50, and RTX 20/30 through [dlssg_sm86](https://github.com/sdli1995/dlssg_for_sm86)), AMD FSR 3 FG, Intel XeSS FG (2x to 4x on any card) and MiamiVice MVFG (2x to 8x on any card). The HUD is kept out of generated frames.
 - NVIDIA Reflex, AMD Anti-Lag 2, HDR, borderless or windowed, any resolution your screen offers.
 - Auto-Optimize: reads your card (the one Windows ranks high-performance, so an integrated GPU is not taken for the discrete one), video memory, CPU, RAM, screen and drive, and sets resolution, upscaler, frame generation paced to your refresh rate, Dynamic Resolution, shadows, world density, streaming and the advanced in-game options.
@@ -37,12 +37,13 @@ MiamiVice is a Windows / DirectX 12 compatibility runtime (`MiamiViceRuntime.exe
 **Performance and streaming**
 - Built-in shader translator with separate NVIDIA and AMD caches, pipeline warm-up before play, and Pause / Resume / Cancel for every job.
 - Pipeline workers sized to your CPU and RAM: extra workers pause when free memory runs low, and AMD cards get at most eight at once (their shader compiler is less stable with more).
-- HDD mode: reads in an order that suits a mechanical disk while loading, and an optional HDD layout that copies streamed data in read order to an SSD cache.
+- HDD mode: while loading, reads sweep one way across a mechanical disk instead of seeking back and forth, and an optional HDD layout copies streamed data in read order to an SSD cache.
 - Slow-drive Auto-Optimize: on an HDD it lowers streaming load and can keep the pipeline cache on an SSD (Pipelines On SSD).
 - A disk texture store, so decoded textures load without being decoded again.
 
 **Launcher**
 - Controller and keyboard remapping for DualSense, DualShock 4, Xbox Series, Xbox 360 and keyboard and mouse, with tap, hold and two binds per action.
+- In game, F10 > Controls > Gamepad: pad button binds, vibration strength (0 to 200 %), stick dead zone and a vibration test. The F3 overlay shows the pad type and battery.
 - Save Manager: save list, editor (cash, Criminal Status, Love Meter, health, armour, ammo, time of day, cheats), one-click backups and restore, and Xbox cloud saves (experimental).
 - Mod Manager: install, switch on or off, update and remove mods and script hooks (see [Mods](#mods)). Every download is checked against a fixed SHA-256 and scanned with Windows Defender.
 - Plain explanations beside every setting, dark and light themes, a guided tour, updater and uninstaller.
@@ -135,10 +136,10 @@ Windows 10/11 64-bit and a DirectX 12 graphics card are needed on every tier. Th
 ---
 
 ## Current known issues:
-<ul>
-  <li>Dynamic Resolution scaling flashes bright white light when switching</li>
-  <li>Textures Loading speed on HDD Sequential Reading</li>
-</ul>
+
+- **Dynamic Resolution flashes bright white when it switches.** Addressed in 1.1.3: the upscaler now resets its history and keeps a valid exposure on the frame the size changes. Not yet confirmed in game, so please report it if you still see it.
+- **Slow texture loading on an HDD.** Addressed in 1.1.3: reads sweep one way across the disk, and slow-drive Auto-Optimize and Pipelines On SSD lower the load. Not yet confirmed on a real hard disk. An SSD is still much faster.
+
 ---
 
 ## Release Notes
