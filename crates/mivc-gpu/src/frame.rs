@@ -57,11 +57,85 @@ fn effective_interval(title_interval: Duration) -> Duration {
     }
 }
 
+/// What a frame of the world draws at least: menus, loading and black
+/// screens draw a handful (`cargo xtask logstats` takes under 50 a frame
+/// for a loading screen and 500 or more for the world).
+const NO_WORLD_DRAWS: u64 = 50;
+
+/// The loading floor's rate when `MIVC_LOADING_FPS` is not set.
+const DEFAULT_LOADING_FPS: u64 = 60;
+
+/// Pipelines count as being made this long after the queue last held one,
+/// so that a gap between two batches does not lift the floor for a moment.
+const MAKING_LINGER: Duration = Duration::from_secs(2);
+
+/// The shortest frame interval while pipelines are being made and no world
+/// is on screen: `MIVC_LOADING_FPS` frames a second (60 by default, `0` or
+/// `off` for none; junk reads as the default). A run with an empty cache
+/// showed its title screen at 500 to 940 frames a second with every
+/// processor busy making some 60,000 pipelines; held to the title's usual
+/// rate, those processors make pipelines. Loading with nothing to make
+/// keeps the rate `MIVC_FRAME_RATE` gives it.
+fn parse_loading_floor(raw: Option<&str>) -> Option<Duration> {
+    let per_second = |fps: u64| Some(Duration::from_micros(1_000_000 / fps.clamp(10, 1000)));
+    let Some(text) = raw.map(|t| t.trim().to_ascii_lowercase()) else {
+        return per_second(DEFAULT_LOADING_FPS);
+    };
+    if matches!(text.as_str(), "off" | "no" | "false") {
+        return None;
+    }
+    match text.parse::<u64>() {
+        Ok(0) => None,
+        Ok(fps) => per_second(fps),
+        Err(_) => per_second(DEFAULT_LOADING_FPS),
+    }
+}
+
+fn loading_floor() -> Option<Duration> {
+    static FLOOR: OnceLock<Option<Duration>> = OnceLock::new();
+    *FLOOR.get_or_init(|| {
+        let floor = parse_loading_floor(mivc_core::env("MIVC_LOADING_FPS").ok().as_deref());
+        tracing::info!(
+            ?floor,
+            "frame interval: shortest while pipelines are being made and no world is on screen (MIVC_LOADING_FPS)"
+        );
+        floor
+    })
+}
+
+/// Draws a frame over the host's last second ([`note_second`]); none
+/// before the first, which counts as no world.
+static DRAWS_PER_FRAME: AtomicU64 = AtomicU64::new(0);
+
+/// The host's figures for a second: how many frames it presented and how
+/// many draws a frame they made.
+pub(crate) fn note_second(frames: f64, draws_per_frame: f64) {
+    if frames >= 1.0 && draws_per_frame.is_finite() {
+        DRAWS_PER_FRAME.store(draws_per_frame.max(0.0) as u64, Ordering::Relaxed);
+    }
+}
+
+/// The interval the clock ticks at: the title's (`asked`, after the
+/// environment's cap), or the loading floor when that is longer, while
+/// pipelines are being made and the last second drew no world.
+fn wanted_interval(asked: Duration, floor: Option<Duration>, draws_per_frame: u64, making: bool) -> Duration {
+    match floor {
+        Some(floor) if making && draws_per_frame < NO_WORLD_DRAWS => asked.max(floor),
+        _ => asked,
+    }
+}
+
 struct Clock {
     start: Instant,
     interval: Duration,
+    /// The title's interval after the environment's cap
+    /// ([`effective_interval`]); `interval` is this or the loading floor
+    /// ([`wanted_interval`]).
+    asked: Duration,
     /// The tick number at `start` (ticks go on across interval changes).
     first: u64,
+    /// When the pipeline queue last held one ([`MAKING_LINGER`]).
+    making_seen: Option<Instant>,
 }
 
 static CLOCK: Mutex<Option<Clock>> = Mutex::new(None);
@@ -96,7 +170,9 @@ pub(crate) extern "system" fn set_interval(
     *clock() = Some(Clock {
         start: Instant::now(),
         interval,
+        asked: interval,
         first,
+        making_seen: None,
     });
     S_OK
 }
@@ -135,11 +211,39 @@ fn last(kind: u32) -> &'static AtomicU64 {
 /// let the next one end on the same tick), and how long until it.
 fn next_tick(kind: u32) -> (u64, Duration) {
     let mut clock = clock();
-    let c = clock.get_or_insert_with(|| Clock {
-        start: Instant::now(),
-        interval: effective_interval(SIXTIETH),
-        first: 0,
+    let c = clock.get_or_insert_with(|| {
+        let asked = effective_interval(SIXTIETH);
+        Clock {
+            start: Instant::now(),
+            interval: asked,
+            asked,
+            first: 0,
+            making_seen: None,
+        }
     });
+    let now = Instant::now();
+    if crate::pipeline::making() > 0 {
+        c.making_seen = Some(now);
+    }
+    let making = c.making_seen.is_some_and(|t| now.duration_since(t) < MAKING_LINGER);
+    let wanted = wanted_interval(
+        c.asked,
+        loading_floor(),
+        DRAWS_PER_FRAME.load(Ordering::Relaxed),
+        making,
+    );
+    if wanted != c.interval {
+        // A new interval starts from now, after the last tick handed out, as
+        // one the title sets does.
+        c.first = LAST.iter().map(|t| t.load(Ordering::Relaxed)).max().unwrap_or(0);
+        c.start = Instant::now();
+        c.interval = wanted;
+        tracing::info!(
+            interval = ?wanted,
+            held = wanted > c.asked,
+            "frame interval: held to the loading floor while pipelines are being made and no world is drawn (held=false: the title's again)"
+        );
+    }
     let elapsed = c.start.elapsed().as_nanos();
     let interval = c.interval.as_nanos().max(1);
     let tick =
@@ -256,5 +360,33 @@ mod tests {
         assert_eq!(parse_frame_cap_interval(Some("1000")), Some(Duration::from_millis(1)));
         assert_eq!(parse_frame_cap_interval(Some("unlimited")), Some(Duration::from_millis(1)));
         assert_eq!(parse_frame_cap_interval(Some("0")), Some(Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn loading_floor_reads_frames_a_second() {
+        let sixty = Some(Duration::from_micros(16_666));
+        assert_eq!(parse_loading_floor(None), sixty);
+        assert_eq!(parse_loading_floor(Some("")), sixty);
+        assert_eq!(parse_loading_floor(Some("junk")), sixty);
+        assert_eq!(parse_loading_floor(Some("30")), Some(Duration::from_micros(33_333)));
+        assert_eq!(parse_loading_floor(Some(" 120 ")), Some(Duration::from_micros(8_333)));
+        assert_eq!(parse_loading_floor(Some("5")), Some(Duration::from_millis(100)));
+        assert_eq!(parse_loading_floor(Some("0")), None);
+        assert_eq!(parse_loading_floor(Some("OFF")), None);
+    }
+
+    #[test]
+    fn the_floor_holds_only_while_pipelines_are_made_with_no_world() {
+        let uncapped = Duration::from_millis(1);
+        let floor = Some(Duration::from_micros(16_666));
+        // A cold run's title screen: 11 draws a frame, 59,000 queued.
+        assert_eq!(wanted_interval(uncapped, floor, 11, true), Duration::from_micros(16_666));
+        // The world, nothing to make, or no floor: the title's own interval.
+        assert_eq!(wanted_interval(uncapped, floor, 2_755, true), uncapped);
+        assert_eq!(wanted_interval(uncapped, floor, 11, false), uncapped);
+        assert_eq!(wanted_interval(uncapped, None, 11, true), uncapped);
+        // A title paced at 30 is never sped up.
+        let thirty = Duration::from_micros(33_333);
+        assert_eq!(wanted_interval(thirty, floor, 11, true), thirty);
     }
 }

@@ -2081,6 +2081,14 @@ fn workers() -> bool {
                             WORKERS.fetch_sub(1, Ordering::Relaxed);
                             return;
                         }
+                        if i >= RAM_KEEP_WORKERS {
+                            let paused = pauses_for_ram(i, crate::host::available_physical_ram(), pipeline_ram_floor());
+                            note_ram_pause(paused);
+                            if paused {
+                                std::thread::sleep(RAM_PAUSE);
+                                continue;
+                            }
+                        }
                         let asked = Instant::now();
                         let p = next(i);
                         // Below the title's own threads (loading, recording),
@@ -2139,6 +2147,61 @@ const RAISE_IN_HOLD_DEFAULT: bool = false;
 /// Whether a worker runs at normal priority for the pipeline it makes next.
 fn raised_now(holding: bool, raise_in_hold: bool) -> bool {
     holding && raise_in_hold
+}
+
+/// Workers that go on making pipelines however little memory is free.
+const RAM_KEEP_WORKERS: usize = 2;
+
+/// How long a worker paused for memory waits before it looks again.
+const RAM_PAUSE: Duration = Duration::from_millis(250);
+
+/// The free physical memory under which the workers past the first
+/// [`RAM_KEEP_WORKERS`] pause, when `MIVC_PIPELINE_RAM_FLOOR_MB` is not set.
+/// A cold run on 16 GB (12-12, t0) had 822 to 907 MiB free at the end, with
+/// 2,676 hard page faults a second on average: each driver compile then
+/// pages the title out. Paused, they leave that memory to the title.
+const DEFAULT_PIPELINE_RAM_FLOOR_MB: u64 = 1536;
+
+/// `MIVC_PIPELINE_RAM_FLOOR_MB=<n>` in bytes: `0` never pauses; unset or
+/// junk is the default.
+fn parse_pipeline_ram_floor(raw: Option<&str>) -> u64 {
+    raw.and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_PIPELINE_RAM_FLOOR_MB)
+        .saturating_mul(1 << 20)
+}
+
+fn pipeline_ram_floor() -> u64 {
+    static FLOOR: OnceLock<u64> = OnceLock::new();
+    *FLOOR.get_or_init(|| {
+        let floor = parse_pipeline_ram_floor(mivc_core::env("MIVC_PIPELINE_RAM_FLOOR_MB").ok().as_deref());
+        tracing::info!(
+            floor_mb = floor >> 20,
+            keep = RAM_KEEP_WORKERS,
+            "host pipeline workers: those past the first two pause while free memory is under the floor (MIVC_PIPELINE_RAM_FLOOR_MB, 0: never)"
+        );
+        floor
+    })
+}
+
+/// Whether worker `index` waits instead of taking a pipeline: it is past
+/// the first [`RAM_KEEP_WORKERS`] and free memory (`avail`, unknown: go on)
+/// is under `floor` (0: never).
+fn pauses_for_ram(index: usize, avail: Option<u64>, floor: u64) -> bool {
+    index >= RAM_KEEP_WORKERS && floor > 0 && avail.is_some_and(|a| a < floor)
+}
+
+/// Says once when the workers start pausing for memory and once when they
+/// go on again.
+fn note_ram_pause(paused: bool) {
+    static PAUSED: AtomicBool = AtomicBool::new(false);
+    if PAUSED.swap(paused, Ordering::Relaxed) != paused {
+        let free_mb = crate::host::available_physical_ram().map(|a| a >> 20);
+        if paused {
+            tracing::info!(?free_mb, "host pipeline workers: free memory under the floor, all but two paused");
+        } else {
+            tracing::info!(?free_mb, "host pipeline workers: free memory back over the floor, all working again");
+        }
+    }
 }
 
 /// The workers' time since the start, in ns: waiting for a pipeline to
@@ -2733,5 +2796,23 @@ mod tests {
         assert!(!should_queue_only_used_in_hold(false, false));
         assert!(!should_queue_only_used_in_hold(true, true));
         assert!(!should_queue_only_used_in_hold(true, false));
+    }
+
+    #[test]
+    fn workers_past_two_pause_while_memory_is_short() {
+        let floor = parse_pipeline_ram_floor(None);
+        assert_eq!(floor, 1536 << 20);
+        assert_eq!(parse_pipeline_ram_floor(Some(" 2048 ")), 2048 << 20);
+        assert_eq!(parse_pipeline_ram_floor(Some("junk")), 1536 << 20);
+        assert_eq!(parse_pipeline_ram_floor(Some("0")), 0);
+        // The cold run's 850 MiB free: workers 2 and up wait, 0 and 1 go on.
+        assert!(!pauses_for_ram(0, Some(850 << 20), floor));
+        assert!(!pauses_for_ram(1, Some(850 << 20), floor));
+        assert!(pauses_for_ram(2, Some(850 << 20), floor));
+        assert!(pauses_for_ram(5, Some(850 << 20), floor));
+        // Enough free, unknown, or no floor: all work.
+        assert!(!pauses_for_ram(5, Some(4 << 30), floor));
+        assert!(!pauses_for_ram(5, None, floor));
+        assert!(!pauses_for_ram(5, Some(0), 0));
     }
 }

@@ -616,12 +616,36 @@ pub(crate) fn quads() -> HashSet<String> {
 
 /// The keys of the graphics pipelines draws of earlier runs asked for.
 pub(crate) fn drawn() -> HashSet<String> {
-    super::blobs::dir().map_or_else(HashSet::new, |dir| read_key_file(dir, DRAWN_FILE))
+    own_or_seed(DRAWN_FILE)
 }
 
 /// The keys of the compute pipelines dispatches of earlier runs asked for.
 pub(crate) fn dispatched() -> HashSet<String> {
-    super::blobs::dir().map_or_else(HashSet::new, |dir| read_key_file(dir, DISPATCHED_FILE))
+    own_or_seed(DISPATCHED_FILE)
+}
+
+/// The keys of `file` in the pipelines folder, or, where it has none (an empty cache), in the seed
+/// folder (`MIVC_PIPELINE_SEED_DIR`: a copy of `drawn-pipelines.txt` and `dispatched-pipelines.txt`
+/// of a cache that has played). With seed keys an empty cache makes the pipelines play drew
+/// before its menu instead of every one the title creates (about 60,000 on a cold run, 12-12);
+/// the others are made when first drawn.
+fn own_or_seed(file: &str) -> HashSet<String> {
+    let own = super::blobs::dir().map_or_else(HashSet::new, |dir| read_key_file(dir, file));
+    if !own.is_empty() {
+        return own;
+    }
+    let Some(seed) = mivc_core::env_os("MIVC_PIPELINE_SEED_DIR").filter(|v| !v.is_empty()).map(std::path::PathBuf::from)
+    else {
+        return own;
+    };
+    let keys = read_key_file(&seed, file);
+    tracing::info!(
+        count = keys.len(),
+        file,
+        seed = %seed.display(),
+        "pipelines: no history in the cache, the seed list's keys are used (MIVC_PIPELINE_SEED_DIR)"
+    );
+    keys
 }
 
 fn read_key_file(dir: &Path, file: &str) -> HashSet<String> {

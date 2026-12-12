@@ -446,6 +446,7 @@ fn configure_hdd_on_open(
         return (false, None);
     }
     ROTATIONAL_VOLUME_SEEN.store(true, Ordering::Relaxed);
+    mivc_gpu::mips::set_slow_drive();
     let ov_target = if !host_path.is_empty() {
         Some(host_path)
     } else {
@@ -1248,6 +1249,7 @@ pub fn use_cache(dir: std::path::PathBuf) {
         });
         if on_hdd {
             ROTATIONAL_VOLUME_SEEN.store(true, Ordering::Relaxed);
+            mivc_gpu::mips::set_slow_drive();
             super::files::warm_archive_sequential(&gd.join("shaders.rpf"));
         }
     }

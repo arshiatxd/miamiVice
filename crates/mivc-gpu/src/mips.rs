@@ -1705,11 +1705,11 @@ impl Store {
                 "the system reports no budget for the card's memory: nothing is kept, or up to MIVC_KEPT_MIPS_MB if set"
                     .into()
             });
-            self.limit = kept_limit(None, kept_cap());
+            self.limit = kept_limit(None, kept_cap(), SLOW_DRIVE.load(Relaxed));
             self.trim_to_limit(frame);
             return;
         };
-        self.limit = kept_limit(Some(f.target()), kept_cap());
+        self.limit = kept_limit(Some(f.target()), kept_cap(), SLOW_DRIVE.load(Relaxed));
         self.trim_to_limit(frame);
         let going: u64 = self.going.iter().map(|g| g.2).sum();
         let asked = f.used.saturating_add(f.reserve()).saturating_sub(f.target());
@@ -1758,12 +1758,31 @@ pub(crate) fn request_emergency_trim() {
 
 /// An explicit launch limit takes precedence over the target-based ceiling,
 /// with a budget for the card's memory (`target`) or without one (then
-/// nothing is kept unless the limit asks for it).
-fn kept_limit(target: Option<u64>, cap: Option<u64>) -> u64 {
+/// nothing is kept unless the limit asks for it). Where the title's data is
+/// on a drive that seeks (`slow`), twice as much is kept, as slow hard drive
+/// modes do: a texture taken back from the card is a read, a detile and an
+/// upload the drive and the CPU are spared, and the kept side is still
+/// dropped whenever the card's memory is asked for.
+fn kept_limit(target: Option<u64>, cap: Option<u64>, slow: bool) -> u64 {
     match (cap, target) {
         (Some(cap), _) => cap,
+        (None, Some(target)) if slow => (target / 7).clamp(384 << 20, 1536 << 20),
         (None, Some(target)) => (target / 14).clamp(192 << 20, 768 << 20),
         (None, None) => 0,
+    }
+}
+
+/// Whether the title's data is on a drive that seeks ([`set_slow_drive`]).
+static SLOW_DRIVE: AtomicBool = AtomicBool::new(false);
+
+/// The title's data is on a drive that seeks (a hard drive): the kept
+/// textures may take twice their usual share of the card's budget
+/// ([`kept_limit`]).
+pub fn set_slow_drive() {
+    if !SLOW_DRIVE.swap(true, Relaxed) {
+        tracing::info!(
+            "kept mip levels: the title's drive seeks, so up to twice the usual card memory keeps textures it would read again"
+        );
     }
 }
 
@@ -1790,18 +1809,24 @@ mod kept_cap_tests {
 
     #[test]
     fn the_mip_ceiling_scales_with_the_target_and_honours_explicit_limits() {
-        assert_eq!(kept_limit(Some(0), None), 192 << 20);
-        assert_eq!(kept_limit(Some(7168 << 20), None), 512 << 20);
-        assert_eq!(kept_limit(Some(u64::MAX), None), 768 << 20);
-        assert_eq!(kept_limit(Some(7680 << 20), Some(0)), 0);
-        assert_eq!(kept_limit(Some(7680 << 20), Some(1024 << 20)), 1024 << 20);
+        assert_eq!(kept_limit(Some(0), None, false), 192 << 20);
+        assert_eq!(kept_limit(Some(7168 << 20), None, false), 512 << 20);
+        assert_eq!(kept_limit(Some(u64::MAX), None, false), 768 << 20);
+        assert_eq!(kept_limit(Some(7680 << 20), Some(0), false), 0);
+        assert_eq!(kept_limit(Some(7680 << 20), Some(1024 << 20), false), 1024 << 20);
+        // A drive that seeks keeps twice as much; an explicit limit still wins.
+        assert_eq!(kept_limit(Some(0), None, true), 384 << 20);
+        assert_eq!(kept_limit(Some(7168 << 20), None, true), 1024 << 20);
+        assert_eq!(kept_limit(Some(u64::MAX), None, true), 1536 << 20);
+        assert_eq!(kept_limit(Some(7680 << 20), Some(256 << 20), true), 256 << 20);
+        assert_eq!(kept_limit(None, None, true), 0);
     }
 
     #[test]
     fn with_no_card_budget_only_an_explicit_limit_keeps_anything() {
-        assert_eq!(kept_limit(None, None), 0);
-        assert_eq!(kept_limit(None, Some(256 << 20)), 256 << 20);
-        assert_eq!(kept_limit(None, Some(0)), 0);
+        assert_eq!(kept_limit(None, None, false), 0);
+        assert_eq!(kept_limit(None, Some(256 << 20), false), 256 << 20);
+        assert_eq!(kept_limit(None, Some(0), false), 0);
     }
 
     #[test]

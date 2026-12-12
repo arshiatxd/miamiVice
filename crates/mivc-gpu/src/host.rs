@@ -13831,6 +13831,8 @@ impl Meter {
             [cpu, gpu, copy_ms, copy_mb, back_ms, back_mb, draws, dropped, indirect],
             Some(busy),
         );
+        crate::frame::note_second(frames, draws);
+        crate::drs::note_card_busy(busy);
         crate::overlay::perf::second(busy, copy_mb);
         crate::hostmem::second();
         crate::heapfeed::line(frames);

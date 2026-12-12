@@ -359,6 +359,9 @@ fn pipelines_dir(cfg: &mivc_core::Config, settings: &Path) -> Result<std::path::
         };
         match cache_dir_at(&dir) {
             Ok(dir) => {
+                if let Ok(own) = cfg.cache_subdir("pipelines") {
+                    seed_pipelines(&own, &dir);
+                }
                 let fixed = from == PipelinesFrom::Env && pipelines_override(None, setting.as_deref()).is_some();
                 mivc_core::safe_println!(
                     "pipelines      kept in {} (from {by}){}",
@@ -374,6 +377,81 @@ fn pipelines_dir(cfg: &mivc_core::Config, settings: &Path) -> Result<std::path::
         }
     }
     cfg.cache_subdir("pipelines")
+}
+
+/// The list of the title's creations: present once a run has made pipelines in a folder.
+const CREATED_LIST: &str = "created-pipelines.bin";
+
+/// A pipelines folder named elsewhere (Pipelines On SSD) starts with what the cache's own holds:
+/// copied once, while `to` has no list of creations and `from` has one, so the history of drawn
+/// pipelines and their blobs carry over and the first start there does not make every pipeline
+/// again. The list is copied last, so a copy cut short is tried again at the next start; files
+/// already in `to` are kept.
+fn seed_pipelines(from: &Path, to: &Path) -> (u64, u64) {
+    if from == to || to.join(CREATED_LIST).is_file() || !from.join(CREATED_LIST).is_file() {
+        return (0, 0);
+    }
+    let began = std::time::Instant::now();
+    let (mut files, mut bytes, mut failed) = (0u64, 0u64, 0u64);
+    let mut copy = |src: &Path, dest: &Path| match std::fs::copy(src, dest) {
+        Ok(n) => {
+            files += 1;
+            bytes += n;
+        }
+        Err(_) => failed += 1,
+    };
+    let mut stack = vec![from.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for e in entries.flatten() {
+            let path = e.path();
+            let Ok(rel) = path.strip_prefix(from) else { continue };
+            let dest = to.join(rel);
+            match e.file_type() {
+                Ok(t) if t.is_dir() => {
+                    let _ = std::fs::create_dir_all(&dest);
+                    stack.push(path);
+                }
+                Ok(t) if t.is_file() && rel != Path::new(CREATED_LIST) && !dest.exists() => copy(&path, &dest),
+                _ => {}
+            }
+        }
+    }
+    copy(&from.join(CREATED_LIST), &to.join(CREATED_LIST));
+    mivc_core::safe_println!(
+        "pipelines      {files} files ({} MiB) copied once from {} to {} in {} ms{}",
+        bytes >> 20,
+        from.display(),
+        to.display(),
+        began.elapsed().as_millis(),
+        if failed > 0 { format!("; {failed} could not be copied") } else { String::new() }
+    );
+    (files, bytes)
+}
+
+#[cfg(test)]
+mod seed_pipelines_tests {
+    use super::{CREATED_LIST, seed_pipelines};
+
+    #[test]
+    fn the_cache_pipelines_seed_an_empty_folder_once() {
+        let root = std::env::temp_dir().join(format!("mivc-seed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (from, to) = (root.join("hdd"), root.join("ssd"));
+        std::fs::create_dir_all(from.join("blobs-1")).unwrap();
+        std::fs::create_dir_all(&to).unwrap();
+        std::fs::write(from.join(CREATED_LIST), b"list").unwrap();
+        std::fs::write(from.join("drawn-pipelines.txt"), b"a\nb\n").unwrap();
+        std::fs::write(from.join("blobs-1").join("x"), b"blob").unwrap();
+        assert_eq!(seed_pipelines(&from, &to).0, 3);
+        assert_eq!(std::fs::read(to.join("blobs-1").join("x")).unwrap(), b"blob");
+        assert!(to.join(CREATED_LIST).is_file());
+        // Once: the list is there now.
+        assert_eq!(seed_pipelines(&from, &to), (0, 0));
+        // Nothing to seed from.
+        assert_eq!(seed_pipelines(&root.join("none"), &root.join("other")), (0, 0));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 fn keep_graphics_pipelines(env: Option<&std::ffi::OsStr>, setting: Option<&str>) -> bool {
