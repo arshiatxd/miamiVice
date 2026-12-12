@@ -49,12 +49,11 @@ pub enum UpdateStatus {
     Failed(String),
 }
 
-/// Shared updater state guarded across background and UI threads.
+/// Shared updater state guarded across background and UI threads (rendered inline on Home & Others).
 #[derive(Debug, Default)]
 pub struct UpdateState {
     pub status: UpdateStatus,
     pub dismissed: bool,
-    pub popup_open: bool,
 }
 
 /// Deserialized GitHub latest release API payload.
@@ -157,6 +156,13 @@ fn check_zip(path: &Path) -> Result<(), String> {
     }
 }
 
+// --- UI Text Sanitizer ---
+/// Replaces glyphs missing from the embedded UI font (such as `→`, `–`, `—`) with ASCII equivalents so egui never renders tofu boxes.
+pub fn sanitize_ui_text(s: &str) -> String {
+    s.replace('\u{2192}', "->")
+        .replace(['\u{2013}', '\u{2014}'], "-")
+}
+
 // --- Version & Browser Helpers ---
 /// Parses a semantic version tag into `(major, minor, patch)`.
 pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
@@ -236,9 +242,8 @@ pub fn spawn_update_check(
 
         let Ok(out) = output else {
             let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-            st.popup_open = false;
             st.status = if manual {
-                UpdateStatus::Failed("Could not check GitHub for updates — check your connection.".into())
+                UpdateStatus::Failed("Could not check GitHub for updates - check your connection.".into())
             } else {
                 UpdateStatus::Idle
             };
@@ -248,9 +253,8 @@ pub fn spawn_update_check(
         };
         if !out.status.success() {
             let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-            st.popup_open = false;
             st.status = if manual {
-                UpdateStatus::Failed("Could not check GitHub for updates — check your connection.".into())
+                UpdateStatus::Failed("Could not check GitHub for updates - check your connection.".into())
             } else {
                 UpdateStatus::Idle
             };
@@ -260,7 +264,6 @@ pub fn spawn_update_check(
         }
         if let Some(msg) = api_error(&out.stdout) {
             let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-            st.popup_open = false;
             st.status = if manual { UpdateStatus::Failed(msg) } else { UpdateStatus::Idle };
             drop(st);
             wake(&ctx);
@@ -268,7 +271,6 @@ pub fn spawn_update_check(
         }
         let Ok(rel) = serde_json::from_slice::<GhRelease>(&out.stdout) else {
             let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-            st.popup_open = false;
             st.status = if manual {
                 UpdateStatus::Failed("Could not parse GitHub release metadata.".into())
             } else {
@@ -309,7 +311,6 @@ pub fn spawn_update_check(
             } else {
                 rel.html_url
             };
-            st.popup_open = manual || !st.dismissed;
             st.status = UpdateStatus::Available(UpdateRelease {
                 version: rel.tag_name.trim_start_matches(['v', 'V']).to_string(),
                 html_url,
@@ -317,10 +318,9 @@ pub fn spawn_update_check(
                 asset_name: best_asset.map(|a| a.name.clone()),
                 asset_size: best_asset.map_or(0, |a| a.size),
                 sha256,
-                notes: rel.body,
+                notes: sanitize_ui_text(&rel.body),
             });
         } else {
-            st.popup_open = false;
             st.status = UpdateStatus::UpToDate;
         }
         drop(st);
@@ -464,7 +464,6 @@ pub fn spawn_update_download(
     {
         let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
         st.dismissed = false;
-        st.popup_open = true;
         st.status = UpdateStatus::Downloading {
             version: release.version.clone(),
             progress: 0.02,
@@ -526,7 +525,7 @@ pub fn spawn_update_download(
                     if !exit.success() || !dest.is_file() {
                         let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
                         st.status = UpdateStatus::Failed(
-                            "Download failed — check connection or GitHub release.".into(),
+                            "Download failed - check connection or GitHub release.".into(),
                         );
                         drop(st);
                         wake(&ctx);
@@ -593,7 +592,6 @@ pub fn spawn_update_download(
             );
             if std::fs::write(&script, cmd_body).is_ok() {
                 let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-                st.popup_open = true;
                 st.status = UpdateStatus::ReadyToApply {
                     version: release.version,
                     apply_target: script,
@@ -638,7 +636,6 @@ pub fn spawn_update_download(
             let cmd_body = build_zip_update_script(&extract_dir, &cache_dir, &install_dir);
             if std::fs::write(&script, cmd_body).is_ok() {
                 let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-                st.popup_open = true;
                 st.status = UpdateStatus::ReadyToApply {
                     version: release.version,
                     apply_target: script,
@@ -651,7 +648,6 @@ pub fn spawn_update_download(
         }
 
         let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-        st.popup_open = true;
         st.status = UpdateStatus::ReadyToApply {
             version: release.version,
             apply_target: dest,
@@ -773,7 +769,10 @@ mod tests {
         assert_eq!(rel.assets.len(), 1);
 
         let st = UpdateState::default();
-        assert!(!st.popup_open);
         assert!(!st.dismissed);
+        assert_eq!(
+            sanitize_ui_text("1.1.2 \u{2192} 1.1.3 \u{2013} notes \u{2014} fix"),
+            "1.1.2 -> 1.1.3 - notes - fix"
+        );
     }
 }

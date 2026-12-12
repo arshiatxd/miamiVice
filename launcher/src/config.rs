@@ -1353,7 +1353,7 @@ impl LauncherConfig {
             2
         };
         let cpu_low = hw.logical_cpus <= 6 || !hw.avx2_supported;
-        let advanced = auto_advanced_options(gfx_tier, cpu_low, self.ray_tracing);
+        let advanced = auto_advanced_options(gfx_tier, cpu_low, self.cpu_draw_boost, slow_drive, self.ray_tracing);
         for (key, _) in AUTO_ADVANCED_KEYS {
             self.advanced_options.remove(&format!("untested.{key}"));
         }
@@ -2527,18 +2527,53 @@ pub const AUTO_ADVANCED_KEYS: [(&str, [&str; 3]); 13] = [
     ("vrs_enabled", ["on", "off", "off"]),
 ];
 
-/// Auto-Optimize's advanced options for a card of `tier` (0 low, 1 mid, 2 high): a CPU with 6 threads or fewer (or
-/// no AVX2) keeps few high-detail vehicles and no particle shadows; ray-traced sun shadows only with ray tracing on.
-pub fn auto_advanced_options(tier: usize, cpu_low: bool, ray_tracing: bool) -> Vec<(&'static str, &'static str)> {
+// --- CPU & HDD Advanced Caps ---
+/// Auto-Optimize's advanced options for a card of `tier` (0 low, 1 mid, 2 high):
+/// `sync_engine_settings_ini` applies `advanced_options` last, so CPU-draw-heavy and
+/// HDD-streaming-heavy keys must respect `cpu_draw_boost` and `slow_drive` instead of
+/// overwriting them back to `"high"` / `"4"`.
+pub fn auto_advanced_options(
+    tier: usize,
+    cpu_low: bool,
+    cpu_draw_boost: bool,
+    slow_drive: bool,
+    ray_tracing: bool,
+) -> Vec<(&'static str, &'static str)> {
     let tier = tier.min(2);
     let mut out: Vec<(&str, &str)> = AUTO_ADVANCED_KEYS
         .iter()
         .map(|(key, values)| {
-            let value = match *key {
-                "vehicle_hd_count" if cpu_low => "1",
-                "shadow_particle_shadows" if cpu_low => "off",
-                _ => values[tier],
-            };
+            let mut value = values[tier];
+            if cpu_low {
+                value = match *key {
+                    "vehicle_hd_count" => "0",
+                    "shadow_particle_shadows" | "shadow_long_shadows" => "off",
+                    "tree_quality"
+                    | "volumetrics_lighting_quality"
+                    | "shadow_soft_shadows"
+                    | "shadow_grass_shadows"
+                    | "water_simulation_quality" => "low",
+                    _ => value,
+                };
+            } else if cpu_draw_boost {
+                value = match *key {
+                    "tree_quality" | "volumetrics_lighting_quality" => "low",
+                    "vehicle_hd_count" => "1",
+                    "shadow_particle_shadows" => "off",
+                    "shadow_soft_shadows"
+                    | "shadow_grass_shadows"
+                    | "water_simulation_quality" => values[tier.min(1)],
+                    _ => value,
+                };
+            }
+            if slow_drive {
+                value = match *key {
+                    "imposter_quality" => values[tier.min(1)],
+                    "ped_max_texture_quality" => "medium",
+                    "vehicle_hd_count" if !cpu_low => "1",
+                    _ => value,
+                };
+            }
             (*key, value)
         })
         .collect();
@@ -3067,20 +3102,24 @@ mod tests {
         };
         for tier in 0..3 {
             for cpu_low in [false, true] {
-                for rt in [false, true] {
-                    let opts = auto_advanced_options(tier, cpu_low, rt);
-                    assert_eq!(opts.len(), AUTO_ADVANCED_KEYS.len() + usize::from(rt));
-                    for (k, v) in &opts {
-                        assert!(listed(k).contains(v), "{k}={v}");
-                    }
-                    if cpu_low {
-                        assert!(opts.contains(&("vehicle_hd_count", "1")) && opts.contains(&("shadow_particle_shadows", "off")));
+                for cpu_draw_boost in [false, true] {
+                    for slow_drive in [false, true] {
+                        for rt in [false, true] {
+                            let opts = auto_advanced_options(tier, cpu_low, cpu_draw_boost, slow_drive, rt);
+                            assert_eq!(opts.len(), AUTO_ADVANCED_KEYS.len() + usize::from(rt));
+                            for (k, v) in &opts {
+                                assert!(listed(k).contains(v), "{k}={v}");
+                            }
+                            if cpu_low {
+                                assert!(opts.contains(&("vehicle_hd_count", "0")) && opts.contains(&("shadow_particle_shadows", "off")));
+                            }
+                        }
                     }
                 }
             }
         }
-        assert!(auto_advanced_options(0, false, false).contains(&("tree_quality", "low")));
-        assert!(auto_advanced_options(2, false, false).contains(&("tree_quality", "high")));
+        assert!(auto_advanced_options(0, false, false, false, false).contains(&("tree_quality", "low")));
+        assert!(auto_advanced_options(2, false, false, false, false).contains(&("tree_quality", "high")));
 
         let hw = HardwareInfo { vram_mb: 16_384, total_ram_mb: 32_768, logical_cpus: 16, gpu_tier: GpuTier::High, ..Default::default() };
         let mut cfg = LauncherConfig::default();
@@ -3320,5 +3359,44 @@ mod tests {
         hw.vram_mb = 4096;
         let _ = cfg.apply_auto_optimize(&hw, true, true);
         assert_eq!(cfg.texture_max_dim, 1024);
+    }
+
+    #[test]
+    fn auto_optimize_on_mid_cpu_and_hdd_keeps_draw_and_streaming_caps_in_ini() {
+        let root = std::env::temp_dir().join(format!("mivc-auto-opt-ini-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let hw = HardwareInfo {
+            gpu_name: "NVIDIA GeForce RTX 3080".into(),
+            vendor: GpuVendor::Nvidia,
+            vram_mb: 10_051,
+            dxr_supported: true,
+            avx2_supported: true,
+            total_ram_mb: 16_310,
+            logical_cpus: 12,
+            game_is_hdd: true,
+            game_drive_label: "HDD".into(),
+            gpu_tier: GpuTier::High,
+            native_resolution: (1920, 1080),
+            refresh_hz: 60,
+            ..HardwareInfo::default()
+        };
+        let mut cfg = LauncherConfig::default();
+        cfg.data_root = root.to_string_lossy().into_owned();
+        let _ = cfg.apply_auto_optimize(&hw, true, true);
+        cfg.sync_engine_settings_ini();
+        let ini = std::fs::read_to_string(root.join("7952987A").join("settings.ini")).unwrap();
+        for expected in [
+            "tree_quality = low",
+            "volumetrics_lighting_quality = low",
+            "shadow_grass_shadows = medium",
+            "shadow_soft_shadows = medium",
+            "shadow_particle_shadows = off",
+            "vehicle_hd_count = 1",
+            "imposter_quality = medium",
+            "ped_max_texture_quality = medium",
+        ] {
+            assert!(ini.lines().any(|l| l.trim() == expected), "missing `{expected}` in settings.ini:\n{ini}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -11,7 +11,7 @@ use crate::runner::{
     CacheStats, WorkerState, logs_dir, open_folder, spawn_desktop_shortcut, spawn_export_diagnostics,
 };
 use crate::theme::{Palette, helper_text, rounded_card, save_apply_btn, section_header, soft_btn};
-use crate::updater::{UpdateState, UpdateStatus, launch_apply_target, spawn_update_check, spawn_update_download};
+use crate::updater::{UpdateState, UpdateStatus, launch_apply_target, open_url, spawn_update_check, spawn_update_download};
 
 // --- Others & Runtime Log Panel ---
 /// Renders launcher shortcuts, diagnostics bundle export, and resizable runtime logs.
@@ -89,11 +89,8 @@ pub fn draw_others_panel(
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(format!("Update v{} available!", release.version)).size(12.0).color(pal.peach));
-                    if ui.add(soft_btn("Details", pal)).clicked()
-                        && let Ok(mut st) = updater.lock()
-                    {
-                        st.dismissed = false;
-                        st.popup_open = true;
+                    if ui.add(soft_btn("View on GitHub", pal)).clicked() {
+                        open_url(&release.html_url);
                     }
                     if ui.add(soft_btn("Download Now", pal)).clicked() {
                         spawn_update_download(Arc::clone(updater), release, cfg.runtime_dir.clone(), Some(ui.ctx().clone()));

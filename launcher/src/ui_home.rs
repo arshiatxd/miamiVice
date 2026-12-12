@@ -16,7 +16,7 @@ use crate::runner::{ActiveTask, WorkerState, scan_cache_stats, spawn_game, stop_
 use crate::theme::{Palette, draw_task_action_icons, primary_btn, save_apply_btn};
 use crate::tour::TourAnchors;
 use crate::ui_perf::draw_tommy_progress;
-use crate::updater::{UpdateStatus, launch_apply_target, spawn_update_download};
+use crate::updater::{GITHUB_REPO_URL, UpdateStatus, launch_apply_target, open_url, sanitize_ui_text, spawn_update_download};
 
 // --- Home Actions ---
 /// Outputs triggered by the Home screen (start shader task, update toast, save settings).
@@ -86,6 +86,8 @@ pub fn draw_home_panel(
     mesh.add_triangle(0, 2, 3);
     ui.painter().add(egui::Shape::mesh(mesh));
 
+    // --- Home Update Overlay ---
+    // Keeps the non-blocking top update banner on the Home tab without a modal popup over other tabs.
     let (upd_status, upd_dismissed) = {
         let st = updater.lock().unwrap_or_else(|e| e.into_inner());
         (st.status.clone(), st.dismissed)
@@ -109,15 +111,31 @@ pub fn draw_home_panel(
         );
         match upd_status {
             UpdateStatus::Available(release) => {
+                let release_url = release.html_url.clone();
+                let release_notes = release.notes.trim().to_owned();
                 let mut b_ui = ui.new_child(egui::UiBuilder::new().max_rect(banner_rect).layout(Layout::left_to_right(Align::Center)));
                 b_ui.label(RichText::new(format!("Update available (v{})", release.version)).size(12.5).color(faded));
-                let dl = egui::Button::new(RichText::new("Download Now").size(11.5).color(faded))
+                let dl_lbl = if release.download_url.is_some() { "Download Now" } else { "Download on GitHub" };
+                let dl = egui::Button::new(RichText::new(dl_lbl).size(11.5).color(faded))
                     .fill(btn_fill)
                     .stroke(Stroke::new(1.0_f32, btn_stroke))
                     .corner_radius(CornerRadius::same(5))
                     .min_size(Vec2::new(92.0, 23.0));
                 if b_ui.add(dl).clicked() {
                     spawn_update_download(Arc::clone(updater), release, cfg.runtime_dir.clone(), Some(ctx.clone()));
+                }
+                let notes_btn = egui::Button::new(RichText::new("Release Notes").size(11.5).color(faded))
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(Stroke::new(1.0_f32, btn_stroke))
+                    .corner_radius(CornerRadius::same(5))
+                    .min_size(Vec2::new(88.0, 23.0));
+                let notes_resp = if release_notes.is_empty() {
+                    b_ui.add(notes_btn)
+                } else {
+                    b_ui.add(notes_btn).on_hover_text(release_notes)
+                };
+                if notes_resp.clicked() {
+                    open_url(&release_url);
                 }
                 let later = egui::Button::new(RichText::new("Later").size(11.5).color(faded))
                     .fill(Color32::TRANSPARENT)
@@ -127,7 +145,6 @@ pub fn draw_home_panel(
                 if b_ui.add(later).clicked() {
                     let mut st = updater.lock().unwrap_or_else(|e| e.into_inner());
                     st.dismissed = true;
-                    st.popup_open = false;
                 }
             }
             UpdateStatus::Downloading { version, progress, status } => {
@@ -146,10 +163,36 @@ pub fn draw_home_panel(
                 if b_ui.add(apply_btn).clicked() && launch_apply_target(&apply_target, is_exe_script) {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
+                let later = egui::Button::new(RichText::new("Later").size(11.5).color(faded))
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(Stroke::new(1.0_f32, btn_stroke))
+                    .corner_radius(CornerRadius::same(5))
+                    .min_size(Vec2::new(50.0, 23.0));
+                if b_ui.add(later).clicked() {
+                    let mut st = updater.lock().unwrap_or_else(|e| e.into_inner());
+                    st.dismissed = true;
+                }
             }
             UpdateStatus::Failed(err) => {
                 let mut b_ui = ui.new_child(egui::UiBuilder::new().max_rect(banner_rect).layout(Layout::left_to_right(Align::Center)));
-                b_ui.label(RichText::new(err).size(12.0).color(faded));
+                b_ui.label(RichText::new(sanitize_ui_text(&err)).size(12.0).color(faded));
+                let rel_btn = egui::Button::new(RichText::new("Releases").size(11.5).color(faded))
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(Stroke::new(1.0_f32, btn_stroke))
+                    .corner_radius(CornerRadius::same(5))
+                    .min_size(Vec2::new(64.0, 23.0));
+                if b_ui.add(rel_btn).clicked() {
+                    open_url(&format!("{GITHUB_REPO_URL}/releases/latest"));
+                }
+                let dismiss = egui::Button::new(RichText::new("Dismiss").size(11.5).color(faded))
+                    .fill(Color32::TRANSPARENT)
+                    .stroke(Stroke::new(1.0_f32, btn_stroke))
+                    .corner_radius(CornerRadius::same(5))
+                    .min_size(Vec2::new(58.0, 23.0));
+                if b_ui.add(dismiss).clicked() {
+                    let mut st = updater.lock().unwrap_or_else(|e| e.into_inner());
+                    st.dismissed = true;
+                }
             }
             UpdateStatus::Idle | UpdateStatus::Checking | UpdateStatus::UpToDate => {}
         }
