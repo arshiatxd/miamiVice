@@ -449,7 +449,7 @@ pub fn describe_setting(
                 "Off; the render scale stays at the Upscale Quality setting.".into()
             } else {
                 format!(
-                    "The scale moves between {:.0}% and the Upscale Quality setting. Changes are at least 4 seconds apart, since each one makes the game rebuild its render targets. If a lower scale does not help (the CPU is the limit), it goes back up.",
+                    "The scale moves between {:.0}% and the Upscale Quality setting. It is lowered only while the graphics card is the limit (90% busy or more); while the card waits on the CPU, a lowered scale goes back up. Changes are at least 10 seconds apart, since each one makes the game rebuild its render targets (a brief white flash). A step up that has to come back down within 30 seconds holds off the next step up for a minute, four times longer each time, up to 10 minutes.",
                     cfg.drs_min_scale * 100.0
                 )
             },
@@ -634,6 +634,20 @@ pub fn describe_setting(
                 "The copy is used from the next start when it is present.".into()
             } else {
                 "Shaders are read from the game folder; the copy is ignored (MIVC_SHADERS_COPY=0).".into()
+            },
+            warning: None,
+            preview_kind: "workload",
+        },
+        "ssd_pipelines" => SettingDoc {
+            title: "Pipelines On SSD".into(),
+            summary: "Keeps compiled pipelines on the fastest SSD while the cache folder (textures, HDD layout) stays on a hard drive. On a 16 GB PC with a SATA SSD and a 7200 rpm drive, pipelines loaded at about 86 a second from the SSD and 25 a second from the HDD (launch to world 118 s against 601 s). Auto-Optimize turns it on when the cache folder is on a hard drive and an SSD has 25 GB free.".into(),
+            value_name: if cfg.pipelines_on_ssd { "On" } else { "Off" }.into(),
+            value_detail: if !cfg.pipelines_on_ssd {
+                "Pipelines stay in the cache folder.".into()
+            } else if let Some(l) = hw.fastest_ssd {
+                format!("When the cache folder is on a hard drive, pipelines go to {l}:\\miamivice-cache\\<card>\\pipelines from the next start (MIVC_PIPELINE_CACHE_DIR). At the first start the game copies the ones already in the cache folder there, once. With the cache folder on an SSD nothing changes.")
+            } else {
+                "No SSD was found, so pipelines stay in the cache folder.".into()
             },
             warning: None,
             preview_kind: "workload",

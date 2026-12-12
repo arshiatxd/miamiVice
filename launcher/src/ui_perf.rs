@@ -386,7 +386,7 @@ fn draw_compiler_subtab(
             busy,
             pal.cyan,
             || spawn_preload(cfg.clone(), hw.clone(), GpuVendor::Nvidia, Arc::clone(worker)),
-            || clear_vendor_cache(&Path::new(&cfg.cache_root).join("nvidia"), worker),
+            || clear_vendor_cache(&Path::new(&cfg.cache_root).join("nvidia"), crate::runner::ssd_pipelines_dir(cfg, hw, GpuVendor::Nvidia), worker),
         );
         vendor_box(
             &mut cols[1],
@@ -396,7 +396,7 @@ fn draw_compiler_subtab(
             busy,
             pal.peach,
             || spawn_preload(cfg.clone(), hw.clone(), GpuVendor::Amd, Arc::clone(worker)),
-            || clear_vendor_cache(&Path::new(&cfg.cache_root).join("amd"), worker),
+            || clear_vendor_cache(&Path::new(&cfg.cache_root).join("amd"), crate::runner::ssd_pipelines_dir(cfg, hw, GpuVendor::Amd), worker),
         );
     });
 
@@ -558,7 +558,7 @@ fn draw_streaming_subtab(
     if !focus_key.starts_with("dstorage")
         && !matches!(
             focus_key.as_str(),
-            "staging_mb" | "stage_budget" | "texture_catchup" | "store_cap" | "hdd_layout" | "stream_budget" | "kept_mips" | "pipeline_workers" | "vendor_cache" | "binary_cache" | "preload_launch" | "skip_pipeline_hold" | "zlib_unpack" | "ssd_shaders"
+            "staging_mb" | "stage_budget" | "texture_catchup" | "store_cap" | "hdd_layout" | "stream_budget" | "kept_mips" | "pipeline_workers" | "vendor_cache" | "binary_cache" | "preload_launch" | "skip_pipeline_hold" | "zlib_unpack" | "ssd_shaders" | "ssd_pipelines"
         )
     {
         *focus_key = "dstorage_hdd".into();
@@ -881,6 +881,18 @@ fn draw_streaming_subtab(
             );
             if f_bc {
                 *focus_key = "binary_cache".into();
+            }
+
+            let (_, f_ps) = console_toggle_row(
+                ui,
+                pal,
+                focus_key == "ssd_pipelines",
+                false,
+                "Pipelines On SSD",
+                &mut cfg.pipelines_on_ssd,
+            );
+            if f_ps {
+                *focus_key = "ssd_pipelines".into();
             }
 
             let (_, f_pl) = console_toggle_row(
@@ -1362,13 +1374,18 @@ fn vendor_box(
 }
 
 /// Clears vendor shader/pipeline/texture subdirectories cleanly.
-fn clear_vendor_cache(dir: &Path, worker: &Arc<Mutex<WorkerState>>) {
+fn clear_vendor_cache(dir: &Path, ssd_pipelines: Option<std::path::PathBuf>, worker: &Arc<Mutex<WorkerState>>) {
     for sub in ["shaders", "pipelines", "textures"] {
         let target = dir.join(sub);
         if target.exists() {
             let _ = std::fs::remove_dir_all(&target);
             let _ = std::fs::create_dir_all(&target);
         }
+    }
+    if let Some(target) = ssd_pipelines.filter(|p| p.exists()) {
+        let _ = std::fs::remove_dir_all(&target);
+        let _ = std::fs::create_dir_all(&target);
+        worker.lock().unwrap_or_else(|e| e.into_inner()).push_log(format!("Cleared pipelines in {}", target.display()));
     }
     worker.lock().unwrap_or_else(|e| e.into_inner()).push_log(format!("Cleared cache in {}", dir.display()));
 }

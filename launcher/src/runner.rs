@@ -502,6 +502,17 @@ pub fn build_launch_env(
         cache_dir.to_string_lossy().into_owned(),
     );
     env.insert("MIVC_DATA_DIR".into(), cfg.data_root.clone());
+    // A seed list shipped beside the runtime: an empty cache makes the pipelines play draws first.
+    let seed = Path::new(&cfg.runtime_dir).join("pipeline-seed").join(vendor.cache_subdir());
+    let played = ssd_pipelines_dir(cfg, hw, vendor).unwrap_or_else(|| cache_dir.join("pipelines"));
+    refresh_pipeline_seed(&played, &seed);
+    if seed.join("drawn-pipelines.txt").is_file() {
+        env.insert("MIVC_PIPELINE_SEED_DIR".into(), seed.to_string_lossy().into_owned());
+    }
+    if let Some(dir) = ssd_pipelines_dir(cfg, hw, vendor) {
+        let _ = std::fs::create_dir_all(&dir);
+        env.insert("MIVC_PIPELINE_CACHE_DIR".into(), dir.to_string_lossy().into_owned());
+    }
 
     env.insert(
         "MIVC_MENU_FILE".into(),
@@ -1575,6 +1586,104 @@ mod prompts_value_tests {
         assert_eq!(prompts_value("xbox", ControlsMode::KeyboardMouse), "xbox");
         assert_eq!(prompts_value("playstation", ControlsMode::GamepadOnly), "playstation");
         assert_eq!(prompts_value("keys", ControlsMode::GamepadOnly), "keys");
+    }
+}
+
+/// Where compiled pipelines go with Pipelines On SSD (`enabled`): `<ssd>:\miamivice-cache\<vendor>\pipelines`
+/// when the cache folder is on a hard drive and the fastest SSD is another drive; `None` keeps them in the
+/// cache folder.
+pub fn ssd_pipelines_dir_for(
+    enabled: bool,
+    cache_root: &str,
+    cache_is_hdd: bool,
+    fastest_ssd: Option<char>,
+    vendor_sub: &str,
+) -> Option<PathBuf> {
+    let ssd = fastest_ssd?.to_ascii_uppercase();
+    let cache_letter = cache_root.trim().chars().next().map(|c| c.to_ascii_uppercase());
+    (enabled && cache_is_hdd && cache_letter != Some(ssd))
+        .then(|| PathBuf::from(format!(r"{ssd}:\miamivice-cache")).join(vendor_sub).join("pipelines"))
+}
+
+/// [`ssd_pipelines_dir_for`] for the saved settings; reads the cache folder's drive type.
+pub fn ssd_pipelines_dir(cfg: &LauncherConfig, hw: &HardwareInfo, vendor: GpuVendor) -> Option<PathBuf> {
+    if !cfg.pipelines_on_ssd {
+        return None;
+    }
+    let cache_is_hdd = crate::gpu::detect_storage_type(&cfg.cache_root).0;
+    ssd_pipelines_dir_for(true, &cfg.cache_root, cache_is_hdd, hw.fastest_ssd, vendor.cache_subdir())
+}
+
+#[cfg(test)]
+mod ssd_pipelines_tests {
+    use super::ssd_pipelines_dir_for;
+    use std::path::PathBuf;
+
+    #[test]
+    fn pipelines_move_only_from_a_hard_drive_to_another_ssd() {
+        assert_eq!(
+            ssd_pipelines_dir_for(true, r"F:\ggs\cacge", true, Some('c'), "nvidia"),
+            Some(PathBuf::from(r"C:\miamivice-cache\nvidia\pipelines"))
+        );
+        assert_eq!(ssd_pipelines_dir_for(false, r"F:\ggs\cacge", true, Some('C'), "nvidia"), None);
+        assert_eq!(ssd_pipelines_dir_for(true, r"F:\ggs\cacge", false, Some('C'), "nvidia"), None);
+        assert_eq!(ssd_pipelines_dir_for(true, r"C:\cache", true, Some('C'), "amd"), None);
+        assert_eq!(ssd_pipelines_dir_for(true, r"F:\ggs\cacge", true, None, "amd"), None);
+    }
+}
+
+/// The least drawn pipelines a history needs to become the seed list (the title screen alone
+/// draws a handful; the cold run of 12-12 recorded 3).
+const SEED_MIN_DRAWN: usize = 200;
+
+/// Keeps the largest history of drawn and dispatched pipelines seen at a start as the seed list
+/// beside the runtime (`<runtime>/pipeline-seed/<vendor>`), so that a cache that is cleared or lost
+/// starts from it ([`build_launch_env`], `MIVC_PIPELINE_SEED_DIR`). True when it was refreshed.
+pub fn refresh_pipeline_seed(pipelines: &Path, seed: &Path) -> bool {
+    let lines = |p: &Path| {
+        std::fs::read_to_string(p).map(|s| s.lines().filter(|l| !l.trim().is_empty()).count()).unwrap_or(0)
+    };
+    let have = lines(&pipelines.join("drawn-pipelines.txt"));
+    if have < SEED_MIN_DRAWN || have <= lines(&seed.join("drawn-pipelines.txt")) {
+        return false;
+    }
+    if std::fs::create_dir_all(seed).is_err() {
+        return false;
+    }
+    let mut ok = true;
+    // Drawn last: a copy cut short is retried at the next start.
+    for f in ["dispatched-pipelines.txt", "drawn-pipelines.txt"] {
+        let src = pipelines.join(f);
+        if src.is_file() {
+            ok &= std::fs::copy(&src, seed.join(f)).is_ok();
+        }
+    }
+    ok
+}
+
+#[cfg(test)]
+mod pipeline_seed_tests {
+    use super::refresh_pipeline_seed;
+
+    #[test]
+    fn only_a_larger_played_history_becomes_the_seed() {
+        let root = std::env::temp_dir().join(format!("mivc-seed-launcher-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (played, seed) = (root.join("pipelines"), root.join("seed"));
+        std::fs::create_dir_all(&played).unwrap();
+        let keys = |n: usize| (0..n).map(|i| format!("{i:032x}\n")).collect::<String>();
+        // The title screen alone: too few.
+        std::fs::write(played.join("drawn-pipelines.txt"), keys(3)).unwrap();
+        assert!(!refresh_pipeline_seed(&played, &seed));
+        std::fs::write(played.join("drawn-pipelines.txt"), keys(900)).unwrap();
+        std::fs::write(played.join("dispatched-pipelines.txt"), keys(40)).unwrap();
+        assert!(refresh_pipeline_seed(&played, &seed));
+        assert!(seed.join("dispatched-pipelines.txt").is_file());
+        // A smaller history (a cleared cache) does not replace it.
+        std::fs::write(played.join("drawn-pipelines.txt"), keys(500)).unwrap();
+        assert!(!refresh_pipeline_seed(&played, &seed));
+        assert_eq!(std::fs::read_to_string(seed.join("drawn-pipelines.txt")).unwrap().lines().count(), 900);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

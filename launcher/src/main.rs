@@ -89,7 +89,25 @@ fn run_headless_relaunch() {
     if cfg.mod_skip_intro {
         cmd.arg("--").arg("-skipToIIS");
     }
+    // The session log the Play button's launches write: the desktop
+    // shortcut's and the in-game menu's starts come here and wrote none.
+    if let Some((out, err)) = headless_session_log() {
+        cmd.stdout(out).stderr(err);
+    }
     let _ = cmd.envs(&env).status();
+}
+
+/// A new `miamivice-<seconds>.log` in the launcher's logs folder, for the
+/// runtime's output and its errors.
+fn headless_session_log() -> Option<(std::process::Stdio, std::process::Stdio)> {
+    let dir = crate::runner::logs_dir();
+    std::fs::create_dir_all(&dir).ok()?;
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let file = std::fs::File::create(dir.join(format!("miamivice-{ts}.log"))).ok()?;
+    let err = file.try_clone().ok()?;
+    Some((file.into(), err.into()))
 }
 
 // --- Entry Point ---

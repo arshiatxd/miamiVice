@@ -712,6 +712,9 @@ pub struct LauncherConfig {
     /// Read shaders.rpf from its copy in the cache folder when one is
     /// present; off passes `MIVC_SHADERS_COPY=0`.
     pub ssd_shaders_enabled: bool,
+    /// Keep compiled pipelines on the fastest SSD while the cache folder is on a hard drive
+    /// (`MIVC_PIPELINE_CACHE_DIR=<ssd>:\miamivice-cache\<vendor>\pipelines`).
+    pub pipelines_on_ssd: bool,
     /// On RTX 20/30, load sdli1995's dlssg_sm86 for DLSS frame generation
     /// when its files are fetched (`MIVC_DLSSG_SM86`).
     pub dlssg_sm86_enabled: bool,
@@ -891,6 +894,7 @@ impl Default for LauncherConfig {
             zlib_unpack_enabled: false,
             zlib_unpack_dir: String::new(),
             ssd_shaders_enabled: true,
+            pipelines_on_ssd: false,
             dlssg_sm86_enabled: true,
             dlssg_sm86_sr: "off".into(),
             graphics_advanced: false,
@@ -1301,6 +1305,17 @@ impl LauncherConfig {
             "Ultra CPU"
         };
         self.thin_threads = 0;
+        // A game on a hard drive, as slow-drive modes do (Cyberpunk 2077's Slow HDD Mode, RDR2 on the
+        // last-generation consoles): fewer people and cars and nearer detail, so less is streamed while
+        // moving and the drive keeps up. A seek costs about 10 ms there against 0.1 ms on an SSD.
+        let slow_drive = hw.game_is_hdd;
+        if slow_drive {
+            self.population_density = self.population_density.min(0.60);
+            self.vehicle_density = self.vehicle_density.min(0.55);
+            self.lod_scale = self.lod_scale.min(0.75);
+            self.grass_lod = self.grass_lod.min(0.45);
+            self.small_cull_threshold = self.small_cull_threshold.max(1.75);
+        }
         // Ultra shadows add shadow-pass draws, which a CPU with 12 threads or
         // fewer pays for in the open world.
         if hw.logical_cpus <= 12 {
@@ -1386,7 +1401,13 @@ impl LauncherConfig {
         // Dynamic resolution holds the game's frame rate on cards that are not the fastest: the render
         // scale drops in heavy scenes instead of the frame rate. The fastest cards keep a fixed scale.
         let fast_card = hw.gpu_tier == GpuTier::High && !hw.is_8gb_tier() && hw.vram_mb >= 12_000;
-        if self.upscaler != UpscalerChoice::Native && !fast_card {
+        // A fast card behind a CPU that holds the game near 30 fps (12 threads or fewer, or no AVX2)
+        // waits on the CPU: a lower render scale shortens no frame, and each change the controller
+        // tries and undoes costs the title a frame reset (a white flash).
+        let cpu_holds_frame = hw.gpu_tier == GpuTier::High
+            && !hw.is_8gb_tier()
+            && (hw.logical_cpus <= 12 || !hw.avx2_supported);
+        if self.upscaler != UpscalerChoice::Native && !fast_card && !cpu_holds_frame {
             self.drs_target_fps = title_fps;
             self.drs_min_scale = if hw.gpu_tier == GpuTier::Entry || hw.is_8gb_tier() { 0.40 } else { 0.50 };
         } else {
@@ -1412,6 +1433,7 @@ impl LauncherConfig {
             hw.game_drive_label,
             fg_desc,
         ) + &format!("; {} advanced options set", advanced.len())
+            + if slow_drive { "; game on an HDD: fewer people and cars, nearer detail" } else { "" }
     }
 
     /// Tunes Streaming & Threads settings from the active Game, Cache, CPU, and RAM profile.
@@ -1427,14 +1449,20 @@ impl LauncherConfig {
             crate::gpu::detect_storage_type(&self.cache_root)
         };
         let cache_free_gb = crate::gpu::drive_space_gb(&self.cache_root).map(|(f, _)| f);
-        self.apply_streaming_auto_optimize_with(
+        let msg = self.apply_streaming_auto_optimize_with(
             hw,
             game_is_hdd,
             &game_drive,
             cache_is_hdd,
             &cache_drive,
             cache_free_gb,
-        )
+        );
+        let ssd_free_gb = hw.fastest_ssd.and_then(|l| crate::gpu::drive_space_gb(&format!(r"{l}:\")).map(|(f, _)| f));
+        self.pipelines_on_ssd = auto_pipelines_on_ssd(cache_is_hdd, &self.cache_root, hw.fastest_ssd, ssd_free_gb);
+        match hw.fastest_ssd {
+            Some(l) if self.pipelines_on_ssd => msg + &format!(", pipelines on {l}:"),
+            _ => msg,
+        }
     }
 
     /// Deterministic core for Streaming & Threads optimization given inspected drive characteristics.
@@ -2571,6 +2599,17 @@ pub fn game_options(data_root: &str) -> Vec<GameOption> {
 
 /// The kept mip cap for a card of `vram_mb` MiB (0: none, the runtime's own
 /// limit from the card's budget).
+/// The least free space Auto-Optimize wants on the SSD before it puts pipelines there (a full
+/// pipeline cache was estimated at about 13 GB, not measured; the rest is room for the page file).
+pub const PIPELINES_SSD_MIN_FREE_GB: f64 = 25.0;
+
+/// Auto-Optimize's Pipelines On SSD: the cache folder is on a hard drive and an SSD on another
+/// drive has [`PIPELINES_SSD_MIN_FREE_GB`] free.
+pub fn auto_pipelines_on_ssd(cache_is_hdd: bool, cache_root: &str, fastest_ssd: Option<char>, ssd_free_gb: Option<f64>) -> bool {
+    crate::runner::ssd_pipelines_dir_for(true, cache_root, cache_is_hdd, fastest_ssd, "nvidia").is_some()
+        && ssd_free_gb.is_some_and(|g| g >= PIPELINES_SSD_MIN_FREE_GB)
+}
+
 pub fn auto_kept_mips_mb(vram_mb: u64) -> u32 {
     if vram_mb == 0 {
         0
@@ -3234,11 +3273,31 @@ mod tests {
         assert!(cfg.dstorage_staging_mb <= 256, "{msg}");
         assert_eq!(cfg.dlssg_sm86_sr, "precision", "{msg}");
         assert!(msg.contains("60 Hz") && msg.contains("30 fps lock"), "{msg}");
+        // The CPU holds the frame: no dynamic resolution, whose tries would only flash the screen.
+        assert_eq!(cfg.drs_target_fps, 0, "{msg}");
+        // The game is on an HDD: the slow-drive caps on people, cars and detail.
+        assert!(cfg.population_density <= 0.60 && cfg.vehicle_density <= 0.55, "{msg}");
+        assert!(cfg.lod_scale <= 0.75 && cfg.grass_lod <= 0.45, "{msg}");
+        assert!(msg.contains("game on an HDD"), "{msg}");
+        let ssd = HardwareInfo { game_is_hdd: false, ..hw.clone() };
+        let ssd_msg = cfg.apply_auto_optimize(&ssd, true, true);
+        assert!((cfg.population_density - 0.70).abs() < 1e-6 && (cfg.lod_scale - 0.80).abs() < 1e-6, "{ssd_msg}");
+        assert!(!ssd_msg.contains("game on an HDD"), "{ssd_msg}");
 
         let fast = HardwareInfo { logical_cpus: 24, total_ram_mb: 32_768, refresh_hz: 60, ..hw.clone() };
         let _ = cfg.apply_auto_optimize(&fast, true, true);
         assert!(cfg.frame_gen == FrameGenChoice::Off, "a CPU that reaches 60 needs no frame generation");
         assert_eq!(cfg.frame_lock, 60);
+    }
+
+    #[test]
+    fn pipelines_go_to_an_ssd_only_from_a_hard_drive_cache_with_room() {
+        assert!(auto_pipelines_on_ssd(true, r"F:\ggs\cacge", Some('C'), Some(30.0)));
+        assert!(!auto_pipelines_on_ssd(true, r"F:\ggs\cacge", Some('C'), Some(20.0)));
+        assert!(!auto_pipelines_on_ssd(true, r"F:\ggs\cacge", Some('C'), None));
+        assert!(!auto_pipelines_on_ssd(false, r"C:\miamivice-cache", Some('C'), Some(300.0)));
+        assert!(!auto_pipelines_on_ssd(true, r"c:\miamivice-cache", Some('C'), Some(300.0)));
+        assert!(!auto_pipelines_on_ssd(true, r"F:\ggs\cacge", None, Some(300.0)));
     }
 
     #[test]
