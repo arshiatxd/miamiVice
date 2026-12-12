@@ -134,7 +134,28 @@ impl Pending {
     /// choice is made under the queue's lock, where a first ask queues it
     /// ([`start`]): an ask before the choice is seen by it, and one after
     /// finds the pipeline not queued.
+    // --- Panic-Safe Worker Make ---
+    /// Catches translator panics so workers recover and waiters on `DONE` never hang.
     fn make(&self) {
+        self.catch_make(|| self.make_inner());
+    }
+
+    fn catch_make(&self, make: impl FnOnce()) {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(make)).is_ok() {
+            return;
+        }
+        let (lock, done) = &DONE;
+        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let unavailable = if self.made.get().is_some() {
+            matches!(self.made.get(), Some(None))
+        } else {
+            self.made.set(None).is_ok()
+        };
+        done.notify_all();
+        tracing::error!(pipeline = %self.key, unavailable, "pipeline: making panicked");
+    }
+
+    fn make_inner(&self) {
         if self.made.get().is_some() {
             return;
         }
@@ -2854,5 +2875,40 @@ mod tests {
         assert_eq!(super::lower_known(Some(7), None), Some(7));
         assert_eq!(super::lower_known(None, None), None);
         assert!(!pauses_for_ram(5, Some(0), 0));
+    }
+
+    #[test]
+    fn a_panicked_make_wakes_a_waiter_and_the_worker_processes_the_next_job() {
+        let p = pending("compute", "panicked");
+        let next = pending("compute", "next");
+        let next_made = Arc::new(AtomicBool::new(false));
+        let (waiting_tx, waiting_rx) = std::sync::mpsc::channel();
+        let waiter = {
+            let p = p.clone();
+            std::thread::spawn(move || {
+                let (lock, done) = &DONE;
+                let held = lock.lock().unwrap_or_else(|e| e.into_inner());
+                waiting_tx.send(()).unwrap();
+                let held = done
+                    .wait_while(held, |_| p.made.get().is_none())
+                    .unwrap_or_else(|e| e.into_inner());
+                drop(held);
+                p.made.get().is_some()
+            })
+        };
+        waiting_rx.recv().unwrap();
+        let worker = {
+            let p = p.clone();
+            let next = next.clone();
+            let next_made = next_made.clone();
+            std::thread::spawn(move || {
+                p.catch_make(|| std::panic::resume_unwind(Box::new("simulated pipeline panic")));
+                next.catch_make(|| next_made.store(true, Ordering::Relaxed));
+            })
+        };
+        assert!(waiter.join().unwrap(), "panic result was not published to the waiter");
+        worker.join().unwrap();
+        assert!(matches!(p.made.get(), Some(None)));
+        assert!(next_made.load(Ordering::Relaxed), "worker did not process its next job");
     }
 }

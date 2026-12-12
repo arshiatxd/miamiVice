@@ -7,6 +7,7 @@
 //! Windows the sum also runs, on a GPU whose waves can have 64 lanes (`buffer_tests`' runner).
 
 use super::{HostShader, lower};
+use crate::dxbc::{Container, FourCC};
 use crate::native::{
     ComputeIo, HwStage, NativeProgram, ResourceType, RootParam, RootType, StageIo, UsedResource,
 };
@@ -116,6 +117,11 @@ const TITLE_HALF_SUM: [u32; 20] = [
 /// title reads it, moved to `v1`). Through [`super::emit`] (its retries included), as on a host of
 /// 64-lane waves.
 fn translated(body: &[u32]) -> Result<HostShader, ShaderError> {
+    translated_on(body, false)
+}
+
+/// [`translated`], on a host whose waves are 32 lanes (NVIDIA) when `host_wave32` is true.
+fn translated_on(body: &[u32], host_wave32: bool) -> Result<HostShader, ShaderError> {
     let mut words = vec![s_mov_b32(5, 0x80)];
     words.extend_from_slice(&s_load_dwordx4(8, 4));
     words.extend_from_slice(body);
@@ -159,7 +165,7 @@ fn translated(body: &[u32]) -> Result<HostShader, ShaderError> {
         }),
         code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
     };
-    let was = lower::TEST_HOST_WAVE32.replace(Some(false));
+    let was = lower::TEST_HOST_WAVE32.replace(Some(host_wave32));
     let r = (|| {
         let p = ir::build(&native.code, native.wave64, native.vgprs)?;
         let st = structure::structure(&p)?;
@@ -323,6 +329,59 @@ fn a_mask_parked_in_lanes_that_hold_other_scalars_translates_on_a_64_lane_host()
     body.extend_from_slice(&region);
     body.push(s_or_exec64(20));
     translated(&body).expect("the parked mask");
+}
+
+// --- Permlane Console Lanes Tests ---
+/// The wave size range `PSV0` declares (offsets 20 and 24).
+fn wave_size_range(dxil: &[u8]) -> (u32, u32) {
+    let psv = Container::parse(dxil)
+        .expect("the translation emits a DXBC container")
+        .part(FourCC::PSV0)
+        .expect("the container declares its pipeline state")
+        .data;
+    (
+        u32::from_le_bytes(psv[20..24].try_into().expect("PSV0 holds the minimum")),
+        u32::from_le_bytes(psv[24..28].try_into().expect("PSV0 holds the maximum")),
+    )
+}
+
+/// Permlane-only body reading lanes inside its own 32-lane half.
+fn permlane_only() -> Vec<u32> {
+    let mut body = vec![vop1(0x01, 6, 256)]; // v_mov_b32 v6, v0
+    body.extend_from_slice(&vop3(0x377, 7, 256 + 6, 128, 128)); // v_permlane16_b32 v7, v6, 0, 0
+    body.extend_from_slice(&vop3(0x378, 8, 256 + 7, 128, 128)); // v_permlanex16_b32 v8, v7, 0, 0
+    body.push(vop1(0x01, 1, 256 + 8)); // v_mov_b32 v1, v8
+    body
+}
+
+#[test]
+fn a_permlane_only_wave64_program_translates_on_a_host_of_32_lane_waves() {
+    let shader = translated_on(&permlane_only(), true).expect("the permlane-only program");
+    let names = ops(&shader.dxil);
+    assert!(
+        names.iter().any(|o| o.starts_with("dx.op.waveGetLaneIndex")),
+        "{names:?}"
+    );
+    assert_eq!(
+        wave_size_range(&shader.dxil),
+        (32, 32),
+        "the wave size the container declares"
+    );
+}
+
+#[test]
+fn a_permlane_only_wave64_program_translates_on_a_host_of_64_lane_waves() {
+    let shader = translated_on(&permlane_only(), false).expect("the permlane-only program");
+    let names = ops(&shader.dxil);
+    assert!(
+        names.iter().any(|o| o.starts_with("dx.op.waveGetLaneIndex")),
+        "{names:?}"
+    );
+    assert_eq!(
+        wave_size_range(&shader.dxil),
+        (64, 64),
+        "the wave size the container declares"
+    );
 }
 
 #[cfg(windows)]
