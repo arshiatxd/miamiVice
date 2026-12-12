@@ -613,11 +613,8 @@ pub fn spawn_update_download(
             }
             let extract_dir = cache_dir.join("extracted");
             let _ = std::fs::create_dir_all(&extract_dir);
-            let ps = format!(
-                "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
-                dest.display().to_string().replace('\'', "''"),
-                extract_dir.display().to_string().replace('\'', "''"),
-            );
+            // .NET's ZipFile, not Expand-Archive, which fails on some Windows languages (jaxe 44413bc).
+            let ps = crate::unzip::powershell_command(&dest, &extract_dir);
             let _ = Command::new("powershell")
                 .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
                 .creation_flags(CREATE_NO_WINDOW)

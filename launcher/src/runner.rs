@@ -644,7 +644,8 @@ pub fn build_launch_env(
             if xess_up_ok { "xess" } else { "off" }
         }
         UpscalerChoice::Auto => {
-            if vendor == GpuVendor::Nvidia && sl_ok {
+            // The card in the PC decides: an AMD or Intel card on the NVIDIA cache route gets no DLSS.
+            if hw.vendor == GpuVendor::Nvidia && sl_ok {
                 "dlss"
             } else if fsr_up_ok {
                 "fsr"
@@ -847,7 +848,8 @@ pub fn spawn_preload(
 
         if !launch_after_this {
             let (sl_ok, fsr_ok) = cfg.sdk_presence();
-            let need_nv = !sl_ok && cfg.effective_vendor(&hw) == GpuVendor::Nvidia;
+            // DLSS files only for an NVIDIA card (an Intel card also takes the NVIDIA cache route).
+            let need_nv = !sl_ok && hw.vendor == GpuVendor::Nvidia;
             let need_amd = !fsr_ok;
             if need_nv || need_amd {
                 {

@@ -11,7 +11,8 @@ use windows::Win32::Graphics::Direct3D12::{
     ID3D12Device,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1, IDXGIFactory1,
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IDXGIAdapter1, IDXGIFactory1,
+    IDXGIFactory6,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
@@ -125,49 +126,38 @@ impl HardwareInfo {
             .map(|n| n.get())
             .unwrap_or(8);
 
+        // --- Adapter choice: the card the runtime will use ---
+        // The runtime makes its device on the first hardware adapter in Windows' high-performance
+        // order (mivc-gpu `create_host_device`); reading the same one keeps an integrated AMD or
+        // Intel GPU from being taken for the discrete card (MiniXS #531).
         let mut best: Option<(String, GpuVendor, u64, bool)> = None;
         unsafe {
-            if let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() {
+            if let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory6>() {
+                let mut i = 0u32;
+                while let Ok(adapter) =
+                    factory.EnumAdapterByGpuPreference::<IDXGIAdapter1>(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE)
+                {
+                    i += 1;
+                    if let Some(found) = describe_adapter(&adapter) {
+                        best = Some(found);
+                        break;
+                    }
+                }
+            }
+            // Without IDXGIFactory6 (Windows 10 before 1803): NVIDIA or AMD first, then the most video memory.
+            let score = |vendor: GpuVendor, vram_mb: u64| {
+                (if vendor == GpuVendor::Nvidia || vendor == GpuVendor::Amd { 100_000 } else { 0 }) + vram_mb
+            };
+            let fallback = if best.is_none() { CreateDXGIFactory1::<IDXGIFactory1>().ok() } else { None };
+            if let Some(factory) = fallback {
                 let mut i = 0u32;
                 while let Ok(adapter) = factory.EnumAdapters1(i) {
                     i += 1;
-                    let Ok(desc) = adapter.GetDesc1() else {
+                    let Some(found) = describe_adapter(&adapter) else {
                         continue;
                     };
-                    if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
-                        continue;
-                    }
-                    let end = desc
-                        .Description
-                        .iter()
-                        .position(|&c| c == 0)
-                        .unwrap_or(desc.Description.len());
-                    let name = String::from_utf16_lossy(&desc.Description[..end])
-                        .trim()
-                        .to_string();
-                    let vendor = match desc.VendorId {
-                        0x10DE => GpuVendor::Nvidia,
-                        0x1002 => GpuVendor::Amd,
-                        0x8086 => GpuVendor::Intel,
-                        _ => GpuVendor::Unknown,
-                    };
-                    let vram_mb = (desc.DedicatedVideoMemory as u64) >> 20;
-                    let dxr = check_dxr(&adapter, &name);
-                    let score = (if vendor == GpuVendor::Nvidia || vendor == GpuVendor::Amd {
-                        100_000
-                    } else {
-                        0
-                    }) + vram_mb;
-                    let replace = best.as_ref().is_none_or(|(_, bv, bvram, _)| {
-                        let bscore = (if *bv == GpuVendor::Nvidia || *bv == GpuVendor::Amd {
-                            100_000
-                        } else {
-                            0
-                        }) + *bvram;
-                        score > bscore
-                    });
-                    if replace {
-                        best = Some((name, vendor, vram_mb, dxr));
+                    if best.as_ref().is_none_or(|b| score(found.1, found.2) > score(b.1, b.2)) {
+                        best = Some(found);
                     }
                 }
             }
@@ -269,6 +259,27 @@ impl HardwareInfo {
         let u = self.gpu_name.to_ascii_uppercase();
         u.contains("RTX 40") || u.contains("RTX 50")
     }
+}
+
+/// Name, vendor, dedicated video memory (MiB) and ray tracing support of a hardware adapter;
+/// None for a software one (Microsoft Basic Render Driver).
+fn describe_adapter(adapter: &IDXGIAdapter1) -> Option<(String, GpuVendor, u64, bool)> {
+    let desc = unsafe { adapter.GetDesc1() }.ok()?;
+    if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
+        return None;
+    }
+    let end = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+    let name = String::from_utf16_lossy(&desc.Description[..end]).trim().to_string();
+    let vendor = match desc.VendorId {
+        0x10DE => GpuVendor::Nvidia,
+        0x1002 => GpuVendor::Amd,
+        0x8086 => GpuVendor::Intel,
+        _ => GpuVendor::Unknown,
+    };
+    let vram_mb = (desc.DedicatedVideoMemory as u64) >> 20;
+    #[allow(unused_unsafe)]
+    let dxr = unsafe { check_dxr(adapter, &name) };
+    Some((name, vendor, vram_mb, dxr))
 }
 
 /// Classifies adapter compute tier using architecture family and VRAM capacity.

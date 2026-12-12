@@ -6,7 +6,7 @@ use egui::{
 };
 
 use crate::config::LauncherConfig;
-use crate::gpu::{GpuVendor, HardwareInfo};
+use crate::gpu::{HardwareInfo};
 use crate::runner::{
     CacheStats, WorkerState, logs_dir, open_folder, spawn_desktop_shortcut, spawn_export_diagnostics,
 };
@@ -120,7 +120,6 @@ pub fn draw_others_panel(
             }
             UpdateStatus::Idle => {}
         }
-        let _ = GpuVendor::Nvidia;
     });
 
     ui.add_space(12.0);

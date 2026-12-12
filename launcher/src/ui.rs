@@ -610,7 +610,8 @@ impl MiamiViceApp {
         if task.is_empty() {
             return;
         }
-        let vendor = if self.hw.vendor == GpuVendor::Amd { GpuVendor::Amd } else { GpuVendor::Nvidia };
+        // A job saved without a vendor resumes on the cache route in use, a forced route included.
+        let vendor = self.cfg.effective_vendor(&self.hw);
         let (task_id, v) = if let Some(rest) = task.strip_prefix("amd:") {
             (rest, GpuVendor::Amd)
         } else if let Some(rest) = task.strip_prefix("nvidia:") {

@@ -2,6 +2,7 @@
 
 // --- Setup Wizard State & Extraction ---
 
+mod unzip;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -424,15 +425,12 @@ fn run_install(
         let temp_zip = std::env::temp_dir().join("miamivice_setup_payload.zip");
         std::fs::write(&temp_zip, EMBEDDED_BUNDLE_ZIP)
             .map_err(|e| format!("Failed writing temp payload: {e}"))?;
-        let ps_cmd = format!(
-            "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
-            temp_zip.display().to_string().replace('\'', "''"),
-            install_dir.display().to_string().replace('\'', "''"),
-        );
+        // .NET's ZipFile, not Expand-Archive, which fails on some Windows languages (jaxe 44413bc).
+        let ps_cmd = crate::unzip::powershell_command(&temp_zip, &install_dir);
         let mut cmd = Command::new("powershell.exe");
         cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_cmd]);
         hide_window(&mut cmd);
-        let out = cmd.output().map_err(|e| format!("Expand-Archive failed: {e}"))?;
+        let out = cmd.output().map_err(|e| format!("Unzip failed: {e}"))?;
         let _ = std::fs::remove_file(&temp_zip);
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr);
