@@ -250,7 +250,7 @@ fn hook(hwnd: HWND) {
 
 /// Detaches the Windows IME from `hwnd` so CJK input methods (MS Pinyin,
 /// Sogou, etc.) never pop up candidate boxes or intercept WASD/Shift keys
-/// during gameplay. Opt out with `LARP_IME_DETACH=0`.
+/// during gameplay. Opt out with `MIVC_IME_DETACH=0`.
 fn detach_ime(hwnd: HWND) {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let enabled = *ENABLED.get_or_init(|| {

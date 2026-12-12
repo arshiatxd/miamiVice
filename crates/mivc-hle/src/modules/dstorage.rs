@@ -176,7 +176,7 @@ static WORLD_ENTERED: AtomicBool = AtomicBool::new(false);
 /// loading only. On by default: during play the title streams sound from
 /// the same disk, and its reads waiting behind that handling arrive late,
 /// which is heard as noise and crackle. `MIVC_HDD_LOAD_ONLY=0` (or
-/// `LARP_HDD_LOAD_ONLY=0`) keeps it on during play.
+/// `MIVC_HDD_LOAD_ONLY=0`) keeps it on during play.
 fn hdd_load_only() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| parse_load_only(mivc_core::env("MIVC_HDD_LOAD_ONLY").ok().as_deref()))

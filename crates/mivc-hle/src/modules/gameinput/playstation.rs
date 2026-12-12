@@ -108,7 +108,7 @@ pub(super) mod title_presets {
 
 /// `MIVC_DS_TRIGGERS=1`: forward the title's DualSense effects & trigger rumble.
 /// `MIVC_DS_TRIGGERS=2`: fixed strong feedback test on both triggers.
-/// `LARP_DS_TRIGGERS=3`: the title's PlayStation preset demo (left = brake curve, right = rifle break).
+/// `MIVC_DS_TRIGGERS=3`: the title's PlayStation preset demo (left = brake curve, right = rifle break).
 pub(super) fn enabled() -> bool {
     static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
         matches!(

@@ -5,7 +5,7 @@
 //!    which can cause `0x887A0005` Device Lost crashes.
 //! 2. Whether desktop RAM is running below its SMBIOS rated speed (XMP/EXPO off).
 //!
-//! Set `LARP_NO_ADVISOR=1` to silence.
+//! Set `MIVC_NO_ADVISOR=1` to silence.
 
 #[cfg(windows)]
 pub fn check() {

@@ -162,7 +162,7 @@ impl Shader {
                     done = Ok(t);
                     without = true;
                 }
-                // `LARP_SHADER_SAVE=<dir>`: each shader as the title gave it (`.cdxil`) and as
+                // `MIVC_SHADER_SAVE=<dir>`: each shader as the title gave it (`.cdxil`) and as
                 // translated (`.dxil`), by the hash crash reports name it with
                 if let Some(dir) = mivc_core::env_os("MIVC_SHADER_SAVE") {
                     let dir = std::path::PathBuf::from(dir);

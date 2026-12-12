@@ -196,9 +196,9 @@ pub fn run(
     //     a DualSense/DS4 pad is connected       -> PlayStation prompts
     //     MIVC_CONTROLS=pad, or an XInput pad    -> stock Xbox prompts
     //     no controller at all                   -> keyboard key caps
-    //   LARP_PROMPTS=playstation|ps|dualsense: force PlayStation prompts
-    //   LARP_PROMPTS=keys|keycaps|keyboard|kb: force PC keyboard key-cap prompts
-    //   LARP_PROMPTS=xbox: keep stock Xbox prompts
+    //   MIVC_PROMPTS=playstation|ps|dualsense: force PlayStation prompts
+    //   MIVC_PROMPTS=keys|keycaps|keyboard|kb: force PC keyboard key-cap prompts
+    //   MIVC_PROMPTS=xbox: keep stock Xbox prompts
     {
         let prompts_env = mivc_core::env("MIVC_PROMPTS").ok();
         let env_lc = prompts_env.as_deref().map(|s| s.trim().to_ascii_lowercase());

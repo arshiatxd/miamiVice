@@ -235,7 +235,7 @@ pub fn open() -> Result<(), String> {
         .map_err(Clone::clone)
 }
 
-/// `LARP_SHADER_REPLACE=0` (or `off`): no replacement is read and every
+/// `MIVC_SHADER_REPLACE=0` (or `off`): no replacement is read and every
 /// shader is the translation's, to tell a fault that goes with a
 /// replacement from one that does not without moving the folder.
 fn switched_off() -> bool {

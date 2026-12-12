@@ -244,7 +244,7 @@ pub(crate) fn wanted(n: u64) -> bool {
     // In the world: every 8th frame's picture, a timeline of the opening
     // cutscene (its shots do not fall on the same frame numbers from run to
     // run, so single frames cannot be compared between runs).
-    // `LARP_CAPTURE_WORLD_EVERY=<n>`: every nth instead (a fault that
+    // `MIVC_CAPTURE_WORLD_EVERY=<n>`: every nth instead (a fault that
     // shows for a few frames).
     static EVERY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     let every = *EVERY.get_or_init(|| {

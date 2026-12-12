@@ -314,7 +314,7 @@ fn main() -> Result<()> {
             list,
             jobs,
         } => {
-            // `LARP_VIEW_LIMIT=<null slot>`: translate as on a host whose view heap is capped
+            // `MIVC_VIEW_LIMIT=<null slot>`: translate as on a host whose view heap is capped
             // there, with the end of the title's slots that follows from it.
             if let Some(n) = view_limit_from_env(mivc_core::env("MIVC_VIEW_LIMIT").ok().as_deref()) {
                 mivc_hle::translate_as_host(n);
