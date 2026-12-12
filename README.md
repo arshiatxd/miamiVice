@@ -81,7 +81,7 @@ The runtime is `target\dist\MiamiViceRuntime.exe`; the launcher, setup and unins
 
 | Key | What it does |
 | :--- | :--- |
-| `F1` (or `F10`) | MiamiVice settings menu: display, upscaling and frame generation, frames, controls, HUD, memory, loaded mods |
+| `F1` (or `F10`) | MiamiVice settings menu: display, upscaling and frame generation, frames, controls (mouse and keyboard; under Gamepad the pad's button binds, vibration 0-200 %, stick dead zone and a vibration test, saved to pad.ini), HUD, memory, loaded mods |
 | `F3` (or `F9`) | Performance overlay: frame rate, frame times, CPU, GPU and video memory |
 | `F7` | First-person view (when the First-Person mod is on) |
 | `F8` | Vehicle camera auto-center on or off |

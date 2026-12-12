@@ -554,9 +554,9 @@ pub fn hardware_snapshot() -> HardwareSnapshot {
     }
 }
 
-// ------------------------------------------------------------ Pad line (F10 > Pad watch)
+// ------------------------------------------------------------ Pad line (F10 > Controls watch)
 
-/// The pad and its battery for the PAD row (`mivc_hle`'s F10 > Pad watch, every few seconds): `MAX` for no pad;
+/// The pad and its battery for the PAD row (`mivc_hle`'s F10 > Controls watch, every few seconds): `MAX` for no pad;
 /// else the percent in the low byte (255: the pad does not say), the power above it (1 battery, 2 charging,
 /// 3 full, 4 wired), the kind above that (1 Xbox, 2 PlayStation, 3 other) and 1 << 16 for a level XInput guesses.
 static PAD_STATE: AtomicU32 = AtomicU32::new(u32::MAX);

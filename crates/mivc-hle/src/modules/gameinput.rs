@@ -25,7 +25,7 @@ use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleExport, HleModule};
 
 pub mod mouse;
-// --- Pad config: F10 > Pad binds, vibration, dead zone, pad kind and battery ---
+// --- Pad config: F10 > Controls binds, vibration, dead zone, pad kind and battery ---
 pub mod padcfg;
 mod taps;
 mod playstation;
@@ -882,7 +882,7 @@ impl Hub {
         // Neutralise mapped mouse buttons as well as host keys/pads while
         // the settings overlay or pipeline prewarm owns input.
         let blocked = menu_input(&pads, &keys) || mivc_gpu::pipeline::holding_input();
-        // --- F10 > Pad: raw buttons for binding, then the player's binds and dead zone (the menu read the pad as is) ---
+        // --- F10 > Controls: raw buttons for binding, then the player's binds and dead zone (the menu read the pad as is) ---
         padcfg::set_menu_raw(pads.iter().flatten().fold(0, |b, p| b | p.buttons));
         let pads = padcfg::apply(pads);
         let events = self.state().poll(&self.devices, pads, keys, blocked);
@@ -1454,7 +1454,7 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     if playstation::enabled() {
         playstation::set_levels(left_trigger, right_trigger);
     }
-    // F10 > Pad vibration strength scales the title's levels.
+    // F10 > Controls vibration strength scales the title's levels.
     let speed = |level: f32| (padcfg::scaled(level).clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
     // The call returns at once, as the API's does: the levels are left for
     // the rumble thread, which sets the newest on the host. The title calls
@@ -1467,6 +1467,20 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
 }
 
 const RUMBLE_SET: u64 = 1 << 32;
+
+// --- Test vibration (F10 > Controls) ---
+/// Half a second of rumble on the first pad at the strength picked in F10 > Controls,
+/// so the player feels what the title's rumble will be.
+pub fn test_rumble() {
+    let hub: &'static Hub = *HUB;
+    let speed = u64::from((padcfg::scaled(0.6).clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16);
+    hub.rumble[0].store(RUMBLE_SET | speed << 16 | speed, Ordering::Relaxed);
+    // The motors stop again after the test (the rumble thread sets the newest levels).
+    let _ = std::thread::Builder::new().name("gameinput: rumble test".to_owned()).spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        hub.rumble[0].store(RUMBLE_SET, Ordering::Relaxed);
+    });
+}
 extern "system" fn unsupported<const SLOT: usize>(_: *const c_void) -> HRESULT {
     tracing::warn!(
         slot = format_args!("{SLOT:#x}"),

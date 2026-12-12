@@ -1,4 +1,4 @@
-//! F10 > Pad (`crate::settings::menu`): the pad's buttons as the player binds them, its vibration strength and a
+//! F10 > Controls (`crate::settings::menu`): the pad's buttons as the player binds them, its vibration strength and a
 //! stick dead zone, kept in pad.ini beside the settings file; and what the pad is and how full its battery is, for
 //! the menu and the F3 panel (`mivc_gpu::overlay::perf::set_pad`).
 //!
@@ -233,7 +233,7 @@ pub fn load(settings: &Path) {
 /// Writes pad.ini; its name, or why it was not written.
 pub fn save() -> Result<String, String> {
     let Some(path) = FILE.get() else { return Err("pad.ini".to_owned()) };
-    let mut text = String::from("; mivc: F10 > Pad. <button the game gets> = <button on the pad>.\n");
+    let mut text = String::from("; mivc: F10 > Controls. <button the game gets> = <button on the pad>.\n");
     text.push_str(&format!("layout = {}\n", LAYOUTS[layout()]));
     text.push_str(&format!("vibration = {}\n", vibration()));
     text.push_str(&format!("dead_zone = {}\n", dead_zone()));

@@ -618,7 +618,7 @@ fn write_catalog(settings: &Path) {
 }
 
 pub fn load(path: PathBuf) {
-    // F10 > Pad binds, vibration and dead zone: pad.ini beside the settings file.
+    // F10 > Controls binds, vibration and dead zone: pad.ini beside the settings file.
     crate::modules::gameinput::padcfg::load(&path);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,

@@ -174,7 +174,7 @@ impl Api {
                 std::io::Error::last_os_error()
             ));
         }
-        // Optional (SDL 3.2 has them; a pad's battery and kind for F10 > Pad and the F3 panel): an older SDL3.dll
+        // Optional (SDL 3.2 has them; a pad's battery and kind for F10 > Controls and the F3 panel): an older SDL3.dll
         // still reads the pads.
         let find = |name: &CStr| {
             // SAFETY: a loaded module and a terminated name.
@@ -419,7 +419,7 @@ struct Thread<'a> {
     refused: Vec<u32>,
     /// SDL refused a rumble (said once).
     rumble_refused: bool,
-    /// When the pads' kind and battery were last told to F10 > Pad (`super::padcfg`).
+    /// When the pads' kind and battery were last told to F10 > Controls (`super::padcfg`).
     powered_at: Option<Instant>,
 }
 
@@ -590,7 +590,7 @@ impl Thread<'_> {
         }
     }
 
-    /// Tells F10 > Pad each pad's name, kind and battery, every five seconds (and at once for a pad that came).
+    /// Tells F10 > Controls each pad's name, kind and battery, every five seconds (and at once for a pad that came).
     fn power(&mut self) {
         if self.powered_at.is_some_and(|at| at.elapsed() < Duration::from_secs(5)) {
             return;

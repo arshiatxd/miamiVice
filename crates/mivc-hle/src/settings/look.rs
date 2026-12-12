@@ -9,7 +9,7 @@ use mivc_game::settings::{Page, When};
 use mivc_gpu::overlay::canvas::{BODY_FACE, Canvas, Font, Rgb, TITLE_FACE, palette};
 use mivc_gpu::overlay::perf::{self, HardwareSnapshot};
 
-use crate::modules::gameinput::mouse;
+use crate::modules::gameinput::{mouse, padcfg};
 
 use super::State;
 use super::menu::{self, BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, UP};
@@ -50,6 +50,17 @@ pub(super) enum Item {
     Restart,
     /// Keyboard driving (takes effect after a restart).
     KeyboardDriving,
+    // --- Pad rows (padcfg, saved to pad.ini) ---
+    /// Rumble strength in percent.
+    PadVibration,
+    /// Stick dead zone in percent.
+    PadDeadZone,
+    /// A short rumble at the strength picked.
+    PadTest,
+    /// Which pad button presses the title's button `padcfg::BUTTONS[i]`.
+    PadBind(usize),
+    /// Pad binds, vibration and dead zone back to their defaults.
+    PadReset,
 }
 
 struct Section {
@@ -100,7 +111,8 @@ const LAYOUT: &[(&str, &str, &[(&str, &str, &[&str])])] = &[
             ("look.section.mouse", "Mouse", &["+sensitivity", "+invert_y", "+wheel_invert"]),
             ("look.section.camera", "Camera", &["first_person", "+vehicle_auto_center"]),
             ("look.section.vehicle", "Vehicle", &["*keyboard_driving"]),
-            ("look.section.pad", "Gamepad", &["+controls", "+prompts", "+ds_triggers"]),
+            // Gamepad: the launcher's pad options, then the pad's own rows (padcfg; binds and reset added in `tabs`).
+            ("look.section.pad", "Gamepad", &["+controls", "+prompts", "+ds_triggers", "*pad_vibration", "*pad_dead_zone", "*pad_test"]),
         ],
     ),
     (
@@ -173,6 +185,9 @@ fn tabs(s: &State) -> Vec<Tab> {
                             "*mod_direct_cam" => Some(Item::ModStatus("direct_cam")),
                             "*mod_map_mouse" => Some(Item::ModStatus("map_mouse")),
                             "*mod_bridge" => Some(Item::ModStatus("bridge")),
+                            "*pad_vibration" => Some(Item::PadVibration),
+                            "*pad_dead_zone" => Some(Item::PadDeadZone),
+                            "*pad_test" => Some(Item::PadTest),
                             _ if k.starts_with('+') => super::extra::start(&k[1..]).map(Item::Start),
                             _ => {
                                 let o = find(k).filter(|&o| s.opts[o].def.page == Page::Picture)?;
@@ -185,6 +200,12 @@ fn tabs(s: &State) -> Vec<Tab> {
                 .collect(),
         })
         .collect();
+    // --- Pad binds ---
+    // One row per pad button the title gets, then the pad reset, at the end of the Gamepad section.
+    for sec in tabs.iter_mut().flat_map(|tab| tab.sections.iter_mut()).filter(|sec| sec.title == "look.section.pad") {
+        sec.items.extend((0..padcfg::BUTTONS.len()).map(Item::PadBind));
+        sec.items.push(Item::PadReset);
+    }
     // Tested options this layout does not explicitly list go under "Other" on the first tab.
     let other: Vec<Item> = (0..s.opts.len())
         .filter(|&o| !placed[o] && s.opts[o].def.page == Page::Picture)
@@ -255,7 +276,89 @@ fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
         Item::See => Some((menu::SEES.len(), menu::SEES.iter().position(|&v| v == menu::see(s)).unwrap_or(0))),
         Item::Console if !menu::console_fixed() => Some((2, usize::from(menu::series_s(s)))),
         Item::KeyboardDriving => Some((2, usize::from(mouse::keyboard_driving_wanted()))),
+        // --- Pad rows: their values open as a list ---
+        Item::PadVibration => Some((padcfg::VIBRATIONS.len(), vibration_index())),
+        Item::PadDeadZone => Some((padcfg::DEAD_ZONES.len(), dead_zone_index())),
         _ => None,
+    }
+}
+
+// --- Pad rows: list positions, rows and help cards ---
+
+/// Where the pad's vibration stands in `padcfg::VIBRATIONS`.
+fn vibration_index() -> usize {
+    padcfg::VIBRATIONS.iter().position(|&v| v == padcfg::vibration()).unwrap_or(4)
+}
+
+/// Where the pad's dead zone stands in `padcfg::DEAD_ZONES`.
+fn dead_zone_index() -> usize {
+    padcfg::DEAD_ZONES.iter().position(|&v| v == padcfg::dead_zone()).unwrap_or(0)
+}
+
+/// The value shown on a pad row that runs an action.
+const PAD_ACTION: &str = "A / Enter";
+
+/// A pad row as the list shows it.
+fn pad_line(s: &State, item: Item) -> Line {
+    let (label, value, values): (String, String, Vec<String>) = match item {
+        Item::PadVibration => (
+            t("controls.pad.vibration.label").to_owned(),
+            format!("{}%", padcfg::vibration()),
+            padcfg::VIBRATIONS.iter().map(|v| format!("{v}%")).collect(),
+        ),
+        Item::PadDeadZone => (
+            t("controls.pad.dead_zone.label").to_owned(),
+            menu::dead_zone_text(padcfg::dead_zone()),
+            padcfg::DEAD_ZONES.iter().map(|&v| menu::dead_zone_text(v)).collect(),
+        ),
+        Item::PadBind(i) => {
+            // While a bind waits the row says so; else the pad button that presses it.
+            let value = if menu::pad_bind_target(s) == Some(i) {
+                t("controls.pad.bind.waiting").to_owned()
+            } else {
+                padcfg::name(padcfg::bound(i)).to_owned()
+            };
+            (menu::pad_bind_label(i), value.clone(), vec![value])
+        }
+        Item::PadTest => (t("controls.pad.test.label").to_owned(), PAD_ACTION.to_owned(), vec![PAD_ACTION.to_owned()]),
+        _ => (t("controls.pad.reset.label").to_owned(), PAD_ACTION.to_owned(), vec![PAD_ACTION.to_owned()]),
+    };
+    Line::Row { label, value, values, control: Control::Choice, dim: false, env_locked: false, pending: false }
+}
+
+/// A help card: title, text, value, state line, when tag, choices, notes.
+type Help = (String, String, String, String, Option<(String, bool)>, Vec<(String, bool)>, Vec<String>);
+
+/// The help card of a pad row.
+fn pad_help(item: Item) -> Help {
+    let effect = t("controls.pad.effect").to_owned();
+    let now = Some(("TAKES EFFECT NOW".to_owned(), true));
+    let action = Some(("ACTION".to_owned(), false));
+    match item {
+        Item::PadVibration => {
+            let v = padcfg::vibration();
+            let choices = padcfg::VIBRATIONS.iter().map(|&x| (format!("{x}%"), x == v)).collect();
+            let (label, about) = (t("controls.pad.vibration.label"), t("controls.pad.vibration.about"));
+            (label.to_owned(), about.to_owned(), format!("{v}%"), effect, now, choices, Vec::new())
+        }
+        Item::PadDeadZone => {
+            let d = padcfg::dead_zone();
+            let choices = padcfg::DEAD_ZONES.iter().map(|&x| (menu::dead_zone_text(x), x == d)).collect();
+            let (label, about) = (t("controls.pad.dead_zone.label"), t("controls.pad.dead_zone.about"));
+            (label.to_owned(), about.to_owned(), menu::dead_zone_text(d), effect, now, choices, Vec::new())
+        }
+        Item::PadBind(i) => {
+            let cur = padcfg::name(padcfg::bound(i)).to_owned();
+            (menu::pad_bind_label(i), t("controls.pad.bind.about").to_owned(), cur, effect, now, Vec::new(), Vec::new())
+        }
+        Item::PadTest => {
+            let (label, about) = (t("controls.pad.test.label"), t("controls.pad.test.about"));
+            (label.to_owned(), about.to_owned(), PAD_ACTION.to_owned(), effect, action, Vec::new(), Vec::new())
+        }
+        _ => {
+            let (label, about) = (t("controls.pad.reset.label"), t("controls.pad.reset.about"));
+            (label.to_owned(), about.to_owned(), PAD_ACTION.to_owned(), effect, action, Vec::new(), Vec::new())
+        }
     }
 }
 
@@ -295,7 +398,10 @@ fn set_to(s: &mut State, item: Item, to: usize) {
             }
         }
         Item::KeyboardDriving => menu::set_keyboard_driving(s, to != 0),
-        Item::Restart | Item::ModStatus(_) => {}
+        // --- Pad rows ---
+        Item::PadVibration => menu::set_pad_vibration(s, padcfg::VIBRATIONS[to.min(padcfg::VIBRATIONS.len() - 1)]),
+        Item::PadDeadZone => menu::set_pad_dead_zone(s, padcfg::DEAD_ZONES[to.min(padcfg::DEAD_ZONES.len() - 1)]),
+        Item::Restart | Item::ModStatus(_) | Item::PadTest | Item::PadBind(_) | Item::PadReset => {}
     }
 }
 
@@ -453,6 +559,40 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                     menu::set_keyboard_driving(s, to != 0);
                 }
             }
+            // --- Pad rows ---
+            // Left/Right step vibration and dead zone, X/Space puts them back to default.
+            Some(Item::PadVibration) => {
+                let n = padcfg::VIBRATIONS.len();
+                let now = vibration_index();
+                let default = padcfg::VIBRATIONS.iter().position(|&v| v == 100).unwrap_or(0);
+                let to = if act & RESET != 0 { default } else if back { (now + n - 1) % n } else { (now + 1) % n };
+                menu::set_pad_vibration(s, padcfg::VIBRATIONS[to]);
+            }
+            Some(Item::PadDeadZone) => {
+                let n = padcfg::DEAD_ZONES.len();
+                let now = dead_zone_index();
+                let to = if act & RESET != 0 { 0 } else if back { (now + n - 1) % n } else { (now + 1) % n };
+                menu::set_pad_dead_zone(s, padcfg::DEAD_ZONES[to]);
+            }
+            Some(Item::PadTest) => {
+                if act & CONFIRM != 0 {
+                    menu::test_pad_rumble(s);
+                }
+            }
+            Some(&Item::PadBind(i)) => {
+                if act & RESET != 0 {
+                    // X / Space: this button back to its own (a swap, so nothing is lost).
+                    padcfg::bind(i, i);
+                    s.menu.note = Some(menu::pad_note(&menu::pad_bind_label(i), padcfg::name(i)));
+                } else if act & CONFIRM != 0 {
+                    menu::start_pad_bind(s, i);
+                }
+            }
+            Some(Item::PadReset) => {
+                if act & CONFIRM != 0 {
+                    menu::reset_pad(s);
+                }
+            }
             Some(&Item::Opt(o)) => match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
                 Some(var) => s.menu.note = Some(mivc_core::i18n::format("menu.note.fixed_by_env", &[&var])),
                 None if act & RESET != 0 => menu::change(s, o, None),
@@ -608,6 +748,8 @@ fn view(s: &State) -> View {
                         pending,
                     }
                 }
+                // --- Pad rows ---
+                it @ (Item::PadVibration | Item::PadDeadZone | Item::PadTest | Item::PadBind(_) | Item::PadReset) => pad_line(s, it),
                 Item::Text => Line::Row {
                     label: t("look.text.label").to_owned(),
                     value: t(text_size(s).1).to_owned(),
@@ -798,6 +940,8 @@ fn view(s: &State) -> View {
                 Vec::new(),
             )
         }
+        // --- Pad rows ---
+        Some(&it @ (Item::PadVibration | Item::PadDeadZone | Item::PadTest | Item::PadBind(_) | Item::PadReset)) => pad_help(it),
         Some(Item::Text) => {
             let cur = t(text_size(s).1).to_owned();
             (

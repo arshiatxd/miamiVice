@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use mivc_game::settings::{Page, Target, When};
 use mivc_gpu::overlay::{self, Band, Panel, Row, Span, Tone};
 
-use crate::modules::gameinput::mouse;
+use crate::modules::gameinput::{mouse, padcfg};
 
 use super::{Pick, QUEUED, State, file, save, state};
 
@@ -115,6 +115,17 @@ enum ControlRow {
     WheelInvert,
     VehicleAutoCenter,
     KeyboardDriving,
+    // --- Pad rows (padcfg, saved to pad.ini) ---
+    /// Rumble strength in percent (`padcfg::VIBRATIONS`).
+    PadVibration,
+    /// Stick dead zone in percent (`padcfg::DEAD_ZONES`).
+    PadDeadZone,
+    /// A short rumble at the strength picked.
+    PadTest,
+    /// Which pad button presses the title's button `padcfg::BUTTONS[i]`.
+    PadBind(usize),
+    /// Pad binds, vibration and dead zone back to their defaults.
+    PadReset,
     Bind(usize),
     ResetDefaults,
 }
@@ -129,6 +140,11 @@ fn control_rows() -> Vec<ControlRow> {
         ControlRow::VehicleAutoCenter,
         ControlRow::KeyboardDriving,
     ];
+    // --- Pad rows ---
+    // The pad's own settings follow the mouse and driving ones, before the key binds.
+    rows.extend([ControlRow::PadVibration, ControlRow::PadDeadZone, ControlRow::PadTest]);
+    rows.extend((0..padcfg::BUTTONS.len()).map(ControlRow::PadBind));
+    rows.push(ControlRow::PadReset);
     for i in 0..mouse::CONTROLS.len() {
         rows.push(ControlRow::Bind(i));
     }
@@ -142,6 +158,19 @@ struct Rebind {
     /// Wait for the Enter/A press that started rebinding to be released first.
     wait_release: bool,
 }
+
+// --- Pad bind (F10 > Controls) ---
+/// Waiting for a press on the pad to give the title's button `target` (a `padcfg::BUTTONS` index).
+#[derive(Clone, Copy, Debug)]
+struct PadBind {
+    target: usize,
+    /// Wait for what chose the row (A on the pad) to be let go first.
+    wait_release: bool,
+    since: Instant,
+}
+
+/// How long a pad bind waits for a press before it gives up.
+const PAD_BIND_WAIT: Duration = Duration::from_secs(8);
 
 #[derive(Default)]
 pub(super) struct Menu {
@@ -157,6 +186,8 @@ pub(super) struct Menu {
     rebind: Option<Rebind>,
     /// Ignore navigation keys until the bound key is released after a rebind finishes.
     rebind_swallow: Option<Swallow>,
+    /// F10 > Controls: waiting for a pad button to bind ([`PadBind`]).
+    pad_bind: Option<PadBind>,
     /// What was held at the last poll.
     held: u32,
     /// Digital gamepad button bitmask from the current poll (for targeted close swallow).
@@ -414,6 +445,42 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
         return true;
     }
 
+    // --- Pad bind capture ---
+    // The next button pressed on the pad is bound, once the one that chose the row
+    // is let go; Esc, or no press within PAD_BIND_WAIT, gives up.
+    if s.menu.open
+        && let Some(mut pb) = s.menu.pad_bind
+    {
+        s.menu.held = held;
+        let raw = padcfg::menu_raw();
+        if raw_vks.contains(&0x1B) || pb.since.elapsed() >= PAD_BIND_WAIT {
+            s.menu.pad_bind = None;
+            s.menu.rebind_swallow = Some(Swallow::start(held, pad_buttons, raw_vks, now));
+            s.menu.note = Some(mivc_core::i18n::text("controls.pad.bind.cancelled").to_owned());
+            show(s);
+            return true;
+        }
+        if pb.wait_release {
+            if raw == 0 {
+                pb.wait_release = false;
+                s.menu.pad_bind = Some(pb);
+            }
+            return true;
+        }
+        if let Some(source) = padcfg::button_in(raw) {
+            padcfg::bind(pb.target, source);
+            s.menu.pad_bind = None;
+            // The bound button is still held: keep it from driving the menu.
+            s.menu.rebind_swallow = Some(Swallow::start(held, pad_buttons, raw_vks, now));
+            let what = padcfg::name(pb.target);
+            let on = padcfg::name(source);
+            s.menu.note = Some(pad_note(what, on));
+            tracing::info!(game = what, pad = on, "F10 > Controls: pad button bound");
+            show(s);
+        }
+        return true;
+    }
+
     if s.menu.open
         && let Some(ref sw) = s.menu.rebind_swallow
     {
@@ -491,6 +558,7 @@ pub(super) fn close(s: &mut State) {
     super::set_menu_open(false);
     s.menu.edit = None;
     s.menu.rebind = None;
+    s.menu.pad_bind = None;
     s.menu.rebind_swallow = None;
     mouse::set_capturing_rebind(false);
     s.menu.repeat = None;
@@ -577,6 +645,10 @@ fn control_choice_count(row: ControlRow) -> usize {
         | ControlRow::KeyboardDriving => 2,
         ControlRow::VehicleAutoCenter | ControlRow::ResetDefaults | ControlRow::Profile => 3,
         ControlRow::Sensitivity => SENS_STEPS.len(),
+        // --- Pad rows ---
+        ControlRow::PadVibration => padcfg::VIBRATIONS.len(),
+        ControlRow::PadDeadZone => padcfg::DEAD_ZONES.len(),
+        ControlRow::PadTest | ControlRow::PadBind(_) | ControlRow::PadReset => 0,
         ControlRow::Bind(_) => 0,
     }
 }
@@ -597,6 +669,10 @@ fn control_current_edit_idx(row: ControlRow) -> usize {
             mouse::AutoCenterMode::On => 2,
         },
         ControlRow::KeyboardDriving => usize::from(mouse::keyboard_driving_wanted()),
+        // --- Pad rows ---
+        ControlRow::PadVibration => padcfg::VIBRATIONS.iter().position(|&v| v == padcfg::vibration()).unwrap_or(4),
+        ControlRow::PadDeadZone => padcfg::DEAD_ZONES.iter().position(|&v| v == padcfg::dead_zone()).unwrap_or(0),
+        ControlRow::PadTest | ControlRow::PadBind(_) | ControlRow::PadReset => 0,
         ControlRow::ResetDefaults => 0, // 0 = cancel, 1 = Standard, 2 = Standard FPS
         ControlRow::Bind(_) => 0,
     }
@@ -633,11 +709,27 @@ fn control_edit_choice_text(row: ControlRow, idx: usize) -> String {
             2 => "Standard FPS".to_owned(),
             _ => "cancel".to_owned(),
         },
+        // --- Pad rows ---
+        ControlRow::PadVibration => format!("{}%", padcfg::VIBRATIONS[idx.min(padcfg::VIBRATIONS.len() - 1)]),
+        ControlRow::PadDeadZone => dead_zone_text(padcfg::DEAD_ZONES[idx.min(padcfg::DEAD_ZONES.len() - 1)]),
+        ControlRow::PadTest | ControlRow::PadBind(_) | ControlRow::PadReset => String::new(),
         ControlRow::Bind(_) => String::new(),
     }
 }
 
 fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
+    // --- Pad rows: padcfg saves them to pad.ini, not controls.ini ---
+    match row {
+        ControlRow::PadVibration => {
+            set_pad_vibration(s, padcfg::VIBRATIONS[idx.min(padcfg::VIBRATIONS.len() - 1)]);
+            return;
+        }
+        ControlRow::PadDeadZone => {
+            set_pad_dead_zone(s, padcfg::DEAD_ZONES[idx.min(padcfg::DEAD_ZONES.len() - 1)]);
+            return;
+        }
+        _ => {}
+    }
     let res = match row {
         ControlRow::Profile => {
             let p = mouse::Profile::ALL[idx.min(mouse::Profile::ALL.len() - 1)];
@@ -736,6 +828,11 @@ fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
             }),
             _ => return,
         },
+        ControlRow::PadVibration
+        | ControlRow::PadDeadZone
+        | ControlRow::PadTest
+        | ControlRow::PadBind(_)
+        | ControlRow::PadReset => return,
         ControlRow::Bind(_) => return,
     };
     match res {
@@ -749,6 +846,69 @@ fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
             ));
         }
     }
+}
+
+// --- Pad rows, shared by both looks (look.rs calls these too) ---
+
+/// The note after a pad change: what changed and whether pad.ini took it.
+pub(super) fn pad_note(name: &str, value: &str) -> String {
+    mivc_core::safe_println!("controls       menu: pad {name} -> {value}");
+    match padcfg::save() {
+        Ok(file) => mivc_core::i18n::format("controls.pad.saved", &[&name, &value, &file]),
+        Err(why) => mivc_core::i18n::format("controls.pad.not_saved", &[&name, &value, &why]),
+    }
+}
+
+/// A dead zone as the menu shows it: off, or a percent.
+pub(super) fn dead_zone_text(percent: u32) -> String {
+    if percent == 0 {
+        mivc_core::i18n::text("menu.choice.off").to_owned()
+    } else {
+        format!("{percent}%")
+    }
+}
+
+/// A pad bind row's label: the title's button it sets ("Game's A").
+pub(super) fn pad_bind_label(i: usize) -> String {
+    mivc_core::i18n::format("controls.pad.bind.label", &[&padcfg::name(i)])
+}
+
+/// Pad vibration strength set live and saved.
+pub(super) fn set_pad_vibration(s: &mut State, percent: u32) {
+    padcfg::set_vibration(percent);
+    let label = mivc_core::i18n::text("controls.pad.vibration.label");
+    s.menu.note = Some(pad_note(label, &format!("{percent}%")));
+}
+
+/// Stick dead zone set live and saved.
+pub(super) fn set_pad_dead_zone(s: &mut State, percent: u32) {
+    padcfg::set_dead_zone(percent);
+    let label = mivc_core::i18n::text("controls.pad.dead_zone.label");
+    s.menu.note = Some(pad_note(label, &dead_zone_text(percent)));
+}
+
+/// A short rumble at the strength picked, with a note saying so.
+pub(super) fn test_pad_rumble(s: &mut State) {
+    crate::modules::gameinput::test_rumble();
+    s.menu.note = Some(mivc_core::i18n::format("controls.pad.test.note", &[&padcfg::vibration()]));
+}
+
+/// Pad binds, vibration and dead zone back to their defaults, saved.
+pub(super) fn reset_pad(s: &mut State) {
+    padcfg::reset();
+    let label = mivc_core::i18n::text("controls.pad.reset.label");
+    s.menu.note = Some(pad_note(label, mivc_core::i18n::text("controls.pad.reset.done")));
+}
+
+/// Waits for a pad button to press the title's button `target` (`input_with_state` takes it).
+pub(super) fn start_pad_bind(s: &mut State, target: usize) {
+    s.menu.pad_bind = Some(PadBind { target, wait_release: true, since: Instant::now() });
+    s.menu.note = Some(mivc_core::i18n::text("controls.pad.bind.hints").to_owned());
+}
+
+/// The title's button a pad bind waits for, if one does.
+pub(super) fn pad_bind_target(s: &State) -> Option<usize> {
+    s.menu.pad_bind.map(|pb| pb.target)
 }
 
 /// Changes keyboard driving from either menu style. The hook reads this
@@ -803,6 +963,10 @@ fn act_on_controls(s: &mut State, act: u32) {
                     "Press any keyboard key or Mouse3/4/5 (Esc cancels, Del clears).".to_owned(),
                 );
             }
+            // --- Pad rows: test and reset run at once, a bind waits for a pad press ---
+            ControlRow::PadTest => test_pad_rumble(s),
+            ControlRow::PadBind(i) => start_pad_bind(s, i),
+            ControlRow::PadReset => reset_pad(s),
             _ => {
                 s.menu.edit = Some(control_current_edit_idx(cur));
             }
@@ -1039,6 +1203,38 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
             },
             mivc_core::i18n::text("controls.about.keyboard_driving"),
         ),
+        // --- Pad rows ---
+        ControlRow::PadVibration => (
+            mivc_core::i18n::text("controls.pad.vibration.label"),
+            format!("{}%", padcfg::vibration()),
+            "now",
+            mivc_core::i18n::text("controls.pad.vibration.about"),
+        ),
+        ControlRow::PadDeadZone => (
+            mivc_core::i18n::text("controls.pad.dead_zone.label"),
+            dead_zone_text(padcfg::dead_zone()),
+            "now",
+            mivc_core::i18n::text("controls.pad.dead_zone.about"),
+        ),
+        ControlRow::PadTest => (
+            mivc_core::i18n::text("controls.pad.test.label"),
+            "A / Enter".to_owned(),
+            "action",
+            mivc_core::i18n::text("controls.pad.test.about"),
+        ),
+        // The label names the title's button: `show_controls` takes it from `pad_bind_label`.
+        ControlRow::PadBind(i) => (
+            "",
+            padcfg::name(padcfg::bound(i)).to_owned(),
+            "now",
+            mivc_core::i18n::text("controls.pad.bind.about"),
+        ),
+        ControlRow::PadReset => (
+            mivc_core::i18n::text("controls.pad.reset.label"),
+            "A / Enter".to_owned(),
+            "action",
+            mivc_core::i18n::text("controls.pad.reset.about"),
+        ),
         ControlRow::Bind(i) => {
             let m = mouse::CONTROLS[i];
             (m.label, mouse::format_binding(m.key), "rebind", m.about)
@@ -1078,6 +1274,11 @@ fn show_controls(s: &State) {
         };
         let selected = top + slot == at;
         let (label, value, tag, _) = control_row_info(item);
+        // A pad bind's label names the title's button ("Game's A").
+        let label = match item {
+            ControlRow::PadBind(i) => pad_bind_label(i),
+            _ => label.to_owned(),
+        };
         let label_tone = if selected { Tone::Heading } else { Tone::Text };
         let mut spans = vec![span(LABEL_AT, label, label_tone)];
         let tag_tone = match tag {
@@ -1085,7 +1286,10 @@ fn show_controls(s: &State) {
             "restart" => Tone::Later,
             _ => Tone::Now,
         };
-        if selected && s.menu.rebind.is_some() {
+        if selected && s.menu.pad_bind.is_some() {
+            // --- Pad bind: waiting for a press on the pad ---
+            spans.push(span(VALUE_AT, mivc_core::i18n::text("controls.pad.bind.waiting"), Tone::Later));
+        } else if selected && s.menu.rebind.is_some() {
             spans.push(span(VALUE_AT, "[ Press key... ]", Tone::Later));
             spans.push(span(WHEN_AT, "listening", Tone::Later));
         } else if selected && let Some(e) = s.menu.edit {
@@ -1120,7 +1324,14 @@ fn show_controls(s: &State) {
         rows.push(row(Band::Plain, vec![span(1, line, Tone::Text)]));
     }
 
-    let effect_text = if s.menu.rebind.is_some() {
+    let pad_row = matches!(
+        list.get(at),
+        Some(ControlRow::PadVibration | ControlRow::PadDeadZone | ControlRow::PadTest | ControlRow::PadBind(_) | ControlRow::PadReset)
+    );
+    let effect_text = if pad_row {
+        // --- Pad rows: they keep to pad.ini ---
+        mivc_core::i18n::text("controls.pad.effect").to_owned()
+    } else if s.menu.rebind.is_some() {
         "Press any keyboard key or Mouse3/4/5 to bind. Esc cancels; Delete clears the binding.".to_owned()
     } else if let Some(ControlRow::Bind(i)) = list.get(at).copied() {
         format!(
@@ -1168,7 +1379,9 @@ fn show_controls(s: &State) {
     }
     rows.push(row(Band::Plain, vec![span(1, status, Tone::Later)]));
     rows.push(rule());
-    let hints = if s.menu.rebind.is_some() {
+    let hints = if s.menu.pad_bind.is_some() {
+        mivc_core::i18n::text("controls.pad.bind.hints")
+    } else if s.menu.rebind.is_some() {
         "Press new key/Mouse3-5   Esc cancel   Delete clear"
     } else if s.menu.edit.is_some() {
         "Left/Right choose   A/Enter set   B/Esc cancel"
