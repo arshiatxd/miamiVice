@@ -303,6 +303,56 @@ pub(crate) fn holds(layout: u32, access: u32) -> bool {
     }
 }
 
+// --- Subresource layouts (AMD black phone photos) ---
+
+/// Whether `D3D12_BARRIER_SUBRESOURCE_RANGE` `sub` covers flattened
+/// `subresource` on a texture of `shape = [mips, slices, planes]`.
+pub(crate) fn subresource_in_range(shape: [u32; 3], sub: [u32; 6], subresource: u32) -> bool {
+    let [mips, slices, planes] = shape;
+    let Some(total) = mips.checked_mul(slices).and_then(|n| n.checked_mul(planes)) else {
+        return false;
+    };
+    if subresource >= total {
+        return false;
+    }
+    // A count of zero names one flattened index (or all of them).
+    if sub[1] == 0 {
+        return sub[0] == u32::MAX || sub[0] == subresource;
+    }
+    let mip = subresource % mips;
+    let slice = (subresource / mips) % slices;
+    let plane = subresource / (mips * slices);
+    mip >= sub[0]
+        && mip < sub[0].saturating_add(sub[1])
+        && slice >= sub[2]
+        && slice < sub[2].saturating_add(sub[3])
+        && plane >= sub[4]
+        && plane < sub[4].saturating_add(sub[5])
+}
+
+/// The host layout of flattened `subresource`: `initial` with the barrier
+/// `(sub, layout)` entries that cover it applied in recording order. `None`
+/// past mips * slices * planes.
+pub(crate) fn resolve_subresource_layout(
+    shape: [u32; 3],
+    initial: u32,
+    entries: impl IntoIterator<Item = ([u32; 6], u32)>,
+    subresource: u32,
+) -> Option<u32> {
+    let [mips, slices, planes] = shape;
+    let total = mips.checked_mul(slices)?.checked_mul(planes)?;
+    if subresource >= total {
+        return None;
+    }
+    let mut layout = initial;
+    for (sub, stated) in entries {
+        if subresource_in_range(shape, sub, subresource) {
+            layout = stated;
+        }
+    }
+    Some(layout)
+}
+
 /// The texture barriers that take host texture `texture` of a title
 /// texture, at a submission (ahead of or behind its lists: the layouts it
 /// has are those of the lists submitted, `HostTexture::layouts`), to a
@@ -1678,5 +1728,55 @@ mod tests {
             false,
         );
         assert_eq!(sync, SYNC_ALL);
+    }
+}
+
+// --- Subresource layout tests (AMD black phone photos) ---
+#[cfg(test)]
+mod subresource_layout_tests {
+    use super::{ACCESS_COPY_SOURCE, WHOLE, holds, resolve_subresource_layout};
+
+    // D3D12_BARRIER_LAYOUT values, spelled out so the test stands alone.
+    const COMMON: u32 = 0;
+    const GENERIC_READ: u32 = 1;
+    const RENDER_TARGET: u32 = 2;
+    const UNORDERED_ACCESS: u32 = 3;
+    const SHADER_RESOURCE: u32 = 6;
+    const COPY_SOURCE: u32 = 7;
+    const COPY_DEST: u32 = 8;
+    const DIRECT_GENERIC_READ: u32 = 19;
+    const UNDEFINED: u32 = u32::MAX;
+
+    #[test]
+    fn copy_source_holds_only_compatible_layouts() {
+        for layout in [COMMON, GENERIC_READ, COPY_SOURCE, DIRECT_GENERIC_READ] {
+            assert!(holds(layout, ACCESS_COPY_SOURCE), "layout {layout} should allow COPY_SOURCE");
+        }
+        for layout in [RENDER_TARGET, UNORDERED_ACCESS, COPY_DEST, SHADER_RESOURCE, UNDEFINED] {
+            assert!(!holds(layout, ACCESS_COPY_SOURCE), "layout {layout} must be bracketed");
+        }
+    }
+
+    #[test]
+    fn nonzero_mip_and_slice_layouts_resolve_apart() {
+        // 4 mips x 3 slices x 1 plane.
+        let shape = [4, 3, 1];
+        let mip2_slice0 = 2;
+        let mip1_slice2 = 1 + 2 * 4;
+        let entries = [
+            (WHOLE, SHADER_RESOURCE),
+            ([mip2_slice0, 0, 0, 0, 0, 0], RENDER_TARGET),
+            ([1, 2, 1, 2, 0, 1], UNORDERED_ACCESS),
+            ([0, 0, 0, 0, 0, 0], COPY_SOURCE),
+        ];
+        let rt = resolve_subresource_layout(shape, COMMON, entries, mip2_slice0).unwrap();
+        assert_eq!(rt, RENDER_TARGET);
+        assert!(!holds(rt, ACCESS_COPY_SOURCE));
+        let uav = resolve_subresource_layout(shape, COMMON, entries, mip1_slice2).unwrap();
+        assert_eq!(uav, UNORDERED_ACCESS);
+        let cs = resolve_subresource_layout(shape, COMMON, entries, 0).unwrap();
+        assert_eq!(cs, COPY_SOURCE);
+        assert!(holds(cs, ACCESS_COPY_SOURCE));
+        assert_eq!(resolve_subresource_layout(shape, COMMON, entries, 12), None);
     }
 }

@@ -1573,8 +1573,30 @@ fn read_back(
 /// (`gctx_copy_from_texture_memory_q`, `crate::copyback::buffers`
 /// `item_copy`): subresource `subresource` of title texture `resource` into
 /// the item's block `buffer` at `footprint`, recorded in title list `this`
+// --- Readback copy bracket (AMD black phone photos) ---
+
+/// What a copy of flattened `subresource` of a title-managed texture needs
+/// from the barriers, by the subresource's current host layout.
+enum CopyBracket {
+    /// No such subresource: no copy is recorded.
+    Invalid,
+    /// Its layout already holds the copy's read: no layout bracket.
+    Unbracketed,
+    /// Its layout must be taken to COPY_SOURCE (from this one) and back.
+    Around(u32),
+}
+
+fn copy_bracket(layout: Option<u32>) -> CopyBracket {
+    match layout {
+        None => CopyBracket::Invalid,
+        Some(layout) if crate::barriers::holds(layout, crate::barriers::ACCESS_COPY_SOURCE) => CopyBracket::Unbracketed,
+        Some(layout) => CopyBracket::Around(layout),
+    }
+}
+
 /// where it stands, as a read back of [`copy_texture_region`]'s.
-/// False if there is no list or host copy.
+/// False if there is no list or host copy, or if `subresource` names no
+/// subresource of the texture.
 pub(crate) fn copy_into_block(
     this: This,
     resource: This,
@@ -1595,10 +1617,20 @@ pub(crate) fn copy_into_block(
     // otherwise so prior GPU writes (and DCC on AMD) are visible to
     // `CopyTextureRegion`. Layer-owned textures (`rest().is_some()`) are
     // transitioned by `uses` via `own_use`.
+    // Resolved per subresource, so mips and slices past the first (and
+    // multi-plane textures) get their own bracket; an index past the last
+    // fails closed instead of copying unbracketed.
     let bracket = if copy.rest().is_none() {
-        list.layout_now(&copy)
-            .filter(|&l| !crate::barriers::holds(l, crate::barriers::ACCESS_COPY_SOURCE))
-            .map(|l| crate::barriers::around(texture, [subresource, 0, 0, 0, 0, 0], l, crate::barriers::ACCESS_COPY_SOURCE))
+        match copy_bracket(list.layout_of_now(&copy, subresource)) {
+            CopyBracket::Invalid => return false,
+            CopyBracket::Unbracketed => None,
+            CopyBracket::Around(l) => Some(crate::barriers::around(
+                texture,
+                [subresource, 0, 0, 0, 0, 0],
+                l,
+                crate::barriers::ACCESS_COPY_SOURCE,
+            )),
+        }
     } else {
         None
     };
@@ -1631,6 +1663,9 @@ pub(crate) fn copy_into_block(
     }
     if let Some([_, from_barrier]) = bracket {
         crate::barriers::record_textures(&list.list, &[from_barrier]);
+    } else if copy.rest().is_none() {
+        // Order the title's next write behind the copy's read.
+        crate::barriers::wait(list, crate::barriers::Wait::CopyAfter);
     }
     list.keep(buffer);
     true
@@ -2818,3 +2853,42 @@ static NEWER_LIST_FUNCTIONS: Table<160> = Table(list_table(true));
 
 #[cfg(test)]
 mod wait_tests;
+
+// --- Readback copy bracket tests ---
+/// A copy of a subresource past the texture's last must not be recorded.
+#[cfg(test)]
+mod copy_bracket_tests {
+    use super::{CopyBracket, copy_bracket};
+    use crate::barriers::{ACCESS_COPY_SOURCE, WHOLE, holds, resolve_subresource_layout};
+
+    const COMMON: u32 = 0;
+    const UNORDERED_ACCESS: u32 = 3;
+    const COPY_SOURCE: u32 = 7;
+    const COPY_DEST: u32 = 8;
+
+    #[test]
+    fn out_of_range_subresource_fails_closed() {
+        // 2 mips x 3 slices x 2 planes.
+        let shape = [2, 3, 2];
+        let total = shape[0] * shape[1] * shape[2];
+        let entries = [(WHOLE, COPY_SOURCE)];
+        let last = resolve_subresource_layout(shape, COMMON, entries, total - 1).unwrap();
+        assert!(matches!(copy_bracket(Some(last)), CopyBracket::Unbracketed));
+        for subresource in [total, total + 1, u32::MAX] {
+            let l = resolve_subresource_layout(shape, COMMON, entries, subresource);
+            assert_eq!(l, None);
+            assert!(matches!(copy_bracket(l), CopyBracket::Invalid));
+        }
+    }
+
+    #[test]
+    fn bracket_separates_held_and_unheld_layouts() {
+        for layout in [COPY_SOURCE, COMMON] {
+            assert!(holds(layout, ACCESS_COPY_SOURCE));
+            assert!(matches!(copy_bracket(Some(layout)), CopyBracket::Unbracketed));
+        }
+        for layout in [COPY_DEST, UNORDERED_ACCESS] {
+            assert!(matches!(copy_bracket(Some(layout)), CopyBracket::Around(l) if l == layout));
+        }
+    }
+}
