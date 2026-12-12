@@ -694,6 +694,8 @@ impl Shader {
         // Programs named by `heap_nonuniform_programs` (RX 6000: a compute program whose lanes
         // hold different indices without the mark) have every non-constant index marked.
         let nonuniform = nonuniform || (!matches!(index, V::Const(_)) && super::lower::heap_nonuniform_here());
+        #[cfg(test)]
+        super::lower::HEAP_HANDLES.with(|h| h.borrow_mut().push((sampler, nonuniform)));
         let index = if super::lower::heap_first_lane()
             && self.pixel
             && !nonuniform

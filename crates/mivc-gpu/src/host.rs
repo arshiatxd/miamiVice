@@ -2135,6 +2135,53 @@ fn adapter_identity(desc: &DXGI_ADAPTER_DESC1, name: &[u16], driver: u64, pix: b
     Some(WindowsIdentity { adapter: *hash.finalize().as_bytes(), driver, pix })
 }
 
+/// Whether the device supports `SV_Barycentrics`
+/// (`D3D12_OPTIONS3.BarycentricsSupported`), `None` if the query fails.
+pub(crate) fn barycentrics_supported(device: &ID3D12Device) -> Option<bool> {
+    let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS3::default();
+    // SAFETY: a plain query into a struct of its size.
+    let asked = unsafe {
+        device.CheckFeatureSupport(
+            D3D12_FEATURE_D3D12_OPTIONS3,
+            (&raw mut options).cast(),
+            size_of_val(&options) as u32,
+        )
+    };
+    asked.is_ok().then_some(options.BarycentricsSupported.as_bool())
+}
+
+/// Whether [`mivc_shader::emit::ps_keep_waterfall_enabled`] defaults on: only on Windows AMD
+/// RDNA 1 (RX 5000), where `amdxc64.dll` hangs (`0x887A0006`) on pixel-shader
+/// `createHandleFromHeap(..., nonUniform=true)` feeding implicit-LOD samples (upstream larp
+/// #417). `rdna1`: the card's generation by its device id (`crate::amdgen`), or, for an id the
+/// table does not know, no native `SV_Barycentrics` (RDNA 2 and later have them).
+fn ps_keep_waterfall_default_for(is_amd: bool, wine: bool, rdna1: bool) -> bool {
+    is_amd && !wine && rdna1
+}
+
+#[cfg(test)]
+#[test]
+fn ps_keep_waterfall_default_is_windows_amd_rdna1_only() {
+    let cases = [
+        // (is_amd, wine, rdna1, expected)
+        (false, false, false, false), // Windows NVIDIA/Intel
+        (false, false, true, false),  // Windows NVIDIA/Intel without barycentrics (e.g. Pascal)
+        (false, true, false, false),  // Linux/Wine NVIDIA/Intel
+        (false, true, true, false),   // Linux/Wine NVIDIA/Intel without barycentrics
+        (true, false, false, false),  // Windows AMD RDNA 2+
+        (true, false, true, true),    // Windows AMD RDNA 1 (RX 5000): the only case on
+        (true, true, false, false),   // Linux/Wine AMD RDNA 2+ (RADV)
+        (true, true, true, false),    // Linux/Wine AMD RDNA 1 (RADV)
+    ];
+    for (is_amd, wine, rdna1, expected) in cases {
+        assert_eq!(
+            ps_keep_waterfall_default_for(is_amd, wine, rdna1),
+            expected,
+            "is_amd={is_amd} wine={wine} rdna1={rdna1}"
+        );
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn windows_pipeline_identity_uses_device_instance_across_luid_changes() {
@@ -2341,6 +2388,22 @@ fn create() -> windows::core::Result<Host> {
         mivc_shader::emit::set_host_nvidia(vendor == Some(0x10de));
         // AMD's translations take the AMD-only workarounds (first-lane heap index, live quads).
         mivc_shader::emit::set_host_amd(vendor == Some(0x1002));
+        // Console pixel-shader waterfall loops kept on Windows AMD RDNA 1 (upstream larp #417).
+        let rdna1 = match ids {
+            Some((0x1002, id)) => match crate::amdgen::generation(id) {
+                Some(generation) => matches!(generation, crate::amdgen::AmdGen::Rdna1),
+                None => barycentrics_supported(&device) == Some(false),
+            },
+            _ => false,
+        };
+        let ps_keep_waterfall_default = ps_keep_waterfall_default_for(vendor == Some(0x1002), on_wine(), rdna1);
+        mivc_shader::emit::set_ps_keep_waterfall_default(ps_keep_waterfall_default);
+        if mivc_shader::emit::ps_keep_waterfall_enabled() {
+            tracing::info!(
+                default = ps_keep_waterfall_default,
+                "shader translation: keeping console pixel-shader waterfall loops (MIVC_PS_KEEP_WATERFALL)"
+            );
+        }
         // The RX 6000 (RDNA 2) workarounds (`crate::amdgen`): by the card's device id, else (an
         // id the table does not know) by its driver offering no byte offset views.
         let rdna2 = match ids {

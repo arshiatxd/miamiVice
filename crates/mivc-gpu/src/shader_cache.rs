@@ -78,6 +78,14 @@ fn build() -> &'static [u8; 32] {
         // data at rows the driver cannot know (`mivc_shader::emit::USER_ZERO`).
         hash.update(&[u8::from(mivc_shader::emit::host_nvidia())]);
         hash.update(&[u8::from(mivc_shader::emit::host_is_amd())]);
+        // And whether pixel shaders keep the console's own waterfall loops (Windows AMD RDNA 1),
+        // separating enabled vs. disabled translations within the same build (even when
+        // `MIVC_PS_KEEP_WATERFALL` is unset and resolved from the host default). Hashed only
+        // when on, so every other host keeps its identity; `MIVC_PS_KEEP_WATERFALL` in
+        // `SWITCHES` covers the switch's value.
+        if mivc_shader::emit::ps_keep_waterfall_enabled() {
+            hash.update(b"ps_keep_waterfall");
+        }
         // And whether the BVH builder's atomics are fenced (on by default on
         // AMD; `MIVC_BVH_FENCES` is not one of the `MIVC_` names below).
         hash.update(&[u8::from(mivc_shader::emit::bvh_fences_enabled())]);
