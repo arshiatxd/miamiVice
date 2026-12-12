@@ -2096,7 +2096,7 @@ fn workers() -> bool {
                             return;
                         }
                         if i >= RAM_KEEP_WORKERS {
-                            let paused = pauses_for_ram(i, crate::host::available_physical_ram(), pipeline_ram_floor());
+                            let paused = pauses_for_ram(i, memory_left(), pipeline_ram_floor());
                             note_ram_pause(paused);
                             if paused {
                                 std::thread::sleep(RAM_PAUSE);
@@ -2204,16 +2204,34 @@ fn pauses_for_ram(index: usize, avail: Option<u64>, floor: u64) -> bool {
     index >= RAM_KEEP_WORKERS && floor > 0 && avail.is_some_and(|a| a < floor)
 }
 
+// --- Memory left for the workers: RAM or commit, whichever is shorter ---
+
+/// The lower of free physical RAM and Windows commit headroom (either alone
+/// if the other can't be read). 1.1.2 user logs (RX 6700 XT, 16 GB, small
+/// page file): free RAM stayed over the floor while commit headroom fell to
+/// 908 MiB, and a driver compile then held the frame for 60 s.
+fn memory_left() -> Option<u64> {
+    lower_known(crate::host::available_physical_ram(), SystemCommit::sample().map(|c| c.headroom()))
+}
+
+fn lower_known(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
 /// Says once when the workers start pausing for memory and once when they
 /// go on again.
 fn note_ram_pause(paused: bool) {
     static PAUSED: AtomicBool = AtomicBool::new(false);
     if PAUSED.swap(paused, Ordering::Relaxed) != paused {
         let free_mb = crate::host::available_physical_ram().map(|a| a >> 20);
+        let commit_headroom_mb = SystemCommit::sample().map(|c| c.headroom() >> 20);
         if paused {
-            tracing::info!(?free_mb, "host pipeline workers: free memory under the floor, all but two paused");
+            tracing::info!(?free_mb, ?commit_headroom_mb, "host pipeline workers: free memory or commit headroom under the floor, all but two paused");
         } else {
-            tracing::info!(?free_mb, "host pipeline workers: free memory back over the floor, all working again");
+            tracing::info!(?free_mb, ?commit_headroom_mb, "host pipeline workers: memory back over the floor, all working again");
         }
     }
 }
@@ -2828,6 +2846,13 @@ mod tests {
         // Enough free, unknown, or no floor: all work.
         assert!(!pauses_for_ram(5, Some(4 << 30), floor));
         assert!(!pauses_for_ram(5, None, floor));
+        // 1.1.2 logs: 3 GiB RAM free but 908 MiB commit headroom pauses them.
+        let left = super::lower_known(Some(3 << 30), Some(908 << 20));
+        assert_eq!(left, Some(908 << 20));
+        assert!(pauses_for_ram(2, left, floor));
+        assert_eq!(super::lower_known(None, Some(5)), Some(5));
+        assert_eq!(super::lower_known(Some(7), None), Some(7));
+        assert_eq!(super::lower_known(None, None), None);
         assert!(!pauses_for_ram(5, Some(0), 0));
     }
 }
