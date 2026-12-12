@@ -502,3 +502,72 @@ pub(crate) fn report(frames: f64) {
         GIVEN_UP.get().map_or(String::new(), |why| format!("; given up: {why}")),
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use windows::core::s;
+
+    use super::{NIS_MAIN, NIS_SCALER, source};
+
+    fn scaler_source(hdr: bool) -> String {
+        let options = format!(
+            "#define NIS_SCALER 1\n#define NIS_HDR_MODE {}\n#define NIS_CLAMP_OUTPUT {}\n",
+            u8::from(hdr),
+            u8::from(!hdr)
+        );
+        options + &NIS_MAIN.replacen("#include \"NIS_Scaler.h\"", NIS_SCALER, 1)
+    }
+
+    #[test]
+    fn nis_variants_compile_in_sdr_and_linear_hdr_modes() {
+        use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
+        use windows::Win32::Graphics::Direct3D::ID3DBlob;
+
+        for (name, src) in [
+            ("NVSharpen SDR", source(false)),
+            ("NVSharpen linear HDR", source(true)),
+            ("NVScaler SDR", scaler_source(false)),
+            ("NVScaler linear HDR", scaler_source(true)),
+        ] {
+            let bytecode = crate::host::compile(&src, s!("main"), s!("cs_5_1"))
+                .unwrap_or_else(|e| panic!("{name} failed to compile: {e}"));
+            assert!(!bytecode.is_empty(), "{name} produced empty DXBC");
+
+            let mut code: Option<ID3DBlob> = None;
+            let mut warnings: Option<ID3DBlob> = None;
+            // SAFETY: valid HLSL source and entry/target strings live through the call.
+            unsafe {
+                D3DCompile(
+                    src.as_ptr().cast(),
+                    src.len(),
+                    s!("mivc"),
+                    None,
+                    None,
+                    s!("main"),
+                    s!("cs_5_1"),
+                    0,
+                    0,
+                    &mut code,
+                    Some(&mut warnings),
+                )
+            }
+            .unwrap_or_else(|e| panic!("{name} D3DCompile failed: {e}"));
+            if let Some(blob) = warnings {
+                // SAFETY: valid non-null pointer for the blob's reported byte length.
+                let msg = unsafe {
+                    std::slice::from_raw_parts(
+                        blob.GetBufferPointer().cast::<u8>(),
+                        blob.GetBufferSize(),
+                    )
+                };
+                let text = String::from_utf8_lossy(msg);
+                let text = text.trim_matches([' ', '\t', '\r', '\n', '\0']);
+                // Only X3577 (fxc eliding isnan/isinf) matters here; other NIS warnings are tolerated.
+                assert!(
+                    !text.contains("X3577"),
+                    "{name} emitted X3577 (elided isnan) warning: {text}"
+                );
+            }
+        }
+    }
+}
