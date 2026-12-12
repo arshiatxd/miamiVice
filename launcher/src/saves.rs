@@ -16,7 +16,7 @@ pub struct SaveSlot {
     pub timestamp: u32,
     pub file_size: u64,
     pub version_num: u64,
-    #[allow(dead_code)]
+    #[allow(dead_code)] // filled by the scan; the save list does not show it yet
     pub is_encrypted: bool,
     pub container_dir: PathBuf,
 }

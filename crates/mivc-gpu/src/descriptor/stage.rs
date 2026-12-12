@@ -2306,7 +2306,7 @@ pub(crate) mod ways {
 
 /// Counts for the report (diagnostics builds; nothing otherwise).
 #[derive(Clone, Copy)]
-#[allow(dead_code)]
+#[allow(dead_code)] // the class variants are indexed by offset, never built by name
 enum N {
     /// Kept views made: table entries' buffer views, their texture views,
     /// placed buffer views, placed texture views (kept by address); the

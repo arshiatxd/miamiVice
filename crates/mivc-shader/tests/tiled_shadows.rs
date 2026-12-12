@@ -7,7 +7,6 @@
 
 /// The names the entries of `WHOLE` give their rule by (`by_hash::Rule`, which is the
 /// crate's own).
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Rule {
     WaveWide,

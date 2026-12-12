@@ -318,7 +318,7 @@ mod place_tests {
     /// The controls file MiamiVice loads, in MiamiVice's order: `MIVC_CONTROLS_INI`,
     /// beside the folder of `bin`, the title's data folder there, then `bin`.
     #[test]
-    fn the_controls_file_is_the_one_larp_reads() {
+    fn the_controls_file_is_the_one_mivc_reads() {
         let root = scratch("controls");
         let bin = root.join("bin");
         let title = root.join("data").join("7952987A");
@@ -351,7 +351,7 @@ mod place_tests {
     /// (`mivc_core::Config`): that one is taken, and the folder beside MiamiVice
     /// too, as the launchers use it. With the variable, that folder only.
     #[test]
-    fn the_data_folders_are_the_ones_larp_writes() {
+    fn the_data_folders_are_the_ones_mivc_writes() {
         let root = Path::new("L:/MiamiVice");
         let user = PathBuf::from("U:/AppData/Local/miamivice/data");
         assert_eq!(

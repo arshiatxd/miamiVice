@@ -41,12 +41,6 @@ fn load_library(_path: &Path) -> Result<(), u32> {
     Err(0)
 }
 
-/// Whether an external MFG Unlocker DLL was loaded.
-#[allow(dead_code)]
-pub fn mfg_loaded() -> bool {
-    mivc_hle::mfg::external_loaded()
-}
-
 /// Whether MFG Unlocker is asked for (`MIVC_MFG_UNLOCKER=1`/`true`/`on` or `MIVC_MFG_UNLOCKER_DLL`).
 fn mfg_asked() -> bool {
     mivc_core::env_os("MIVC_MFG_UNLOCKER_DLL").is_some_and(|v| !v.is_empty()) || mivc_hle::mfg::enabled()

@@ -318,13 +318,11 @@ fn post_close_step(
 }
 
 /// Legacy signature kept for callers/tests without raw key list.
-#[allow(dead_code)]
 pub fn input(held: u32, anything: bool) -> bool {
     input_with_keys(held, anything, &[])
 }
 
 /// Legacy signature forwarding to [`input_with_state`].
-#[allow(dead_code)]
 pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
     input_with_state(held, if anything { u32::MAX } else { 0 }, raw_vks)
 }

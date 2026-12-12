@@ -6,6 +6,7 @@
 use std::path::Path;
 
 /// The PowerShell command that unpacks `zip` into `into`, writing over files already there.
+#[allow(dead_code)] // shared by two bins; each compiles the module on its own
 pub fn powershell_command(zip: &Path, into: &Path) -> String {
     let quoted = |p: &Path| p.display().to_string().replace('\'', "''");
     format!(

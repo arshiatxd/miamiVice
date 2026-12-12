@@ -72,7 +72,6 @@ pub(crate) enum Phase {
     /// Not in a submission (the title's threads, recording, guard faults,
     /// the pass over the heap's views, the submitting thread between
     /// submissions). Never entered: it is where a thread stands at first.
-    #[allow(dead_code)]
     Outside,
     /// A submission before its preparing: flights settled, the sweep, slots
     /// made.
