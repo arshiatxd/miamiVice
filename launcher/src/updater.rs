@@ -371,7 +371,7 @@ fn build_zip_update_script(extract_dir: &Path, cache_dir: &Path, install_dir: &P
     let legacy_cmd = clean_dir.join("uninstall.cmd");
     let legacy_rt = clean_dir.join("victory.exe");
     format!(
-        "@echo off\r\n\
+        "@echo off\r\nchcp 65001 >nul\r\n\
          for /L %%i in (1,1,15) do (\r\n\
          tasklist /FI \"IMAGENAME eq MiamiVice.exe\" 2>nul | find /I \"MiamiVice.exe\" >nul || goto mv_zip_ready\r\n\
          ping 127.0.0.1 -n 2 >nul\r\n\
@@ -409,7 +409,7 @@ fn build_exe_update_script(
     let target_exe = clean_dir.join("MiamiVice.exe");
     if is_setup {
         format!(
-            "@echo off\r\n\
+            "@echo off\r\nchcp 65001 >nul\r\n\
              {wait_exit}\
              \"{}\" --silent --dir \"{}\"\r\n\
              del /F /Q \"{}\" >nul 2>&1\r\n\
@@ -424,7 +424,7 @@ fn build_exe_update_script(
         )
     } else {
         format!(
-            "@echo off\r\n\
+            "@echo off\r\nchcp 65001 >nul\r\n\
              {wait_exit}\
              copy /Y \"{}\" \"{}\" >nul\r\n\
              del /F /Q \"{}\" >nul 2>&1\r\n\
@@ -612,13 +612,28 @@ pub fn spawn_update_download(
                 return;
             }
             let extract_dir = cache_dir.join("extracted");
+            // What an earlier update left there would be copied over the install too.
+            let _ = std::fs::remove_dir_all(&extract_dir);
             let _ = std::fs::create_dir_all(&extract_dir);
             // .NET's ZipFile, not Expand-Archive, which fails on some Windows languages (jaxe 44413bc).
             let ps = crate::unzip::powershell_command(&dest, &extract_dir);
-            let _ = Command::new("powershell")
+            let unpacked = Command::new("powershell")
                 .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
                 .creation_flags(CREATE_NO_WINDOW)
                 .status();
+            // --- Unpack check: a half-unpacked update is not copied over the install ---
+            if !unpacked.as_ref().is_ok_and(|s| s.success()) {
+                let why = match unpacked {
+                    Ok(s) => format!("The update archive could not be unpacked (PowerShell exit {:?}).", s.code()),
+                    Err(e) => format!("The update archive could not be unpacked: {e}"),
+                };
+                let _ = std::fs::remove_dir_all(&extract_dir);
+                let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+                st.status = UpdateStatus::Failed(why);
+                drop(st);
+                wake(&ctx);
+                return;
+            }
             let script = std::env::temp_dir().join("miamivice_apply_update.cmd");
             let cmd_body = build_zip_update_script(&extract_dir, &cache_dir, &install_dir);
             if std::fs::write(&script, cmd_body).is_ok() {
@@ -688,6 +703,8 @@ mod tests {
         let cache = Path::new(r"C:\Temp\MiamiViceUpdate");
         let dir = Path::new(r"D:\Portable\MiamiVice\");
         let script = build_zip_update_script(extract, cache, dir);
+        // The script is written as UTF-8: cmd must read it so, or a non-ASCII user or folder name breaks it.
+        assert!(script.starts_with("@echo off\r\nchcp 65001 >nul\r\n"));
         assert!(script.contains("xcopy /E /Y /I /Q \"C:\\Temp\\MiamiViceUpdate\\extracted\\*\" \"D:\\Portable\\MiamiVice\""));
         assert!(script.contains("del /F /Q \"D:\\Portable\\MiamiVice\\uninstall.cmd\""));
         assert!(script.contains("del /F /Q \"D:\\Portable\\MiamiVice\\victory.exe\""));
