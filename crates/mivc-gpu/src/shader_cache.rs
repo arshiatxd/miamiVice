@@ -50,6 +50,9 @@ pub(crate) fn counts() -> (u64, u64) {
 fn build() -> &'static [u8; 32] {
     static BUILD: OnceLock<[u8; 32]> = OnceLock::new();
     BUILD.get_or_init(|| {
+        // --- Device first: the key reads host defaults (wave size, vendor, PS waterfall) ---
+        // Before this, only `probe_view_limit` (below) made the device, so the ordering held indirectly.
+        let _ = crate::host::host();
         let limit = mivc_shader::emit::loop_limit();
         if limit != mivc_shader::emit::DEFAULT_LOOP_LIMIT {
             tracing::info!(
