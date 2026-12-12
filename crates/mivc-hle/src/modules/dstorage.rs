@@ -176,10 +176,13 @@ static WORLD_ENTERED: AtomicBool = AtomicBool::new(false);
 /// loading only. On by default: during play the title streams sound from
 /// the same disk, and its reads waiting behind that handling arrive late,
 /// which is heard as noise and crackle. `MIVC_HDD_LOAD_ONLY=0` (or
-/// `MIVC_HDD_LOAD_ONLY=0`) keeps it on during play.
+/// the old name `LARP_HDD_LOAD_ONLY=0`) keeps it on during play.
 fn hdd_load_only() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| parse_load_only(mivc_core::env("MIVC_HDD_LOAD_ONLY").ok().as_deref()))
+    *ON.get_or_init(|| {
+        // `mivc_core::env` also looks up the `LARP_` name.
+        parse_load_only(mivc_core::env("MIVC_HDD_LOAD_ONLY").ok().as_deref())
+    })
 }
 
 fn parse_load_only(raw: Option<&str>) -> bool {
@@ -2599,11 +2602,22 @@ struct NcqJob {
     reply: NcqReply,
 }
 
+/// [`sort_ncq_backlog_from`] with no read issued yet.
+#[cfg(test)]
 fn sort_ncq_backlog(backlog: &mut [NcqJob]) {
+    sort_ncq_backlog_from(backlog, None);
+}
+
+/// Orders the backlog so that `.pop()` issues the highest tier first and, within a tier, sweeps
+/// the disk one way (C-SCAN): from `head` (where the last read issued ended) upward in
+/// `(file_handle, offset)`, then from the lowest again. Sorted plainly ascending, a read below the
+/// head that came in while the head was further on went next, and the head went back and forth.
+fn sort_ncq_backlog_from(backlog: &mut [NcqJob], head: Option<(usize, u64)>) {
+    let behind = |j: &NcqJob| head.is_some_and(|h| (j.file_handle, j.offset) < h);
     backlog.sort_unstable_by(|a, b| {
         a.tier
             .cmp(&b.tier)
-            .then_with(|| (b.file_handle, b.offset).cmp(&(a.file_handle, a.offset)))
+            .then_with(|| (behind(b), b.file_handle, b.offset).cmp(&(behind(a), a.file_handle, a.offset)))
     });
 }
 
@@ -2612,6 +2626,9 @@ struct NcqDispatcher {
     pending: Arc<Mutex<Vec<NcqJob>>>,
 }
 
+/// Counts an NCQ read in [`hdd_io_active`]. It takes no [`HddIoPermit`]: the dispatcher's queue
+/// depth and [`ncq_may_issue`] bound what reaches the disk, and it issues in sweep order, which
+/// the drive's own queue keeps or improves on.
 struct NcqActiveGuard;
 impl NcqActiveGuard {
     fn new() -> Self {
@@ -2696,6 +2713,8 @@ fn ncq_dispatcher_loop(wake_event: usize, max_qd: usize, pending: Arc<Mutex<Vec<
     let effective_qd = max_qd.min(free_events.len());
     let mut backlog: Vec<NcqJob> = Vec::new();
     let mut in_flight: Vec<Box<InFlightSlot>> = Vec::with_capacity(effective_qd);
+    // Where the last read issued ends: the sweep goes on from here.
+    let mut head: Option<(usize, u64)> = None;
 
     loop {
         // 1. Finish any in-flight overlapped reads whose event is signaled.
@@ -2748,9 +2767,9 @@ fn ncq_dispatcher_loop(wake_event: usize, max_qd: usize, pending: Arc<Mutex<Vec<
         }
 
         // 3. Keep backlog ordered so `.pop()` issues audio, then urgent reads first,
-        //    and ascending `(file_handle, offset)` within each priority tier.
+        //    and within each tier sweep on upward from where the last read issued ended (C-SCAN).
         if !backlog.is_empty() {
-            sort_ncq_backlog(&mut backlog);
+            sort_ncq_backlog_from(&mut backlog, head);
         }
 
         // 4. Issue up to `effective_qd` overlapped reads concurrently for HDD NCQ;
@@ -2778,6 +2797,7 @@ fn ncq_dispatcher_loop(wake_event: usize, max_qd: usize, pending: Arc<Mutex<Vec<
             ov.Anonymous.Anonymous.Offset = job.offset as u32;
             ov.Anonymous.Anonymous.OffsetHigh = (job.offset >> 32) as u32;
             ov.hEvent = ev as HANDLE;
+            head = Some((job.file_handle, job.offset.saturating_add(u64::from(job.len))));
             let mut slot = Box::new(InFlightSlot {
                 file_handle: job.file_handle,
                 event: ev,
@@ -3954,5 +3974,38 @@ mod queue_tests {
         );
         mivc_gpu::mips::release(handle);
         release(q);
+    }
+}
+
+#[cfg(test)]
+mod ncq_sweep_tests {
+    use super::*;
+
+    fn job(file_handle: usize, offset: u64, tier: u8) -> NcqJob {
+        NcqJob { file_handle, offset, len: 16, tier, reply: Arc::new((Mutex::new(None), Condvar::new())) }
+    }
+
+    #[test]
+    fn the_backlog_sweeps_on_from_the_head_then_wraps_to_the_lowest() {
+        let mut backlog = vec![
+            job(1, 100, NCQ_NORMAL),
+            job(1, 900, NCQ_NORMAL),
+            job(1, 500, NCQ_NORMAL),
+            job(2, 0, NCQ_NORMAL),
+            job(1, 300, NCQ_URGENT),
+        ];
+        sort_ncq_backlog_from(&mut backlog, Some((1, 400)));
+        let popped: Vec<_> = std::iter::from_fn(|| backlog.pop()).map(|j| (j.tier, j.file_handle, j.offset)).collect();
+        assert_eq!(
+            popped,
+            [(NCQ_URGENT, 1, 300), (NCQ_NORMAL, 1, 500), (NCQ_NORMAL, 1, 900), (NCQ_NORMAL, 2, 0), (NCQ_NORMAL, 1, 100)]
+        );
+    }
+
+    #[test]
+    fn a_read_exactly_at_the_head_goes_next() {
+        let mut backlog = vec![job(1, 0, NCQ_NORMAL), job(1, 4096, NCQ_NORMAL), job(1, 8192, NCQ_NORMAL)];
+        sort_ncq_backlog_from(&mut backlog, Some((1, 4096)));
+        assert_eq!(backlog.pop().map(|j| j.offset), Some(4096));
     }
 }
