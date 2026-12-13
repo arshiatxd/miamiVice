@@ -12,6 +12,8 @@ pub const VK_TAB: u8 = 0x09;
 pub const VK_RETURN: u8 = 0x0D;
 /// The Windows virtual key of Esc.
 pub const VK_ESCAPE: u8 = 0x1B;
+/// The Windows virtual key of Space.
+pub const VK_SPACE: u8 = 0x20;
 /// The Windows virtual key of the left arrow.
 pub const VK_LEFT: u8 = 0x25;
 /// The Windows virtual key of the up arrow.
@@ -20,6 +22,14 @@ pub const VK_UP: u8 = 0x26;
 pub const VK_RIGHT: u8 = 0x27;
 /// The Windows virtual key of the down arrow.
 pub const VK_DOWN: u8 = 0x28;
+/// The Windows virtual key of Left Shift.
+pub const VK_LSHIFT: u8 = 0xA0;
+/// The Windows virtual key of Left Control.
+pub const VK_LCONTROL: u8 = 0xA2;
+/// The Windows virtual key of Left Alt.
+pub const VK_LMENU: u8 = 0xA4;
+/// The Windows virtual key of Right Alt.
+pub const VK_RMENU: u8 = 0xA5;
 
 /// Declares the gamepad's controls and the list of all of them from one
 /// list, so that the list cannot miss a control.

@@ -144,9 +144,16 @@ const MENU_CAP_IDLE: u8 = 0;
 const MENU_CAP_F10_PENDING: u8 = 1;
 const MENU_CAP_OPEN: u8 = 2;
 static MENU_CAPTURE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(MENU_CAP_IDLE);
-/// True while the player holds `right_stick_mouse` (default Alt) under
-/// `MIVC_MOUSE_CAMERA=direct` to steer the 360-degree Right Stick with the mouse.
+/// True while the player holds `right_stick_mouse` (default RAlt) or has toggled
+/// `minigame_mode` (default G) under `MIVC_MOUSE_CAMERA=direct` to steer the
+/// 360-degree Right Stick with the mouse.
 static RIGHT_STICK_MOUSE_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// `minigame_mode` toggle (default G): suspends vehicle driving overrides and
+/// routes mouse motion to the persistent 360-degree Virtual Right Stick for
+/// hotwiring, wire matching/stripping, lockpicking, and hacking.
+static MINIGAME_MODE: AtomicBool = AtomicBool::new(false);
+static MINIGAME_KEY_WAS_DOWN: AtomicBool = AtomicBool::new(false);
+static LAST_DRIVER_SEAT: AtomicBool = AtomicBool::new(false);
 /// Cached map-open flag updated every 8 ms poll so high-rate `WM_INPUT` packets
 /// avoid calling `mapmouse::is_map_active()` during live captured gameplay (with
 /// a 50 ms staleness guard for hybrid `HOST_PAD_USED` sessions).
@@ -156,6 +163,11 @@ const MAP_HINT_MAX_AGE_US: u64 = 50_000;
 
 pub fn right_stick_mouse_active() -> bool {
     RIGHT_STICK_MOUSE_ACTIVE.load(Ordering::Relaxed)
+}
+
+/// Whether Minigame / Precision Mode (`minigame_mode`, default G) is currently active.
+pub fn minigame_mode_active() -> bool {
+    MINIGAME_MODE.load(Ordering::Relaxed)
 }
 
 const MIN_SENS: f32 = 0.05;
@@ -336,9 +348,44 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     ControlMeta {
         key: "right_stick_mouse",
         aliases: &["rightstickmouse"],
-        label: "Mouse -> Right stick",
-        about: "Hold under MIVC_MOUSE_CAMERA=direct to steer the 360-degree Right Stick with mouse (minigames).",
+        label: "Mouse -> Right stick (hold)",
+        about: "Hold under MIVC_MOUSE_CAMERA=direct to steer the 360-degree Right Stick with mouse (position hold for minigames).",
         default_text: "RAlt",
+    },
+    ControlMeta {
+        key: "minigame_mode",
+        aliases: &["hotwire", "minigame"],
+        label: "Minigame / Hotwire mode (toggle)",
+        about: "Toggle precision minigame mode (hotwiring, wire stripping, lockpicking, hacking): mouse steers 360-degree Right Stick with hold, W/A/S/D stay on Left Stick, and LMB/RMB/Space/Q/E act as RT/LT/X/RB/Y even in vehicles.",
+        default_text: "G",
+    },
+    ControlMeta {
+        key: "right_stick_up",
+        aliases: &["rs_up"],
+        label: "Right stick up (minigames)",
+        about: "Keyboard Right Stick Up (also shown on Right Stick prompts alongside mouse steering).",
+        default_text: "I",
+    },
+    ControlMeta {
+        key: "right_stick_down",
+        aliases: &["rs_down"],
+        label: "Right stick down (minigames)",
+        about: "Keyboard Right Stick Down (also shown on Right Stick prompts alongside mouse steering).",
+        default_text: "K",
+    },
+    ControlMeta {
+        key: "right_stick_left",
+        aliases: &["rs_left"],
+        label: "Right stick left (minigames)",
+        about: "Keyboard Right Stick Left (also shown on Right Stick prompts alongside mouse steering).",
+        default_text: "J",
+    },
+    ControlMeta {
+        key: "right_stick_right",
+        aliases: &["rs_right"],
+        label: "Right stick right (minigames)",
+        about: "Keyboard Right Stick Right (also shown on Right Stick prompts alongside mouse steering).",
+        default_text: "L",
     },
     ControlMeta {
         key: "walk",
@@ -392,8 +439,15 @@ struct Bindings {
     /// yielding back to Xbox X in Cinematic Camera so holding Space enables Auto Drive).
     handbrake_vk: u8,
     /// Modifier held under `MIVC_MOUSE_CAMERA=direct` to steer the analog Right Stick
-    /// with the mouse (carjacking, lockpicking, fishing; default Alt).
+    /// with the mouse (carjacking, lockpicking, fishing; default RAlt).
     right_stick_mouse_vk: u8,
+    /// Toggle for Minigame / Hotwire Precision Mode (default G when unclaimed).
+    minigame_vks: Vec<u8>,
+    /// Keyboard Right Stick directions (default I/K/J/L), shown on Right Stick prompts.
+    right_stick_up: u8,
+    right_stick_down: u8,
+    right_stick_left: u8,
+    right_stick_right: u8,
     /// Held: walk (the left stick shortened to `walk_scale`). None unless
     /// `walk` in controls.ini or `MIVC_WALK_KEY` names keys.
     walk_vks: Vec<u8>,
@@ -775,12 +829,23 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
     let move_down = single_key(&["movedown", "move_down"], b'S');
     let move_left = single_key(&["moveleft", "move_left"], b'A');
     let move_right = single_key(&["moveright", "move_right"], b'D');
+    let right_stick_up = single_key(&["right_stick_up", "rs_up"], b'I');
+    let right_stick_down = single_key(&["right_stick_down", "rs_down"], b'K');
+    let right_stick_left = single_key(&["right_stick_left", "rs_left"], b'J');
+    let right_stick_right = single_key(&["right_stick_right", "rs_right"], b'L');
     let handbrake_vk = single_key(&["handbrake"], 0x20);
     let right_stick_mouse_vk = single_key(&["rightstickmouse", "right_stick_mouse"], 0xA5);
     let walk_vks = walk_keys(custom);
+    let horn_vks = optional_keys(&["horn"], &[b'E']);
+    let radio_vks = optional_keys(&["radio_wheel"], &[b'Q']);
+    let headlights_vks = optional_keys(&["headlights"], &[b'H']);
+    let wheel_tab_vks = optional_keys(&["wheel_tab"], &[b'R', 0x04]);
+    let shop_prev_vks = optional_keys(&["shop_prev"], &[b'Q']);
+    let shop_next_vks = optional_keys(&["shop_next"], &[b'E']);
+    let shop_exit_vks = optional_keys(&["shop_exit"], &[0x1B]);
 
-    for (vk, bit) in [(b'1', UP), (b'2', DOWN), (b'3', LEFT), (b'4', RIGHT)] {
-        let claimed = buttons.iter().any(|&(k, _)| k == vk)
+    let is_primary_claimed = |vk: u8| -> bool {
+        buttons.iter().any(|&(k, _)| k == vk)
             || focus_vks.contains(&vk)
             || walk_vks.contains(&vk)
             || vk == left_trigger_vk
@@ -790,11 +855,33 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
             || vk == move_up
             || vk == move_down
             || vk == move_left
-            || vk == move_right;
-        if !claimed {
-            buttons.push((vk, bit));
-        }
-    }
+            || vk == move_right
+            || vk == right_stick_up
+            || vk == right_stick_down
+            || vk == right_stick_left
+            || vk == right_stick_right
+    };
+
+    let minigame_explicit = ["minigame_mode", "hotwire", "minigame"]
+        .iter()
+        .any(|k| custom.contains_key(*k));
+    let minigame_vks = if minigame_explicit {
+        optional_keys(&["minigame_mode", "hotwire", "minigame"], &[])
+    } else if !is_primary_claimed(b'G')
+        && !horn_vks.contains(&b'G')
+        && !radio_vks.contains(&b'G')
+        && !headlights_vks.contains(&b'G')
+    {
+        vec![b'G']
+    } else {
+        Vec::new()
+    };
+
+    let extra_dpad: Vec<(u8, u32)> = [(b'1', UP), (b'2', DOWN), (b'3', LEFT), (b'4', RIGHT)]
+        .into_iter()
+        .filter(|&(vk, _)| !is_primary_claimed(vk) && !minigame_vks.contains(&vk))
+        .collect();
+    buttons.extend(extra_dpad);
 
     Bindings {
         buttons,
@@ -807,14 +894,19 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
         move_right,
         handbrake_vk,
         right_stick_mouse_vk,
+        minigame_vks,
+        right_stick_up,
+        right_stick_down,
+        right_stick_left,
+        right_stick_right,
         walk_vks,
-        horn_vks: optional_keys(&["horn"], &[b'E']),
-        radio_vks: optional_keys(&["radio_wheel"], &[b'Q']),
-        headlights_vks: optional_keys(&["headlights"], &[b'H']),
-        wheel_tab_vks: optional_keys(&["wheel_tab"], &[b'R', 0x04]),
-        shop_prev_vks: optional_keys(&["shop_prev"], &[b'Q']),
-        shop_next_vks: optional_keys(&["shop_next"], &[b'E']),
-        shop_exit_vks: optional_keys(&["shop_exit"], &[0x1B]),
+        horn_vks,
+        radio_vks,
+        headlights_vks,
+        wheel_tab_vks,
+        shop_prev_vks,
+        shop_next_vks,
+        shop_exit_vks,
     }
 }
 
@@ -1208,6 +1300,10 @@ pub(crate) fn format_binding(control_key: &str) -> String {
             let names: Vec<String> = guard.bindings.walk_vks.iter().map(|&vk| vk_name(vk)).collect();
             if names.is_empty() { "(unbound)".to_owned() } else { names.join(", ") }
         }
+        None if meta.key == "minigame_mode" => {
+            let names: Vec<String> = guard.bindings.minigame_vks.iter().map(|&vk| vk_name(vk)).collect();
+            if names.is_empty() { "(unbound)".to_owned() } else { names.join(", ") }
+        }
         None if meta.default_text == "none" => "(unbound)".to_owned(),
         None => meta.default_text.to_owned(),
     }
@@ -1350,7 +1446,23 @@ fn binding_key_names() -> Vec<&'static str> {
         names.push(m.key);
         names.extend(m.aliases.iter().copied());
     }
-    names.extend(["melee", "confirm", "cancel", "pause", "map", "wheel_tab", "shop_prev", "shop_next", "shop_exit"]);
+    names.extend([
+        "melee",
+        "confirm",
+        "cancel",
+        "pause",
+        "map",
+        "wheel_tab",
+        "shop_prev",
+        "shop_next",
+        "shop_exit",
+        "hotwire",
+        "minigame",
+        "rs_up",
+        "rs_down",
+        "rs_left",
+        "rs_right",
+    ]);
     names
 }
 
@@ -1501,8 +1613,8 @@ pub(crate) fn reset_standard_fps() -> Result<PathBuf, String> {
 
 /// The keys mouse & keyboard binds to each gamepad control (`controls.ini`,
 /// or the defaults), first choice first: what the key-cap prompts show
-/// (`mivc_game::prompts::use_bound_keys`). The right stick's directions are
-/// the mouse and are left out, so their prompts keep the stick's picture.
+/// (`mivc_game::prompts::use_bound_keys`). Includes Right Stick keyboard keys
+/// (`I/K/J/L` by default) so minigame stick prompts show matching KB+M key-caps.
 pub fn bound_keys() -> Vec<(mivc_core::pad::PadControl, Vec<u8>)> {
     let cfg = load_config();
     bound_keys_of(&cfg)
@@ -1541,6 +1653,7 @@ fn bound_keys_of(cfg: &Bindings) -> Vec<(mivc_core::pad::PadControl, Vec<u8>)> {
         cfg.buttons.iter().any(|&(k, _)| k == vk)
             || cfg.focus_vks.contains(&vk)
             || cfg.walk_vks.contains(&vk)
+            || cfg.minigame_vks.contains(&vk)
     };
     let then_mouse = |first: Vec<u8>, vk: u8| -> Vec<u8> {
         if mouse_claimed(vk) {
@@ -1583,6 +1696,10 @@ fn bound_keys_of(cfg: &Bindings) -> Vec<(mivc_core::pad::PadControl, Vec<u8>)> {
         (C::LeftStickDown, one(cfg.move_down)),
         (C::LeftStickLeft, one(cfg.move_left)),
         (C::LeftStickRight, one(cfg.move_right)),
+        (C::RightStickUp, one(cfg.right_stick_up)),
+        (C::RightStickDown, one(cfg.right_stick_down)),
+        (C::RightStickLeft, one(cfg.right_stick_left)),
+        (C::RightStickRight, one(cfg.right_stick_right)),
     ]
 }
 
@@ -1604,6 +1721,8 @@ pub(super) fn discard_motion() {
     f.vy = 0.0;
     f.last = None;
     f.last_motion = None;
+    let mut vs = VIRTUAL_RIGHT_STICK.lock().unwrap_or_else(|e| e.into_inner());
+    vs.reset();
 }
 
 /// The saved look sensitivity (`controls.ini` `sensitivity`, `MIVC_MOUSE_SENS`;
@@ -1644,9 +1763,18 @@ pub fn weapon_read_wanted() -> bool {
 }
 
 /// On foot and unarmed, LMB presses B (unarmed melee punch) rather than X (jump)
-/// when `lmb_melee` is on. Unknown weapon state: nothing, so hip fire never reloads.
-fn apply_lmb_melee(on_foot: bool, wheel_open: bool, mb: u32, enabled: bool, unarmed: Option<bool>, buttons: &mut u32) {
-    if enabled && on_foot && !wheel_open && mb & MB_LEFT != 0 && unarmed == Some(true) {
+/// when `lmb_melee` is on. Suppressed during radial wheels, shop menus, and
+/// active minigame / precision mode so LMB stays pure RT. Unknown weapon state:
+/// nothing, so hip fire never reloads.
+fn apply_lmb_melee(
+    on_foot: bool,
+    suppress_menu_or_minigame: bool,
+    mb: u32,
+    enabled: bool,
+    unarmed: Option<bool>,
+    buttons: &mut u32,
+) {
+    if enabled && on_foot && !suppress_menu_or_minigame && mb & MB_LEFT != 0 && unarmed == Some(true) {
         *buttons |= B;
     }
 }
@@ -1880,6 +2008,8 @@ pub fn handle_window_message(
         wm::WM_KILLFOCUS => {
             MAP_RELEASED.store(false, Ordering::Relaxed);
             MENU_CAPTURE.store(MENU_CAP_IDLE, Ordering::Relaxed);
+            MINIGAME_MODE.store(false, Ordering::Relaxed);
+            MINIGAME_KEY_WAS_DOWN.store(false, Ordering::Relaxed);
             crate::mapmouse::on_focus_lost();
             set_capture(hwnd, false);
             false
@@ -1888,6 +2018,8 @@ pub fn handle_window_message(
             if (wparam & 0xFFFF) == 0 {
                 MAP_RELEASED.store(false, Ordering::Relaxed);
                 MENU_CAPTURE.store(MENU_CAP_IDLE, Ordering::Relaxed);
+                MINIGAME_MODE.store(false, Ordering::Relaxed);
+                MINIGAME_KEY_WAS_DOWN.store(false, Ordering::Relaxed);
                 crate::mapmouse::on_focus_lost();
                 set_capture(hwnd, false);
             } else if CAPTURED.load(Ordering::Relaxed) {
@@ -2121,6 +2253,68 @@ fn smooth_mouse_stick(dx: f32, dy: f32, sens: f32, invert_y: bool) -> (f32, f32)
     ((vx * gain).clamp(-1.0, 1.0), (vy * gain).clamp(-1.0, 1.0))
 }
 
+// --- Persistent Virtual Right Stick (Minigames & Radial Menus) ---
+#[derive(Clone, Copy, Debug, Default)]
+struct VirtualRightStick {
+    active: bool,
+    x: f32,
+    y: f32,
+}
+
+impl VirtualRightStick {
+    fn reset(&mut self) {
+        self.active = false;
+        self.x = 0.0;
+        self.y = 0.0;
+    }
+
+    /// Integrates raw mouse deltas into a unit-circle Right Stick position
+    /// without snapping to zero when mouse motion pauses (essential for
+    /// lockpicking sweet spots, hotwire angle holds, and radial menu slices).
+    fn step(&mut self, dx: f32, dy: f32, sens: f32, invert_y: bool, radial_menu: bool) -> (f32, f32) {
+        if !self.active {
+            self.x = 0.0;
+            self.y = 0.0;
+            self.active = true;
+        }
+        let scale = sens * if radial_menu { 0.006 } else { 0.0045 };
+        let y_sign = if invert_y { 1.0 } else { -1.0 };
+        self.x += dx * scale;
+        self.y += dy * y_sign * scale;
+        let len = self.x.hypot(self.y);
+        if len > 1.0 {
+            self.x /= len;
+            self.y /= len;
+        }
+        (self.x, self.y)
+    }
+}
+
+static VIRTUAL_RIGHT_STICK: Mutex<VirtualRightStick> = Mutex::new(VirtualRightStick {
+    active: false,
+    x: 0.0,
+    y: 0.0,
+});
+
+// --- Minigame & Hotwire Precision Mode ---
+fn update_minigame_toggle(
+    mode: &AtomicBool,
+    was_down: &AtomicBool,
+    last_driver: &AtomicBool,
+    is_driver: bool,
+    toggle_held: bool,
+) -> bool {
+    // Auto-clear when exiting the driver seat so normal on-foot camera resumes after hotwiring.
+    if last_driver.swap(is_driver, Ordering::Relaxed) && !is_driver {
+        mode.store(false, Ordering::Relaxed);
+    }
+    if was_down.swap(toggle_held, Ordering::Relaxed) != toggle_held && toggle_held {
+        let next = !mode.fetch_xor(true, Ordering::Relaxed);
+        tracing::info!(active = next, "mouse: minigame / hotwire mode toggled");
+    }
+    mode.load(Ordering::Relaxed)
+}
+
 fn bound_vk_held(keys: &[KeyState], mb: u32, vk: u8) -> bool {
     match vk {
         0x01 => mb & MB_LEFT != 0,
@@ -2150,6 +2344,31 @@ fn normalize_unit_circle(x: f32, y: f32) -> (f32, f32) {
     if len > 1.0 { (x / len, y / len) } else { (x, y) }
 }
 
+impl Bindings {
+    fn claims_vk(&self, vk: u8, in_vehicle: bool, handbrake_active: bool, direct_active: bool) -> bool {
+        self.buttons.iter().any(|&(k, _)| k == vk)
+            || self.focus_vks.contains(&vk)
+            || (handbrake_active && self.handbrake_vk == vk)
+            || (direct_active && self.right_stick_mouse_vk == vk)
+            || self.minigame_vks.contains(&vk)
+            || self.left_trigger_vk == vk
+            || self.right_trigger_vk == vk
+            || self.walk_vks.contains(&vk)
+            || vk == self.move_up
+            || vk == self.move_down
+            || vk == self.move_left
+            || vk == self.move_right
+            || vk == self.right_stick_up
+            || vk == self.right_stick_down
+            || vk == self.right_stick_left
+            || vk == self.right_stick_right
+            || (in_vehicle
+                && (self.horn_vks.contains(&vk)
+                    || self.radio_vks.contains(&vk)
+                    || self.headlights_vks.contains(&vk)))
+    }
+}
+
 fn eval_buttons(
     cfg: &Bindings,
     keys: &[KeyState],
@@ -2157,6 +2376,18 @@ fn eval_buttons(
     driving: bool,
     cinematic: bool,
     direct_active: bool,
+) -> u32 {
+    eval_buttons_with_opts(cfg, keys, mb, driving, cinematic, direct_active, false)
+}
+
+fn eval_buttons_with_opts(
+    cfg: &Bindings,
+    keys: &[KeyState],
+    mb: u32,
+    driving: bool,
+    cinematic: bool,
+    direct_active: bool,
+    rs_mouse_held: bool,
 ) -> u32 {
     // Horn / radio / headlights keys act only at the wheel; their on-foot action stays on foot.
     let in_vehicle = driving;
@@ -2166,14 +2397,18 @@ fn eval_buttons(
     // enables/disables Auto Drive as prompted on screen.
     let lean_key = |vk: u8| matches!(vk, 0x10 | 0x11 | 0xA0..=0xA3);
     let handbrake_active = driving && !cinematic && cfg.handbrake_vk != 0;
+    // European AltGr layouts synthesize VK_LCONTROL (0xA2) alongside VK_RMENU (0xA5).
+    let altgr_synthetic_lctrl =
+        rs_mouse_held && cfg.right_stick_mouse_vk == 0xA5 && key_held(keys, 0xA5) && key_held(keys, 0xA2);
     let mut buttons = cfg
         .buttons
         .iter()
         .filter(|&&(vk, bit)| {
             !(driving && lean_key(vk))
                 // At the wheel L3 is the horn: only the horn keys press it
-                // there, so the crouch key (C) does not honk.
+                // there, so the crouch key (LCtrl) does not honk.
                 && !(driving && bit == LEFT_STICK)
+                && !(altgr_synthetic_lctrl && vk == 0xA2)
                 && !(handbrake_active && vk == cfg.handbrake_vk)
                 // Horn / radio keys do that, not their on-foot action, at the wheel.
                 && !(in_vehicle
@@ -2194,6 +2429,10 @@ fn eval_buttons(
         if any_bound_vk_held(keys, mb, &cfg.headlights_vks) {
             buttons |= B;
         }
+        // Allow unclaimed 'X' to press Xbox X (switch weapon / prompt) while Space is handbrake.
+        if !cinematic && !cfg.claims_vk(b'X', true, handbrake_active, direct_active) && key_held(keys, b'X') {
+            buttons |= X;
+        }
     }
     if handbrake_active && bound_vk_held(keys, mb, cfg.handbrake_vk) {
         buttons |= A;
@@ -2203,26 +2442,13 @@ fn eval_buttons(
         buttons |= LEFT_STICK | RIGHT_STICK;
     }
 
-    let mouse_claimed = |vk: u8| {
-        cfg.buttons.iter().any(|&(k, _)| k == vk)
-            || cfg.focus_vks.contains(&vk)
-            || (handbrake_active && cfg.handbrake_vk == vk)
-            || (direct_active && cfg.right_stick_mouse_vk == vk)
-            || cfg.left_trigger_vk == vk
-            || cfg.right_trigger_vk == vk
-            || cfg.walk_vks.contains(&vk)
-            || (in_vehicle
-                && (cfg.horn_vks.contains(&vk)
-                    || cfg.radio_vks.contains(&vk)
-                    || cfg.headlights_vks.contains(&vk)))
-    };
-    if mb & MB_MIDDLE != 0 && !mouse_claimed(0x04) {
+    if mb & MB_MIDDLE != 0 && !cfg.claims_vk(0x04, in_vehicle, handbrake_active, direct_active) {
         buttons |= RIGHT_STICK;
     }
-    if mb & MB_X1 != 0 && !mouse_claimed(0x05) {
+    if mb & MB_X1 != 0 && !cfg.claims_vk(0x05, in_vehicle, handbrake_active, direct_active) {
         buttons |= LEFT_SHOULDER;
     }
-    if mb & MB_X2 != 0 && !mouse_claimed(0x06) {
+    if mb & MB_X2 != 0 && !cfg.claims_vk(0x06, in_vehicle, handbrake_active, direct_active) {
         buttons |= RIGHT_SHOULDER;
     }
     buttons
@@ -2287,25 +2513,38 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         0
     };
 
-    // Right-Stick mouse hold (default Alt) for carjacking / lockpicking / fishing
-    // under `MIVC_MOUSE_CAMERA=direct`: temporarily pauses direct camera look and
-    // steers the 360-degree analog right stick directly with the mouse.
+    let seat = crate::vehicle::seat();
+    let is_driver = seat == crate::vehicle::Seat::Driver;
+    let minigame_toggle_held = any_bound_vk_held(keys, mb, &cfg.minigame_vks);
+    let minigame_mode = update_minigame_toggle(
+        &MINIGAME_MODE,
+        &MINIGAME_KEY_WAS_DOWN,
+        &LAST_DRIVER_SEAT,
+        is_driver,
+        minigame_toggle_held,
+    );
+
+    // Right-Stick mouse hold (default RAlt) or Minigame Mode toggle (default G)
+    // for carjacking / hotwiring / lockpicking / hacking under `MIVC_MOUSE_CAMERA=direct`:
+    // temporarily pauses direct camera look and steers the 360-degree analog right stick.
     let rs_mouse_held = direct_active
         && captured
         && cfg.right_stick_mouse_vk != 0
         && bound_vk_held(keys, mb, cfg.right_stick_mouse_vk)
         && !key_held(keys, 0x0D) // don't collide with Alt+Enter
         && !key_held(keys, 0x09); // don't collide with Alt+Tab
-    let was_rs_mouse = RIGHT_STICK_MOUSE_ACTIVE.swap(rs_mouse_held, Ordering::Relaxed);
-    if rs_mouse_held && !was_rs_mouse {
+    let rs_mouse_active = rs_mouse_held || (direct_active && captured && minigame_mode);
+    let was_rs_mouse = RIGHT_STICK_MOUSE_ACTIVE.swap(rs_mouse_active, Ordering::Relaxed);
+    if rs_mouse_active && !was_rs_mouse {
         crate::mousehook::clear_motion();
     }
 
-    let driving = !FORCE_ON_FOOT_MODE.load(Ordering::Relaxed)
+    let minigame_active = minigame_mode || rs_mouse_held || FORCE_ON_FOOT_MODE.load(Ordering::Relaxed);
+    let driving = !minigame_active
         && crate::vehicle::keyboard_driving()
-        && crate::vehicle::seat() == crate::vehicle::Seat::Driver;
+        && is_driver;
     let cinematic = driving && crate::vehicle::is_cinematic_camera_active();
-    let mut buttons = eval_buttons(&cfg, keys, mb, driving, cinematic, direct_active);
+    let mut buttons = eval_buttons_with_opts(&cfg, keys, mb, driving, cinematic, direct_active, rs_mouse_held);
 
     let wheel = WHEEL_ACCUM.swap(0, Ordering::Relaxed);
     let wheel = if SCROLL_WEAPONS.load(Ordering::Relaxed) { wheel } else { 0 };
@@ -2332,6 +2571,15 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     };
     let mut left_trigger = bound_trigger(cfg.left_trigger_vk, MB_RIGHT);
     let mut right_trigger = bound_trigger(cfg.right_trigger_vk, MB_LEFT);
+    if minigame_active {
+        // Ergonomic trackpad / keyboard trigger fallbacks during minigames (Z = LT, X = RT).
+        if !cfg.claims_vk(b'Z', false, false, direct_active) && key_held(keys, b'Z') {
+            left_trigger = 1.0;
+        }
+        if !cfg.claims_vk(b'X', false, false, direct_active) && key_held(keys, b'X') {
+            right_trigger = 1.0;
+        }
+    }
     let mut left_y = on(cfg.move_up) - on(cfg.move_down);
     if driving {
         apply_driving_overrides(
@@ -2371,9 +2619,16 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     // Weapon-aware extras (off unless asked): unarmed LMB melee, and the
     // aiming sensitivity. The weapon is read only when one of them is on.
     let weapon_extras = LMB_MELEE.load(Ordering::Relaxed) || ads_multiplier() != 1.0;
-    let on_foot = weapon_extras && crate::vehicle::seat() == crate::vehicle::Seat::None;
+    let on_foot = weapon_extras && seat == crate::vehicle::Seat::None;
     let unarmed = if weapon_extras && on_foot { crate::vehicle::is_unarmed() } else { None };
-    apply_lmb_melee(on_foot, wheel_open, mb, LMB_MELEE.load(Ordering::Relaxed), unarmed, &mut buttons);
+    apply_lmb_melee(
+        on_foot,
+        wheel_open || shop_open || minigame_active,
+        mb,
+        LMB_MELEE.load(Ordering::Relaxed),
+        unarmed,
+        &mut buttons,
+    );
     ARMED_AIMING.store(
         on_foot && !wheel_open && unarmed == Some(false) && left_trigger > 0.5,
         Ordering::Relaxed,
@@ -2383,27 +2638,41 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let dy = RAW_DY.swap(0, Ordering::Relaxed) as f32;
     let sens = camera_look_sensitivity();
     // With the direct camera (MIVC_MOUSE_CAMERA=direct) live, the mouse turns the camera
-    // itself (`mousehook`), not the stick; in menus, the map, the weapon wheel, and while
-    // holding `right_stick_mouse` (Alt) for minigames it stays here.
-    let (mut rx, mut ry) = if !rs_mouse_held && crate::mousehook::camera_live() {
-        (0.0, 0.0)
+    // itself (`mousehook`), not the stick; in radial wheels, while holding `right_stick_mouse`
+    // (RAlt), or in `minigame_mode` (G) it steers the persistent VirtualRightStick.
+    let use_virtual_stick = wheel_open || rs_mouse_held || (captured && minigame_mode);
+    let (mut rx, mut ry) = if use_virtual_stick {
+        let mut vs = VIRTUAL_RIGHT_STICK.lock().unwrap_or_else(|e| e.into_inner());
+        vs.step(dx, dy, sens, INVERT_Y.load(Ordering::Relaxed), wheel_open)
     } else {
-        smooth_mouse_stick(dx, dy, sens, INVERT_Y.load(Ordering::Relaxed))
+        VIRTUAL_RIGHT_STICK.lock().unwrap_or_else(|e| e.into_inner()).reset();
+        if crate::mousehook::camera_live() {
+            (0.0, 0.0)
+        } else {
+            smooth_mouse_stick(dx, dy, sens, INVERT_Y.load(Ordering::Relaxed))
+        }
     };
 
-    // Keyboard arrow-style fallback for right stick (I/J/K/L) normalized to unit circle
-    // so diagonal minigame sweeps stay circular instead of sqrt(2) corners.
-    if rx == 0.0 && ry == 0.0 {
-        (rx, ry) = normalize_unit_circle(on(b'L') - on(b'J'), on(b'I') - on(b'K'));
+    // Keyboard Right Stick (I/J/K/L by default) normalized to unit circle so
+    // diagonal minigame sweeps stay circular instead of sqrt(2) corners.
+    let (kx, ky) = normalize_unit_circle(
+        on(cfg.right_stick_right) - on(cfg.right_stick_left),
+        on(cfg.right_stick_up) - on(cfg.right_stick_down),
+    );
+    if kx != 0.0 || ky != 0.0 {
+        (rx, ry) = (kx, ky);
     }
 
     let mut left_x = on(cfg.move_right) - on(cfg.move_left);
-    if !driving && cfg.walk_vks.iter().any(|&vk| bound_vk_held(keys, mb, vk)) {
-        let scale = match WALK_SCALE_BITS.load(Ordering::Relaxed) {
-            0 => DEFAULT_WALK_SCALE,
-            bits => f32::from_bits(bits),
-        };
-        (left_x, left_y) = walk_stick(left_x, left_y, scale);
+    if !driving {
+        (left_x, left_y) = normalize_unit_circle(left_x, left_y);
+        if cfg.walk_vks.iter().any(|&vk| bound_vk_held(keys, mb, vk)) {
+            let scale = match WALK_SCALE_BITS.load(Ordering::Relaxed) {
+                0 => DEFAULT_WALK_SCALE,
+                bits => f32::from_bits(bits),
+            };
+            (left_x, left_y) = walk_stick(left_x, left_y, scale);
+        }
     }
 
     PadState {
@@ -2640,16 +2909,20 @@ mod tests {
 
     #[test]
     fn lmb_melee_only_on_foot_unarmed_and_when_on() {
-        let run = |on_foot, wheel, mb, enabled, unarmed| {
+        let run = |on_foot, suppress, mb, enabled, unarmed| {
             let mut b = 0;
-            apply_lmb_melee(on_foot, wheel, mb, enabled, unarmed, &mut b);
+            apply_lmb_melee(on_foot, suppress, mb, enabled, unarmed, &mut b);
             b
         };
-        assert_eq!(run(true, false, MB_LEFT, true, Some(true)), B);
+        // v1.1.5 non-regression: LMB while unarmed on foot presses B (punch), NEVER X (jump).
+        let punch = run(true, false, MB_LEFT, true, Some(true));
+        assert_eq!(punch, B);
+        assert_eq!(punch & X, 0);
         assert_eq!(run(true, false, MB_LEFT, false, Some(true)), 0);
         assert_eq!(run(true, false, MB_LEFT, true, Some(false)), 0);
         assert_eq!(run(true, false, MB_LEFT, true, None), 0);
         assert_eq!(run(false, false, MB_LEFT, true, Some(true)), 0);
+        // Suppressed during radial wheels, shop menus, or minigame mode so LMB stays pure RT.
         assert_eq!(run(true, true, MB_LEFT, true, Some(true)), 0);
         assert_eq!(run(true, false, MB_RIGHT, true, Some(true)), 0);
     }
@@ -2703,6 +2976,11 @@ mod tests {
             move_right: b'D',
             handbrake_vk: 0x20,
             right_stick_mouse_vk: 0xA5,
+            minigame_vks: vec![b'G'],
+            right_stick_up: b'I',
+            right_stick_down: b'K',
+            right_stick_left: b'J',
+            right_stick_right: b'L',
             walk_vks: vec![0xA4],
             horn_vks: vec![b'H'],
             radio_vks: vec![b'Q'],
@@ -2742,8 +3020,11 @@ mod tests {
         assert_eq!(keys_of(&bound, C::RightTrigger), vec![b'X', 0x01]);
         assert_eq!(keys_of(&bound, C::LeftTrigger), vec![b'Z', 0x02]);
         assert_eq!(keys_of(&bound, C::LeftStickUp), vec![b'W']);
-        // The mouse is the right stick: no keys, so its prompts stay a stick.
-        assert!(keys_of(&bound, C::RightStickUp).is_empty());
+        // Right Stick keyboard directions map to I/K/J/L so minigame prompts render matching key-caps.
+        assert_eq!(keys_of(&bound, C::RightStickUp), vec![b'I']);
+        assert_eq!(keys_of(&bound, C::RightStickDown), vec![b'K']);
+        assert_eq!(keys_of(&bound, C::RightStickLeft), vec![b'J']);
+        assert_eq!(keys_of(&bound, C::RightStickRight), vec![b'L']);
     }
 
     #[test]
@@ -2871,6 +3152,11 @@ mod tests {
         assert_eq!(keys_of(&bound, C::RightStick), vec![b'C', 0x04]);
         assert_eq!(keys_of(&bound, C::LeftTrigger), vec![0x02]);
         assert_eq!(keys_of(&bound, C::RightTrigger), vec![0x01]);
+        assert_eq!(keys_of(&bound, C::RightStickUp), vec![b'I']);
+        assert_eq!(keys_of(&bound, C::RightStickDown), vec![b'K']);
+        assert_eq!(keys_of(&bound, C::RightStickLeft), vec![b'J']);
+        assert_eq!(keys_of(&bound, C::RightStickRight), vec![b'L']);
+        assert_eq!(b.minigame_vks, vec![b'G']);
     }
 
     #[test]
@@ -3001,13 +3287,13 @@ mod tests {
         assert!((dx.hypot(dy) - 1.0).abs() < 1e-5);
     }
 
+    static CAPTURE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[cfg(windows)]
     #[test]
     fn syskeydown_f10_releases_mouse_capture_without_releasing_on_other_syskeys() {
-        use std::sync::Mutex;
         use windows_sys::Win32::UI::WindowsAndMessaging as wm;
 
-        static CAPTURE_TEST_LOCK: Mutex<()> = Mutex::new(());
         let _guard = CAPTURE_TEST_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3087,5 +3373,154 @@ mod tests {
         crate::settings::set_menu_open_for_test(false);
         assert!(!handle_window_message(hwnd, wm::WM_MOUSEMOVE, 0, 0));
         assert!(!mouse_captured());
+    }
+
+    #[test]
+    fn minigame_toggle_cycles_on_edge_and_auto_clears_on_vehicle_exit() {
+        let mode = AtomicBool::new(false);
+        let was_down = AtomicBool::new(false);
+        let last_driver = AtomicBool::new(false);
+
+        // Rising edge toggles ON while in driver seat; holding keeps it ON.
+        assert!(update_minigame_toggle(&mode, &was_down, &last_driver, true, true));
+        assert!(update_minigame_toggle(&mode, &was_down, &last_driver, true, true));
+        assert!(update_minigame_toggle(&mode, &was_down, &last_driver, true, false));
+
+        // Second rising edge toggles OFF.
+        assert!(!update_minigame_toggle(&mode, &was_down, &last_driver, true, true));
+        assert!(!update_minigame_toggle(&mode, &was_down, &last_driver, true, false));
+
+        // Toggle ON while hotwiring inside vehicle, then exit vehicle -> auto-clears cleanly.
+        assert!(update_minigame_toggle(&mode, &was_down, &last_driver, true, true));
+        assert!(update_minigame_toggle(&mode, &was_down, &last_driver, true, false));
+        assert!(!update_minigame_toggle(&mode, &was_down, &last_driver, false, false));
+
+        // On foot: stays ON across polls for lockpicking/hacking until toggled off.
+        assert!(update_minigame_toggle(&mode, &was_down, &last_driver, false, true));
+        assert!(update_minigame_toggle(&mode, &was_down, &last_driver, false, false));
+        assert!(!update_minigame_toggle(&mode, &was_down, &last_driver, false, true));
+    }
+
+    #[test]
+    fn virtual_right_stick_holds_position_and_clamps_360_sweeps() {
+        let mut vs = VirtualRightStick::default();
+        // Move to 3 o'clock (positive X): holds steady when dx == 0, dy == 0.
+        let (x1, y1) = vs.step(100.0, 0.0, 1.0, false, false);
+        assert!(x1 > 0.4 && x1 < 0.5 && y1.abs() < 1e-6);
+        let (x2, y2) = vs.step(0.0, 0.0, 1.0, false, false);
+        assert_eq!((x2, y2), (x1, y1), "must hold position when mouse stops");
+
+        // Large diagonal sweep clamps to unit circle without windup.
+        let (x3, y3) = vs.step(500.0, -500.0, 1.0, false, false);
+        assert!((x3.hypot(y3) - 1.0).abs() < 1e-5);
+        assert!(x3 > 0.0 && y3 > 0.0);
+
+        // Moving left immediately pulls back inward (no overshoot windup).
+        let (x4, _) = vs.step(-100.0, 0.0, 1.0, false, false);
+        assert!(x4 < x3);
+
+        // Radial menu mode scales responsively and resets cleanly on exit.
+        vs.reset();
+        let (rx, ry) = vs.step(0.0, -100.0, 1.0, false, true);
+        assert!(rx.abs() < 1e-6 && (ry - 0.6).abs() < 1e-5);
+        vs.reset();
+        assert!(!vs.active && vs.x == 0.0 && vs.y == 0.0);
+    }
+
+    #[test]
+    fn hotwire_dual_trigger_bumper_and_altgr_minigame_translation() {
+        let cfg = build_bindings(&HashMap::new());
+        // On foot / Minigame Mode: dual-bumper Tab+Q and M4+M5 both emit LB | RB.
+        assert_eq!(
+            eval_buttons(&cfg, &[ks(0x09), ks(b'Q')], 0, false, false, true),
+            LEFT_SHOULDER | RIGHT_SHOULDER
+        );
+        assert_eq!(
+            eval_buttons(&cfg, &[], MB_X1 | MB_X2, false, false, true),
+            LEFT_SHOULDER | RIGHT_SHOULDER
+        );
+        // Normal driving: unclaimed X presses Xbox X while Space stays Handbrake (A).
+        assert_eq!(
+            eval_buttons(&cfg, &[ks(0x20), ks(b'X')], 0, true, false, false),
+            A | X
+        );
+        // European AltGr (RAlt + synthetic LCtrl) during right_stick_mouse hold must not press LS.
+        assert_eq!(
+            eval_buttons_with_opts(&cfg, &[ks(0xA5), ks(0xA2)], 0, false, false, true, true),
+            0
+        );
+        // Right stick keyboard rebind follows controls.ini and updates bound_keys().
+        let custom = build_bindings(&parse_ini_text("right_stick_up = Num8\nminigame_mode = B\n"));
+        assert_eq!(custom.right_stick_up, 0x68);
+        assert_eq!(custom.minigame_vks, vec![b'B']);
+        assert_eq!(
+            keys_of(&bound_keys_of(&custom), mivc_core::pad::PadControl::RightStickUp),
+            vec![0x68]
+        );
+    }
+
+    #[test]
+    fn mnk_pad_minigame_mode_handles_triggers_and_circular_sticks() {
+        let _guard = CAPTURE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        struct Reset {
+            captured: bool,
+            mb: u32,
+            minigame: bool,
+            was_down: bool,
+            last_driver: bool,
+            raw_dx: i32,
+            raw_dy: i32,
+        }
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                CAPTURED.store(self.captured, Ordering::Relaxed);
+                MOUSE_BUTTONS.store(self.mb, Ordering::Relaxed);
+                MINIGAME_MODE.store(self.minigame, Ordering::Relaxed);
+                MINIGAME_KEY_WAS_DOWN.store(self.was_down, Ordering::Relaxed);
+                LAST_DRIVER_SEAT.store(self.last_driver, Ordering::Relaxed);
+                RAW_DX.store(self.raw_dx, Ordering::Relaxed);
+                RAW_DY.store(self.raw_dy, Ordering::Relaxed);
+                VIRTUAL_RIGHT_STICK.lock().unwrap_or_else(|e| e.into_inner()).reset();
+            }
+        }
+        let _reset = Reset {
+            captured: CAPTURED.load(Ordering::Relaxed),
+            mb: MOUSE_BUTTONS.load(Ordering::Relaxed),
+            minigame: MINIGAME_MODE.load(Ordering::Relaxed),
+            was_down: MINIGAME_KEY_WAS_DOWN.load(Ordering::Relaxed),
+            last_driver: LAST_DRIVER_SEAT.load(Ordering::Relaxed),
+            raw_dx: RAW_DX.swap(0, Ordering::Relaxed),
+            raw_dy: RAW_DY.swap(0, Ordering::Relaxed),
+        };
+
+        CAPTURED.store(true, Ordering::Relaxed);
+        MINIGAME_MODE.store(false, Ordering::Relaxed);
+        MINIGAME_KEY_WAS_DOWN.store(false, Ordering::Relaxed);
+        LAST_DRIVER_SEAT.store(false, Ordering::Relaxed);
+
+        // Press G to toggle Minigame Mode ON, then sweep mouse and hold W+D + Z+X.
+        let _ = mnk_pad(&[ks(b'G')]);
+        assert!(minigame_mode_active());
+
+        RAW_DX.store(120, Ordering::Relaxed);
+        RAW_DY.store(0, Ordering::Relaxed);
+        let pad1 = mnk_pad(&[ks(b'W'), ks(b'D'), ks(b'Z'), ks(b'X')]);
+        assert_eq!((pad1.left_trigger, pad1.right_trigger), (1.0, 1.0));
+        assert!((pad1.left_x.hypot(pad1.left_y) - 1.0).abs() < 1e-5);
+        assert!(pad1.right_x > 0.4 && pad1.right_y.abs() < 1e-6);
+
+        // Mouse stops -> Right Stick holds steady; I+L keyboard override takes circular precedence.
+        let pad2 = mnk_pad(&[]);
+        assert_eq!((pad2.right_x, pad2.right_y), (pad1.right_x, pad1.right_y));
+        let pad3 = mnk_pad(&[ks(b'I'), ks(b'L')]);
+        assert!((pad3.right_x.hypot(pad3.right_y) - 1.0).abs() < 1e-5);
+        assert!(pad3.right_x > 0.6 && pad3.right_y > 0.6);
+
+        // Second G press toggles Minigame Mode OFF and resets VirtualRightStick.
+        let pad4 = mnk_pad(&[ks(b'G')]);
+        assert!(!minigame_mode_active());
+        assert_eq!((pad4.right_x, pad4.right_y), (0.0, 0.0));
     }
 }

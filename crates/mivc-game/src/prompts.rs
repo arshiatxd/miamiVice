@@ -14,8 +14,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use mivc_core::pad::{
-    PadControl, VK_BACK, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
-    fallback_key,
+    PadControl, VK_BACK, VK_DOWN, VK_ESCAPE, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT,
+    VK_RETURN, VK_RIGHT, VK_RMENU, VK_SPACE, VK_TAB, VK_UP, fallback_key,
 };
 use mivc_formats::gfx::{
     self, Change, Contour, Depth, Edge, Movie, Placement, Point, ShapeBody, Sprite,
@@ -183,12 +183,12 @@ fn key_label(virtual_key: u8) -> Option<&'static str> {
         VK_BACK => "\u{232B}",
         VK_TAB => "Tab",
         VK_RETURN => "\u{21B5}",
-        0x10 | 0xA0 | 0xA1 => "Shift",
-        0x11 | 0xA2 | 0xA3 => "Ctrl",
-        0x12 | 0xA4 | 0xA5 => "Alt",
+        0x10 | VK_LSHIFT | 0xA1 => "Shift",
+        0x11 | VK_LCONTROL | 0xA3 => "Ctrl",
+        0x12 | VK_LMENU | VK_RMENU => "Alt",
         0x14 => "Caps",
         VK_ESCAPE => "Esc",
-        0x20 => "Space",
+        VK_SPACE => "Space",
         0x21 => "PgUp",
         0x22 => "PgDn",
         0x23 => "End",
@@ -1151,7 +1151,8 @@ mod tests {
     fn hybrid_rdr2_gtav_keys_and_numpad_punctuation_have_prompt_labels() {
         for vk in [
             b'W', b'A', b'S', b'D', b'R', b'F', b'E', b'Q', b'C', b'V',
-            0xA0, 0x20, 0x09, 0xA2, 0x14, 0x01, 0x02, 0x04, 0x1B,
+            b'I', b'J', b'K', b'L',
+            0xA0, 0x20, 0x09, 0xA2, 0x14, 0x01, 0x02, 0x04, 0x05, 0x06, 0x1B,
             0x26, 0x28, 0x25, 0x27,
             0x60, 0x69, 0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, 0xC0, 0xDB, 0xDC, 0xDD, 0xDE,
         ] {
@@ -1162,6 +1163,77 @@ mod tests {
         assert_eq!(key_label(0xA2), Some("Ctrl"));
         assert_eq!(key_label(b'C'), Some("C"));
         assert_eq!(key_label(b'F'), Some("F"));
+        assert_eq!(key_label(0x05), Some("M4"));
+        assert_eq!(key_label(0x06), Some("M5"));
+    }
+
+    #[test]
+    fn all_minigame_and_right_stick_icons_render_exact_kbm_key_caps() {
+        use super::labels_for;
+        use mivc_core::pad::{
+            VK_DOWN, VK_ESCAPE, VK_LCONTROL, VK_LEFT, VK_LSHIFT, VK_RETURN, VK_RIGHT, VK_SPACE,
+            VK_TAB, VK_UP,
+        };
+        let bound = vec![
+            (PadControl::Menu, vec![VK_ESCAPE, b'P']),
+            (PadControl::View, vec![b'V', b'M']),
+            (PadControl::A, vec![VK_LSHIFT, VK_RETURN]),
+            (PadControl::B, vec![b'R', 0x08]),
+            (PadControl::X, vec![VK_SPACE]),
+            (PadControl::Y, vec![b'F', b'E']),
+            (PadControl::Up, vec![VK_UP]),
+            (PadControl::Down, vec![VK_DOWN]),
+            (PadControl::Left, vec![VK_LEFT]),
+            (PadControl::Right, vec![VK_RIGHT]),
+            (PadControl::LeftShoulder, vec![VK_TAB, 0x05]),
+            (PadControl::RightShoulder, vec![b'Q', 0x06]),
+            (PadControl::LeftStick, vec![VK_LCONTROL]),
+            (PadControl::RightStick, vec![b'C', 0x04]),
+            (PadControl::LeftTrigger, vec![0x02]),
+            (PadControl::RightTrigger, vec![0x01]),
+            (PadControl::LeftStickUp, vec![b'W']),
+            (PadControl::LeftStickDown, vec![b'S']),
+            (PadControl::LeftStickLeft, vec![b'A']),
+            (PadControl::LeftStickRight, vec![b'D']),
+            (PadControl::RightStickUp, vec![b'I']),
+            (PadControl::RightStickDown, vec![b'K']),
+            (PadControl::RightStickLeft, vec![b'J']),
+            (PadControl::RightStickRight, vec![b'L']),
+        ];
+
+        // Every single icon in ICONS (all 38 icons, including Right Stick 21..=24, 26..=29, 59)
+        // resolves to KB+M key-cap labels and lays out valid glyph contours.
+        let glyphs = squares("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\u{2190}\u{2191}\u{2192}\u{2193}abcefhilmnoprstu");
+        for &(icon_id, ctrls) in ICONS {
+            let resolved = labels_for(Some(&bound), ctrls)
+                .unwrap_or_else(|| panic!("icon_{icon_id} ({ctrls:?}) missing KB+M key-cap"));
+            assert!(
+                label(&resolved, &glyphs).is_some(),
+                "icon_{icon_id} failed glyph layout for {resolved:?}"
+            );
+        }
+
+        // Verify exact hotwire/minigame prompt key-caps.
+        assert_eq!(labels_for(Some(&bound), controls(21).unwrap()), Some(vec!["I"]));
+        assert_eq!(labels_for(Some(&bound), controls(22).unwrap()), Some(vec!["K"]));
+        assert_eq!(labels_for(Some(&bound), controls(23).unwrap()), Some(vec!["J"]));
+        assert_eq!(labels_for(Some(&bound), controls(24).unwrap()), Some(vec!["L"]));
+        assert_eq!(labels_for(Some(&bound), controls(26).unwrap()), Some(vec!["I", "J", "K", "L"]));
+        assert_eq!(labels_for(Some(&bound), controls(27).unwrap()), Some(vec!["I", "K"]));
+        assert_eq!(labels_for(Some(&bound), controls(28).unwrap()), Some(vec!["J", "L"]));
+        assert_eq!(labels_for(Some(&bound), controls(59).unwrap()), Some(vec!["I", "J", "K", "L"]));
+        assert_eq!(labels_for(Some(&bound), controls(34).unwrap()), Some(vec!["Tab"]));
+        assert_eq!(labels_for(Some(&bound), controls(35).unwrap()), Some(vec!["RMB"]));
+        assert_eq!(labels_for(Some(&bound), controls(36).unwrap()), Some(vec!["Q"]));
+        assert_eq!(labels_for(Some(&bound), controls(37).unwrap()), Some(vec!["LMB"]));
+
+        // Custom rebind updates the prompt key-cap dynamically.
+        let mut custom = bound;
+        custom.retain(|(c, _)| *c != PadControl::RightStickUp && *c != PadControl::LeftTrigger);
+        custom.push((PadControl::RightStickUp, vec![0x68])); // Num8
+        custom.push((PadControl::LeftTrigger, vec![b'Z', 0x02]));
+        assert_eq!(labels_for(Some(&custom), controls(21).unwrap()), Some(vec!["N8"]));
+        assert_eq!(labels_for(Some(&custom), controls(35).unwrap()), Some(vec!["Z"]));
     }
 
     #[test]
