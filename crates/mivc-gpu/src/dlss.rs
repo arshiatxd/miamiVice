@@ -140,68 +140,27 @@ fn asked_upscaler() -> u32 {
     }
 }
 
-/// Dynamic resolution's scale (`crate::drs`), as an `f32`'s bits; 0: none.
-static DRS_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+// --- Integration cleanup: remove bridge stubs once perf-engine DRS removal merges ---
 
-/// The render scale the settings ask for (the ceiling of dynamic resolution).
+/// The render scale the settings ask for.
+#[allow(dead_code)]
 pub(crate) fn asked_scale() -> f64 {
     f64::from(f32::from_bits(ASKED_SCALE.load(Relaxed)))
 }
 
-// --- Seamless DRS Flash Suppression ---
+#[allow(dead_code)]
+pub(crate) fn note_drs_scale_change() {}
 
-/// Set when [`crate::drs`] updates dynamic render scale so the subsequent frame reset suppresses its white flash.
-static DRS_PENDING_RESET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Remaining post-reset frames hidden from SwapChain::Present while render targets & auto-exposure settle.
-static DRS_HIDE_FRAMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
-/// Marks a pending DRS render-scale change so the next frame reset hides its reset flash frames.
-pub(crate) fn note_drs_scale_change() {
-    DRS_PENDING_RESET.store(true, std::sync::atomic::Ordering::Release);
-}
-
-/// Whether DRS flash suppression (`MIVC_DRS_HIDE_FLASH`, default on) is active.
-fn drs_hide_flash_enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        !mivc_core::env("MIVC_DRS_HIDE_FLASH")
-            .ok()
-            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
-    })
-}
-
-/// Consumes one hidden reset-settle frame from [`DRS_HIDE_FRAMES`]; returns true while DWM should keep the last clean image.
+#[allow(dead_code)]
 pub(crate) fn consume_drs_hide_frame() -> bool {
-    let mut cur = DRS_HIDE_FRAMES.load(Relaxed);
-    while cur > 0 {
-        match DRS_HIDE_FRAMES.compare_exchange_weak(
-            cur,
-            cur - 1,
-            std::sync::atomic::Ordering::AcqRel,
-            Relaxed,
-        ) {
-            Ok(_) => return true,
-            Err(next) => cur = next,
-        }
-    }
     false
 }
 
-/// Dynamic resolution asks for `scale` (`None`: the settings' alone); taken at the title's frame reset as
-/// any change of scale is, never above the settings' scale.
-pub(crate) fn set_dynamic_scale(scale: Option<f64>) {
-    DRS_SCALE.store(scale.map_or(0, |s| (s as f32).to_bits()), Relaxed);
-}
-
-/// The scale asked for: the settings', or dynamic resolution's where it is lower.
-fn scale_bits() -> u32 {
-    let asked = ASKED_SCALE.load(Relaxed);
-    let dynamic = DRS_SCALE.load(Relaxed);
-    if dynamic != 0 && f32::from_bits(dynamic) < f32::from_bits(asked) { dynamic } else { asked }
-}
+#[allow(dead_code)]
+pub(crate) fn set_dynamic_scale(_scale: Option<f64>) {}
 
 fn asked_for() -> u64 {
-    u64::from(scale_bits()) | u64::from(asked_upscaler()) << UPSCALER_SHIFT
+    u64::from(ASKED_SCALE.load(Relaxed)) | u64::from(asked_upscaler()) << UPSCALER_SHIFT
 }
 
 /// Asks for an upscaler: [`OWN`], [`DLSS`] or [`FSR`]; `None` (or any other
@@ -336,9 +295,6 @@ pub fn resetting() {
     let asked = asked_for();
     let was = TAKEN.swap(asked, Relaxed);
     if was != asked {
-        if DRS_PENDING_RESET.swap(false, std::sync::atomic::Ordering::AcqRel) && drs_hide_flash_enabled() {
-            DRS_HIDE_FRAMES.store(2, std::sync::atomic::Ordering::Release);
-        }
         tracing::info!(
             upscaler = name(upscaler_of(asked)),
             scale = f32::from_bits(asked as u32),
@@ -1178,10 +1134,10 @@ impl History {
 // --- Upscaler handoff ---
 
 /// What every upscaler (DLSS, FSR, XeSS) is handed at a dispatch beyond the title's description, made
-/// sound across a change of size. Dynamic resolution ([`crate::drs`]) changes the render size at the
-/// title's frame reset: the title need not ask a reset on that dispatch, and its pre-exposure may still
-/// be 0 there (its new targets start zeroed). A history of the old size reprojected into the new one, or
-/// a colour divided by a pre-exposure of 0, is the one frame much too bright or empty.
+/// sound across a change of size. An output or quality change alters the render size at the title's frame
+/// reset: the title need not ask a reset on that dispatch, and its pre-exposure may still be 0 there
+/// (its new targets start zeroed). A history of the old size reprojected into the new one, or a colour
+/// divided by a pre-exposure of 0, is the one frame much too bright or empty.
 #[derive(Debug, Default)]
 struct Handoff {
     /// Render and output size of the last dispatch.
@@ -1481,8 +1437,7 @@ pub extern "system" fn query(context: *mut *mut c_void, desc: *mut u8) -> u32 {
             if render == 0 || out.is_null() {
                 return FFX_PARAMETER;
             }
-            // As FSR: 8 times the ratio of pixel areas.
-            let count = (8.0f32 * (display as f32 / render as f32).powf(2.0)) as i32;
+            let count = jitter_phase_count(render, display);
             // SAFETY: the title's out pointer.
             unsafe { out.write(count) };
             FFX_OK
@@ -1543,17 +1498,48 @@ fn once_failed(what: &str, result: u32) {
     }
 }
 
-/// The perf-quality value for a render-to-output ratio. A size on the
-/// title's grid ([`GRID`]) lies a little to either side of its mode's
-/// ratio.
+/// The perf-quality value for a render-to-output ratio, aligned with
+/// `nvngx_dlss.dll`'s internal `ScalingRatio` thresholds (0.40, 0.54, 0.62,
+/// 0.70, 0.99) so `PerfQualityValue` always matches `Render.Subrect.Dimensions`.
 fn perf_quality(ratio: f32) -> i32 {
     match ratio {
-        r if r >= 0.98 => 5,  // DLAA
-        r if r >= 0.65 => 2,  // MaxQuality (0.667)
-        r if r >= 0.57 => 1,  // Balanced (0.58)
-        r if r >= 0.49 => 0,  // MaxPerf (0.5)
+        r if r >= 0.99 => 5,  // DLAA
+        r if r >= 0.70 => 4,  // UltraQuality (0.77)
+        r if r >= 0.62 => 2,  // MaxQuality (0.667)
+        r if r >= 0.54 => 1,  // Balanced (0.58)
+        r if r >= 0.40 => 0,  // MaxPerf (0.50)
         _ => 3,               // UltraPerformance (0.333)
     }
+}
+
+/// Whether `MIVC_DLSS_AUTO_EXPOSURE` explicitly disables DLSS internal auto-exposure.
+fn without_auto_exposure() -> bool {
+    static OFF: OnceLock<bool> = OnceLock::new();
+    *OFF.get_or_init(|| {
+        mivc_core::env("MIVC_DLSS_AUTO_EXPOSURE")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    })
+}
+
+/// Never enable `DLSS_AUTO_EXPOSURE` when the title supplies `ExposureTexture`
+/// (`has_exposure_texture`), because `nvngx_dlss.dll` overwrites `ExposureTexture`
+/// with its internal `AutoExposureTexture` when `DLSS_AUTO_EXPOSURE` is set.
+fn should_use_auto_exposure(has_exposure_texture: bool, disable_auto_exposure: bool) -> bool {
+    !disable_auto_exposure && !has_exposure_texture
+}
+
+/// DLSS features must match the active render and output sizes and exposure mode
+/// exactly so `PerfQualityValue` and `Width`/`Height` match `Render.Subrect.Dimensions`.
+fn feature_matches(
+    feature_render: [u32; 2],
+    feature_output: [u32; 2],
+    feature_auto_exposure: bool,
+    render: [u32; 2],
+    output: [u32; 2],
+    auto_exposure: bool,
+) -> bool {
+    feature_render == render && feature_output == output && feature_auto_exposure == auto_exposure
 }
 
 /// Makes a feature on `list` for a render size up to `render` and an output
@@ -1712,10 +1698,11 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     // SAFETY: made by `create_context`, alive until the title destroys it.
     let ctx = unsafe { &*ctx.cast::<Context>() };
     let title_list = read::<usize>(desc, 0x10) as This;
-    // `FfxApiResource`: the resource first, 0x30 bytes each.
-    let resource = |offset: usize| read::<usize>(desc, offset) as This;
-    let (color, depth, vectors, exposure, out) =
-        (resource(0x18), resource(0x48), resource(0x78), resource(0xA8), resource(0x138));
+    // `FfxApiResource`: 7 entries at 0x18 (0x30 bytes each; `state` at +0x28):
+    // colour, depth, motion vectors, exposure, reactive, transparency, output.
+    let named: [This; 7] = std::array::from_fn(|i| read::<usize>(desc, 0x18 + i * 0x30) as This);
+    let states: [u32; 7] = std::array::from_fn(|i| read::<u32>(desc, 0x18 + i * 0x30 + 0x28));
+    let (color, depth, vectors, exposure, out) = (named[0], named[1], named[2], named[3], named[6]);
     let mut jitter: [f32; 2] = [read(desc, 0x168), read(desc, 0x16C)];
     if ctx.fsr.is_none() && ctx.xess.is_none() && NGX.get().is_some_and(|ngx| ngx.negate_jitter) {
         jitter = [-jitter[0], -jitter[1]];
@@ -1788,10 +1775,31 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     let mut code = FFX_ERROR;
     let mut ran = false;
     let (title_depth, title_vectors) = (depth, vectors);
+    let needs = |i: usize| {
+        if i == 6 {
+            crate::ffx::STATE_UNORDERED_ACCESS
+        } else {
+            crate::ffx::STATE_COMPUTE_READ
+        }
+    };
     crate::list::with_state(title_list, |list, state| {
         ran = true;
+        // --- DLSS Resource Transitions & Lookup ---
+        // NGX expects inputs in NON_PIXEL_SHADER_RESOURCE and Output in UNORDERED_ACCESS;
+        // `HostList::uses` emits no barriers for title textures, so transition like FSR/XeSS.
+        let moved: Vec<(usize, u32, u32)> = (0..7)
+            .filter(|&i| !named[i].is_null() && crate::resource::host_side(named[i]).is_some())
+            .filter(|&i| states[i] & needs(i) == 0)
+            .map(|i| (i, crate::fsr::legacy_state(states[i]), crate::fsr::legacy_state(needs(i))))
+            .collect();
+        for &(i, from, to) in &moved {
+            crate::barriers::title_transition(list, named[i] as usize, u32::MAX, from, to);
+        }
         let found = (input(list, color), input(list, depth), input(list, vectors), output(list, out));
         let (Some(color), Some(depth), Some(vectors), Some(out)) = found else {
+            for &(i, from, to) in &moved {
+                crate::barriers::title_transition(list, named[i] as usize, u32::MAX, to, from);
+            }
             SKIPPED.fetch_add(1, Relaxed);
             static SAID: AtomicBool = AtomicBool::new(false);
             if !SAID.swap(true, Relaxed) {
@@ -1807,26 +1815,22 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             return;
         };
         let exposure = input(list, exposure);
+        let reactive = input(list, named[4]);
+        let transparency = input(list, named[5]);
         if exposure.is_none() {
             NO_EXPOSURE.fetch_add(1, Relaxed);
         }
         let raw = list.list.as_raw();
-        let wanted_render = [ctx.max_render[0].max(render[0]), ctx.max_render[1].max(render[1])];
-        // The feature for these sizes, made on this list if it is not yet.
-        // NGX's creation records into the list (`make_feature`), failed or
-        // not: the list's state is NGX's from then on.
+        // Size the NGX feature to the exact active render dimensions rather than `ctx.max_render`,
+        // avoiding DLAA (`PerfQualityValue = 5`) mismatches whenever `render_res < output_res`.
         let mut made_here = false;
         let (feature, old) = {
             let mut slot = ctx.feature.lock().unwrap_or_else(|e| e.into_inner());
-            // With no exposure texture the feature finds the exposure.
-            let auto_exposure = ctx.flags & FFX_AUTO_EXPOSURE != 0 || exposure.is_none();
+            let auto_exposure = should_use_auto_exposure(exposure.is_some(), without_auto_exposure());
             let fits = slot.as_ref().is_some_and(|f| {
-                f.output == upscale
-                    && render[0] <= f.render[0]
-                    && render[1] <= f.render[1]
-                    && (f.auto_exposure || !auto_exposure)
+                feature_matches(f.render, f.output, f.auto_exposure, render, upscale, auto_exposure)
             });
-            let asked = (wanted_render, upscale, auto_exposure);
+            let asked = (render, upscale, auto_exposure);
             let mut refused = ctx.refused.lock().unwrap_or_else(|e| e.into_inner());
             if fits {
                 (slot.clone(), None)
@@ -1836,7 +1840,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 made_here = true;
                 let made = {
                     let _held = lock();
-                    make_feature(ngx, ctx, raw, wanted_render, upscale, auto_exposure)
+                    make_feature(ngx, ctx, raw, render, upscale, auto_exposure)
                 };
                 *refused = made.is_none().then_some(asked);
                 let feature = made.map(Arc::new);
@@ -1851,6 +1855,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 // A failed creation may have set heaps, a root signature or
                 // a pipeline of NGX's: the title's next draw sets its own.
                 state.after_foreign(list);
+            }
+            for &(i, from, to) in &moved {
+                crate::barriers::title_transition(list, named[i] as usize, u32::MAX, to, from);
             }
             return;
         };
@@ -1874,6 +1881,11 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             map.set_resource(c"Depth", depth);
             map.set_resource(c"MotionVectors", vectors);
             map.set_resource(c"ExposureTexture", exposure.unwrap_or(std::ptr::null_mut()));
+            map.set_resource(
+                c"DLSS.Input.Bias.Current.Color.Mask",
+                reactive.unwrap_or(std::ptr::null_mut()),
+            );
+            map.set_resource(c"TransparencyMask", transparency.unwrap_or(std::ptr::null_mut()));
             let safe_jitter = sanitize_jitter(jitter);
             let safe_scale = sanitize_mv_scale(scale);
             let safe_pre_exposure = if handed.pre_exposure.is_finite() && handed.pre_exposure > 0.0 {
@@ -1931,6 +1943,10 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         } else {
             once_failed("evaluating", result);
         }
+        // Restore moved title resources (after `sharpen::record`, which expects `Output` in UAV).
+        for &(i, from, to) in &moved {
+            crate::barriers::title_transition(list, named[i] as usize, u32::MAX, to, from);
+        }
     });
     if !ran {
         SKIPPED.fetch_add(1, Relaxed);
@@ -1947,6 +1963,15 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
 }
 
 // --- DLSS Scalar Sanitizers ---
+/// Computes jitter phase count (`ceil(8 * (display / render)^2)`), matching
+/// FSR and NVIDIA DLSS guidelines so non-integer scale ratios never under-jitter.
+fn jitter_phase_count(render: u32, display: u32) -> i32 {
+    if render == 0 {
+        return 8;
+    }
+    (8.0f32 * (display as f32 / render as f32).powi(2)).ceil().max(1.0) as i32
+}
+
 /// Replaces non-finite jitter offsets with `0.0` before passing to NGX.
 fn sanitize_jitter(jitter: [f32; 2]) -> [f32; 2] {
     jitter.map(|v| if v.is_finite() { v } else { 0.0 })
@@ -1966,8 +1991,8 @@ fn sanitize_frame_ms(frame_ms: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        GRID, Handoff, History, render_size_for, sanitize_frame_ms, sanitize_jitter,
-        sanitize_mv_scale,
+        GRID, Handoff, History, feature_matches, jitter_phase_count, perf_quality, render_size_for,
+        sanitize_frame_ms, sanitize_jitter, sanitize_mv_scale, should_use_auto_exposure,
     };
 
     const NGX_SUCCESS: u32 = 1;
@@ -2021,7 +2046,7 @@ mod tests {
         handoff.evaluated(true);
         assert!(!handoff.take([1280, 720], [2560, 1440], false, 1.0).reset);
         handoff.evaluated(true);
-        // Dynamic resolution lowered the scale; the title asked no reset.
+        // Quality tier lowered the render size; the title asked no reset.
         assert!(handoff.take([1152, 648], [2560, 1440], false, 1.0).reset);
         handoff.evaluated(true);
         assert!(!handoff.take([1152, 648], [2560, 1440], false, 1.0).reset);
@@ -2094,11 +2119,42 @@ mod tests {
     }
 
     #[test]
-    fn drs_hide_frames_drain_exactly_two_frames_then_resume() {
-        super::DRS_HIDE_FRAMES.store(2, std::sync::atomic::Ordering::Release);
-        assert!(super::consume_drs_hide_frame());
-        assert!(super::consume_drs_hide_frame());
+    fn perf_quality_matches_ngx_scaling_ratios_and_exact_feature_match() {
+        assert_eq!(perf_quality(1.0), 5);
+        assert_eq!(perf_quality(0.77), 4);
+        assert_eq!(perf_quality(2.0 / 3.0), 2);
+        assert_eq!(perf_quality(0.58), 1);
+        assert_eq!(perf_quality(0.50), 0);
+        assert_eq!(perf_quality(1.0 / 3.0), 3);
+
+        assert!(feature_matches([1488, 832], [2560, 1440], true, [1488, 832], [2560, 1440], true));
+        // A DLAA/max_render feature must NOT match a scaled render size (`render_res < output_res`).
+        assert!(!feature_matches([2560, 1440], [2560, 1440], true, [1488, 832], [2560, 1440], true));
+        assert!(!feature_matches([1488, 832], [2560, 1440], true, [1488, 832], [2560, 1440], false));
+    }
+
+    #[test]
+    fn dlss_auto_exposure_defers_to_exposure_texture_and_env_override() {
+        assert!(!should_use_auto_exposure(true, false));
+        assert!(!should_use_auto_exposure(true, true));
+        assert!(should_use_auto_exposure(false, false));
+        assert!(!should_use_auto_exposure(false, true));
+    }
+
+    #[test]
+    fn jitter_phase_count_uses_ceiling_of_area_ratio() {
+        assert_eq!(jitter_phase_count(2560, 2560), 8);
+        assert_eq!(jitter_phase_count(1488, 2560), 24);
+        assert_eq!(jitter_phase_count(1280, 2560), 32);
+    }
+
+    #[test]
+    fn drs_bridge_stubs_remain_inactive() {
+        let before = super::asked_scale();
+        super::set_dynamic_scale(Some(0.33));
+        super::note_drs_scale_change();
         assert!(!super::consume_drs_hide_frame());
+        assert_eq!(super::asked_scale(), before);
     }
 }
 
