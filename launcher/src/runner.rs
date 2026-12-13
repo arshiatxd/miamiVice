@@ -549,7 +549,9 @@ pub fn build_launch_env(
     }
 
     let hdd_flag = if cfg.dstorage_hdd_io { "1" } else { "0" };
-    let ds_workers = if cfg.dstorage_hdd_io {
+    let ds_workers = if cfg.dstorage_workers > 0 {
+        cfg.dstorage_workers.clamp(1, 16) as usize
+    } else if cfg.dstorage_hdd_io {
         (hw.logical_cpus / 3).clamp(2, 4)
     } else {
         (hw.logical_cpus / 2).clamp(4, 8)
@@ -558,13 +560,19 @@ pub fn build_launch_env(
     env.insert("MIVC_DSTORAGE_HDD_MODE".into(), hdd_flag.into());
     env.insert("MIVC_DSTORAGE_HDD_ELEVATOR".into(), hdd_flag.into());
     if cfg.dstorage_hdd_io {
-        // Bound rotational concurrency and disable sequential read-ahead thrashing so real-time audio never crackles.
-        env.insert("MIVC_DSTORAGE_HDD_CONCURRENCY".into(), "2".into());
-        env.insert("MIVC_DSTORAGE_HDD_OVERLAPPED_QD".into(), "4".into());
+        // Bound rotational concurrency and coalesce nearby ranges so cutscenes & real-time audio never crackle.
+        let conc = cfg.hdd_concurrency.clamp(1, 8);
+        let qd = cfg.hdd_overlapped_qd.clamp(1, 63);
+        let gap_kb = cfg.hdd_merge_gap_kb.clamp(64, 2048);
+        let cache_mb = cfg.hdd_cache_mb.clamp(512, 8192);
+        env.insert("MIVC_DSTORAGE_HDD_CONCURRENCY".into(), conc.to_string());
+        env.insert("MIVC_DSTORAGE_HDD_OVERLAPPED_QD".into(), qd.to_string());
+        env.insert("MIVC_DSTORAGE_HDD_MERGE_GAP_KB".into(), gap_kb.to_string());
         env.insert("MIVC_DSTORAGE_HDD_FLAGS".into(), "none".into());
-        env.insert("MIVC_DSTORAGE_HDD_CACHE_MB".into(), "2560".into());
+        env.insert("MIVC_DSTORAGE_HDD_CACHE_MB".into(), cache_mb.to_string());
         env.insert("MIVC_HDD_AUDIO_PLAIN".into(), "1".into());
         env.insert("MIVC_HDD_AUDIO_GUARD".into(), "1".into());
+        env.insert("MIVC_HDD_PREFETCH".into(), if cfg.hdd_prefetch { "1" } else { "0" }.into());
     }
     env.insert("MIVC_DSTORAGE_STAGING_MB".into(), cfg.dstorage_staging_mb.to_string());
     if hw.is_16gb_or_less() {
@@ -683,18 +691,6 @@ pub fn build_launch_env(
         env.insert("MIVC_DLSS_PRESET".into(), dlss_preset.to_ascii_uppercase());
     }
     env.insert("MIVC_REFLEX".into(), cfg.reflex_mode.clone());
-    // Dynamic resolution: only with an upscaler, clamped against any active frame lock so DRS never fights a cap.
-    if cfg.upscaler != UpscalerChoice::Native && cfg.drs_target_fps > 0 {
-        let cap = if cfg.frame_lock == FRAME_LOCK_VSYNC {
-            60
-        } else if cfg.frame_lock > 0 && cfg.frame_lock <= FRAME_LOCK_MAX_CAP {
-            cfg.frame_lock
-        } else {
-            cfg.drs_target_fps
-        };
-        env.insert("MIVC_DRS_TARGET_FPS".into(), cfg.drs_target_fps.min(cap).to_string());
-        env.insert("MIVC_DRS_MIN".into(), format!("{:.2}", cfg.drs_min_scale.clamp(0.33, 1.0)));
-    }
     // AMD-only options: sent only when the card is AMD's, so a setting saved on one PC does nothing on another.
     if hw.vendor == crate::gpu::GpuVendor::Amd {
         env.insert("MIVC_ANTILAG2".into(), if cfg.amd_antilag2 { "1" } else { "0" }.into());
@@ -2710,6 +2706,8 @@ mod tests {
         assert_eq!(env_10g.get("MIVC_OPT_RECORD_PRIORITY").map(String::as_str), Some("1"));
         assert_eq!(env_10g.get("MIVC_LASTING_LIVE_WAIT_MS").map(String::as_str), Some("50"));
         assert!(!env_10g.contains_key("MIVC_KEPT_MIPS_MB"));
+        assert!(!env_10g.contains_key("MIVC_DRS_TARGET_FPS"));
+        assert!(!env_10g.contains_key("MIVC_DRS_MIN"));
 
         hw.vram_mb = 8_192;
         let env_8g = build_launch_env(&cfg, &hw, Some(GpuVendor::Nvidia));
@@ -2842,5 +2840,36 @@ mod tests {
         assert!(logs.iter().any(|l| l.contains("line_two")), "{logs:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_launch_env_emits_storage_tier_tunings_and_never_emits_drs() {
+        let hw = HardwareInfo {
+            logical_cpus: 12,
+            total_ram_mb: 16_384,
+            commit_limit_mb: 32_768,
+            game_is_hdd: true,
+            game_storage_kind: crate::gpu::StorageKind::Hdd5400,
+            ..HardwareInfo::default()
+        };
+        let mut cfg = LauncherConfig::default();
+        let _ = cfg.apply_streaming_auto_optimize_for_kinds(
+            &hw,
+            crate::gpu::StorageKind::Hdd5400,
+            "F: HDD (5400 RPM)",
+            crate::gpu::StorageKind::Hdd5400,
+            "F: HDD (5400 RPM)",
+            Some(200.0),
+        );
+        let env = build_launch_env(&cfg, &hw, Some(GpuVendor::Nvidia));
+        assert_eq!(env.get("MIVC_DSTORAGE_HDD_MODE").map(String::as_str), Some("1"));
+        assert_eq!(env.get("MIVC_DSTORAGE_WORKERS").map(String::as_str), Some("2"));
+        assert_eq!(env.get("MIVC_DSTORAGE_HDD_CONCURRENCY").map(String::as_str), Some("1"));
+        assert_eq!(env.get("MIVC_DSTORAGE_HDD_OVERLAPPED_QD").map(String::as_str), Some("2"));
+        assert_eq!(env.get("MIVC_DSTORAGE_HDD_MERGE_GAP_KB").map(String::as_str), Some("512"));
+        assert_eq!(env.get("MIVC_DSTORAGE_HDD_CACHE_MB").map(String::as_str), Some("1536"));
+        assert_eq!(env.get("MIVC_HDD_PREFETCH").map(String::as_str), Some("1"));
+        assert!(!env.contains_key("MIVC_DRS_TARGET_FPS"));
+        assert!(!env.contains_key("MIVC_DRS_MIN"));
     }
 }

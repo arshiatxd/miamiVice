@@ -558,7 +558,7 @@ fn draw_streaming_subtab(
     if !focus_key.starts_with("dstorage")
         && !matches!(
             focus_key.as_str(),
-            "staging_mb" | "stage_budget" | "texture_catchup" | "store_cap" | "hdd_layout" | "stream_budget" | "kept_mips" | "pipeline_workers" | "opt_record_priority" | "opus_async" | "lasting_live_wait_ms" | "vendor_cache" | "binary_cache" | "preload_launch" | "skip_pipeline_hold" | "zlib_unpack" | "ssd_shaders" | "ssd_pipelines"
+            "staging_mb" | "stage_budget" | "texture_catchup" | "hdd_prefetch" | "dstorage_workers" | "store_cap" | "hdd_layout" | "stream_budget" | "kept_mips" | "pipeline_workers" | "opt_record_priority" | "opus_async" | "lasting_live_wait_ms" | "vendor_cache" | "binary_cache" | "preload_launch" | "skip_pipeline_hold" | "zlib_unpack" | "ssd_shaders" | "ssd_pipelines"
         )
     {
         *focus_key = "dstorage_hdd".into();
@@ -658,6 +658,43 @@ fn draw_streaming_subtab(
             );
             if f_tc {
                 *focus_key = "texture_catchup".into();
+            }
+
+            let (_, f_pf) = console_toggle_row(
+                ui,
+                pal,
+                focus_key == "hdd_prefetch",
+                !cfg.dstorage_hdd_io,
+                "HDD Standby RAM Prefetch",
+                &mut cfg.hdd_prefetch,
+            );
+            if f_pf {
+                *focus_key = "hdd_prefetch".into();
+            }
+
+            let ds_counts = [0u32, 2, 3, 4, 6, 8];
+            let ds_idx = ds_counts.iter().position(|w| *w == cfg.dstorage_workers).unwrap_or(0);
+            let ds_lbl = if ds_counts[ds_idx] == 0 {
+                "Auto".to_owned()
+            } else {
+                format!("{} threads", ds_counts[ds_idx])
+            };
+            let (d_ds, f_ds) = console_stepper_row(
+                ui,
+                pal,
+                focus_key == "dstorage_workers",
+                false,
+                "DirectStorage I/O Workers",
+                &ds_lbl,
+                ds_idx,
+                ds_counts.len(),
+            );
+            if f_ds {
+                *focus_key = "dstorage_workers".into();
+            }
+            if d_ds != 0 {
+                let next = (ds_idx as i32 + d_ds).rem_euclid(ds_counts.len() as i32) as usize;
+                cfg.dstorage_workers = ds_counts[next];
             }
 
             let caps = STORE_CAP_STEPS_GB;
@@ -818,14 +855,15 @@ fn draw_streaming_subtab(
                     hw.page_file_mb() as f64 / 1024.0
                 )
             };
+            let pagefile_small = hw.page_file_small(cfg.effective_console_series_x());
             ui.label(
                 RichText::new(commit_txt)
                     .size(11.5)
-                    .color(if hw.page_file_short() { pal.pink } else { pal.text_muted }),
+                    .color(if pagefile_small { pal.pink } else { pal.text_muted }),
             );
-            if hw.page_file_short() {
+            if pagefile_small {
                 ui.label(
-                    RichText::new("Page file under 8 GB: long sessions can run out of commit headroom. Set it to 8 to 16 GB on an SSD.")
+                    RichText::new("Commit/page file tight: set Windows page file to System managed or >=16 GB on an SSD.")
                         .size(11.5)
                         .color(pal.pink),
                 );

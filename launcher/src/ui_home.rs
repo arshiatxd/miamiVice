@@ -12,6 +12,8 @@ use crate::config::{
     frame_lock_label,
 };
 use crate::gpu::{GpuVendor, HardwareInfo};
+use crate::nvheap::HeapStatus;
+use crate::preflight::{PreflightCode, PreflightWarning};
 use crate::runner::{ActiveTask, WorkerState, scan_cache_stats, spawn_game, stop_worker_process};
 use crate::theme::{Palette, draw_task_action_icons, primary_btn, save_apply_btn};
 use crate::tour::TourAnchors;
@@ -27,16 +29,20 @@ pub struct HomeFrameActions {
     pub toast: Option<String>,
     pub save_requested: bool,
     pub refresh_game: bool,
+    pub fix_heap: bool,
+    pub refresh_cache: bool,
 }
 
 // --- Home Screen Renderer ---
-/// Renders the animated Vice sunset backdrop, update banner, progress bar, and Play/Gear dock.
+/// Renders the animated Vice sunset backdrop, update banner, preflight warning strip, progress bar, and Play/Gear dock.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_home_panel(
     ctx: &egui::Context,
     ui: &mut Ui,
     pal: &Palette,
     cfg: &mut LauncherConfig,
     hw: &HardwareInfo,
+    heap: &HeapStatus,
     worker: &Arc<Mutex<WorkerState>>,
     updater: &Arc<Mutex<crate::updater::UpdateState>>,
     bg_tex: Option<&TextureHandle>,
@@ -46,6 +52,8 @@ pub fn draw_home_panel(
     ui_progress: &mut f32,
     quick_popup_open: &mut bool,
     upd_notes_expanded: &mut bool,
+    preflight_expanded: &mut bool,
+    preflight_dismissed: &mut bool,
     status_toast: &str,
     anchors: &mut TourAnchors,
 ) -> HomeFrameActions {
@@ -93,6 +101,8 @@ pub fn draw_home_panel(
         let st = updater.lock().unwrap_or_else(|e| e.into_inner());
         (st.status.clone(), st.dismissed)
     };
+    let upd_banner_visible = !upd_dismissed
+        && !matches!(upd_status, UpdateStatus::Idle | UpdateStatus::Checking | UpdateStatus::UpToDate);
     let mut upd_progress: Option<(f32, String)> = None;
     if !upd_dismissed {
         let faded = if pal.dark {
@@ -280,6 +290,26 @@ pub fn draw_home_panel(
                 }
             }
             UpdateStatus::Idle | UpdateStatus::Checking | UpdateStatus::UpToDate => {}
+        }
+    }
+
+    // --- Home Client-Preflight Overlay Strip ---
+    // Faint, non-blocking top-right warning strip matching `@preflight-overlay` codes & remediation hints.
+    if !*preflight_dismissed {
+        let warnings = crate::preflight::collect_warnings(cfg, hw, heap);
+        if !warnings.is_empty() {
+            draw_home_preflight_strip(
+                ui,
+                pal,
+                cfg,
+                hw,
+                full,
+                upd_banner_visible,
+                &warnings,
+                preflight_expanded,
+                preflight_dismissed,
+                &mut actions,
+            );
         }
     }
 
@@ -680,6 +710,164 @@ fn draw_quick_popup(
             });
         });
     });
+}
+
+/// Renders the faint top-right client-preflight strip and expandable remediation list on Home.
+#[allow(clippy::too_many_arguments)]
+fn draw_home_preflight_strip(
+    ui: &mut Ui,
+    pal: &Palette,
+    cfg: &mut LauncherConfig,
+    hw: &HardwareInfo,
+    full: Rect,
+    upd_banner_visible: bool,
+    warnings: &[PreflightWarning],
+    expanded: &mut bool,
+    dismissed: &mut bool,
+    actions: &mut HomeFrameActions,
+) {
+    let faded = if pal.dark {
+        Color32::from_rgba_unmultiplied(238, 212, 176, 178)
+    } else {
+        Color32::from_rgba_unmultiplied(92, 54, 42, 188)
+    };
+    let strip_bg = if pal.dark {
+        Color32::from_rgba_unmultiplied(24, 14, 38, 152)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 245, 236, 186)
+    };
+    let stroke_col = Color32::from_rgba_unmultiplied(faded.r(), faded.g(), faded.b(), 64);
+
+    let count = warnings.len();
+    let summary = if count == 1 {
+        format!("Preflight: {}", warnings[0].title)
+    } else {
+        format!("{count} preflight warnings: {}", warnings[0].title)
+    };
+    let top_y = if upd_banner_visible && full.width() < 920.0 {
+        full.top() + 48.0
+    } else {
+        full.top() + 14.0
+    };
+    let max_w = if upd_banner_visible && full.width() >= 920.0 {
+        (full.width() - 520.0).clamp(240.0, 390.0)
+    } else {
+        (full.width() - 40.0).clamp(240.0, 420.0)
+    };
+    let strip_rect = Rect::from_min_size(
+        Pos2::new(full.right() - 20.0 - max_w, top_y),
+        Vec2::new(max_w, 28.0),
+    );
+    ui.painter().rect(
+        strip_rect,
+        CornerRadius::same(7),
+        strip_bg,
+        Stroke::new(1.0_f32, stroke_col),
+        egui::StrokeKind::Inside,
+    );
+
+    let mut s_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(strip_rect.shrink2(Vec2::new(10.0, 2.0)))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    let (dot_r, _) = s_ui.allocate_exact_size(Vec2::new(12.0, 14.0), Sense::hover());
+    s_ui.painter().circle_filled(dot_r.center(), 3.8, faded);
+    let toggle_resp = s_ui.add(
+        egui::Button::new(RichText::new(summary).size(11.5).color(faded))
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::NONE)
+            .min_size(Vec2::new((max_w - 86.0).max(110.0), 22.0)),
+    );
+    if toggle_resp
+        .on_hover_text("Click to view preflight remediation hints")
+        .clicked()
+    {
+        *expanded = !*expanded;
+    }
+    s_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let hide_btn = egui::Button::new(RichText::new("x").size(11.0).color(faded))
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::NONE)
+            .min_size(Vec2::new(18.0, 20.0));
+        if ui.add(hide_btn).on_hover_text("Dismiss preflight notice").clicked() {
+            *expanded = false;
+            *dismissed = true;
+        }
+        let chev_lbl = if *expanded { "^" } else { "v" };
+        let chev_btn = egui::Button::new(RichText::new(chev_lbl).size(11.0).color(faded))
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::NONE)
+            .min_size(Vec2::new(18.0, 20.0));
+        if ui.add(chev_btn).clicked() {
+            *expanded = !*expanded;
+        }
+    });
+
+    if *expanded {
+        let drop_w = (full.width() - 40.0).clamp(300.0, 450.0);
+        let drop_h = (52.0 + (count as f32) * 66.0).clamp(118.0, 290.0);
+        let drop_rect = Rect::from_min_size(
+            Pos2::new(full.right() - 20.0 - drop_w, strip_rect.bottom() + 6.0),
+            Vec2::new(drop_w, drop_h),
+        );
+        let drop_bg = if pal.dark {
+            Color32::from_rgba_unmultiplied(18, 12, 34, 236)
+        } else {
+            Color32::from_rgba_unmultiplied(252, 246, 244, 242)
+        };
+        ui.painter().rect(
+            drop_rect,
+            CornerRadius::same(8),
+            drop_bg,
+            Stroke::new(1.0_f32, stroke_col),
+            egui::StrokeKind::Inside,
+        );
+        let mut d_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(drop_rect.shrink2(Vec2::new(12.0, 10.0)))
+                .layout(Layout::top_down(Align::LEFT)),
+        );
+        d_ui.horizontal(|ui| {
+            ui.label(RichText::new("Client Preflight Checks").size(12.5).strong().color(pal.peach));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.small_button("Close").clicked() {
+                    *expanded = false;
+                }
+            });
+        });
+        d_ui.add_space(4.0);
+        egui::ScrollArea::vertical()
+            .id_salt("home_preflight_scroll")
+            .max_height(drop_h - 44.0)
+            .auto_shrink([false, false])
+            .show(&mut d_ui, |ui| {
+                for w in warnings {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!("[{}]", w.code.as_str()))
+                                .size(10.5)
+                                .strong()
+                                .color(pal.cyan),
+                        );
+                        ui.label(RichText::new(&w.title).size(11.5).strong().color(pal.text));
+                    });
+                    ui.label(RichText::new(&w.detail).size(11.0).color(pal.text_muted));
+                    ui.label(RichText::new(format!("Fix: {}", w.hint)).size(11.0).color(pal.peach));
+                    if w.code == PreflightCode::NvidiaShaderHeapLow && ui.small_button("Fix Heap (2048 MiB)").clicked() {
+                        actions.fix_heap = true;
+                    } else if w.code == PreflightCode::CacheOnHdd && ui.small_button("Enable Pipelines On SSD").clicked() {
+                        cfg.pipelines_on_ssd = true;
+                        actions.save_requested = true;
+                        actions.refresh_cache = true;
+                        if let Some(ssd) = hw.fastest_ssd {
+                            actions.toast = Some(format!("Enabled Pipelines On SSD ({ssd}:) — click Save & Apply if needed."));
+                        }
+                    }
+                    ui.add_space(6.0);
+                }
+            });
+    }
 }
 
 /// Paints the minimalist gear glyph inside the Quick Settings button.

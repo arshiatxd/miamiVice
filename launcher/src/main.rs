@@ -11,6 +11,7 @@ mod modcatalog;
 mod modlib;
 mod modmanifest;
 mod nvheap;
+mod preflight;
 mod runner;
 mod saves;
 mod sm86;

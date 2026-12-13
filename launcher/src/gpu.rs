@@ -7,24 +7,28 @@ use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
 use windows::Win32::Graphics::Direct3D12::{
-    D3D12_FEATURE_DATA_D3D12_OPTIONS5, D3D12_RAYTRACING_TIER_NOT_SUPPORTED, D3D12CreateDevice,
-    ID3D12Device,
+    D3D12_FEATURE, D3D12_FEATURE_DATA_D3D12_OPTIONS5, D3D12_RAYTRACING_TIER_NOT_SUPPORTED,
+    D3D12CreateDevice, ID3D12Device,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IDXGIAdapter1, IDXGIFactory1,
-    IDXGIFactory6,
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+    IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIFactory6,
 };
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    BusTypeNvme, CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
     GetDiskFreeSpaceExW, OPEN_EXISTING,
 };
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Ioctl::{
-    DEVICE_SEEK_PENALTY_DESCRIPTOR, DEVICE_TRIM_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
-    STORAGE_PROPERTY_ID, STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty, StorageDeviceTrimProperty,
+    DEVICE_SEEK_PENALTY_DESCRIPTOR, DEVICE_TRIM_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY,
+    PropertyStandardQuery, STORAGE_ADAPTER_DESCRIPTOR, STORAGE_DEVICE_DESCRIPTOR,
+    STORAGE_PROPERTY_ID, STORAGE_PROPERTY_QUERY, StorageAdapterProperty,
+    StorageDeviceProperty, StorageDeviceSeekPenaltyProperty, StorageDeviceTrimProperty,
 };
+use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-use windows::core::PCWSTR;
+use windows::core::{Interface, PCSTR, PCWSTR};
 
 /// Enumerates active GPU vendor identifiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,6 +64,127 @@ pub enum GpuTier {
     High,
 }
 
+/// Video memory capacity buckets matching desktop/laptop GPU SKUs (6/8/10/12/16/24+ GB).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum VramTier {
+    Under6Gb,
+    Gb6,
+    Gb8,
+    Gb10,
+    Gb12,
+    Gb16,
+    Gb24Plus,
+}
+
+/// Classifies dedicated VRAM (MiB, accounting for DXGI reporting slightly under nominal GB).
+pub fn classify_vram(vram_mb: u64) -> VramTier {
+    if vram_mb < 5_500 {
+        VramTier::Under6Gb
+    } else if vram_mb <= 7_000 {
+        VramTier::Gb6
+    } else if vram_mb <= 9_500 {
+        VramTier::Gb8
+    } else if vram_mb <= 11_200 {
+        VramTier::Gb10
+    } else if vram_mb <= 14_500 {
+        VramTier::Gb12
+    } else if vram_mb <= 21_000 {
+        VramTier::Gb16
+    } else {
+        VramTier::Gb24Plus
+    }
+}
+
+/// CPU thread/architecture tier for crowd, LOD, and frame-pacing scaling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CpuTier {
+    Legacy,
+    Budget4C8T,
+    Mid6C12T,
+    High8C16T,
+    Ultra12CPlus,
+}
+
+impl CpuTier {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Legacy => "Low CPU",
+            Self::Budget4C8T => "Budget CPU",
+            Self::Mid6C12T => "Mid CPU",
+            Self::High8C16T => "High CPU",
+            Self::Ultra12CPlus => "Ultra CPU",
+        }
+    }
+}
+
+/// Classifies CPU compute tier from logical thread count, AVX2, and X3D cache model hint.
+pub fn classify_cpu(logical_cpus: usize, avx2_supported: bool, cpu_name: &str) -> CpuTier {
+    if logical_cpus <= 6 || !avx2_supported {
+        CpuTier::Legacy
+    } else if logical_cpus <= 8 {
+        CpuTier::Budget4C8T
+    } else if logical_cpus <= 12 {
+        CpuTier::Mid6C12T
+    } else if logical_cpus <= 16 {
+        if cpu_name.to_ascii_uppercase().contains("X3D") {
+            CpuTier::Ultra12CPlus
+        } else {
+            CpuTier::High8C16T
+        }
+    } else {
+        CpuTier::Ultra12CPlus
+    }
+}
+
+/// Detected storage medium class for Game and Cache volumes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StorageKind {
+    NvmeSsd,
+    #[default]
+    SataSsd,
+    Hdd7200,
+    Hdd5400,
+    HddUnknownRpm,
+    Unknown,
+}
+
+impl StorageKind {
+    pub fn is_hdd(self) -> bool {
+        matches!(self, Self::Hdd7200 | Self::Hdd5400 | Self::HddUnknownRpm)
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::NvmeSsd => "NVMe SSD",
+            Self::SataSsd => "SATA SSD",
+            Self::Hdd7200 => "HDD (7200 RPM)",
+            Self::Hdd5400 => "HDD (5400 RPM)",
+            Self::HddUnknownRpm => "HDD",
+            Self::Unknown => "Unknown (SSD assumed)",
+        }
+    }
+
+    /// Infers a storage tier from a legacy `(is_hdd, label)` hint for deterministic tests.
+    pub fn from_label_hint(is_hdd: bool, label: &str) -> Self {
+        let u = label.to_ascii_uppercase();
+        if is_hdd {
+            if u.contains("5400") || u.contains("5900") {
+                Self::Hdd5400
+            } else if u.contains("7200") {
+                Self::Hdd7200
+            } else {
+                Self::HddUnknownRpm
+            }
+        } else if u.contains("SATA") {
+            Self::SataSsd
+        } else if u.contains("NVME") || u.contains("SSD") {
+            Self::NvmeSsd
+        } else {
+            Self::SataSsd
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct GameValidation {
     pub exe_found: bool,
@@ -71,14 +196,20 @@ pub struct GameValidation {
 pub struct HardwareInfo {
     pub gpu_name: String,
     pub vendor: GpuVendor,
+    pub device_id: u32,
     pub vram_mb: u64,
     pub dxr_supported: bool,
+    pub driver_umd_version: Option<u64>,
+    pub d3d12_options22_byte_offset_views: Option<bool>,
+    pub on_wine: bool,
+    pub cpu_name: String,
     pub avx2_supported: bool,
     pub total_ram_mb: u64,
     /// Windows commit limit (RAM plus page file) in MiB, 0 when unknown.
     pub commit_limit_mb: u64,
     pub logical_cpus: usize,
     pub game_is_hdd: bool,
+    pub game_storage_kind: StorageKind,
     pub game_drive_label: String,
     pub gpu_tier: GpuTier,
     pub available_resolutions: Vec<(u32, u32)>,
@@ -93,13 +224,19 @@ impl Default for HardwareInfo {
         Self {
             gpu_name: "Unknown GPU".into(),
             vendor: GpuVendor::Nvidia,
+            device_id: 0,
             vram_mb: 8192,
             dxr_supported: false,
+            driver_umd_version: None,
+            d3d12_options22_byte_offset_views: None,
+            on_wine: false,
+            cpu_name: String::new(),
             avx2_supported: detect_avx2(),
             total_ram_mb: 16384,
             commit_limit_mb: 0,
             logical_cpus: 12,
             game_is_hdd: false,
+            game_storage_kind: StorageKind::NvmeSsd,
             game_drive_label: "Not Selected".into(),
             gpu_tier: GpuTier::Mid,
             available_resolutions: vec![
@@ -118,6 +255,16 @@ impl Default for HardwareInfo {
     }
 }
 
+struct AdapterProbe {
+    name: String,
+    vendor: GpuVendor,
+    device_id: u32,
+    vram_mb: u64,
+    dxr_supported: bool,
+    driver_umd_version: Option<u64>,
+    options22_byte_offset_views: Option<bool>,
+}
+
 impl HardwareInfo {
     pub fn detect(game_path_hint: Option<&str>) -> Self {
         let total_ram_mb = detect_ram_mb();
@@ -125,12 +272,14 @@ impl HardwareInfo {
         let logical_cpus = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(8);
+        let cpu_name = detect_cpu_name();
+        let on_wine = detect_on_wine();
 
         // --- Adapter choice: the card the runtime will use ---
         // The runtime makes its device on the first hardware adapter in Windows' high-performance
         // order (mivc-gpu `create_host_device`); reading the same one keeps an integrated AMD or
         // Intel GPU from being taken for the discrete card (MiniXS #531).
-        let mut best: Option<(String, GpuVendor, u64, bool)> = None;
+        let mut best: Option<AdapterProbe> = None;
         unsafe {
             if let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory6>() {
                 let mut i = 0u32;
@@ -156,35 +305,42 @@ impl HardwareInfo {
                     let Some(found) = describe_adapter(&adapter) else {
                         continue;
                     };
-                    if best.as_ref().is_none_or(|b| score(found.1, found.2) > score(b.1, b.2)) {
+                    if best.as_ref().is_none_or(|b| score(found.vendor, found.vram_mb) > score(b.vendor, b.vram_mb)) {
                         best = Some(found);
                     }
                 }
             }
         }
 
-        let (game_is_hdd, game_drive_label) = match game_path_hint.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(hint) => detect_storage_type(hint),
-            None => (false, "Not Selected".into()),
+        let (game_storage_kind, game_drive_label) = match game_path_hint.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(hint) => detect_storage_kind(hint),
+            None => (StorageKind::NvmeSsd, "Not Selected".into()),
         };
+        let game_is_hdd = game_storage_kind.is_hdd();
         let avx2_supported = detect_avx2();
         let (available_resolutions, native_resolution) = enumerate_display_resolutions();
         let refresh_hz = detect_refresh_hz();
         let fastest_ssd = detect_fastest_ssd();
 
         match best {
-            Some((gpu_name, vendor, vram_mb, dxr_supported)) => {
-                let gpu_tier = classify_gpu(&gpu_name, vram_mb);
+            Some(probe) => {
+                let gpu_tier = classify_gpu(&probe.name, probe.vram_mb);
                 Self {
-                    gpu_name,
-                    vendor,
-                    vram_mb,
-                    dxr_supported,
+                    gpu_name: probe.name,
+                    vendor: probe.vendor,
+                    device_id: probe.device_id,
+                    vram_mb: probe.vram_mb,
+                    dxr_supported: probe.dxr_supported,
+                    driver_umd_version: probe.driver_umd_version,
+                    d3d12_options22_byte_offset_views: probe.options22_byte_offset_views,
+                    on_wine,
+                    cpu_name,
                     avx2_supported,
                     total_ram_mb,
                     commit_limit_mb,
                     logical_cpus,
                     game_is_hdd,
+                    game_storage_kind,
                     game_drive_label,
                     gpu_tier,
                     available_resolutions,
@@ -194,11 +350,14 @@ impl HardwareInfo {
                 }
             }
             None => Self {
+                on_wine,
+                cpu_name,
                 avx2_supported,
                 total_ram_mb,
                 commit_limit_mb,
                 logical_cpus,
                 game_is_hdd,
+                game_storage_kind,
                 game_drive_label,
                 available_resolutions,
                 native_resolution,
@@ -210,9 +369,28 @@ impl HardwareInfo {
     }
 
     pub fn refresh_drive(&mut self, game_path: &str) {
-        let (is_hdd, label) = detect_storage_type(game_path);
-        self.game_is_hdd = is_hdd;
+        let (kind, label) = detect_storage_kind(game_path);
+        self.game_storage_kind = kind;
+        self.game_is_hdd = kind.is_hdd();
         self.game_drive_label = label;
+    }
+
+    pub fn vram_tier(&self) -> VramTier {
+        classify_vram(self.vram_mb)
+    }
+
+    pub fn cpu_tier(&self) -> CpuTier {
+        classify_cpu(self.logical_cpus, self.avx2_supported, &self.cpu_name)
+    }
+
+    pub fn effective_game_storage_kind(&self) -> StorageKind {
+        if self.game_is_hdd && !self.game_storage_kind.is_hdd() {
+            StorageKind::from_label_hint(true, &self.game_drive_label)
+        } else if !self.game_is_hdd && self.game_storage_kind.is_hdd() {
+            StorageKind::from_label_hint(false, &self.game_drive_label)
+        } else {
+            self.game_storage_kind
+        }
     }
 
     /// The page file size implied by the commit limit, in MiB (0 when the
@@ -224,11 +402,28 @@ impl HardwareInfo {
         self.commit_limit_mb.saturating_sub(self.total_ram_mb)
     }
 
-    /// Whether the page file is below the 8 GB the runtime needs: with
-    /// less, Windows commit headroom runs out in long sessions and the
-    /// runtime pauses pipeline and quad mask variant retention.
+    /// Whether the page file is below the 8 GB floor.
     pub fn page_file_short(&self) -> bool {
         self.commit_limit_mb != 0 && self.page_file_mb() < PAGE_FILE_MIN_MB
+    }
+
+    /// Contract-aligned page-file & commit headroom check matching `@preflight-overlay`:
+    /// warns when page file < 8 GiB, or when <= 16 GiB RAM / Series X profile has commit < 24 GiB.
+    pub fn page_file_small(&self, series_x: bool) -> bool {
+        self.commit_limit_mb != 0
+            && (self.page_file_mb() < PAGE_FILE_MIN_MB
+                || ((self.total_ram_mb <= 16_896 || series_x) && self.commit_limit_mb < 24_576))
+    }
+
+    /// Returns a concise reason when the GPU driver is outdated or lacks `D3D12_OPTIONS22` byte-offset views.
+    pub fn driver_outdated_reason(&self) -> Option<String> {
+        evaluate_driver_outdated(
+            self.vendor,
+            self.device_id,
+            self.driver_umd_version,
+            self.d3d12_options22_byte_offset_views,
+            self.on_wine,
+        )
     }
 
     pub fn is_8gb_tier(&self) -> bool {
@@ -261,9 +456,52 @@ impl HardwareInfo {
     }
 }
 
-/// Name, vendor, dedicated video memory (MiB) and ray tracing support of a hardware adapter;
-/// None for a software one (Microsoft Basic Render Driver).
-fn describe_adapter(adapter: &IDXGIAdapter1) -> Option<(String, GpuVendor, u64, bool)> {
+/// Evaluates driver freshness and `D3D12_OPTIONS22` support per `@preflight-overlay` contract.
+pub fn evaluate_driver_outdated(
+    vendor: GpuVendor,
+    device_id: u32,
+    umd_version: Option<u64>,
+    options22_byte_offset_views: Option<bool>,
+    on_wine: bool,
+) -> Option<String> {
+    if on_wine {
+        return None;
+    }
+    let is_amd_rdna3_or_4 = vendor == GpuVendor::Amd && (0x7440..=0x75FF).contains(&device_id);
+    if options22_byte_offset_views == Some(false)
+        && (matches!(vendor, GpuVendor::Nvidia | GpuVendor::Intel) || is_amd_rdna3_or_4)
+    {
+        return Some("GPU driver lacks D3D12_OPTIONS22 byte-offset buffer views".into());
+    }
+    let umd = umd_version?;
+    let a = ((umd >> 48) & 0xFFFF) as u32;
+    let b = ((umd >> 32) & 0xFFFF) as u32;
+    let c = ((umd >> 16) & 0xFFFF) as u32;
+    let d = (umd & 0xFFFF) as u32;
+
+    match vendor {
+        GpuVendor::Nvidia => {
+            let nv_ver = (c % 10) * 10_000 + d;
+            if nv_ver < 570_00 || (572_00..573_00).contains(&nv_ver) {
+                return Some(format!(
+                    "NVIDIA driver {}.{:02} is outdated or unstable (570+ and non-572.x recommended)",
+                    nv_ver / 100,
+                    nv_ver % 100
+                ));
+            }
+        }
+        GpuVendor::Amd => {
+            if a < 31 || (a == 32 && b == 0 && c == 21045 && d == 29003) {
+                return Some(format!("AMD driver {a}.{b}.{c}.{d} is outdated or crash-prone"));
+            }
+        }
+        _ => {}
+    }
+    None
+}
+
+/// Name, vendor, PCI ID, dedicated VRAM (MiB), DXR, UMD driver version, and `D3D12_OPTIONS22` support.
+fn describe_adapter(adapter: &IDXGIAdapter1) -> Option<AdapterProbe> {
     let desc = unsafe { adapter.GetDesc1() }.ok()?;
     if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
         return None;
@@ -277,63 +515,155 @@ fn describe_adapter(adapter: &IDXGIAdapter1) -> Option<(String, GpuVendor, u64, 
         _ => GpuVendor::Unknown,
     };
     let vram_mb = (desc.DedicatedVideoMemory as u64) >> 20;
-    #[allow(unused_unsafe)]
-    let dxr = unsafe { check_dxr(adapter, &name) };
-    Some((name, vendor, vram_mb, dxr))
+    let driver_umd_version = unsafe { adapter.CheckInterfaceSupport(&IDXGIDevice::IID) }
+        .ok()
+        .map(|v| v as u64);
+    let (dxr_supported, options22_byte_offset_views) = unsafe { check_d3d12_caps(adapter, &name) };
+    Some(AdapterProbe {
+        name,
+        vendor,
+        device_id: desc.DeviceId,
+        vram_mb,
+        dxr_supported,
+        driver_umd_version,
+        options22_byte_offset_views,
+    })
 }
 
 // --- GPU Tier Classification ---
-/// Classifies adapter compute tier using architecture family and VRAM capacity.
-fn classify_gpu(name: &str, vram_mb: u64) -> GpuTier {
+/// Checks whether `haystack` contains `token` bounded by non-alphanumeric characters
+/// so e.g. `"RX 570"` never matches `"RX 5700 XT"`.
+fn has_model_token(haystack: &str, token: &str) -> bool {
+    let mut start = 0;
+    while let Some(pos) = haystack[start..].find(token) {
+        let abs = start + pos;
+        let before_ok = abs == 0 || !haystack[..abs].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric());
+        let after = abs + token.len();
+        let after_ok = after == haystack.len() || !haystack[after..].chars().next().is_some_and(|c| c.is_ascii_alphanumeric());
+        if before_ok && after_ok {
+            return true;
+        }
+        start = abs + token.len();
+    }
+    false
+}
+
+/// Classifies adapter compute tier across desktop & laptop RTX 20/30/40/50, RX 5000/6000/7000/9000, and Intel Arc A/B.
+pub fn classify_gpu(name: &str, vram_mb: u64) -> GpuTier {
     let u = name.to_ascii_uppercase();
+    let is_laptop = u.contains("LAPTOP") || u.contains("MOBILE") || u.contains("MAX-Q");
+
+    // Integrated & legacy GPUs always stay Entry.
     if u.contains("GTX ")
-        || u.contains("RX 570")
-        || u.contains("RX 580")
-        || u.contains("RX 590")
-        || u.contains("RX 6400")
-        || u.contains("RX 6500")
-        || u.contains("RTX 2060")
-        || u.contains("RTX 3050")
-        || u.contains("RTX 5050")
-        || u.contains("ARC A380")
-        || vram_mb <= 6500
+        || u.contains("UHD GRAPHICS")
+        || u.contains("IRIS")
+        || u.contains("HD GRAPHICS")
+        || u.contains("RADEON(TM) GRAPHICS")
+        || u.contains("RADEON GRAPHICS")
+        || u.contains("VEGA ")
+        || has_model_token(&u, "610M")
+        || has_model_token(&u, "660M")
+        || has_model_token(&u, "680M")
+        || has_model_token(&u, "740M")
+        || has_model_token(&u, "760M")
+        || has_model_token(&u, "780M")
+        || has_model_token(&u, "860M")
+        || has_model_token(&u, "880M")
+        || has_model_token(&u, "890M")
     {
         return GpuTier::Entry;
     }
-    if u.contains("3080")
-        || u.contains("3090")
-        || u.contains("4070")
-        || u.contains("4080")
-        || u.contains("4090")
-        || u.contains("5070")
-        || u.contains("5080")
-        || u.contains("5090")
-        || u.contains("6800")
-        || u.contains("6900")
-        || u.contains("7800")
-        || u.contains("7900")
-        || u.contains("9070")
-        || (!u.contains("9060") && !u.contains("B570") && vram_mb >= 14_000)
+
+    let is_arc = u.contains("ARC");
+    // Explicit Entry desktop & laptop models.
+    if has_model_token(&u, "RX 470")
+        || has_model_token(&u, "RX 480")
+        || has_model_token(&u, "RX 570")
+        || has_model_token(&u, "RX 580")
+        || has_model_token(&u, "RX 590")
+        || has_model_token(&u, "RX 5300")
+        || has_model_token(&u, "RX 5500")
+        || has_model_token(&u, "RX 5600")
+        || has_model_token(&u, "RX 6300")
+        || has_model_token(&u, "RX 6400")
+        || has_model_token(&u, "RX 6500")
+        || has_model_token(&u, "RX 7300")
+        || has_model_token(&u, "RX 7400")
+        || has_model_token(&u, "RX 9050")
+        || has_model_token(&u, "RTX 2050")
+        || (has_model_token(&u, "RTX 2060") && !u.contains("SUPER"))
+        || has_model_token(&u, "RTX 3050")
+        || (has_model_token(&u, "RTX 3060") && is_laptop && vram_mb <= 6_500)
+        || has_model_token(&u, "RTX 4050")
+        || has_model_token(&u, "RTX 5050")
+        || (is_arc
+            && (has_model_token(&u, "A310")
+                || has_model_token(&u, "A350M")
+                || has_model_token(&u, "A370M")
+                || has_model_token(&u, "A380")))
+        || vram_mb <= 6_500
     {
-        return GpuTier::High;
+        return GpuTier::Entry;
     }
-    if u.contains("3060")
-        || u.contains("3070")
-        || u.contains("4060")
-        || u.contains("5060")
-        || u.contains("6600")
-        || u.contains("6700")
-        || u.contains("7600")
-        || u.contains("7700")
-        || u.contains("9060")
-        || u.contains("ARC A580")
-        || u.contains("ARC A750")
-        || u.contains("ARC A770")
-        || u.contains("ARC B570")
-        || u.contains("ARC B580")
+
+    // Mid-tier guards: keep RX 9060 XT (8/16 GB), RX 7600 XT (16 GB), RTX 4060 Ti (16 GB),
+    // RTX 5060 Ti (16 GB), Intel Arc A770 (16 GB), Arc B570/B580, and 8 GB laptop 70-class cards Mid.
+    if has_model_token(&u, "RX 5700")
+        || has_model_token(&u, "RX 6600")
+        || has_model_token(&u, "RX 6650")
+        || has_model_token(&u, "RX 6700")
+        || has_model_token(&u, "RX 6750")
+        || has_model_token(&u, "RX 6800M")
+        || has_model_token(&u, "RX 6850M")
+        || has_model_token(&u, "RX 7600")
+        || has_model_token(&u, "RX 7600S")
+        || has_model_token(&u, "RX 7700")
+        || has_model_token(&u, "RX 7700S")
+        || has_model_token(&u, "RX 9060")
+        || has_model_token(&u, "RTX 2060")
+        || has_model_token(&u, "RTX 2070")
+        || (has_model_token(&u, "RTX 2080") && !u.contains("TI"))
+        || has_model_token(&u, "RTX 3060")
+        || has_model_token(&u, "RTX 3070")
+        || (has_model_token(&u, "RTX 3080") && is_laptop && vram_mb < 14_000)
+        || has_model_token(&u, "RTX 4060")
+        || (has_model_token(&u, "RTX 4070") && is_laptop && vram_mb <= 9_500)
+        || has_model_token(&u, "RTX 5060")
+        || (has_model_token(&u, "RTX 5070") && is_laptop && !u.contains("TI") && vram_mb <= 9_500)
+        || (is_arc
+            && (has_model_token(&u, "A550M")
+                || has_model_token(&u, "A580")
+                || has_model_token(&u, "A730M")
+                || has_model_token(&u, "A750")
+                || has_model_token(&u, "A770")
+                || has_model_token(&u, "B570")
+                || has_model_token(&u, "B580")))
     {
         return GpuTier::Mid;
     }
+
+    // High-tier desktop & high-VRAM flagship laptop GPUs.
+    if has_model_token(&u, "RTX 2080 TI")
+        || has_model_token(&u, "TITAN RTX")
+        || has_model_token(&u, "RTX 3080")
+        || has_model_token(&u, "RTX 3090")
+        || has_model_token(&u, "RTX 4070")
+        || has_model_token(&u, "RTX 4080")
+        || has_model_token(&u, "RTX 4090")
+        || has_model_token(&u, "RTX 5070")
+        || has_model_token(&u, "RTX 5080")
+        || has_model_token(&u, "RTX 5090")
+        || has_model_token(&u, "RX 6800")
+        || has_model_token(&u, "RX 6900")
+        || has_model_token(&u, "RX 6950")
+        || has_model_token(&u, "RX 7800")
+        || has_model_token(&u, "RX 7900")
+        || has_model_token(&u, "RX 9070")
+        || vram_mb >= 14_000
+    {
+        return GpuTier::High;
+    }
+
     if vram_mb >= 11_000 { GpuTier::High } else { GpuTier::Mid }
 }
 
@@ -358,20 +688,78 @@ fn drive_is_hdd(seek_penalty: Option<bool>, trim: Option<bool>) -> Option<bool> 
     }
 }
 
-/// Queries Win32 storage properties to tell HDDs from SSD/NVMe drives. A drive whose type cannot be read
-/// counts as an SSD: the HDD options (sequential reader, elevator, catch-up) slow an SSD down, and a real HDD
-/// can turn them on in the Performance tab.
-pub fn detect_storage_type(path: &str) -> (bool, String) {
+/// Classifies storage medium into NVMe SSD, SATA SSD, 7200/5400 RPM HDD, or Unknown.
+pub fn classify_storage(
+    seek_penalty: Option<bool>,
+    trim: Option<bool>,
+    bus_type: Option<u8>,
+    product_id: Option<&str>,
+) -> StorageKind {
+    let nvme_bus = BusTypeNvme.0 as u8;
+    match drive_is_hdd(seek_penalty, trim) {
+        Some(true) => classify_hdd_rpm(product_id),
+        Some(false) => {
+            if bus_type == Some(nvme_bus) {
+                StorageKind::NvmeSsd
+            } else {
+                StorageKind::SataSsd
+            }
+        }
+        None => {
+            if bus_type == Some(nvme_bus) {
+                StorageKind::NvmeSsd
+            } else {
+                StorageKind::Unknown
+            }
+        }
+    }
+}
+
+fn classify_hdd_rpm(product_id: Option<&str>) -> StorageKind {
+    let Some(id) = product_id else {
+        return StorageKind::HddUnknownRpm;
+    };
+    let u = id.to_ascii_uppercase();
+    if u.contains("5400")
+        || u.contains("5900")
+        || u.contains("INTELLIPOWER")
+        || u.contains("WD20EZAZ")
+        || u.contains("WD40EZAZ")
+        || u.contains("ST2000DM005")
+        || u.contains("WD10SPZX")
+        || u.contains("ST1000LM")
+        || u.contains("ST2000LM")
+    {
+        StorageKind::Hdd5400
+    } else if u.contains("7200")
+        || u.contains("WD10EZEX")
+        || u.contains("WD20EZBX")
+        || u.contains("ST1000DM010")
+        || u.contains("ST2000DM008")
+        || u.contains("BARRACUDA PRO")
+        || u.contains("BLACK")
+        || u.contains("EXOS")
+        || u.contains("P300")
+        || u.contains("X300")
+    {
+        StorageKind::Hdd7200
+    } else {
+        StorageKind::HddUnknownRpm
+    }
+}
+
+/// Queries Win32 storage properties to distinguish NVMe SSD, SATA SSD, and 7200/5400 RPM HDDs.
+pub fn detect_storage_kind(path: &str) -> (StorageKind, String) {
     if path.trim().is_empty() {
-        return (false, "Not Selected".into());
+        return (StorageKind::NvmeSsd, "Not Selected".into());
     }
     let Some(letter) = drive_letter_of(path) else {
-        return (false, "Unknown (SSD assumed)".into());
+        return (StorageKind::Unknown, "Unknown (SSD assumed)".into());
     };
 
     let vol = format!(r"\\.\{letter}:");
     let wide: Vec<u16> = OsStr::new(&vol).encode_wide().chain(Some(0)).collect();
-    let (seek_penalty, trim) = unsafe {
+    let (seek_penalty, trim, bus_type, product_id) = unsafe {
         let Ok(handle) = CreateFileW(
             PCWSTR(wide.as_ptr()),
             0,
@@ -381,19 +769,66 @@ pub fn detect_storage_type(path: &str) -> (bool, String) {
             FILE_FLAGS_AND_ATTRIBUTES(0),
             None,
         ) else {
-            return (false, format!("{letter}: Unknown (SSD assumed)"));
+            return (StorageKind::Unknown, format!("{letter}: Unknown (SSD assumed)"));
         };
         let seek_penalty = query_storage::<DEVICE_SEEK_PENALTY_DESCRIPTOR>(handle, StorageDeviceSeekPenaltyProperty)
             .map(|d| d.IncursSeekPenalty);
         let trim = query_storage::<DEVICE_TRIM_DESCRIPTOR>(handle, StorageDeviceTrimProperty).map(|d| d.TrimEnabled);
+        let adapter_bus = query_storage::<STORAGE_ADAPTER_DESCRIPTOR>(handle, StorageAdapterProperty)
+            .map(|d| d.BusType);
+        let (dev_bus, product_id) = query_device_product_id(handle);
         let _ = CloseHandle(handle);
-        (seek_penalty, trim)
+        (seek_penalty, trim, adapter_bus.or(dev_bus), product_id)
     };
-    match drive_is_hdd(seek_penalty, trim) {
-        Some(true) => (true, format!("{letter}: HDD")),
-        Some(false) => (false, format!("{letter}: SSD/NVMe")),
-        None => (false, format!("{letter}: Unknown (SSD assumed)")),
+    let kind = classify_storage(seek_penalty, trim, bus_type, product_id.as_deref());
+    (kind, format!("{letter}: {}", kind.short_label()))
+}
+
+/// Queries Win32 storage properties to tell HDDs from SSD/NVMe drives. A drive whose type cannot be read
+/// counts as an SSD: the HDD options (sequential reader, elevator, catch-up) slow an SSD down, and a real HDD
+/// can turn them on in the Performance tab.
+pub fn detect_storage_type(path: &str) -> (bool, String) {
+    let (kind, label) = detect_storage_kind(path);
+    (kind.is_hdd(), label)
+}
+
+/// Reads `STORAGE_DEVICE_DESCRIPTOR` bus type and product ID string from an open volume handle.
+unsafe fn query_device_product_id(handle: HANDLE) -> (Option<u8>, Option<String>) {
+    let mut query = STORAGE_PROPERTY_QUERY {
+        PropertyId: StorageDeviceProperty,
+        QueryType: PropertyStandardQuery,
+        AdditionalParameters: [0],
+    };
+    let mut buf = [0u8; 512];
+    let mut bytes_returned = 0u32;
+    let ok = unsafe {
+        DeviceIoControl(
+            handle,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            Some((&raw mut query).cast()),
+            size_of::<STORAGE_PROPERTY_QUERY>() as u32,
+            Some(buf.as_mut_ptr().cast()),
+            buf.len() as u32,
+            Some(&raw mut bytes_returned),
+            None,
+        )
+    };
+    let len = bytes_returned as usize;
+    if ok.is_err() || len < size_of::<STORAGE_DEVICE_DESCRIPTOR>() || len > buf.len() {
+        return (None, None);
     }
+    let desc = unsafe { &*(buf.as_ptr().cast::<STORAGE_DEVICE_DESCRIPTOR>()) };
+    let bus = u8::try_from(desc.BusType.0).ok();
+    let offset = desc.ProductIdOffset as usize;
+    let product = if offset > 0 && offset < len {
+        let slice = &buf[offset..len];
+        let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+        let s = String::from_utf8_lossy(&slice[..end]).trim().to_string();
+        (!s.is_empty()).then_some(s)
+    } else {
+        None
+    };
+    (bus, product)
 }
 
 /// One storage property of an open volume, `None` where the driver does not answer.
@@ -586,32 +1021,82 @@ fn detect_ram_mb() -> u64 {
     }
 }
 
-unsafe fn check_dxr(adapter: &IDXGIAdapter1, name: &str) -> bool {
+fn detect_on_wine() -> bool {
+    unsafe {
+        let Ok(ntdll) = GetModuleHandleA(PCSTR(c"ntdll.dll".as_ptr().cast())) else {
+            return false;
+        };
+        !ntdll.is_invalid() && GetProcAddress(ntdll, PCSTR(c"wine_get_version".as_ptr().cast())).is_some()
+    }
+}
+
+fn detect_cpu_name() -> String {
+    let subkey: Vec<u16> = OsStr::new(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0")
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let val: Vec<u16> = OsStr::new("ProcessorNameString")
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let mut buf = [0u16; 128];
+    let mut bytes = (buf.len() * size_of::<u16>()) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(subkey.as_ptr()),
+            PCWSTR(val.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut bytes),
+        )
+    };
+    if status.is_ok() {
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        return String::from_utf16_lossy(&buf[..end]).trim().to_string();
+    }
+    String::new()
+}
+
+unsafe fn check_d3d12_caps(adapter: &IDXGIAdapter1, name: &str) -> (bool, Option<bool>) {
     let upper = name.to_ascii_uppercase();
-    if upper.contains("GTX ")
+    let skip_dxr = upper.contains("GTX ")
         || upper.contains("RX 580")
         || upper.contains("RX 570")
-        || upper.contains("RX 480")
-    {
-        return false;
-    }
+        || upper.contains("RX 480");
     let mut device: Option<ID3D12Device> = None;
     let res = unsafe { D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, &mut device) };
     if res.is_err() {
-        return false;
+        return (false, None);
     }
     let Some(dev) = device else {
-        return false;
+        return (false, None);
     };
-    let mut opts = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
-    let ok = unsafe {
+    let dxr = if skip_dxr {
+        false
+    } else {
+        let mut opts5 = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
+        let ok5 = unsafe {
+            dev.CheckFeatureSupport(
+                windows::Win32::Graphics::Direct3D12::D3D12_FEATURE_D3D12_OPTIONS5,
+                (&raw mut opts5).cast(),
+                size_of::<D3D12_FEATURE_DATA_D3D12_OPTIONS5>() as u32,
+            )
+        };
+        ok5.is_ok() && opts5.RaytracingTier != D3D12_RAYTRACING_TIER_NOT_SUPPORTED
+    };
+    // `D3D12_FEATURE_DATA_D3D12_OPTIONS22` (`D3D12_FEATURE(65)`): second BOOL is CreateByteOffsetViewsSupported.
+    let mut opts22 = [0i32; 4];
+    let ok22 = unsafe {
         dev.CheckFeatureSupport(
-            windows::Win32::Graphics::Direct3D12::D3D12_FEATURE_D3D12_OPTIONS5,
-            (&raw mut opts).cast(),
-            size_of::<D3D12_FEATURE_DATA_D3D12_OPTIONS5>() as u32,
+            D3D12_FEATURE(65),
+            opts22.as_mut_ptr().cast(),
+            size_of_val(&opts22) as u32,
         )
     };
-    ok.is_ok() && opts.RaytracingTier != D3D12_RAYTRACING_TIER_NOT_SUPPORTED
+    let byte_offset_views = ok22.is_ok().then_some(opts22[1] != 0);
+    (dxr, byte_offset_views)
 }
 
 /// Enumerates hardware display resolutions supported by the primary monitor output.
@@ -713,6 +1198,7 @@ pub const STORE_CAP_STEPS_GB: [u32; 8] = [0, 2, 4, 8, 16, 32, 64, 128];
 pub struct DriveInfo {
     pub letter: char,
     pub is_hdd: bool,
+    pub storage_kind: StorageKind,
     pub label: String,
     pub free_gb: f64,
     pub total_gb: f64,
@@ -769,9 +1255,10 @@ pub fn scan_fixed_drives() -> Vec<DriveInfo> {
         if dtype != DRIVE_FIXED {
             continue;
         }
-        let (is_hdd, label) = detect_storage_type(&root);
+        let (storage_kind, label) = detect_storage_kind(&root);
+        let is_hdd = storage_kind.is_hdd();
         let (free_gb, total_gb) = drive_space_gb(&root).unwrap_or((0.0, 0.0));
-        drives.push(DriveInfo { letter, is_hdd, label, free_gb, total_gb });
+        drives.push(DriveInfo { letter, is_hdd, storage_kind, label, free_gb, total_gb });
     }
     drives
 }
@@ -836,10 +1323,71 @@ mod tests {
 
     #[test]
     fn classify_gpu_covers_modern_mid_and_entry_cards() {
+        // NVIDIA RTX 20/30/40/50 desktop & laptop
+        assert_eq!(classify_gpu("NVIDIA GeForce RTX 2060", 6_144), GpuTier::Entry);
+        assert_eq!(classify_gpu("NVIDIA GeForce RTX 2060 SUPER", 8_192), GpuTier::Mid);
+        assert_eq!(classify_gpu("NVIDIA GeForce RTX 2080 Ti", 11_264), GpuTier::High);
+        assert_eq!(classify_gpu("NVIDIA GeForce RTX 3050", 8_192), GpuTier::Entry);
+        assert_eq!(classify_gpu("NVIDIA GeForce RTX 3060 Laptop GPU", 6_144), GpuTier::Entry);
+        assert_eq!(classify_gpu("NVIDIA GeForce RTX 3060", 12_288), GpuTier::Mid);
+        assert_eq!(classify_gpu("NVIDIA GeForce RTX 3070", 8_192), GpuTier::Mid);
+        assert_eq!(classify_gpu("NVIDIA GeForce RTX 3080", 10_051), GpuTier::High);
+        assert_eq!(classify_gpu("NVIDIA GeForce RTX 3080 Laptop GPU", 8_192), GpuTier::Mid);
+        assert_eq!(classify_gpu("NVIDIA GeForce RTX 4050 Laptop GPU", 6_144), GpuTier::Entry);
+        assert_eq!(classify_gpu("NVIDIA GeForce RTX 4060 Ti", 16_384), GpuTier::Mid);
+        assert_eq!(classify_gpu("NVIDIA GeForce RTX 4070 Laptop GPU", 8_192), GpuTier::Mid);
+        assert_eq!(classify_gpu("NVIDIA GeForce RTX 4070 SUPER", 12_288), GpuTier::High);
+        assert_eq!(classify_gpu("NVIDIA GeForce RTX 4080 Laptop GPU", 12_288), GpuTier::High);
+        assert_eq!(classify_gpu("NVIDIA GeForce RTX 4090", 24_564), GpuTier::High);
         assert_eq!(classify_gpu("NVIDIA GeForce RTX 5050", 8_192), GpuTier::Entry);
+        assert_eq!(classify_gpu("NVIDIA GeForce RTX 5060 Ti", 16_384), GpuTier::Mid);
+        assert_eq!(classify_gpu("NVIDIA GeForce RTX 5070 Laptop GPU", 8_192), GpuTier::Mid);
+        assert_eq!(classify_gpu("NVIDIA GeForce RTX 5070", 12_288), GpuTier::High);
+        assert_eq!(classify_gpu("NVIDIA GeForce RTX 5090", 32_607), GpuTier::High);
+
+        // AMD RX 5000/6000/7000/9000 (including RX 5700 non-collision & RX 9060 XT 16 GB guard)
+        assert_eq!(classify_gpu("AMD Radeon RX 5500 XT", 8_192), GpuTier::Entry);
+        assert_eq!(classify_gpu("AMD Radeon RX 5700 XT", 8_192), GpuTier::Mid);
+        assert_eq!(classify_gpu("AMD Radeon RX 6500 XT", 4_096), GpuTier::Entry);
+        assert_eq!(classify_gpu("AMD Radeon RX 6700 XT", 12_272), GpuTier::Mid);
+        assert_eq!(classify_gpu("AMD Radeon RX 6950 XT", 16_384), GpuTier::High);
+        assert_eq!(classify_gpu("AMD Radeon RX 7600 XT", 16_384), GpuTier::Mid);
+        assert_eq!(classify_gpu("AMD Radeon RX 7800 XT", 16_384), GpuTier::High);
         assert_eq!(classify_gpu("AMD Radeon RX 9060 XT", 16_384), GpuTier::Mid);
         assert_eq!(classify_gpu("AMD Radeon RX 9060 XT", 8_192), GpuTier::Mid);
-        assert_eq!(classify_gpu("Intel(R) Arc(TM) B570 Graphics", 10_240), GpuTier::Mid);
         assert_eq!(classify_gpu("AMD Radeon RX 9070 XT", 16_384), GpuTier::High);
+
+        // Intel Arc A/B series
+        assert_eq!(classify_gpu("Intel(R) Arc(TM) A380 Graphics", 6_144), GpuTier::Entry);
+        assert_eq!(classify_gpu("Intel(R) Arc(TM) A770 Graphics", 16_384), GpuTier::Mid);
+        assert_eq!(classify_gpu("Intel(R) Arc(TM) B570 Graphics", 10_240), GpuTier::Mid);
+        assert_eq!(classify_gpu("Intel(R) Arc(TM) B580 Graphics", 12_288), GpuTier::Mid);
+    }
+
+    #[test]
+    fn classify_storage_distinguishes_nvme_sata_and_hdd_rpms() {
+        let nvme = BusTypeNvme.0 as u8;
+        assert_eq!(classify_storage(Some(false), Some(true), Some(nvme), Some("Samsung SSD 990 PRO")), StorageKind::NvmeSsd);
+        assert_eq!(classify_storage(Some(false), Some(true), Some(11), Some("Samsung SSD 870 EVO")), StorageKind::SataSsd);
+        assert_eq!(classify_storage(Some(true), Some(false), Some(11), Some("WDC WD10EZEX-08WN4A0")), StorageKind::Hdd7200);
+        assert_eq!(classify_storage(Some(true), Some(false), Some(11), Some("WDC WD20EZAZ-00GGJB0")), StorageKind::Hdd5400);
+        assert_eq!(classify_storage(Some(true), Some(false), Some(11), Some("Generic Disk")), StorageKind::HddUnknownRpm);
+        assert_eq!(classify_storage(None, None, Some(11), None), StorageKind::Unknown);
+    }
+
+    #[test]
+    fn evaluate_driver_outdated_matches_preflight_contract() {
+        let v = |a: u64, b: u64, c: u64, d: u64| (a << 48 | b << 32 | c << 16 | d) as u64;
+        // NVIDIA < 570.00 or 572.x
+        assert!(evaluate_driver_outdated(GpuVendor::Nvidia, 0x2206, Some(v(32, 0, 15, 6636)), Some(true), false).is_some());
+        assert!(evaluate_driver_outdated(GpuVendor::Nvidia, 0x2206, Some(v(32, 0, 15, 7283)), Some(true), false).is_some());
+        assert!(evaluate_driver_outdated(GpuVendor::Nvidia, 0x2206, Some(v(32, 0, 15, 7602)), Some(true), false).is_none());
+        assert!(evaluate_driver_outdated(GpuVendor::Nvidia, 0x2206, Some(v(32, 0, 15, 7602)), Some(false), false).is_some());
+        // AMD RDNA 4 missing OPTIONS22 or crash-prone UMD
+        assert!(evaluate_driver_outdated(GpuVendor::Amd, 0x7550, Some(v(32, 0, 23033, 1002)), Some(false), false).is_some());
+        assert!(evaluate_driver_outdated(GpuVendor::Amd, 0x7550, Some(v(32, 0, 21045, 29003)), Some(true), false).is_some());
+        assert!(evaluate_driver_outdated(GpuVendor::Amd, 0x7550, Some(v(32, 0, 32029, 2010)), Some(true), false).is_none());
+        // Wine never triggers native Windows driver warning
+        assert!(evaluate_driver_outdated(GpuVendor::Nvidia, 0x2206, Some(v(32, 0, 15, 6636)), Some(false), true).is_none());
     }
 }

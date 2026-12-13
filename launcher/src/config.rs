@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::gpu::{GpuTier, GpuVendor, HardwareInfo};
+use crate::gpu::{CpuTier, GpuTier, GpuVendor, HardwareInfo, StorageKind, VramTier};
 
 // --- Display & Preset Enums ---
 
@@ -666,10 +666,6 @@ pub struct LauncherConfig {
     pub frame_gen_multiplier: u32,
     pub hudless_fg: bool,
     pub reflex_mode: String,
-    /// Dynamic resolution: the frame rate the render scale follows (`MIVC_DRS_TARGET_FPS`); 0 off.
-    pub drs_target_fps: u32,
-    /// Dynamic resolution's lowest render scale (`MIVC_DRS_MIN`).
-    pub drs_min_scale: f32,
     /// AMD Radeon Anti-Lag 2 (`MIVC_ANTILAG2`); sent only on an AMD card.
     pub amd_antilag2: bool,
     /// FSR frame generation through AMD's own swap chain (`MIVC_FSR_FG_PROXY`); sent only on an AMD card.
@@ -703,6 +699,18 @@ pub struct LauncherConfig {
     pub dstorage_staging_mb: u32,
     pub texture_stage_ms: u32,
     pub texture_catchup: bool,
+    /// Sequential boot/cutscene Standby RAM prefetcher on mechanical HDDs (`MIVC_HDD_PREFETCH`).
+    pub hdd_prefetch: bool,
+    /// DirectStorage worker thread count (`MIVC_DSTORAGE_WORKERS`, 0 = auto).
+    pub dstorage_workers: u32,
+    /// Concurrent non-audio HDD requests (`MIVC_DSTORAGE_HDD_CONCURRENCY`).
+    pub hdd_concurrency: u32,
+    /// Overlapped Win32 I/O queue depth on HDDs (`MIVC_DSTORAGE_HDD_OVERLAPPED_QD`).
+    pub hdd_overlapped_qd: u32,
+    /// Request coalescing gap in KiB on HDDs (`MIVC_DSTORAGE_HDD_MERGE_GAP_KB`).
+    pub hdd_merge_gap_kb: u32,
+    /// Small-read HDD store cache cap in MiB (`MIVC_DSTORAGE_HDD_CACHE_MB`).
+    pub hdd_cache_mb: u32,
     pub thin_threads: u32,
     pub pipeline_workers: u32,
     /// Prioritize GPU command recording worker queue scheduling (`MIVC_OPT_RECORD_PRIORITY`).
@@ -876,8 +884,6 @@ impl Default for LauncherConfig {
             frame_gen_multiplier: 2,
             hudless_fg: true,
             reflex_mode: "on".into(),
-            drs_target_fps: 0,
-            drs_min_scale: 0.5,
             amd_antilag2: false,
             amd_fsr_fg_proxy: false,
             ray_tracing: false,
@@ -907,6 +913,12 @@ impl Default for LauncherConfig {
             dstorage_staging_mb: 256,
             texture_stage_ms: 16,
             texture_catchup: false,
+            hdd_prefetch: true,
+            dstorage_workers: 0,
+            hdd_concurrency: 2,
+            hdd_overlapped_qd: 4,
+            hdd_merge_gap_kb: 256,
+            hdd_cache_mb: 2560,
             thin_threads: 0,
             pipeline_workers: 4,
             opt_record_priority: true,
@@ -1207,7 +1219,11 @@ impl LauncherConfig {
         self.skip_startup_pipeline_hold = false;
         self.ambient_light = true;
         self.hudless_fg = true;
-        self.dstorage_hdd_io = hw.game_is_hdd;
+
+        let storage_kind = hw.effective_game_storage_kind();
+        let slow_drive = storage_kind.is_hdd();
+        let slow_5400 = storage_kind == StorageKind::Hdd5400;
+        self.dstorage_hdd_io = slow_drive;
 
         let pick_res = |target_w: u32, target_h: u32| -> DisplayResolution {
             // Never past the screen: a larger output is scaled down by the
@@ -1229,10 +1245,22 @@ impl LauncherConfig {
             )
         };
 
-        let constrain_to_series_s = hw.vram_mb <= 10_500 && (hw.is_16gb_or_less() || hw.game_is_hdd);
+        let vram_tier = hw.vram_tier();
+        let cpu_tier = hw.cpu_tier();
+        let ram_constrained = hw.is_16gb_or_less();
+        let pagefile_tight = hw.page_file_small(true);
+        let constrain_to_series_s = hw.gpu_tier == GpuTier::Entry
+            || vram_tier <= VramTier::Gb6
+            || (vram_tier <= VramTier::Gb10 && (ram_constrained || slow_drive))
+            || (ram_constrained && pagefile_tight);
 
-        if (hw.gpu_tier == GpuTier::Entry && hw.vram_mb < 5_500) || hw.is_8gb_tier() {
-            let base = if hw.is_8gb_tier() { HardwarePreset::LowMaxFps } else { HardwarePreset::XboxSeriesS };
+        if (hw.gpu_tier == GpuTier::Entry && vram_tier == VramTier::Under6Gb) || hw.is_8gb_tier() {
+            // Extreme memory/VRAM constraint (<= 8 GB RAM or <= 4 GB Entry card): Series S / LowMaxFps safety.
+            let base = if hw.is_8gb_tier() {
+                HardwarePreset::LowMaxFps
+            } else {
+                HardwarePreset::XboxSeriesS
+            };
             self.apply_preset(base, hw);
             self.resolution = pick_res(1280, 720);
             self.upscale_quality = if hw.gpu_tier == GpuTier::Entry {
@@ -1247,27 +1275,33 @@ impl LauncherConfig {
             self.ambient_specular = false;
             self.motion_blur = false;
             self.anisotropic = 4;
-        } else if hw.gpu_tier == GpuTier::Mid || (hw.gpu_tier == GpuTier::Entry && hw.vram_mb >= 5_500) {
-            let base = if hw.vram_mb >= 8000 && !constrain_to_series_s {
+        } else if hw.gpu_tier == GpuTier::Mid || hw.gpu_tier == GpuTier::Entry {
+            let base = if vram_tier >= VramTier::Gb8 && !constrain_to_series_s {
                 HardwarePreset::XboxSeriesX
             } else {
                 HardwarePreset::XboxSeriesS
             };
             self.apply_preset(base, hw);
-            self.resolution = if hw.vram_mb >= 12_000 && !hw.is_16gb_or_less() && !hw.game_is_hdd && hw.logical_cpus > 12 {
+            // Mid-tier cards (including 16 GB RX 9060 XT / RTX 4060 Ti / 5060 Ti / Arc A770) never push 4K or RT.
+            self.resolution = if hw.gpu_tier == GpuTier::Mid
+                && vram_tier >= VramTier::Gb12
+                && !ram_constrained
+                && !slow_drive
+                && hw.logical_cpus > 12
+            {
                 pick_res(2560, 1440)
             } else {
                 pick_res(1920, 1080)
             };
             self.upscale_quality = if u64::from(self.resolution.width) * u64::from(self.resolution.height) > 1920 * 1080 {
                 UpscaleQuality::Balanced
-            } else if hw.vram_mb >= 11_000 {
+            } else if hw.gpu_tier == GpuTier::Mid && vram_tier >= VramTier::Gb12 {
                 UpscaleQuality::Quality
             } else {
                 UpscaleQuality::Balanced
             };
-            self.shadow_quality = 2;
-            self.reflection_quality = 2;
+            self.shadow_quality = if hw.gpu_tier == GpuTier::Entry && vram_tier <= VramTier::Gb6 { 1 } else { 2 };
+            self.reflection_quality = if hw.gpu_tier == GpuTier::Entry && vram_tier <= VramTier::Gb6 { 1 } else { 2 };
             self.water_quality = 1;
             self.ray_tracing = false;
             self.ambient_specular = true;
@@ -1280,18 +1314,22 @@ impl LauncherConfig {
                 HardwarePreset::XboxSeriesX
             };
             self.apply_preset(base, hw);
-            self.resolution = if hw.vram_mb >= 20_000 && !hw.is_16gb_or_less() && !hw.game_is_hdd && hw.logical_cpus > 12 {
+            self.resolution = if vram_tier >= VramTier::Gb24Plus
+                && !ram_constrained
+                && !slow_drive
+                && hw.logical_cpus > 12
+            {
                 pick_res(3840, 2160)
-            } else if hw.vram_mb >= 14_000 && !hw.is_16gb_or_less() && !hw.game_is_hdd {
+            } else if vram_tier >= VramTier::Gb12 && !ram_constrained && !slow_drive {
                 pick_res(2560, 1440)
             } else {
                 pick_res(1920, 1080)
             };
-            // Use Quality on 10 GB cards / 16 GB RAM / HDD at 1080p for sharper throughput; reserve DLAA for headroom systems.
+            // Reserve DLAA for 1080p high-VRAM headroom systems; 10 GB cards / 16 GB RAM / HDD use Quality.
             self.upscale_quality = if u64::from(self.resolution.width) * u64::from(self.resolution.height) <= 1920 * 1080
-                && hw.vram_mb > 10_500
-                && !hw.is_16gb_or_less()
-                && !hw.game_is_hdd
+                && vram_tier >= VramTier::Gb12
+                && !ram_constrained
+                && !slow_drive
             {
                 UpscaleQuality::DlaaNative
             } else {
@@ -1300,129 +1338,131 @@ impl LauncherConfig {
             self.shadow_quality = 3;
             self.reflection_quality = 3;
             self.water_quality = 1;
-            // Disable RT on HDD so BVH streaming does not contend with spinning-disk reads.
+            // Disable RT on HDD or tight pagefile so BVH streaming never contends with disk reads or commit headroom.
             self.ray_tracing = hw.dxr_supported
-                && hw.vram_mb >= 12_000
+                && vram_tier >= VramTier::Gb12
                 && hw.logical_cpus > 12
-                && !hw.is_16gb_or_less()
-                && !hw.game_is_hdd;
+                && !ram_constrained
+                && !slow_drive
+                && !pagefile_tight;
             self.ambient_specular = true;
             self.motion_blur = true;
             self.anisotropic = 16;
         }
 
         // --- CPU & Storage Density Scaling ---
-        let slow_drive = hw.game_is_hdd;
-        let cpu_tier = if hw.logical_cpus <= 6 || !hw.avx2_supported {
-            self.cpu_draw_boost = true;
-            self.draw_scale = 0.55;
-            self.crowd_density = 0.30;
-            self.traffic_density = 0.30;
-            self.population_density = 0.35;
-            self.vehicle_density = 0.35;
-            self.lod_scale = 0.50;
-            self.grass_lod = 0.25;
-            self.small_cull_threshold = 3.0;
-            self.shadow_quality = 1;
-            "Low CPU"
-        } else if hw.logical_cpus <= 8 {
-            // 4C/8T quad-core CPUs need tighter draw/crowd budgets than 6C/12T to avoid frame stalls.
-            self.cpu_draw_boost = true;
-            self.draw_scale = if slow_drive { 0.40 } else { 0.60 };
-            self.crowd_density = if slow_drive { 0.30 } else { 0.45 };
-            self.traffic_density = if slow_drive { 0.30 } else { 0.45 };
-            self.population_density = if slow_drive { 0.40 } else { 0.50 };
-            self.vehicle_density = if slow_drive { 0.40 } else { 0.50 };
-            self.lod_scale = if slow_drive { 0.40 } else { 0.60 };
-            self.grass_lod = if slow_drive { 0.25 } else { 0.35 };
-            self.small_cull_threshold = if slow_drive { 3.0 } else { 2.5 };
-            self.shadow_quality = self.shadow_quality.min(if slow_drive { 1 } else { 2 });
-            "Budget CPU"
-        } else if hw.logical_cpus <= 12 {
-            self.cpu_draw_boost = true;
-            self.draw_scale = if slow_drive { 0.45 } else { 0.70 };
-            self.crowd_density = if slow_drive { 0.35 } else { 0.55 };
-            self.traffic_density = if slow_drive { 0.35 } else { 0.55 };
-            self.population_density = if slow_drive { 0.45 } else { 0.60 };
-            self.vehicle_density = if slow_drive { 0.45 } else { 0.60 };
-            self.lod_scale = if slow_drive { 0.45 } else { 0.70 };
-            self.grass_lod = if slow_drive { 0.25 } else { 0.45 };
-            self.small_cull_threshold = if slow_drive { 3.0 } else { 2.0 };
-            if slow_drive {
-                self.shadow_quality = self.shadow_quality.min(1);
+        let cpu_label = cpu_tier.label();
+        match cpu_tier {
+            CpuTier::Legacy => {
+                self.cpu_draw_boost = true;
+                self.draw_scale = 0.55;
+                self.crowd_density = 0.30;
+                self.traffic_density = 0.30;
+                self.population_density = 0.35;
+                self.vehicle_density = 0.35;
+                self.lod_scale = 0.50;
+                self.grass_lod = 0.25;
+                self.small_cull_threshold = 3.0;
+                self.shadow_quality = 1;
             }
-            "Mid CPU"
-        } else if hw.logical_cpus <= 16 {
-            self.cpu_draw_boost = false;
-            self.draw_scale = 0.95;
-            self.crowd_density = 0.85;
-            self.traffic_density = 0.85;
-            self.population_density = 0.90;
-            self.vehicle_density = 0.90;
-            self.lod_scale = 0.95;
-            self.grass_lod = 0.75;
-            self.small_cull_threshold = 1.15;
-            "High CPU"
-        } else {
-            self.cpu_draw_boost = false;
-            self.draw_scale = 1.0;
-            self.crowd_density = 1.0;
-            self.traffic_density = 1.0;
-            self.population_density = 1.0;
-            self.vehicle_density = 1.0;
-            self.lod_scale = 1.0;
-            self.grass_lod = 0.90;
-            self.small_cull_threshold = 1.0;
-            "Ultra CPU"
-        };
+            CpuTier::Budget4C8T => {
+                // 4C/8T quad-core CPUs need tighter draw/crowd budgets than 6C/12T to avoid frame stalls.
+                self.cpu_draw_boost = true;
+                self.draw_scale = if slow_drive { 0.40 } else { 0.60 };
+                self.crowd_density = if slow_drive { 0.30 } else { 0.45 };
+                self.traffic_density = if slow_drive { 0.30 } else { 0.45 };
+                self.population_density = if slow_drive { 0.40 } else { 0.50 };
+                self.vehicle_density = if slow_drive { 0.40 } else { 0.50 };
+                self.lod_scale = if slow_drive { 0.40 } else { 0.60 };
+                self.grass_lod = if slow_drive { 0.25 } else { 0.35 };
+                self.small_cull_threshold = if slow_drive { 3.0 } else { 2.5 };
+                self.shadow_quality = self.shadow_quality.min(if slow_drive { 1 } else { 2 });
+            }
+            CpuTier::Mid6C12T => {
+                // 6C/12T (e.g. Ryzen 5 3600X): balanced CPU draw reduction without harming Series X/S lighting parity.
+                self.cpu_draw_boost = true;
+                self.draw_scale = if slow_drive { 0.45 } else { 0.70 };
+                self.crowd_density = if slow_drive { 0.35 } else { 0.55 };
+                self.traffic_density = if slow_drive { 0.35 } else { 0.55 };
+                self.population_density = if slow_drive { 0.45 } else { 0.60 };
+                self.vehicle_density = if slow_drive { 0.45 } else { 0.60 };
+                self.lod_scale = if slow_drive { 0.45 } else { 0.70 };
+                self.grass_lod = if slow_drive { 0.25 } else { 0.45 };
+                self.small_cull_threshold = if slow_drive { 3.0 } else { 2.0 };
+                if slow_drive {
+                    self.shadow_quality = self.shadow_quality.min(1);
+                }
+            }
+            CpuTier::High8C16T => {
+                self.cpu_draw_boost = false;
+                self.draw_scale = 0.95;
+                self.crowd_density = 0.85;
+                self.traffic_density = 0.85;
+                self.population_density = 0.90;
+                self.vehicle_density = 0.90;
+                self.lod_scale = 0.95;
+                self.grass_lod = 0.75;
+                self.small_cull_threshold = 1.15;
+            }
+            CpuTier::Ultra12CPlus => {
+                self.cpu_draw_boost = false;
+                self.draw_scale = 1.0;
+                self.crowd_density = 1.0;
+                self.traffic_density = 1.0;
+                self.population_density = 1.0;
+                self.vehicle_density = 1.0;
+                self.lod_scale = 1.0;
+                self.grass_lod = 0.90;
+                self.small_cull_threshold = 1.0;
+            }
+        }
         self.thin_threads = 0;
+
         // RDR2 / Cyberpunk Slow HDD Mode: cap density, distance, and Ultra shadows so streaming seeks keep pace on spinning disks.
         if slow_drive {
-            self.draw_scale = self.draw_scale.min(0.65);
-            self.crowd_density = self.crowd_density.min(0.45);
-            self.traffic_density = self.traffic_density.min(0.45);
-            self.population_density = self.population_density.min(0.55);
-            self.vehicle_density = self.vehicle_density.min(0.55);
-            self.lod_scale = self.lod_scale.min(0.70);
-            self.grass_lod = self.grass_lod.min(0.40);
-            self.small_cull_threshold = self.small_cull_threshold.max(1.75);
-            self.shadow_quality = self.shadow_quality.min(2);
+            self.draw_scale = self.draw_scale.min(if slow_5400 { 0.40 } else { 0.65 });
+            self.crowd_density = self.crowd_density.min(if slow_5400 { 0.30 } else { 0.45 });
+            self.traffic_density = self.traffic_density.min(if slow_5400 { 0.30 } else { 0.45 });
+            self.population_density = self.population_density.min(if slow_5400 { 0.40 } else { 0.55 });
+            self.vehicle_density = self.vehicle_density.min(if slow_5400 { 0.40 } else { 0.55 });
+            self.lod_scale = self.lod_scale.min(if slow_5400 { 0.45 } else { 0.70 });
+            self.grass_lod = self.grass_lod.min(if slow_5400 { 0.25 } else { 0.40 });
+            self.small_cull_threshold = self.small_cull_threshold.max(if slow_5400 { 2.5 } else { 1.75 });
+            self.shadow_quality = self.shadow_quality.min(if slow_5400 { 1 } else { 2 });
         }
-        // Ultra shadows add shadow-pass draws, which a CPU with 12 threads or
-        // fewer pays for in the open world.
+        // Ultra shadows add shadow-pass draws, which <= 12-thread CPUs pay for in the open world.
         if hw.logical_cpus <= 12 {
             self.shadow_quality = self.shadow_quality.min(2);
         }
-        // Game frames per second the CPU holds in the open world; frame
-        // generation is paced from it.
-        let title_fps = if hw.logical_cpus <= 12 || !hw.avx2_supported {
-            30
-        } else if hw.logical_cpus <= 16 {
-            45
-        } else {
-            60
+
+        // Open-world CPU frame rate target used to pace Frame Generation cleanly against screen Hz.
+        let title_fps = match cpu_tier {
+            CpuTier::Legacy | CpuTier::Budget4C8T | CpuTier::Mid6C12T => 30,
+            CpuTier::High8C16T => 45,
+            CpuTier::Ultra12CPlus => 60,
         };
 
-        self.texture_max_dim = if hw.vram_mb < 5_500 || (hw.is_8gb_tier() && hw.vram_mb <= 6_500) {
-            1024
-        } else if hw.vram_mb <= 10_500 || (hw.vram_mb <= 15_000 && hw.is_16gb_or_less()) {
-            2048
-        } else {
-            0
+        // VRAM + RAM + pagefile texture cap: never starve 6/8/10 GB cards or 16 GB RAM commit headroom.
+        self.texture_max_dim = match vram_tier {
+            VramTier::Under6Gb => 1024,
+            VramTier::Gb6 if hw.is_8gb_tier() => 1024,
+            VramTier::Gb6 | VramTier::Gb8 | VramTier::Gb10 => 2048,
+            VramTier::Gb12 if ram_constrained || pagefile_tight => 2048,
+            _ if ram_constrained && pagefile_tight => 2048,
+            _ => 0,
         };
         self.mip_lod_bias = -1.5;
         let _ = self.apply_streaming_auto_optimize(hw);
 
-        // Advanced options (the F1 menu's): picked for the same card, CPU and drive. Written last and only where
-        // the runtime lists the option and the choice (`write_game_settings`).
-        let gfx_tier = if (hw.gpu_tier == GpuTier::Entry && hw.vram_mb < 5_500) || hw.is_8gb_tier() {
+        // Advanced options (F1 menu): synced with GPU tier, CPU draw reduction, and storage without degrading GI/timecycle.
+        let gfx_tier = if (hw.gpu_tier == GpuTier::Entry && vram_tier == VramTier::Under6Gb) || hw.is_8gb_tier() {
             0
         } else if hw.gpu_tier == GpuTier::Mid || hw.gpu_tier == GpuTier::Entry {
             1
         } else {
             2
         };
-        let cpu_low = hw.logical_cpus <= 6 || !hw.avx2_supported;
+        let cpu_low = cpu_tier == CpuTier::Legacy;
         let advanced = auto_advanced_options(gfx_tier, cpu_low, self.cpu_draw_boost, slow_drive, self.ray_tracing);
         for (key, _) in AUTO_ADVANCED_KEYS {
             self.advanced_options.remove(&format!("untested.{key}"));
@@ -1443,15 +1483,13 @@ impl LauncherConfig {
         } else {
             "off".into()
         };
-        // RTX 20/30: dlssg_sm86's upscaler speed-up (used once its files are
-        // fetched); Precision on fast cards, Performance on the others.
+        // RTX 20/30: dlssg_sm86's upscaler speed-up; Precision on High cards, Performance on Mid/Entry.
         if hw.is_rtx_20_30() {
             self.dlssg_sm86_enabled = true;
             self.dlssg_sm86_sr = if hw.gpu_tier == GpuTier::High { "precision" } else { "perf" }.into();
         }
 
-        // Frame generation paced to the screen: the game runs at the refresh
-        // rate divided by the multiplier, so no generated frame is thrown away.
+        // Frame generation paced to the screen: game runs at refresh / multiplier.
         self.frame_lock = FRAME_LOCK_UNLIMITED;
         self.frame_gen = FrameGenChoice::Auto;
         self.frame_gen_multiplier = 2;
@@ -1465,31 +1503,10 @@ impl LauncherConfig {
 
         let fg = self.resolve_frame_gen(hw, sl_ok, fsr_ok);
         if fg.active {
-            // Blur smears the generated frames.
+            // Blur smears generated frames.
             self.motion_blur = false;
         }
-        // Dynamic resolution holds the game's frame rate on cards that are not the fastest: the render
-        // scale drops in heavy scenes instead of the frame rate. The fastest cards keep a fixed scale.
-        let fast_card = hw.gpu_tier == GpuTier::High && !hw.is_8gb_tier() && hw.vram_mb >= 12_000;
-        // A fast card behind a CPU that holds the game near 30 fps (12 threads or fewer, or no AVX2)
-        // waits on the CPU: a lower render scale shortens no frame, and each change the controller
-        // tries and undoes costs the title a frame reset (a white flash).
-        let cpu_holds_frame = hw.gpu_tier == GpuTier::High
-            && !hw.is_8gb_tier()
-            && (hw.logical_cpus <= 12 || !hw.avx2_supported);
-        // Gate DRS on a resolved upscaler SDK so missing SDKs never trigger futile resolution churn.
-        let has_upscaler_sdk = matches!(
-            self.upscaler,
-            UpscalerChoice::NvidiaDlss | UpscalerChoice::AmdFsr | UpscalerChoice::IntelXess
-        );
-        if has_upscaler_sdk && !fast_card && !cpu_holds_frame {
-            self.drs_target_fps = title_fps;
-            self.drs_min_scale = if hw.gpu_tier == GpuTier::Entry || hw.is_8gb_tier() { 0.40 } else { 0.50 };
-        } else {
-            self.drs_target_fps = 0;
-        }
-        // AMD: Anti-Lag 2 where no frames are generated (it needs the plain frame path); AMD's own
-        // frame generation swap chain stays off (it is still opt-in).
+        // AMD: Anti-Lag 2 where no frames are generated; AMD FG swap-chain proxy stays opt-in.
         self.amd_antilag2 = hw.vendor == GpuVendor::Amd && !fg.active;
         self.amd_fsr_fg_proxy = false;
         let fg_desc = if fg.active {
@@ -1498,7 +1515,7 @@ impl LauncherConfig {
             "Off".into()
         };
         format!(
-            "Auto-Optimized ({} · {cpu_tier}): {} at {} Hz · {} fps lock · {} ({}) · {} · FG: {}",
+            "Auto-Optimized ({} · {cpu_label}): {} at {} Hz · {} fps lock · {} ({}) · {} · FG: {}",
             self.preset.label(),
             self.resolution.label(),
             crate::gpu::normalize_refresh_hz(hw.refresh_hz),
@@ -1513,34 +1530,34 @@ impl LauncherConfig {
 
     /// Tunes Streaming & Threads settings from the active Game, Cache, CPU, and RAM profile.
     pub fn apply_streaming_auto_optimize(&mut self, hw: &HardwareInfo) -> String {
-        let (game_is_hdd, game_drive) = if self.game_exe.trim().is_empty() {
-            (hw.game_is_hdd, hw.game_drive_label.clone())
+        let (game_kind, game_drive) = if self.game_exe.trim().is_empty() {
+            (hw.effective_game_storage_kind(), hw.game_drive_label.clone())
         } else {
-            crate::gpu::detect_storage_type(&self.game_exe)
+            crate::gpu::detect_storage_kind(&self.game_exe)
         };
-        let (cache_is_hdd, cache_drive) = if self.cache_root.trim().is_empty() {
-            (false, "Auto SSD".to_owned())
+        let (cache_kind, cache_drive) = if self.cache_root.trim().is_empty() {
+            (StorageKind::NvmeSsd, "Auto SSD".to_owned())
         } else {
-            crate::gpu::detect_storage_type(&self.cache_root)
+            crate::gpu::detect_storage_kind(&self.cache_root)
         };
         let cache_free_gb = crate::gpu::drive_space_gb(&self.cache_root).map(|(f, _)| f);
-        let msg = self.apply_streaming_auto_optimize_with(
+        let msg = self.apply_streaming_auto_optimize_for_kinds(
             hw,
-            game_is_hdd,
+            game_kind,
             &game_drive,
-            cache_is_hdd,
+            cache_kind,
             &cache_drive,
             cache_free_gb,
         );
         let ssd_free_gb = hw.fastest_ssd.and_then(|l| crate::gpu::drive_space_gb(&format!(r"{l}:\")).map(|(f, _)| f));
-        self.pipelines_on_ssd = auto_pipelines_on_ssd(cache_is_hdd, &self.cache_root, hw.fastest_ssd, ssd_free_gb);
+        self.pipelines_on_ssd = auto_pipelines_on_ssd(cache_kind.is_hdd(), &self.cache_root, hw.fastest_ssd, ssd_free_gb);
         match hw.fastest_ssd {
             Some(l) if self.pipelines_on_ssd => msg + &format!(", pipelines on {l}:"),
             _ => msg,
         }
     }
 
-    /// Deterministic core for Streaming & Threads optimization given inspected drive characteristics.
+    /// Deterministic compatibility entry point accepting legacy `(is_hdd, drive_label)` pairs.
     pub fn apply_streaming_auto_optimize_with(
         &mut self,
         hw: &HardwareInfo,
@@ -1550,50 +1567,140 @@ impl LauncherConfig {
         cache_drive: &str,
         cache_free_gb: Option<f64>,
     ) -> String {
+        let game_kind = StorageKind::from_label_hint(game_is_hdd, game_drive);
+        let cache_kind = StorageKind::from_label_hint(cache_is_hdd, cache_drive);
+        self.apply_streaming_auto_optimize_for_kinds(
+            hw,
+            game_kind,
+            game_drive,
+            cache_kind,
+            cache_drive,
+            cache_free_gb,
+        )
+    }
+
+    /// Per-tier deterministic Streaming & Threads tuning across NVMe SSD, SATA SSD, 7200/5400 RPM HDD, and mixed storage.
+    pub fn apply_streaming_auto_optimize_for_kinds(
+        &mut self,
+        hw: &HardwareInfo,
+        game_kind: StorageKind,
+        game_drive: &str,
+        cache_kind: StorageKind,
+        cache_drive: &str,
+        cache_free_gb: Option<f64>,
+    ) -> String {
         // --- Storage & Streaming Auto-Optimize ---
+        let game_is_hdd = game_kind.is_hdd();
+        let cache_is_hdd = cache_kind.is_hdd();
+        let mixed_hdd_ssd = game_is_hdd && !cache_is_hdd;
+        let is_5400 = game_kind == StorageKind::Hdd5400;
+        let is_nvme_pair = game_kind == StorageKind::NvmeSsd && !cache_is_hdd;
+
         self.dstorage_hdd_io = game_is_hdd;
-        // The HDD layout only helps a hard drive; on an SSD it is left off.
         self.hdd_layout_enabled = game_is_hdd;
-        // Copy shaders.rpf to SSD cache only when the game is on HDD and cache is on SSD.
-        self.ssd_shaders_enabled = game_is_hdd && !cache_is_hdd;
-        self.dstorage_staging_mb = if hw.is_8gb_tier() || hw.total_ram_mb <= 10_000 {
-            128
-        } else if game_is_hdd && hw.is_16gb_or_less() {
-            192
-        } else if game_is_hdd || hw.total_ram_mb < 28_000 {
-            256
-        } else {
-            512
-        };
-        self.texture_stage_ms = if game_is_hdd && hw.is_16gb_or_less() {
-            12
-        } else if !game_is_hdd && !cache_is_hdd && hw.logical_cpus >= 16 && hw.vram_mb >= 12_000 && !hw.is_16gb_or_less() {
-            32
-        } else if !game_is_hdd && !cache_is_hdd && hw.logical_cpus >= 12 && hw.vram_mb >= 10_000 && !hw.is_16gb_or_less() {
-            24
-        } else {
-            16
-        };
+        self.ssd_shaders_enabled = mixed_hdd_ssd;
         self.texture_catchup = game_is_hdd && cache_is_hdd;
+        self.hdd_prefetch = game_is_hdd && hw.total_ram_mb >= 14_000 && !hw.page_file_short();
+
+        // Distinct per-storage-tier DirectStorage worker, queue, coalescing, and staging presets.
+        if !game_is_hdd {
+            // SSD paths: unlock full concurrent DirectStorage speed, differentiated between NVMe vs SATA AHCI.
+            self.hdd_concurrency = 2;
+            self.hdd_overlapped_qd = 4;
+            self.hdd_merge_gap_kb = 256;
+            self.hdd_cache_mb = 2560;
+            if is_nvme_pair {
+                self.dstorage_workers = if hw.logical_cpus <= 8 { 4 } else { (hw.logical_cpus as u32 / 2).clamp(6, 8) };
+                self.dstorage_staging_mb = if hw.is_8gb_tier() || hw.total_ram_mb <= 10_000 {
+                    128
+                } else if hw.total_ram_mb < 28_000 {
+                    256
+                } else {
+                    512
+                };
+                self.texture_stage_ms = if !cache_is_hdd && hw.logical_cpus >= 16 && hw.vram_mb >= 12_000 && !hw.is_16gb_or_less() {
+                    32
+                } else if !cache_is_hdd && hw.logical_cpus >= 12 && hw.vram_mb >= 10_000 && !hw.is_16gb_or_less() {
+                    24
+                } else {
+                    16
+                };
+            } else {
+                // SATA SSD: keep AHCI queue saturation crisp without oversubscribing staging buffers.
+                self.dstorage_workers = if hw.logical_cpus <= 8 { 3 } else { (hw.logical_cpus as u32 / 2).clamp(4, 6) };
+                self.dstorage_staging_mb = if hw.is_8gb_tier() || hw.total_ram_mb <= 10_000 {
+                    128
+                } else {
+                    256
+                };
+                self.texture_stage_ms = if !cache_is_hdd && hw.logical_cpus >= 16 && hw.vram_mb >= 12_000 && !hw.is_16gb_or_less() {
+                    24
+                } else {
+                    16
+                };
+            }
+        } else if is_5400 {
+            // 5400 RPM HDD: strict sequential serialization + 512 KB coalescing so cutscenes and audio stay crackle-free.
+            self.dstorage_workers = 2;
+            self.hdd_concurrency = 1;
+            self.hdd_overlapped_qd = 2;
+            self.hdd_merge_gap_kb = 512;
+            self.hdd_cache_mb = if mixed_hdd_ssd && !hw.is_8gb_tier() { 2048 } else { 1536 };
+            self.dstorage_staging_mb = 128;
+            self.texture_stage_ms = 12;
+        } else if mixed_hdd_ssd {
+            // Mixed (7200/standard HDD game + SSD cache): SSD serves shader/texture hits fast while HDD runs ordered reads.
+            self.dstorage_workers = if hw.logical_cpus <= 8 { 2 } else { 3 };
+            self.hdd_concurrency = 2;
+            self.hdd_overlapped_qd = 4;
+            self.hdd_merge_gap_kb = 256;
+            self.hdd_cache_mb = if hw.is_8gb_tier() { 1536 } else { 2560 };
+            self.dstorage_staging_mb = if hw.is_8gb_tier() || hw.total_ram_mb <= 10_000 {
+                128
+            } else if hw.is_16gb_or_less() {
+                192
+            } else {
+                256
+            };
+            self.texture_stage_ms = if hw.is_16gb_or_less() { 12 } else { 16 };
+        } else {
+            // Full HDD (7200/standard HDD game + HDD cache): tighter stage budget + catch-up enabled.
+            self.dstorage_workers = if hw.logical_cpus <= 8 { 2 } else { 3 };
+            self.hdd_concurrency = 2;
+            self.hdd_overlapped_qd = 4;
+            self.hdd_merge_gap_kb = 256;
+            self.hdd_cache_mb = if hw.is_8gb_tier() { 1536 } else { 2560 };
+            self.dstorage_staging_mb = if hw.is_8gb_tier() || hw.total_ram_mb <= 10_000 {
+                128
+            } else if hw.is_16gb_or_less() {
+                192
+            } else {
+                256
+            };
+            self.texture_stage_ms = 12;
+        }
+
         self.disk_texture_store = !(cache_is_hdd && cache_free_gb.is_some_and(|g| g < 15.0));
         self.pipeline_binary_cache = true;
         self.vendor_cache_mode = VendorCacheMode::AutoDetect;
-        self.pipeline_workers = if hw.logical_cpus <= 6 || hw.total_ram_mb <= 10_000 {
+
+        self.pipeline_workers = if hw.logical_cpus <= 6 || hw.total_ram_mb <= 10_000 || is_5400 {
             2
         } else if hw.logical_cpus <= 12 && hw.is_16gb_or_less() {
             3
         } else if hw.logical_cpus <= 12 || hw.is_16gb_or_less() || cache_is_hdd {
             4
-        } else if hw.logical_cpus <= 16 {
+        } else if hw.logical_cpus <= 16 || !is_nvme_pair {
             6
         } else {
             8
         };
         // Low Windows commit headroom risks virtual-memory OOM during parallel PSO compilation.
-        if hw.page_file_short() {
+        if hw.page_file_short() || (hw.page_file_small(self.effective_console_series_x()) && hw.is_16gb_or_less()) {
             self.pipeline_workers = self.pipeline_workers.min(2);
             self.dstorage_staging_mb = self.dstorage_staging_mb.min(128);
         }
+
         self.opt_record_priority = true;
         self.lasting_live_wait_ms = 50;
         self.opus_async = true;
@@ -1611,8 +1718,9 @@ impl LauncherConfig {
             ""
         };
         format!(
-            "Streaming Auto-Optimized (Game: {game_drive} · Cache: {cache_drive}): HDD Reader {}, {} MB staging, {} ms budget, {} PSO workers, stream budget {}, kept mips {}, store cap {}{tip}",
+            "Streaming Auto-Optimized (Game: {game_drive} · Cache: {cache_drive}): HDD Reader {}, {} DS workers, {} MB staging, {} ms budget, {} PSO workers, stream budget {}, kept mips {}, store cap {}{tip}",
             if self.dstorage_hdd_io { "On" } else { "Off" },
+            self.dstorage_workers,
             self.dstorage_staging_mb,
             self.texture_stage_ms,
             self.pipeline_workers,
@@ -3451,8 +3559,6 @@ mod tests {
         assert!((cfg.crowd_density - 0.35).abs() < 1e-6 && (cfg.traffic_density - 0.35).abs() < 1e-6, "{msg}");
         assert_eq!(cfg.dlssg_sm86_sr, "precision", "{msg}");
         assert!(msg.contains("60 Hz") && msg.contains("30 fps lock"), "{msg}");
-        // The CPU holds the frame: no dynamic resolution, whose tries would only flash the screen.
-        assert_eq!(cfg.drs_target_fps, 0, "{msg}");
         // The game is on an HDD: the slow-drive caps on people, cars and detail.
         assert!(cfg.population_density <= 0.55 && cfg.vehicle_density <= 0.55, "{msg}");
         assert!(cfg.lod_scale <= 0.70 && cfg.grass_lod <= 0.40, "{msg}");
@@ -3541,7 +3647,20 @@ mod tests {
     }
 
     #[test]
-    fn auto_optimize_gates_drs_when_no_upscaler_sdk_is_installed() {
+    fn legacy_drs_keys_deserialize_cleanly_and_never_serialize() {
+        let legacy_json = r#"{
+            "drs_target_fps": 60,
+            "drs_min_scale": 0.45,
+            "upscale_quality": "Balanced"
+        }"#;
+        let cfg: LauncherConfig = serde_json::from_str(legacy_json).expect("legacy drs keys must deserialize");
+        assert_eq!(cfg.upscale_quality, UpscaleQuality::Balanced);
+        let serialized = serde_json::to_string_pretty(&cfg).unwrap();
+        assert!(!serialized.contains("drs_"), "must never emit DRS keys:\n{serialized}");
+    }
+
+    #[test]
+    fn auto_optimize_resolves_upscaler_sdk_without_drs() {
         let hw = HardwareInfo {
             gpu_name: "AMD Radeon RX 6700 XT".into(),
             vendor: GpuVendor::Amd,
@@ -3551,6 +3670,7 @@ mod tests {
             total_ram_mb: 15_560,
             logical_cpus: 12,
             game_is_hdd: false,
+            game_storage_kind: StorageKind::NvmeSsd,
             game_drive_label: "SSD/NVMe".into(),
             gpu_tier: GpuTier::Mid,
             native_resolution: (1920, 1080),
@@ -3560,12 +3680,10 @@ mod tests {
         let mut cfg = LauncherConfig::default();
         let _ = cfg.apply_auto_optimize(&hw, false, false);
         assert_eq!(cfg.upscaler, UpscalerChoice::Auto);
-        assert_eq!(cfg.drs_target_fps, 0);
 
         let mut cfg_fsr = LauncherConfig::default();
         let _ = cfg_fsr.apply_auto_optimize(&hw, false, true);
         assert_eq!(cfg_fsr.upscaler, UpscalerChoice::AmdFsr);
-        assert_eq!(cfg_fsr.drs_target_fps, 30);
     }
 
     #[test]
@@ -3669,5 +3787,170 @@ mod tests {
         let _ = cfg.apply_streaming_auto_optimize_with(&short_pf, false, "D: SSD/NVMe", false, "C: SSD/NVMe", Some(100.0));
         assert!(cfg.pipeline_workers <= 2);
         assert!(cfg.dstorage_staging_mb <= 128);
+    }
+
+    #[test]
+    fn auto_optimize_matrix_covers_14_hardware_and_storage_combinations() {
+        let make_hw = |gpu: &str, vendor: GpuVendor, vram: u64, cpus: usize, ram: u64, commit: u64, storage: StorageKind, native: (u32, u32), hz: u32, cpu_name: &str| {
+            HardwareInfo {
+                gpu_name: gpu.into(),
+                vendor,
+                vram_mb: vram,
+                dxr_supported: !gpu.contains("GTX "),
+                avx2_supported: true,
+                cpu_name: cpu_name.into(),
+                total_ram_mb: ram,
+                commit_limit_mb: commit,
+                logical_cpus: cpus,
+                game_is_hdd: storage.is_hdd(),
+                game_storage_kind: storage,
+                game_drive_label: storage.short_label().into(),
+                gpu_tier: crate::gpu::classify_gpu(gpu, vram),
+                native_resolution: native,
+                refresh_hz: hz,
+                ..HardwareInfo::default()
+            }
+        };
+
+        // 1. Ryzen 5 3600X (6C/12T) + 16 GB RAM + RTX 3080 10 GB + 7200 RPM HDD
+        let hw1 = make_hw("NVIDIA GeForce RTX 3080", GpuVendor::Nvidia, 10_051, 12, 16_384, 32_768, StorageKind::Hdd7200, (1920, 1080), 60, "AMD Ryzen 5 3600X");
+        let mut c1 = LauncherConfig::default();
+        let _ = c1.apply_auto_optimize(&hw1, true, true);
+        assert_eq!(c1.preset, HardwarePreset::XboxSeriesS);
+        assert_eq!(c1.resolution, DisplayResolution::new(1920, 1080));
+        assert_eq!(c1.texture_max_dim, 2048);
+        assert!(!c1.ray_tracing);
+        assert!(c1.dstorage_hdd_io);
+
+        // 2. Entry 4C/8T + 16 GB RAM + RTX 3050 8 GB + 5400 RPM HDD
+        let hw2 = make_hw("NVIDIA GeForce RTX 3050", GpuVendor::Nvidia, 8_192, 8, 16_384, 32_768, StorageKind::Hdd5400, (1920, 1080), 60, "");
+        let mut c2 = LauncherConfig::default();
+        let _ = c2.apply_auto_optimize(&hw2, true, true);
+        assert_eq!(c2.preset, HardwarePreset::XboxSeriesS);
+        assert!(c2.cpu_draw_boost);
+        assert_eq!(c2.hdd_concurrency, 1);
+        assert_eq!(c2.hdd_merge_gap_kb, 512);
+        assert!(c2.draw_scale <= 0.40);
+
+        // 3. AMD RX 9060 XT 16 GB mid-tier guard + 8C/16T + 32 GB + NVMe SSD
+        let hw3 = make_hw("AMD Radeon RX 9060 XT", GpuVendor::Amd, 16_384, 16, 32_768, 65_536, StorageKind::NvmeSsd, (3840, 2160), 144, "");
+        let mut c3 = LauncherConfig::default();
+        let _ = c3.apply_auto_optimize(&hw3, false, true);
+        assert_eq!(hw3.gpu_tier, GpuTier::Mid);
+        assert_eq!(c3.preset, HardwarePreset::XboxSeriesX);
+        assert_eq!(c3.resolution, DisplayResolution::new(2560, 1440));
+        assert_eq!(c3.texture_max_dim, 0);
+        assert!(!c3.ray_tracing);
+
+        // 4. AMD RX 9070 XT 16 GB + Ryzen 7 7800X3D (8C/16T X3D) + 32 GB + NVMe SSD
+        let hw4 = make_hw("AMD Radeon RX 9070 XT", GpuVendor::Amd, 16_384, 16, 32_768, 65_536, StorageKind::NvmeSsd, (2560, 1440), 144, "AMD Ryzen 7 7800X3D 8-Core Processor");
+        let mut c4 = LauncherConfig::default();
+        let _ = c4.apply_auto_optimize(&hw4, false, true);
+        assert_eq!(hw4.cpu_tier(), CpuTier::Ultra12CPlus);
+        assert_eq!(c4.resolution, DisplayResolution::new(2560, 1440));
+        assert_eq!(c4.upscale_quality, UpscaleQuality::Quality);
+        assert_eq!(c4.shadow_quality, 3);
+        assert!(!c4.cpu_draw_boost);
+
+        // 5. Intel Arc B580 12 GB + 6C/12T + 24 GB + SATA SSD
+        let hw5 = make_hw("Intel(R) Arc(TM) B580 Graphics", GpuVendor::Intel, 12_288, 12, 24_576, 49_152, StorageKind::SataSsd, (2560, 1440), 120, "");
+        let mut c5 = LauncherConfig::default();
+        let _ = c5.apply_auto_optimize(&hw5, false, false);
+        assert_eq!(hw5.gpu_tier, GpuTier::Mid);
+        assert_eq!(c5.preset, HardwarePreset::XboxSeriesX);
+        assert_eq!(c5.texture_max_dim, 0);
+
+        // 6. Intel Arc A380 6 GB + 4C/8T + 16 GB + SATA SSD
+        let hw6 = make_hw("Intel(R) Arc(TM) A380 Graphics", GpuVendor::Intel, 6_144, 8, 16_384, 32_768, StorageKind::SataSsd, (1920, 1080), 60, "");
+        let mut c6 = LauncherConfig::default();
+        let _ = c6.apply_auto_optimize(&hw6, false, false);
+        assert_eq!(c6.preset, HardwarePreset::XboxSeriesS);
+        assert_eq!(c6.texture_max_dim, 2048);
+
+        // 7. NVIDIA RTX 4070 Laptop GPU (8 GB) + 16T + 16 GB + NVMe SSD
+        let hw7 = make_hw("NVIDIA GeForce RTX 4070 Laptop GPU", GpuVendor::Nvidia, 8_192, 16, 16_384, 32_768, StorageKind::NvmeSsd, (2560, 1440), 165, "");
+        let mut c7 = LauncherConfig::default();
+        let _ = c7.apply_auto_optimize(&hw7, true, false);
+        assert_eq!(hw7.gpu_tier, GpuTier::Mid);
+        assert_eq!(c7.preset, HardwarePreset::XboxSeriesS);
+        assert_eq!(c7.resolution, DisplayResolution::new(1920, 1080));
+        assert_eq!(c7.texture_max_dim, 2048);
+
+        // 8. NVIDIA RTX 5090 32 GB + 24T + 64 GB + NVMe SSD (4K)
+        let hw8 = make_hw("NVIDIA GeForce RTX 5090", GpuVendor::Nvidia, 32_607, 24, 65_536, 98_304, StorageKind::NvmeSsd, (3840, 2160), 120, "");
+        let mut c8 = LauncherConfig::default();
+        let _ = c8.apply_auto_optimize(&hw8, true, false);
+        assert_eq!(c8.preset, HardwarePreset::XboxSeriesX);
+        assert_eq!(c8.resolution, DisplayResolution::new(3840, 2160));
+        assert!(c8.ray_tracing);
+        assert_eq!(c8.texture_max_dim, 0);
+
+        // 9. NVIDIA RTX 2080 Ti 11 GB + 16T + 32 GB + SATA SSD
+        let hw9 = make_hw("NVIDIA GeForce RTX 2080 Ti", GpuVendor::Nvidia, 11_264, 16, 32_768, 65_536, StorageKind::SataSsd, (2560, 1440), 144, "");
+        let mut c9 = LauncherConfig::default();
+        let _ = c9.apply_auto_optimize(&hw9, true, false);
+        assert_eq!(hw9.gpu_tier, GpuTier::High);
+        assert_eq!(c9.dlssg_sm86_sr, "precision");
+        assert_eq!(c9.resolution, DisplayResolution::new(2560, 1440));
+
+        // 10. AMD RX 5700 XT 8 GB + 12T + 16 GB + SATA SSD
+        let hw10 = make_hw("AMD Radeon RX 5700 XT", GpuVendor::Amd, 8_192, 12, 16_384, 32_768, StorageKind::SataSsd, (1920, 1080), 75, "");
+        let mut c10 = LauncherConfig::default();
+        let _ = c10.apply_auto_optimize(&hw10, false, true);
+        assert_eq!(hw10.gpu_tier, GpuTier::Mid);
+        assert_eq!(c10.preset, HardwarePreset::XboxSeriesS);
+
+        // 11. 16 GB RAM with tight pagefile forces Series S safety & caps textures/workers
+        let hw11 = make_hw("NVIDIA GeForce RTX 4070", GpuVendor::Nvidia, 12_288, 16, 16_384, 20_480, StorageKind::NvmeSsd, (2560, 1440), 144, "");
+        let mut c11 = LauncherConfig::default();
+        let _ = c11.apply_auto_optimize(&hw11, true, false);
+        assert_eq!(c11.preset, HardwarePreset::XboxSeriesS);
+        assert!(!c11.ray_tracing);
+        assert_eq!(c11.texture_max_dim, 2048);
+        assert!(c11.pipeline_workers <= 2);
+
+        // 12. 8 GB System RAM extreme constraint preserves non-empty preset without panic
+        let hw12 = make_hw("NVIDIA GeForce RTX 3060", GpuVendor::Nvidia, 12_288, 8, 8_192, 16_384, StorageKind::SataSsd, (1920, 1080), 60, "");
+        let mut c12 = LauncherConfig::default();
+        let _ = c12.apply_auto_optimize(&hw12, true, false);
+        assert_eq!(c12.preset, HardwarePreset::LowMaxFps);
+        assert_eq!(c12.resolution, DisplayResolution::new(1280, 720));
+
+        // 13-16. Distinct non-overlapping streaming presets across NVMe, SATA, Mixed, 7200 RPM, and 5400 RPM HDD
+        let ref_hw = make_hw("NVIDIA GeForce RTX 4080", GpuVendor::Nvidia, 16_384, 20, 32_768, 65_536, StorageKind::NvmeSsd, (2560, 1440), 144, "");
+        let mut s_nvme = LauncherConfig::default();
+        let _ = s_nvme.apply_streaming_auto_optimize_for_kinds(&ref_hw, StorageKind::NvmeSsd, "C: NVMe SSD", StorageKind::NvmeSsd, "C: NVMe SSD", Some(200.0));
+        let mut s_sata = LauncherConfig::default();
+        let _ = s_sata.apply_streaming_auto_optimize_for_kinds(&ref_hw, StorageKind::SataSsd, "D: SATA SSD", StorageKind::SataSsd, "D: SATA SSD", Some(200.0));
+        let mut s_mixed = LauncherConfig::default();
+        let _ = s_mixed.apply_streaming_auto_optimize_for_kinds(&ref_hw, StorageKind::Hdd7200, "E: HDD (7200 RPM)", StorageKind::NvmeSsd, "C: NVMe SSD", Some(200.0));
+        let mut s_7200 = LauncherConfig::default();
+        let _ = s_7200.apply_streaming_auto_optimize_for_kinds(&ref_hw, StorageKind::Hdd7200, "E: HDD (7200 RPM)", StorageKind::Hdd7200, "E: HDD (7200 RPM)", Some(200.0));
+        let mut s_5400 = LauncherConfig::default();
+        let _ = s_5400.apply_streaming_auto_optimize_for_kinds(&ref_hw, StorageKind::Hdd5400, "F: HDD (5400 RPM)", StorageKind::Hdd5400, "F: HDD (5400 RPM)", Some(200.0));
+
+        let tuple = |c: &LauncherConfig| (c.dstorage_hdd_io, c.dstorage_workers, c.dstorage_staging_mb, c.texture_stage_ms, c.texture_catchup, c.ssd_shaders_enabled, c.hdd_concurrency, c.hdd_merge_gap_kb, c.hdd_prefetch);
+        let presets = [tuple(&s_nvme), tuple(&s_sata), tuple(&s_mixed), tuple(&s_7200), tuple(&s_5400)];
+        for i in 0..presets.len() {
+            for j in (i + 1)..presets.len() {
+                assert_ne!(presets[i], presets[j], "storage streaming presets {i} and {j} must be distinct");
+            }
+        }
+        assert!(!s_nvme.dstorage_hdd_io && !s_nvme.hdd_prefetch && s_nvme.dstorage_staging_mb == 512);
+        assert!(!s_sata.dstorage_hdd_io && s_sata.dstorage_staging_mb == 256 && s_sata.texture_stage_ms == 24);
+        assert!(s_mixed.dstorage_hdd_io && s_mixed.ssd_shaders_enabled && !s_mixed.texture_catchup && s_mixed.hdd_prefetch);
+        assert!(s_7200.dstorage_hdd_io && !s_7200.ssd_shaders_enabled && s_7200.texture_catchup && s_7200.hdd_concurrency == 2);
+        assert!(s_5400.dstorage_hdd_io && s_5400.hdd_concurrency == 1 && s_5400.hdd_overlapped_qd == 2 && s_5400.hdd_merge_gap_kb == 512);
+
+        // Series X/S visual parity: GI, lighting, and timecycle stay at default for Series X/S & PC Mid/High/Ultra.
+        let root = std::env::temp_dir().join(format!("mivc-parity-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        c1.data_root = root.to_string_lossy().into_owned();
+        c1.sync_engine_settings_ini();
+        let ini = std::fs::read_to_string(root.join("7952987A").join("settings.ini")).unwrap();
+        assert!(ini.contains("global_illumination_quality = default"), "{ini}");
+        assert!(ini.contains("lighting_quality = default"), "{ini}");
+        assert!(!ini.contains("timecycle_quality = low"), "{ini}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

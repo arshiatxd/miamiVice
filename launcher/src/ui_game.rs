@@ -114,6 +114,7 @@ pub fn draw_game_panel(
         let vram_gb = (hw.vram_mb as f64 / 1024.0).round() as u64;
         let ram_gb = (hw.total_ram_mb as f64 / 1024.0).round() as u64;
         let runtime_ok = runtime_exe_path(cfg).is_file();
+        let pagefile_small = hw.page_file_small(cfg.effective_console_series_x());
 
         ui.columns(3, |cols| {
             preflight_pill(
@@ -144,15 +145,16 @@ pub fn draw_game_panel(
                 pal,
                 "System RAM",
                 &ram_txt,
-                hw.total_ram_mb >= 14_000 && !hw.page_file_short(),
+                hw.total_ram_mb >= 14_000 && !pagefile_small,
             );
         });
-        if hw.page_file_short() {
+        if pagefile_small {
             ui.add_space(6.0);
             ui.label(
                 RichText::new(format!(
-                    "The Windows page file is {:.1} GB. Set it to at least 8 to 16 GB on an SSD (System > About > Advanced system settings > Performance > Advanced > Virtual memory). With less, long sessions run out of commit headroom and graphics changes can show outlines or smearing until the game is restarted.",
-                    hw.page_file_mb() as f64 / 1024.0
+                    "The Windows page file is {:.1} GB (commit {:.1} GB). Set it to System managed or >=16 GB on an SSD (or switch to Series S on <=16 GB RAM).",
+                    hw.page_file_mb() as f64 / 1024.0,
+                    hw.commit_limit_mb as f64 / 1024.0
                 ))
                 .size(12.0)
                 .color(pal.pink),

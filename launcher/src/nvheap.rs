@@ -29,8 +29,10 @@ pub const FIX_MB: u32 = 2048;
 /// recordings after the profile, so the fix renames it to MiamiVice.
 pub const OLD_PROFILES: [&str; 1] = ["Larp (shader heap)"];
 
-/// The smallest heap the launcher does not warn about, in MiB.
-pub const HEAP_MIN_MB: u32 = 1024;
+/// The smallest heap the launcher does not warn about, in MiB (`NVIDIA_SHADER_HEAP_MIN_MB`).
+pub const HEAP_MIN_MB: u32 = 2048;
+/// Contract alias matching the runtime preflight threshold.
+pub const NVIDIA_SHADER_HEAP_MIN_MB: u32 = HEAP_MIN_MB;
 
 /// What the launcher knows about the NVIDIA shader heap.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -223,7 +225,8 @@ mod tests {
     #[test]
     fn small_profile_heap_needs_the_fix_and_other_states_do_not() {
         assert!(HeapStatus::Set(512).needs_fix());
-        assert!(!HeapStatus::Set(1024).needs_fix());
+        assert!(HeapStatus::Set(1024).needs_fix());
+        assert!(!HeapStatus::Set(2048).needs_fix());
         for s in [HeapStatus::Unchecked, HeapStatus::Checking, HeapStatus::Unavailable, HeapStatus::Fixing, HeapStatus::Failed("x".into())] {
             assert!(!s.needs_fix(), "{s:?}");
         }

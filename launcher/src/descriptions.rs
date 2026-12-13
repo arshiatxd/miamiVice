@@ -477,29 +477,6 @@ pub fn describe_setting(
             },
             preview_kind: "none",
         },
-        "drs_target_fps" => SettingDoc {
-            title: "Dynamic Resolution".into(),
-            summary: "Holds a frame rate by lowering the render scale in heavy scenes and raising it again when there is room. Needs an upscaler (DLSS, FSR or XeSS).".into(),
-            value_name: if cfg.drs_target_fps == 0 { "Off".into() } else { format!("{} fps", cfg.drs_target_fps) },
-            value_detail: if cfg.drs_target_fps == 0 {
-                "Off; the render scale stays at the Upscale Quality setting.".into()
-            } else {
-                format!(
-                    "The scale moves between {:.0}% and the Upscale Quality setting. It is lowered only while the graphics card is the limit (90% busy or more); while the card waits on the CPU, a lowered scale goes back up. Changes are at least 10 seconds apart, since each one makes the game rebuild its render targets (a brief white flash). A step up that has to come back down within 30 seconds holds off the next step up for a minute, four times longer each time, up to 10 minutes.",
-                    cfg.drs_min_scale * 100.0
-                )
-            },
-            warning: None,
-            preview_kind: "none",
-        },
-        "drs_min_scale" => SettingDoc {
-            title: "Lowest Render Scale".into(),
-            summary: "The lowest render scale Dynamic Resolution may use.".into(),
-            value_name: format!("{:.0}%", cfg.drs_min_scale * 100.0),
-            value_detail: "Lower values hold the frame rate in more scenes but look softer when used.".into(),
-            warning: if cfg.drs_min_scale < 0.45 { Some("Below 45% the picture gets visibly soft at 1080p.".into()) } else { None },
-            preview_kind: "none",
-        },
         "amd_antilag2" => SettingDoc {
             title: "AMD Anti-Lag 2".into(),
             summary: "Less delay between your input and the screen. AMD Radeon cards only; shown only on an AMD card.".into(),
@@ -723,6 +700,38 @@ pub fn describe_setting(
             } else {
                 "Recommended OFF — prevents sudden 200ms frame freezes during world streaming.".into()
             },
+            warning: None,
+            preview_kind: "workload",
+        },
+        "hdd_prefetch" => SettingDoc {
+            title: "HDD Standby RAM Prefetch".into(),
+            summary: "Warms Windows Standby RAM sequentially during the idle boot/menu window on mechanical HDDs (`MIVC_HDD_PREFETCH`) so world and cutscene loads stream from memory.".into(),
+            value_name: if !cfg.dstorage_hdd_io {
+                "Off (SSD)".into()
+            } else if cfg.hdd_prefetch {
+                "On".into()
+            } else {
+                "Off".into()
+            },
+            value_detail: if !cfg.dstorage_hdd_io {
+                "Inactive when HDD Sequential I/O Reader is off (SSDs do not need sequential boot prefetch).".into()
+            } else if cfg.hdd_prefetch {
+                "Pre-warms recorded boot and cutscene ranges into Standby RAM without growing private process memory.".into()
+            } else {
+                "Disabled; reads boot and cutscene ranges directly on demand.".into()
+            },
+            warning: None,
+            preview_kind: "workload",
+        },
+        "dstorage_workers" => SettingDoc {
+            title: "DirectStorage I/O Workers".into(),
+            summary: "Worker threads servicing DirectStorage archive reads and decompression (`MIVC_DSTORAGE_WORKERS`).".into(),
+            value_name: if cfg.dstorage_workers == 0 {
+                "Auto".into()
+            } else {
+                format!("{} threads", cfg.dstorage_workers)
+            },
+            value_detail: "Auto-Optimize tunes this per storage tier: 6-8 on NVMe SSD, 4-6 on SATA SSD, 3 on 7200 RPM HDD, and 2 on 5400 RPM HDD.".into(),
             warning: None,
             preview_kind: "workload",
         },
