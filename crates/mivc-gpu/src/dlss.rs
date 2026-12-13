@@ -140,25 +140,6 @@ fn asked_upscaler() -> u32 {
     }
 }
 
-// --- Integration cleanup: remove bridge stubs once perf-engine DRS removal merges ---
-
-/// The render scale the settings ask for.
-#[allow(dead_code)]
-pub(crate) fn asked_scale() -> f64 {
-    f64::from(f32::from_bits(ASKED_SCALE.load(Relaxed)))
-}
-
-#[allow(dead_code)]
-pub(crate) fn note_drs_scale_change() {}
-
-#[allow(dead_code)]
-pub(crate) fn consume_drs_hide_frame() -> bool {
-    false
-}
-
-#[allow(dead_code)]
-pub(crate) fn set_dynamic_scale(_scale: Option<f64>) {}
-
 fn asked_for() -> u64 {
     u64::from(ASKED_SCALE.load(Relaxed)) | u64::from(asked_upscaler()) << UPSCALER_SHIFT
 }
@@ -2146,15 +2127,6 @@ mod tests {
         assert_eq!(jitter_phase_count(2560, 2560), 8);
         assert_eq!(jitter_phase_count(1488, 2560), 24);
         assert_eq!(jitter_phase_count(1280, 2560), 32);
-    }
-
-    #[test]
-    fn drs_bridge_stubs_remain_inactive() {
-        let before = super::asked_scale();
-        super::set_dynamic_scale(Some(0.33));
-        super::note_drs_scale_change();
-        assert!(!super::consume_drs_hide_frame());
-        assert_eq!(super::asked_scale(), before);
     }
 }
 

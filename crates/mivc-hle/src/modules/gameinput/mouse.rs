@@ -2403,6 +2403,7 @@ impl Bindings {
     }
 }
 
+#[cfg(test)]
 fn eval_buttons(
     cfg: &Bindings,
     keys: &[KeyState],

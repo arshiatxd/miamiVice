@@ -223,13 +223,13 @@ impl MiamiViceApp {
                     if let Ok(mut st) = updater.lock() {
                         st.dismissed = false;
                         st.status = crate::updater::UpdateStatus::Available(crate::updater::UpdateRelease {
-                            version: "1.1.5".into(),
+                            version: "1.1.6".into(),
                             html_url: "https://github.com/arshiatxd/miamiVice/releases/latest".into(),
-                            download_url: Some("https://github.com/arshiatxd/miamiVice/releases/download/v1.1.5/MiamiVice-Setup-v1.1.5.exe".into()),
-                            asset_name: Some("MiamiVice-Setup-v1.1.5.exe".into()),
-                            asset_size: 27_100_000,
+                            download_url: Some("https://github.com/arshiatxd/miamiVice/releases/download/v1.1.6/MiamiVice-Setup-v1.1.6.exe".into()),
+                            asset_name: Some("MiamiVice-Setup-v1.1.6.exe".into()),
+                            asset_size: 29_900_000,
                             sha256: None,
-                            notes: "What's New in v1.1.5\n\n- Fixed oil-painting posterization/color banding by retiring the problematic 7c649c422f6208e4 pixel shader replacement\n- Fixed LMB unarmed melee so clicking while unarmed punches cleanly (B) instead of jumping (X)\n- Improved Auto-Optimize across SSD, HDD, mixed storage, 4C/8T CPUs, high-VRAM 1440p/4K, page-file safety, and upscaler SDK gating".into(),
+                            notes: "What's New in v1.1.6\n\n- Removed legacy DRS and optimized CPU/GPU hot paths, PSO queues, and async texture upload pacing\n- Fixed DLSS Balanced/Performance pixelated shadows, interior exposure flashing, and D3D12 barrier states\n- Fixed HDD cutscene loading priority inversion, read-ahead coalescing, and audio contention\n- Added full KB+M hotwire/minigame controls, on-screen key-cap prompts, and client preflight warning banners\n- Overhauled Auto-Optimize hardware/storage classification and launcher Home preflight checks".into(),
                         });
                     }
                 }

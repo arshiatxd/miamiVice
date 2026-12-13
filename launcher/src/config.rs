@@ -1558,6 +1558,7 @@ impl LauncherConfig {
     }
 
     /// Deterministic compatibility entry point accepting legacy `(is_hdd, drive_label)` pairs.
+    #[cfg(test)]
     pub fn apply_streaming_auto_optimize_with(
         &mut self,
         hw: &HardwareInfo,
