@@ -4,6 +4,7 @@
 //! the player names the key from it, so both agree. It knows nothing of
 //! readings or devices.
 
+// --- Virtual Key Constants ---
 /// The Windows virtual key of Backspace.
 pub const VK_BACK: u8 = 0x08;
 /// The Windows virtual key of Tab.
@@ -31,6 +32,7 @@ pub const VK_LMENU: u8 = 0xA4;
 /// The Windows virtual key of Right Alt.
 pub const VK_RMENU: u8 = 0xA5;
 
+// --- Pad Controls ---
 /// Declares the gamepad's controls and the list of all of them from one
 /// list, so that the list cannot miss a control.
 macro_rules! pad_controls {
@@ -107,6 +109,7 @@ pub const fn fallback_key(control: PadControl) -> u8 {
     }
 }
 
+// --- Keyboard Layout Mapping ---
 /// Where the stand-in pad's letters are on the keyboard: scan code (set 1) and the letter a
 /// US layout prints there. These letters are read by their place, not by what a layout
 /// prints on them, so the same keys are under the fingers on every layout (Z/Q/S/D on
@@ -148,6 +151,7 @@ pub fn letter_in_layout(letter: u8, scan_to_vk: impl Fn(u32) -> u32) -> u8 {
     }
 }
 
+// --- Tests ---
 #[cfg(test)]
 mod tests {
     use super::{PadControl, fallback_key, letter_in_layout};

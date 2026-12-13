@@ -829,10 +829,6 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
     let move_down = single_key(&["movedown", "move_down"], b'S');
     let move_left = single_key(&["moveleft", "move_left"], b'A');
     let move_right = single_key(&["moveright", "move_right"], b'D');
-    let right_stick_up = single_key(&["right_stick_up", "rs_up"], b'I');
-    let right_stick_down = single_key(&["right_stick_down", "rs_down"], b'K');
-    let right_stick_left = single_key(&["right_stick_left", "rs_left"], b'J');
-    let right_stick_right = single_key(&["right_stick_right", "rs_right"], b'L');
     let handbrake_vk = single_key(&["handbrake"], 0x20);
     let right_stick_mouse_vk = single_key(&["rightstickmouse", "right_stick_mouse"], 0xA5);
     let walk_vks = walk_keys(custom);
@@ -844,7 +840,7 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
     let shop_next_vks = optional_keys(&["shop_next"], &[b'E']);
     let shop_exit_vks = optional_keys(&["shop_exit"], &[0x1B]);
 
-    let is_primary_claimed = |vk: u8| -> bool {
+    let is_non_rs_claimed = |vk: u8| -> bool {
         buttons.iter().any(|&(k, _)| k == vk)
             || focus_vks.contains(&vk)
             || walk_vks.contains(&vk)
@@ -856,6 +852,31 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
             || vk == move_down
             || vk == move_left
             || vk == move_right
+            || horn_vks.contains(&vk)
+            || radio_vks.contains(&vk)
+            || headlights_vks.contains(&vk)
+            || wheel_tab_vks.contains(&vk)
+            || shop_prev_vks.contains(&vk)
+            || shop_next_vks.contains(&vk)
+            || shop_exit_vks.contains(&vk)
+    };
+
+    let rs_dir = |names: &[&str], default: u8| -> u8 {
+        if names.iter().any(|k| custom.contains_key(*k)) {
+            single_key(names, default)
+        } else if !is_non_rs_claimed(default) {
+            default
+        } else {
+            0
+        }
+    };
+    let right_stick_up = rs_dir(&["right_stick_up", "rs_up"], b'I');
+    let right_stick_down = rs_dir(&["right_stick_down", "rs_down"], b'K');
+    let right_stick_left = rs_dir(&["right_stick_left", "rs_left"], b'J');
+    let right_stick_right = rs_dir(&["right_stick_right", "rs_right"], b'L');
+
+    let is_primary_claimed = |vk: u8| -> bool {
+        is_non_rs_claimed(vk)
             || vk == right_stick_up
             || vk == right_stick_down
             || vk == right_stick_left
@@ -867,11 +888,7 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
         .any(|k| custom.contains_key(*k));
     let minigame_vks = if minigame_explicit {
         optional_keys(&["minigame_mode", "hotwire", "minigame"], &[])
-    } else if !is_primary_claimed(b'G')
-        && !horn_vks.contains(&b'G')
-        && !radio_vks.contains(&b'G')
-        && !headlights_vks.contains(&b'G')
-    {
+    } else if !is_primary_claimed(b'G') {
         vec![b'G']
     } else {
         Vec::new()
@@ -1303,6 +1320,22 @@ pub(crate) fn format_binding(control_key: &str) -> String {
         None if meta.key == "minigame_mode" => {
             let names: Vec<String> = guard.bindings.minigame_vks.iter().map(|&vk| vk_name(vk)).collect();
             if names.is_empty() { "(unbound)".to_owned() } else { names.join(", ") }
+        }
+        None if meta.key == "right_stick_up" => {
+            let vk = guard.bindings.right_stick_up;
+            if vk == 0 { "(unbound)".to_owned() } else { vk_name(vk) }
+        }
+        None if meta.key == "right_stick_down" => {
+            let vk = guard.bindings.right_stick_down;
+            if vk == 0 { "(unbound)".to_owned() } else { vk_name(vk) }
+        }
+        None if meta.key == "right_stick_left" => {
+            let vk = guard.bindings.right_stick_left;
+            if vk == 0 { "(unbound)".to_owned() } else { vk_name(vk) }
+        }
+        None if meta.key == "right_stick_right" => {
+            let vk = guard.bindings.right_stick_right;
+            if vk == 0 { "(unbound)".to_owned() } else { vk_name(vk) }
         }
         None if meta.default_text == "none" => "(unbound)".to_owned(),
         None => meta.default_text.to_owned(),
@@ -2304,8 +2337,9 @@ fn update_minigame_toggle(
     is_driver: bool,
     toggle_held: bool,
 ) -> bool {
-    // Auto-clear when exiting the driver seat so normal on-foot camera resumes after hotwiring.
-    if last_driver.swap(is_driver, Ordering::Relaxed) && !is_driver {
+    // Auto-clear on both driver-seat entry and exit so on-foot lockpick mode
+    // never hijacks driving controls and hotwire mode clears on exit.
+    if last_driver.swap(is_driver, Ordering::Relaxed) != is_driver {
         mode.store(false, Ordering::Relaxed);
     }
     if was_down.swap(toggle_held, Ordering::Relaxed) != toggle_held && toggle_held {
@@ -2540,7 +2574,8 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     }
 
     let minigame_active = minigame_mode || rs_mouse_held || FORCE_ON_FOOT_MODE.load(Ordering::Relaxed);
-    let driving = !minigame_active
+    let driving = !minigame_mode
+        && !FORCE_ON_FOOT_MODE.load(Ordering::Relaxed)
         && crate::vehicle::keyboard_driving()
         && is_driver;
     let cinematic = driving && crate::vehicle::is_cinematic_camera_active();
@@ -2571,7 +2606,7 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     };
     let mut left_trigger = bound_trigger(cfg.left_trigger_vk, MB_RIGHT);
     let mut right_trigger = bound_trigger(cfg.right_trigger_vk, MB_LEFT);
-    if minigame_active {
+    if minigame_active && !driving {
         // Ergonomic trackpad / keyboard trigger fallbacks during minigames (Z = LT, X = RT).
         if !cfg.claims_vk(b'Z', false, false, direct_active) && key_held(keys, b'Z') {
             left_trigger = 1.0;
@@ -2655,11 +2690,14 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
 
     // Keyboard Right Stick (I/J/K/L by default) normalized to unit circle so
     // diagonal minigame sweeps stay circular instead of sqrt(2) corners.
+    // Reset VirtualRightStick when keyboard takes over so releasing I/J/K/L
+    // returns to center instead of snapping back to a stale mouse offset.
     let (kx, ky) = normalize_unit_circle(
         on(cfg.right_stick_right) - on(cfg.right_stick_left),
         on(cfg.right_stick_up) - on(cfg.right_stick_down),
     );
     if kx != 0.0 || ky != 0.0 {
+        VIRTUAL_RIGHT_STICK.lock().unwrap_or_else(|e| e.into_inner()).reset();
         (rx, ry) = (kx, ky);
     }
 
@@ -3395,10 +3433,14 @@ mod tests {
         assert!(update_minigame_toggle(&mode, &was_down, &last_driver, true, false));
         assert!(!update_minigame_toggle(&mode, &was_down, &last_driver, false, false));
 
-        // On foot: stays ON across polls for lockpicking/hacking until toggled off.
+        // On foot: stays ON across polls for lockpicking/hacking until toggled off,
+        // and auto-clears upon entering the driver seat so driving controls aren't hijacked.
         assert!(update_minigame_toggle(&mode, &was_down, &last_driver, false, true));
         assert!(update_minigame_toggle(&mode, &was_down, &last_driver, false, false));
-        assert!(!update_minigame_toggle(&mode, &was_down, &last_driver, false, true));
+        assert!(!update_minigame_toggle(&mode, &was_down, &last_driver, true, false));
+        assert!(update_minigame_toggle(&mode, &was_down, &last_driver, true, true));
+        assert!(update_minigame_toggle(&mode, &was_down, &last_driver, true, false));
+        assert!(!update_minigame_toggle(&mode, &was_down, &last_driver, false, false));
     }
 
     #[test]
@@ -3457,6 +3499,15 @@ mod tests {
             keys_of(&bound_keys_of(&custom), mivc_core::pad::PadControl::RightStickUp),
             vec![0x68]
         );
+
+        // Conflict guards: claiming I/K/J/L or G for other actions clears the overlapping defaults.
+        let claimed = build_bindings(&parse_ini_text(
+            "sprint = I\nwheel_tab = G\n",
+        ));
+        assert_eq!(claimed.right_stick_up, 0);
+        assert_eq!(claimed.right_stick_down, b'K');
+        assert!(claimed.minigame_vks.is_empty());
+        assert!(keys_of(&bound_keys_of(&claimed), mivc_core::pad::PadControl::RightStickUp).is_empty());
     }
 
     #[test]
@@ -3511,12 +3562,15 @@ mod tests {
         assert!((pad1.left_x.hypot(pad1.left_y) - 1.0).abs() < 1e-5);
         assert!(pad1.right_x > 0.4 && pad1.right_y.abs() < 1e-6);
 
-        // Mouse stops -> Right Stick holds steady; I+L keyboard override takes circular precedence.
+        // Mouse stops -> Right Stick holds steady; I+L keyboard override takes circular precedence
+        // and resets VirtualRightStick so releasing I+L returns cleanly to center.
         let pad2 = mnk_pad(&[]);
         assert_eq!((pad2.right_x, pad2.right_y), (pad1.right_x, pad1.right_y));
         let pad3 = mnk_pad(&[ks(b'I'), ks(b'L')]);
         assert!((pad3.right_x.hypot(pad3.right_y) - 1.0).abs() < 1e-5);
         assert!(pad3.right_x > 0.6 && pad3.right_y > 0.6);
+        let pad3_released = mnk_pad(&[]);
+        assert_eq!((pad3_released.right_x, pad3_released.right_y), (0.0, 0.0));
 
         // Second G press toggles Minigame Mode OFF and resets VirtualRightStick.
         let pad4 = mnk_pad(&[ks(b'G')]);

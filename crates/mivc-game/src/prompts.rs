@@ -4,11 +4,13 @@
 //! The title draws a control's prompt as an icon of one UI movie, picked by
 //! an icon number, and has icons for gamepad controls only. [`key_caps`]
 //! redraws that movie: each icon becomes the key that the keyboard's stand-in
-//! gamepad binds to the icon's control. [`playstation`] redraws the letters
-//! of the buttons as a PlayStation pad's symbols. [`hook`] hands the redrawn
-//! movie to the title. The movie is recognised by its structure, and nothing
-//! of it is kept here. Prompts do not follow rebinding or a device change,
-//! and the title's animated prompts keep their own pictures.
+//! gamepad (or active KB+M `controls.ini` bindings via [`use_bound_keys`])
+//! binds to the icon's control. [`playstation`] redraws the letters of the
+//! buttons as a PlayStation pad's symbols. [`hook`] hands the redrawn movie
+//! to the title. The movie is recognised by its structure, and nothing of it
+//! is kept here. Key-cap labels follow [`use_bound_keys`] and
+//! [`use_printed_letters`] configured at startup; the title's animated
+//! prompts keep their own pictures.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -27,6 +29,7 @@ mod font;
 pub mod hook;
 mod playstation;
 
+// --- Prompt Styles & Hook Offsets ---
 /// What the icon movie's button pictures become.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Style {
@@ -72,6 +75,7 @@ pub struct HookOffsets {
     pub string_assign: CodeOffset,
 }
 
+// --- Icon & Key-Cap Constants ---
 /// The icon numbers and the gamepad controls each one pictures: the
 /// numbers in the class names of the icon movie's sprites (Series 1.0.2.1),
 /// matched to the pictures the title's own icons show.
@@ -166,6 +170,7 @@ pub(crate) struct Glyph {
     pub(crate) advance_ems: f64,
 }
 
+// --- Key Labels & Bound Keys ---
 /// What a key cap shows for a virtual key; `None` for a key without one.
 /// Mouse buttons (virtual keys 1, 2, 4, 5 and 6) and the modifiers are there
 /// for the mouse and keyboard bindings ([`use_bound_keys`]); the stand-in
@@ -284,6 +289,7 @@ fn labels_for(
         .collect()
 }
 
+// --- Key-Cap Geometry & Label Layout ---
 /// The key cap: a rounded square, clockwise.
 fn cap() -> Contour {
     let (low, high) = (CAP_MARGIN_TWIPS, CELL_TWIPS - CAP_MARGIN_TWIPS);
@@ -379,6 +385,7 @@ fn label(keys: &[&str], glyphs: &HashMap<char, Glyph>) -> Option<Vec<Contour>> {
     Some(contours)
 }
 
+// --- Icon Movie Reader & Redrawer ---
 /// The icon number a class name ends in, after its last `_`.
 fn icon_number(name: &[u8]) -> Option<u32> {
     let digits = name.get(name.iter().rposition(|&byte| byte == b'_')? + 1..)?;
@@ -693,6 +700,7 @@ pub(crate) mod fixtures {
     }
 }
 
+// --- Tests ---
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
