@@ -17,9 +17,8 @@
 use std::path::{Path, PathBuf};
 
 use mivc_gpu::overlay::preflight::{
-    LOW_RAM_PAGE_FILE_MIN_MB, LOW_RAM_THRESHOLD_MB, NVIDIA_SHADER_HEAP_MIN_MB, PAGE_FILE_MIN_MB,
-    PreflightCode, PreflightSeverity, PreflightWarning, SMALL_RAM_THRESHOLD_MB,
-    evaluate_gpu_driver, probe_adapter_driver,
+    LOW_RAM_COMMIT_MIN_MB, LOW_RAM_THRESHOLD_MB, NVIDIA_SHADER_HEAP_MIN_MB, PAGE_FILE_MIN_MB,
+    PreflightCode, PreflightSeverity, PreflightWarning, evaluate_gpu_driver, probe_adapter_driver,
 };
 
 // --- Early Console Advisor ---
@@ -159,17 +158,8 @@ pub fn check_preflight(ctx: &PreflightContext) {
 
 // --- Rule 1: Page File Size ---
 
-/// Minimum required Windows page file (MiB) for the installed RAM and console profile.
-pub fn required_page_file_mb(total_ram_mb: u64, series_x: bool) -> u64 {
-    if total_ram_mb > 0 && (total_ram_mb <= SMALL_RAM_THRESHOLD_MB || (total_ram_mb <= LOW_RAM_THRESHOLD_MB && series_x))
-    {
-        LOW_RAM_PAGE_FILE_MIN_MB
-    } else {
-        PAGE_FILE_MIN_MB
-    }
-}
-
-/// Checks whether the Windows page file is too small for installed RAM / profile.
+/// Checks whether the Windows page file or commit limit is too small for
+/// installed RAM (`<= 16 GiB`) or the Series X profile (matching #9 contract).
 pub fn evaluate_page_file(
     total_ram_mb: u64,
     commit_limit_mb: u64,
@@ -179,26 +169,33 @@ pub fn evaluate_page_file(
         return None;
     }
     let page_file_mb = commit_limit_mb.saturating_sub(total_ram_mb);
-    let min_mb = required_page_file_mb(total_ram_mb, series_x);
-    if page_file_mb >= min_mb {
+    let low_pf = page_file_mb < PAGE_FILE_MIN_MB;
+    let low_commit = (total_ram_mb <= LOW_RAM_THRESHOLD_MB || series_x) && commit_limit_mb < LOW_RAM_COMMIT_MIN_MB;
+    if !low_pf && !low_commit {
         return None;
     }
     let pf_gb = page_file_mb as f64 / 1024.0;
-    let min_gb = min_mb / 1024;
+    let commit_gb = commit_limit_mb as f64 / 1024.0;
+    let min_pf_needed = if total_ram_mb <= LOW_RAM_THRESHOLD_MB || series_x {
+        PAGE_FILE_MIN_MB.max(LOW_RAM_COMMIT_MIN_MB.saturating_sub(total_ram_mb))
+    } else {
+        PAGE_FILE_MIN_MB
+    };
+    let min_gb = min_pf_needed.div_ceil(1024);
     let severity = if page_file_mb < 4096 || (total_ram_mb <= LOW_RAM_THRESHOLD_MB && series_x) {
         PreflightSeverity::Critical
     } else {
         PreflightSeverity::Warn
     };
     let hint = if total_ram_mb <= LOW_RAM_THRESHOLD_MB && series_x {
-        format!("Set >={min_gb} GB SSD page file or switch to Series S profile")
+        format!("Set >=16 GB SSD page file (commit >=24 GB) or switch to Series S")
     } else {
         format!("Set Windows page file to System managed or >={min_gb} GB on SSD")
     };
     Some(PreflightWarning::new(
         PreflightCode::PageFileSmall,
         severity,
-        format!("Windows page file is {pf_gb:.1} GB (need >= {min_gb} GB)"),
+        format!("Page file {pf_gb:.1} GB / commit {commit_gb:.1} GB (need >= {min_gb} GB PF)"),
         hint,
     ))
 }
@@ -302,7 +299,8 @@ fn probe_upscaler_dlls(sel: &UpscalerSelection, exe_dir: Option<&Path>) -> Upsca
     let mut fsr_dirs = Vec::new();
     if let Some(p) = env_dir("MIVC_FSR_PATH") {
         fsr_dirs.push(p);
-    } else if let Some(d) = exe_dir {
+    }
+    if let Some(d) = exe_dir {
         fsr_dirs.push(d.join("fsr"));
         fsr_dirs.push(d.to_path_buf());
     }
@@ -310,14 +308,16 @@ fn probe_upscaler_dlls(sel: &UpscalerSelection, exe_dir: Option<&Path>) -> Upsca
     let mut ditto_dirs = Vec::new();
     if let Some(p) = env_dir("MIVC_DITTOSR_PATH") {
         ditto_dirs.push(p);
-    } else if let Some(d) = exe_dir {
+    }
+    if let Some(d) = exe_dir {
         ditto_dirs.push(d.join("dittosr"));
     }
 
     let mut xess_dirs = Vec::new();
     if let Some(p) = env_dir("MIVC_XESS_PATH") {
         xess_dirs.push(p);
-    } else if let Some(d) = exe_dir {
+    }
+    if let Some(d) = exe_dir {
         xess_dirs.push(d.join("xess"));
         xess_dirs.push(d.to_path_buf());
     }
@@ -884,21 +884,27 @@ mod tests {
 
     #[test]
     fn page_file_rule_guards_16gb_ram_and_series_x() {
-        // 16 GB RAM + Series X + 8 GB pagefile -> warns (needs >= 12 GB)
-        let w = evaluate_page_file(16_270, 16_270 + 8192, true).expect("16 GB + Series X needs >= 12 GB PF");
+        // 16 GB RAM + Series X + 8 GB pagefile (commit 24,462 < 24,576) -> warns Critical
+        let w = evaluate_page_file(16_270, 16_270 + 8192, true).expect("16 GB + commit < 24 GiB warns");
         assert_eq!(w.code, PreflightCode::PageFileSmall);
         assert_eq!(w.severity, PreflightSeverity::Critical);
 
-        // 16 GB RAM + Series S + 8 GB pagefile -> ok
-        assert_eq!(evaluate_page_file(16_270, 16_270 + 8192, false), None);
+        // 16 GB RAM + Series S + 8 GB pagefile with commit 24,462 (< 24,576) -> warns Warn
+        let w_s = evaluate_page_file(16_270, 16_270 + 8192, false).expect("16 GB + commit < 24 GiB warns");
+        assert_eq!(w_s.code, PreflightCode::PageFileSmall);
+        assert_eq!(w_s.severity, PreflightSeverity::Warn);
 
-        // 16 GB RAM + Series X + 16 GB pagefile -> ok
-        assert_eq!(evaluate_page_file(16_270, 16_270 + 16_384, true), None);
+        // 16 GB RAM + 10 GB pagefile (commit >= 24,576 and PF >= 8,192) -> ok on both Series S & X
+        assert_eq!(evaluate_page_file(16_270, 16_270 + 10_240, false), None);
+        assert_eq!(evaluate_page_file(16_270, 16_270 + 10_240, true), None);
 
-        // 8 GB RAM + 8 GB pagefile -> warns
+        // 8 GB RAM + 8 GB pagefile (commit 16,384 < 24,576) -> warns
         assert!(evaluate_page_file(8_192, 16_384, false).is_some());
 
-        // 32 GB RAM + 4 GB pagefile -> warns; 8 GB pagefile -> ok
+        // 8 GB RAM + 16 GB pagefile (commit 24,576 >= 24,576 and PF >= 8,192) -> ok
+        assert_eq!(evaluate_page_file(8_192, 24_576, false), None);
+
+        // 32 GB RAM + 4 GB pagefile (PF < 8,192) -> warns; 8 GB pagefile -> ok
         assert!(evaluate_page_file(32_768, 32_768 + 4096, true).is_some());
         assert_eq!(evaluate_page_file(32_768, 32_768 + 8192, true), None);
 

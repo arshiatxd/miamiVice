@@ -19,6 +19,8 @@ mod font;
 pub mod perf;
 pub mod preflight;
 
+// --- Client Preflight Overlay Re-exports ---
+
 pub use preflight::{
     PreflightCode, PreflightSeverity, PreflightWarning, dismiss as dismiss_preflight,
     is_shown as is_preflight_shown, set_warnings as set_preflight_warnings,
@@ -283,6 +285,8 @@ pub(crate) fn show_at_top(panel: Panel) {
 pub(crate) fn hide_top() {
     take_away(Place::Top);
 }
+
+// --- Top-Right Preflight Slot Helpers ---
 
 /// Shows an alpha-blended painted picture in the top right corner from the
 /// next present on.

@@ -17,10 +17,8 @@ use super::canvas::{self, BODY_FACE, Canvas, TITLE_FACE, palette};
 pub const PAGE_FILE_MIN_MB: u64 = 8192;
 /// Physical RAM threshold (MiB) at or below which <= 16 GiB safeguards apply.
 pub const LOW_RAM_THRESHOLD_MB: u64 = 16_896;
-/// Physical RAM threshold (MiB) at or below which <= 10 GiB safeguards apply.
-pub const SMALL_RAM_THRESHOLD_MB: u64 = 10_240;
-/// Recommended page file floor (MiB) for <= 16 GiB + Series X or <= 10 GiB RAM.
-pub const LOW_RAM_PAGE_FILE_MIN_MB: u64 = 12_288;
+/// Minimum Windows commit limit (RAM + page file, MiB) for <= 16 GiB RAM or Series X profile.
+pub const LOW_RAM_COMMIT_MIN_MB: u64 = 24_576;
 /// Minimum NVIDIA shader cache / heap size (MiB) (`0x001ABC0F`).
 pub const NVIDIA_SHADER_HEAP_MIN_MB: u32 = 2048;
 /// Minimum recommended NVIDIA display driver version (`570.00`).
