@@ -104,6 +104,7 @@ const VERBATIM: [u16; 4] = [b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u1
 /// host's MAX_PATH limit (248 characters for a directory, 260 for a file).
 const LONG: usize = 248;
 const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
+const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
 const FILE_FLAG_SEQUENTIAL_SCAN: u32 = 0x0800_0000;
 const GENERIC_WRITE_ACCESS: u32 = 0x4000_0000;
 const OPEN_EXISTING_DISP: u32 = 3;
@@ -119,29 +120,54 @@ static AUDIO_HANDLES: [std::sync::atomic::AtomicUsize; 16] =
     [const { std::sync::atomic::AtomicUsize::new(0) }; 16];
 static AUDIO_HANDLE_NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-fn note_audio_handle(handle: usize, audio: bool) {
+static CUTSCENE_HANDLES: [std::sync::atomic::AtomicUsize; 16] =
+    [const { std::sync::atomic::AtomicUsize::new(0) }; 16];
+static CUTSCENE_HANDLE_NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn note_handle_slot(
+    slots: &[std::sync::atomic::AtomicUsize],
+    next: &std::sync::atomic::AtomicUsize,
+    handle: usize,
+    active: bool,
+) {
     use std::sync::atomic::Ordering;
     if handle == 0 {
         return;
     }
-    if audio {
-        if !is_audio_handle(handle) {
-            let i = AUDIO_HANDLE_NEXT.fetch_add(1, Ordering::Relaxed) % AUDIO_HANDLES.len();
-            AUDIO_HANDLES[i].store(handle, Ordering::Release);
+    if active {
+        if !has_handle_slot(slots, handle) {
+            let i = next.fetch_add(1, Ordering::Relaxed) % slots.len();
+            slots[i].store(handle, Ordering::Release);
         }
     } else {
-        // A reused handle value no longer names the audio archive.
-        for slot in &AUDIO_HANDLES {
+        // A reused handle value no longer names the tracked archive.
+        for slot in slots {
             let _ = slot.compare_exchange(handle, 0, Ordering::AcqRel, Ordering::Relaxed);
         }
     }
 }
 
-fn is_audio_handle(handle: usize) -> bool {
+fn has_handle_slot(slots: &[std::sync::atomic::AtomicUsize], handle: usize) -> bool {
     handle != 0
-        && AUDIO_HANDLES
+        && slots
             .iter()
             .any(|s| s.load(std::sync::atomic::Ordering::Acquire) == handle)
+}
+
+fn note_audio_handle(handle: usize, audio: bool) {
+    note_handle_slot(&AUDIO_HANDLES, &AUDIO_HANDLE_NEXT, handle, audio);
+}
+
+fn is_audio_handle(handle: usize) -> bool {
+    has_handle_slot(&AUDIO_HANDLES, handle)
+}
+
+fn note_cutscene_handle(handle: usize, cutscene: bool) {
+    note_handle_slot(&CUTSCENE_HANDLES, &CUTSCENE_HANDLE_NEXT, handle, cutscene);
+}
+
+fn is_cutscene_handle(handle: usize) -> bool {
+    has_handle_slot(&CUTSCENE_HANDLES, handle)
 }
 
 fn normalize_lower_path(path: &Path) -> String {
@@ -197,7 +223,7 @@ fn classify_game_path(raw: &str) -> (bool, bool, String) {
     if !in_game_dir {
         return (false, false, norm);
     }
-    let is_archive = norm.ends_with(".rpf") || norm.ends_with(".ttpf");
+    let is_archive = norm.ends_with(".rpf") || norm.ends_with(".ttpf") || norm.ends_with(".bik");
     (true, is_archive, norm)
 }
 
@@ -254,7 +280,7 @@ pub(crate) fn warm_archive_sequential(path: &Path) {
                     if super::dstorage::hdd_play_phase() {
                         break;
                     }
-                    while super::dstorage::audio_streaming() {
+                    while super::dstorage::audio_streaming() || super::dstorage::cutscene_streaming() {
                         if super::dstorage::hdd_play_phase() {
                             break;
                         }
@@ -294,6 +320,9 @@ fn keeps_os_cache(in_game_dir: bool, is_archive: bool, read_only: bool, norm: &s
     if !(in_game_dir && is_archive && read_only) {
         return false;
     }
+    if (flags & FILE_FLAG_OVERLAPPED) != 0 {
+        return false;
+    }
     if super::dstorage::is_audio_archive(norm) {
         static SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !SEEN.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -306,6 +335,29 @@ fn keeps_os_cache(in_game_dir: bool, is_archive: bool, read_only: bool, norm: &s
         return false;
     }
     true
+}
+
+fn adjust_hdd_open_flags(
+    in_game_dir: bool,
+    is_archive: bool,
+    read_only: bool,
+    norm: &str,
+    flags: u32,
+) -> (u32, bool) {
+    let is_cutscene = in_game_dir && read_only && super::dstorage::is_cutscene_archive(norm);
+    // Cutscene archives (movies.rpf / *.bik / cuts*.rpf) keep OS read-ahead even
+    // if `MIVC_HDD_LOAD_ONLY` is forced on during play phase.
+    let strip_no_buffering = keeps_os_cache(in_game_dir, is_archive, read_only, norm, flags)
+        && (!super::dstorage::hdd_play_phase() || is_cutscene);
+    let mut out_flags = flags;
+    if strip_no_buffering {
+        out_flags &= !FILE_FLAG_NO_BUFFERING;
+        if is_cutscene {
+            out_flags |= FILE_FLAG_SEQUENTIAL_SCAN;
+        }
+    }
+    let warm_candidate = strip_no_buffering && norm.ends_with("\\shaders.rpf");
+    (out_flags, warm_candidate)
 }
 
 /// The game's shaders.rpf (normalized) and its copy in the cache folder
@@ -363,14 +415,8 @@ fn prepare_open_wide(path: *const u16, access: u32, disposition: u32, flags: u32
     };
     let (in_game_dir, is_archive, norm) = classify_game_path(&s);
     let read_only = (access & GENERIC_WRITE_ACCESS) == 0 && disposition == OPEN_EXISTING_DISP;
-    let strip_no_buffering =
-        !super::dstorage::hdd_play_phase() && keeps_os_cache(in_game_dir, is_archive, read_only, &norm, flags);
-    let out_flags = if strip_no_buffering {
-        flags & !FILE_FLAG_NO_BUFFERING
-    } else {
-        flags
-    };
-    let warm_candidate = strip_no_buffering && norm.ends_with("\\shaders.rpf");
+    let (out_flags, warm_candidate) =
+        adjust_hdd_open_flags(in_game_dir, is_archive, read_only, &norm, flags);
     (out_flags, warm_candidate, norm)
 }
 
@@ -380,6 +426,7 @@ fn record_game_handle(handle: Handle, warm_candidate: bool, norm: &str) {
     }
     if !norm.is_empty() {
         note_audio_handle(handle as usize, super::dstorage::is_audio_archive(norm));
+        note_cutscene_handle(handle as usize, super::dstorage::is_cutscene_archive(norm));
     }
     if warm_candidate {
         warm_archive_sequential(Path::new(norm));
@@ -601,12 +648,10 @@ pub extern "system" fn CreateFileA(
                 let s = unsafe { CStr::from_ptr(path) }.to_string_lossy();
                 let (ig, isa, n) = classify_game_path(&s);
                 let ro = (access & GENERIC_WRITE_ACCESS) == 0 && disposition == OPEN_EXISTING_DISP;
-                let strip_no_buffering = !super::dstorage::hdd_play_phase() && keeps_os_cache(ig, isa, ro, &n, flags);
-                warm_candidate = strip_no_buffering && n.ends_with("\\shaders.rpf");
+                let (out_flags, warm) = adjust_hdd_open_flags(ig, isa, ro, &n, flags);
+                adj_flags = out_flags;
+                warm_candidate = warm;
                 norm = n;
-                if strip_no_buffering {
-                    adj_flags &= !FILE_FLAG_NO_BUFFERING;
-                }
             }
             let handle = host!("kernel32.dll", "CreateFileA": extern "system" fn(*const c_char, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
                 path,
@@ -904,10 +949,13 @@ pub extern "system" fn ReadFile(
     };
     let trace_t0 = tracing_io.then(std::time::Instant::now);
 
-    // A sound read on an HDD: other disk reads hold back while it and the
-    // next ones run.
-    let _audio_read = (super::dstorage::hdd_mode() && is_audio_handle(file as usize))
+    // Sound and cutscene reads on an HDD hold back competing disk reads
+    // while their stream runs.
+    let hdd = super::dstorage::hdd_mode();
+    let _audio_read = (hdd && is_audio_handle(file as usize))
         .then(super::dstorage::AudioRead::begin);
+    let _cutscene_read = (hdd && is_cutscene_handle(file as usize))
+        .then(super::dstorage::CutsceneRead::begin);
     // Opened before the read; the consumers of the bytes are told once they
     // are in, whether the read succeeded or failed (part may be written).
     mivc_gpu::kernel_write_begins(buffer as usize, len as usize);
@@ -1295,7 +1343,11 @@ mod fread_tests {
 
 #[cfg(test)]
 mod audio_open_tests {
-    use super::{is_audio_handle, keeps_os_cache, note_audio_handle};
+    use super::{
+        adjust_hdd_open_flags, is_audio_handle, is_cutscene_handle, keeps_os_cache,
+        note_audio_handle, note_cutscene_handle, FILE_FLAG_NO_BUFFERING, FILE_FLAG_OVERLAPPED,
+        FILE_FLAG_SEQUENTIAL_SCAN,
+    };
 
     #[test]
     fn audio_handles_are_tracked_until_reused() {
@@ -1310,12 +1362,38 @@ mod audio_open_tests {
     }
 
     #[test]
-    fn audio_archives_keep_the_titles_no_buffering() {
-        assert!(keeps_os_cache(true, true, true, "f:\\game\\x64a.rpf", 0x2000_0000));
-        assert!(!keeps_os_cache(true, true, true, "f:\\game\\audio.rpf", 0x2000_0000));
+    fn cutscene_handles_are_tracked_separately_until_reused() {
+        note_cutscene_handle(0x8b10, true);
+        note_cutscene_handle(0x8b14, true);
+        assert!(is_cutscene_handle(0x8b10));
+        assert!(!is_audio_handle(0x8b10));
+        note_cutscene_handle(0x8b10, false);
+        assert!(!is_cutscene_handle(0x8b10));
+        assert!(is_cutscene_handle(0x8b14));
+        assert!(!is_cutscene_handle(0));
+    }
+
+    #[test]
+    fn audio_archives_keep_no_buffering_while_cutscenes_get_os_readahead() {
+        assert!(keeps_os_cache(true, true, true, "f:\\game\\x64a.rpf", FILE_FLAG_NO_BUFFERING));
+        assert!(keeps_os_cache(true, true, true, "f:\\game\\movies.rpf", FILE_FLAG_NO_BUFFERING));
+        assert!(keeps_os_cache(true, true, true, "f:\\game\\movies\\intro.bik", FILE_FLAG_NO_BUFFERING));
+        assert!(!keeps_os_cache(true, true, true, "f:\\game\\x64a.rpf", FILE_FLAG_OVERLAPPED));
+        assert!(!keeps_os_cache(true, true, true, "f:\\game\\audio.rpf", FILE_FLAG_NO_BUFFERING));
         assert!(!keeps_os_cache(true, true, true, "f:\\game\\update\\audio_rel.rpf", 0));
         assert!(!keeps_os_cache(false, true, true, "f:\\other\\x64a.rpf", 0));
         assert!(!keeps_os_cache(true, true, false, "f:\\game\\x64a.rpf", 0));
         assert!(!keeps_os_cache(true, false, true, "f:\\game\\settings.ini", 0));
+
+        let (movie_flags, warm_movie) = adjust_hdd_open_flags(
+            true,
+            true,
+            true,
+            "f:\\game\\movies.rpf",
+            FILE_FLAG_NO_BUFFERING,
+        );
+        assert_eq!(movie_flags & FILE_FLAG_NO_BUFFERING, 0);
+        assert_ne!(movie_flags & FILE_FLAG_SEQUENTIAL_SCAN, 0);
+        assert!(!warm_movie);
     }
 }

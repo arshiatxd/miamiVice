@@ -325,7 +325,7 @@ fn run_prefetch(cache_root: &Path) {
         if ENTERED_3D.load(Ordering::Acquire) || !has_ram_headroom(ram_min) {
             break;
         }
-        while super::hdd_io_active() {
+        while super::hdd_io_active() || super::should_yield_background_io() {
             if ENTERED_3D.load(Ordering::Acquire) {
                 break;
             }

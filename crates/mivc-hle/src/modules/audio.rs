@@ -154,28 +154,37 @@ impl HeapRefusal {
 
 /// Zeroed host memory and its device address.
 fn heap_alloc(size: usize, align: usize, non_cached: bool) -> Result<(*mut u8, u32), HeapRefusal> {
-    let mut heap = lock(&HEAP);
-    let fit = Layout::from_size_align(size.max(1), align.max(16))
-        .ok()
-        .and_then(|layout| {
-            let apu = heap.take(u32::try_from(layout.size()).ok()?, align as u32)?;
-            Some((layout, apu))
-        });
-    let Some((layout, apu)) = fit else {
-        return Err(HeapRefusal::NoDeviceRange { size, align });
+    let (layout, apu) = {
+        let mut heap = lock(&HEAP);
+        let fit = Layout::from_size_align(size.max(1), align.max(16))
+            .ok()
+            .and_then(|layout| {
+                let apu = heap.take(u32::try_from(layout.size()).ok()?, align as u32)?;
+                Some((layout, apu))
+            });
+        let Some((layout, apu)) = fit else {
+            return Err(HeapRefusal::NoDeviceRange { size, align });
+        };
+        (layout, apu)
     };
+    // Allocate and page-lock outside `HEAP` so the TIME_CRITICAL decoder
+    // thread calling `heap_bytes` never stalls behind `VirtualLock`.
     // SAFETY: non-zero size.
     let ptr = unsafe { std::alloc::alloc_zeroed(layout) };
     if ptr.is_null() {
+        let mut heap = lock(&HEAP);
         heap.give_back(apu, apu + layout.size() as u32);
         return Err(HeapRefusal::HostAllocator {
             len_bytes: layout.size(),
         });
     }
     let locked = lock_audio_pages(ptr, layout.size());
-    heap.blocks
-        .insert(ptr as usize, Block { size, apu, layout, non_cached, locked });
-    heap.by_apu.insert(apu, ptr as usize);
+    {
+        let mut heap = lock(&HEAP);
+        heap.blocks
+            .insert(ptr as usize, Block { size, apu, layout, non_cached, locked });
+        heap.by_apu.insert(apu, ptr as usize);
+    }
     // The big ones are named in the log: they are the title's audio memory
     // given out of our allocator, which the memory line counts as ours.
     if size >= 32 << 20 {
@@ -1215,7 +1224,7 @@ fn voice_log(xma: &Xma) {
 /// submission's load and the audio lagged and stuttered (#1970). At the
 /// helpers' level it takes its turn again; a user of many cores who
 /// rather keeps the decoder out of the way of everything sets 0.
-fn enable_mmcss_pro_audio() {
+pub(super) fn enable_mmcss_pro_audio() {
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};

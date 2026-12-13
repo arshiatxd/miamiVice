@@ -29,7 +29,7 @@ use std::ffi::{CStr, c_char, c_void};
 use std::fs::OpenOptions;
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 
 use mivc_formats::bcpack::{self, Tables};
@@ -134,7 +134,13 @@ const FILE_FLAG_SEQUENTIAL_SCAN: u32 = 0x0800_0000;
 const FILE_FLAG_RANDOM_ACCESS: u32 = 0x1000_0000;
 const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
 const HDD_MERGE_MAX_SPAN: u64 = 8 << 20;
+const HDD_PLAY_MERGE_MAX_SPAN: u64 = 1 << 20;
+const HDD_CUTSCENE_MERGE_MAX_SPAN: u64 = 4 << 20;
 const HDD_STAGING: u64 = 64 << 20;
+const SEQ_MAX_REQ: usize = 1 << 20;
+const SEQ_WINDOW_BYTES: usize = 2 << 20;
+const SEQ_CUTSCENE_WINDOW_BYTES: usize = 4 << 20;
+const SEQ_FORWARD_GAP: u64 = 64 << 10;
 
 static ROTATIONAL_VOLUME_SEEN: AtomicBool = AtomicBool::new(false);
 
@@ -172,11 +178,10 @@ fn hdd_override() -> Option<bool> {
 static WORLD_ENTERED: AtomicBool = AtomicBool::new(false);
 
 /// Whether HDD mode's disk handling (drive permits, the overlapped queue,
-/// sorted and merged reads, archives opened through the OS cache) is for
-/// loading only. On by default: during play the title streams sound from
-/// the same disk, and its reads waiting behind that handling arrive late,
-/// which is heard as noise and crackle. `MIVC_HDD_LOAD_ONLY=0` (or
-/// the old name `LARP_HDD_LOAD_ONLY=0`) keeps it on during play.
+/// sorted and merged reads, sequential read-ahead) is restricted to initial
+/// boot loading only. Off by default now that audio and cutscene priority
+/// tiers isolate real-time streams from world texture reads; set
+/// `MIVC_HDD_LOAD_ONLY=1` to restore load-only behavior.
 fn hdd_load_only() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -186,16 +191,28 @@ fn hdd_load_only() -> bool {
 }
 
 fn parse_load_only(raw: Option<&str>) -> bool {
+    matches!(
+        raw.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "on" | "true" | "yes")
+    )
+}
+
+fn parse_default_on(raw: Option<&str>) -> bool {
     !matches!(
         raw.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
         Some("0" | "off" | "false" | "no")
     )
 }
 
-/// The world is in and HDD mode is for loading only: disk reads run as
-/// with HDD mode off.
+/// The world is in and HDD mode is restricted to initial loading only.
 pub(crate) fn hdd_play_phase() -> bool {
     WORLD_ENTERED.load(Ordering::Relaxed) && hdd_load_only()
+}
+
+/// Whether the 3D world has been entered (used to bound play-phase merge spans
+/// so world texture batches never stall real-time audio).
+pub(crate) fn world_entered() -> bool {
+    WORLD_ENTERED.load(Ordering::Relaxed)
 }
 
 /// Called once, at the world's first frame (`prefetch::mark_3d_entered`).
@@ -204,9 +221,9 @@ pub(crate) fn enter_play_phase() {
         return;
     }
     if hdd_load_only() {
-        tracing::info!("mivc: hdd mode: world entered, disk reads now run as with HDD mode off (MIVC_HDD_LOAD_ONLY=0 keeps the load handling)");
+        tracing::info!("mivc: hdd mode: world entered, disk reads now run as with HDD mode off (MIVC_HDD_LOAD_ONLY=1)");
     } else {
-        tracing::info!("mivc: hdd mode: world entered, load handling kept on during play (MIVC_HDD_LOAD_ONLY=0)");
+        tracing::info!("mivc: hdd mode: world entered, priority HDD scheduling and read-ahead active during play & cutscenes");
     }
 }
 
@@ -214,28 +231,41 @@ pub(crate) fn hdd_mode() -> bool {
     hdd_override().unwrap_or_else(|| ROTATIONAL_VOLUME_SEEN.load(Ordering::Relaxed))
 }
 
-/// Whether `path` names one of the title's audio/streaming media archives (`audio*.rpf`,
-/// `movies.rpf`, or `*.awc`). Their reads go ahead of texture and world reads on an HDD so
-/// sound banks never starve behind batch reads.
+/// Whether `path` names one of the title's real-time audio archives (`audio*.rpf`
+/// or `*.awc`). `movies.rpf` is classified separately via [`is_cutscene_archive`]
+/// so cutscene video streams receive sequential read-ahead and coalescing.
 pub(crate) fn is_audio_archive(path: &str) -> bool {
     let name = path.rsplit(['\\', '/']).next().unwrap_or(path).to_ascii_lowercase();
-    (name.starts_with("audio") && name.ends_with(".rpf"))
-        || name == "movies.rpf"
-        || name.ends_with(".awc")
+    (name.starts_with("audio") && name.ends_with(".rpf")) || name.ends_with(".awc")
+}
+
+/// Whether `path` names a Bink/movie container (`movies.rpf` or `*.bik`).
+pub(crate) fn is_movie_archive(path: &str) -> bool {
+    let name = path.rsplit(['\\', '/']).next().unwrap_or(path).to_ascii_lowercase();
+    name == "movies.rpf" || name.ends_with(".bik")
+}
+
+/// Whether `path` names a cutscene or movie archive (`movies.rpf`, `*.bik`,
+/// `cuts*.rpf`, `cutscene*.rpf`, or inside `\cutscenes\` / `\cuts\`).
+pub(crate) fn is_cutscene_archive(path: &str) -> bool {
+    let lower = path.replace('/', "\\").to_ascii_lowercase();
+    let name = lower.rsplit('\\').next().unwrap_or(&lower);
+    is_movie_archive(name)
+        || ((name.starts_with("cuts") || name.starts_with("cutscene")) && name.ends_with(".rpf"))
+        || lower.contains("\\cutscenes\\")
+        || lower.contains("\\cuts\\")
 }
 
 /// Whether HDD mode leaves the audio archives alone: our DirectStorage
-/// opens of them get no read-ahead flag, are not treated as HDD files (no
-/// drive queue, sorted or merged reads) and are not kept in the store, as
-/// with HDD mode off. With HDD mode on, sound read that way was heard as
-/// hiss, crackle and lag; with it off, sound was clean. On unless
-/// `MIVC_HDD_AUDIO_PLAIN=0` (or `LARP_HDD_AUDIO_PLAIN=0`).
+/// opens of them get no read-ahead flag, are not treated as HDD batch/store
+/// targets, and bypass `MergedRead` so sound reads never wait behind batch
+/// reads. On unless `MIVC_HDD_AUDIO_PLAIN=0` (or `LARP_HDD_AUDIO_PLAIN=0`).
 fn hdd_audio_plain() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| parse_load_only(mivc_core::env("MIVC_HDD_AUDIO_PLAIN").ok().as_deref()))
+    *ON.get_or_init(|| parse_default_on(mivc_core::env("MIVC_HDD_AUDIO_PLAIN").ok().as_deref()))
 }
 
-/// Whether a file opened through DirectStorage gets the HDD-off handling.
+/// Whether a file opened through DirectStorage gets direct non-batched audio handling.
 fn audio_reads_plain(audio: bool, plain: bool) -> bool {
     audio && plain
 }
@@ -246,6 +276,14 @@ fn request_is_audio(request: &Request) -> bool {
     }
     // SAFETY: a file object we created; the title keeps it open until completion.
     unsafe { &*request.source.cast::<Instance<File>>() }.state.audio
+}
+
+fn request_is_cutscene(request: &Request) -> bool {
+    if request.options & (MEMORY_SOURCE | PAGE_DESTINATION) != 0 || request.source.is_null() {
+        return false;
+    }
+    // SAFETY: a file object we created; the title keeps it open until completion.
+    unsafe { &*request.source.cast::<Instance<File>>() }.state.cutscene
 }
 
 /// Gives `file`'s reads the low I/O priority hint. For background reads
@@ -417,14 +455,32 @@ fn classify_path_rotational(
         .unwrap_or(false)
 }
 
-fn open_overlapped_file(path: &str) -> Option<std::fs::File> {
+pub(super) fn path_is_rotational(path: &std::path::Path) -> bool {
+    let override_flag = hdd_override();
+    if override_flag == Some(false) {
+        return false;
+    }
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    classify_path_rotational(abs.to_str(), override_flag, volume_incurs_seek_penalty)
+}
+
+pub(super) fn should_yield_background_io() -> bool {
+    audio_streaming() || cutscene_streaming()
+}
+
+fn open_overlapped_file(path: &str, sequential: bool) -> Option<std::fs::File> {
     if hdd_overlapped_qd() == 0 {
         return None;
     }
+    let extra = if sequential && hdd_open_flags() == 0 {
+        FILE_FLAG_SEQUENTIAL_SCAN
+    } else {
+        hdd_open_flags()
+    };
     OpenOptions::new()
         .read(true)
         .share_mode(1 | 2 | 4)
-        .custom_flags(FILE_FLAG_OVERLAPPED | hdd_open_flags())
+        .custom_flags(FILE_FLAG_OVERLAPPED | extra)
         .open(path)
         .ok()
 }
@@ -433,6 +489,7 @@ fn configure_hdd_on_open(
     file: &std::fs::File,
     host_path: &str,
     name: &str,
+    sequential: bool,
 ) -> (bool, Option<std::fs::File>) {
     let override_flag = hdd_override();
     if override_flag == Some(false) {
@@ -455,10 +512,11 @@ fn configure_hdd_on_open(
     } else {
         final_path.as_deref()
     };
-    let overlapped = ov_target.and_then(open_overlapped_file);
+    let overlapped = ov_target.and_then(|p| open_overlapped_file(p, sequential));
     tracing::debug!(
         file = name,
         overlapped = overlapped.is_some(),
+        sequential,
         "dstorage: rotational file configured"
     );
     (true, overlapped)
@@ -511,8 +569,37 @@ fn hdd_overlapped_qd() -> usize {
             .filter_map(|k| std::env::var(k).ok())
             .find_map(|s| s.trim().parse::<usize>().ok())
             .map(|n| n.clamp(0, 63))
-            .unwrap_or(4)
+            .unwrap_or(6)
     })
+}
+
+// --- HDD Priority Tiers & Guards ---
+
+/// Strict HDD I/O priority tiers (higher value = higher priority).
+/// Audio banks never starve; cutscene/movie/high-priority queues preempt
+/// normal asset reads and background world mip texture streaming.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+pub(crate) enum HddTier {
+    Background = 0,
+    Mip = 1,
+    Normal = 2,
+    Cutscene = 3,
+    Audio = 4,
+}
+
+fn hdd_tier_for(audio: bool, cutscene: bool, lane_class: usize, is_mip: bool) -> HddTier {
+    if audio {
+        HddTier::Audio
+    } else if cutscene || lane_class >= 2 {
+        HddTier::Cutscene
+    } else if is_mip {
+        HddTier::Mip
+    } else if lane_class >= 1 {
+        HddTier::Normal
+    } else {
+        HddTier::Background
+    }
 }
 
 static HDD_IO_LOCK: OnceLock<(Mutex<usize>, Condvar)> = OnceLock::new();
@@ -532,17 +619,31 @@ impl HddIoPermit {
         Self::acquire_for(rotational, false)
     }
 
-    /// Bounds concurrent non-audio HDD reads during loading and whenever audio streams in play so
-    /// real-time audio bank reads never stall behind queued world/texture seeks.
+    /// Bounds concurrent non-audio HDD reads during loading and whenever audio or
+    /// cutscenes stream so real-time audio and cutscene reads never stall behind
+    /// queued world/texture seeks.
     pub(crate) fn acquire_for(rotational: bool, audio: bool) -> Option<Self> {
-        if audio || !rotational {
+        let tier = if audio { HddTier::Audio } else { HddTier::Background };
+        Self::acquire_for_tier(rotational, tier)
+    }
+
+    pub(crate) fn acquire_for_tier(rotational: bool, tier: HddTier) -> Option<Self> {
+        if tier == HddTier::Audio || !rotational {
             return None;
         }
-        let streaming = audio_streaming();
-        if hdd_play_phase() && !streaming {
+        let sound_streaming = audio_streaming();
+        let cutscene_active = cutscene_streaming();
+        if hdd_play_phase() && !sound_streaming && !cutscene_active {
             return None;
         }
-        let limit = || permit_limit(hdd_concurrency(), false, audio_streaming());
+        let limit = || {
+            permit_limit_for(
+                hdd_concurrency(),
+                tier,
+                audio_streaming(),
+                cutscene_streaming(),
+            )
+        };
         let (mtx, cv) = HDD_IO_LOCK.get_or_init(|| (Mutex::new(0), Condvar::new()));
         let mut active = mtx.lock().unwrap_or_else(|e| e.into_inner());
         while *active >= limit() {
@@ -559,22 +660,43 @@ impl Drop for HddIoPermit {
         if let Some((mtx, cv)) = HDD_IO_LOCK.get() {
             let mut active = mtx.lock().unwrap_or_else(|e| e.into_inner());
             *active = active.saturating_sub(1);
-            // All: an audio read may go where a waiting other read may not.
+            // All: an audio or cutscene read may go where a waiting texture read may not.
             cv.notify_all();
         }
     }
 }
 
 /// Slots [`HddIoPermit`] allows: one more for an audio archive read, and
-/// no more than [`OTHER_READS_DURING_AUDIO`] for other reads while sound
-/// streams.
+/// no more than [`OTHER_READS_DURING_AUDIO`] for lower-tier reads while sound
+/// or cutscenes stream.
+#[cfg(test)]
 fn permit_limit(concurrency: usize, audio: bool, sound_streaming: bool) -> usize {
-    if audio {
-        concurrency + 1
-    } else if sound_streaming {
-        concurrency.min(OTHER_READS_DURING_AUDIO)
-    } else {
-        concurrency
+    let tier = if audio { HddTier::Audio } else { HddTier::Normal };
+    permit_limit_for(concurrency, tier, sound_streaming, false)
+}
+
+fn permit_limit_for(
+    concurrency: usize,
+    tier: HddTier,
+    sound_streaming: bool,
+    cutscene_active: bool,
+) -> usize {
+    match tier {
+        HddTier::Audio => concurrency + 1,
+        HddTier::Cutscene => {
+            if sound_streaming {
+                concurrency.min(OTHER_READS_DURING_AUDIO).max(1)
+            } else {
+                concurrency
+            }
+        }
+        HddTier::Normal | HddTier::Mip | HddTier::Background => {
+            if sound_streaming || cutscene_active {
+                concurrency.min(OTHER_READS_DURING_AUDIO)
+            } else {
+                concurrency
+            }
+        }
     }
 }
 
@@ -599,13 +721,21 @@ fn hdd_audio_guard() -> bool {
 static AUDIO_READS: AtomicUsize = AtomicUsize::new(0);
 static AUDIO_LAST_END: AtomicU64 = AtomicU64::new(0);
 
+/// Cutscene / movie reads under way (`movies.rpf`, `*.bik`, `cuts*.rpf`, or
+/// high/realtime queue reads), and when the last one ended plus one.
+static CUTSCENE_READS: AtomicUsize = AtomicUsize::new(0);
+static CUTSCENE_LAST_END: AtomicU64 = AtomicU64::new(0);
+
 /// How long after an audio read other reads stay held back. The title
 /// reads the next block of a playing sound well within this. The title's
 /// own sound reads are synchronous and never pass our queue, so on an HDD
 /// they waited behind every texture read already sent to the disk (up to
 /// the overlapped queue depth), heard as noise and crackle.
 const AUDIO_QUIET_MS: u64 = 600;
-/// HDD reads other than audio allowed at once while sound streams.
+/// How long after a cutscene/movie read background texture reads yield so
+/// sequential cutscene streaming keeps contiguous disk access.
+const CUTSCENE_QUIET_MS: u64 = 500;
+/// HDD reads other than audio allowed at once while sound or cutscenes stream.
 const OTHER_READS_DURING_AUDIO: usize = 1;
 /// An audio read that took this long is logged (at each power of two).
 const SLOW_AUDIO_READ_MS: u64 = 30;
@@ -615,18 +745,36 @@ fn runtime_ms() -> u64 {
     T0.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
 }
 
+/// Whether a timed streaming window is open: a read under way, or one that
+/// ended (`last_end` is its end plus one) less than `quiet_ms` ago.
+fn timed_window_open(active: usize, last_end: u64, now: u64, quiet_ms: u64) -> bool {
+    active > 0 || (last_end != 0 && now.saturating_add(1).saturating_sub(last_end) < quiet_ms)
+}
+
 /// Whether sound is streaming: an audio read under way, or one that ended
 /// (`last_end` is its end plus one) less than [`AUDIO_QUIET_MS`] ago.
+#[cfg(test)]
 fn audio_window_open(active: usize, last_end: u64, now: u64) -> bool {
-    active > 0 || (last_end != 0 && now.saturating_add(1).saturating_sub(last_end) < AUDIO_QUIET_MS)
+    timed_window_open(active, last_end, now, AUDIO_QUIET_MS)
 }
 
 pub(crate) fn audio_streaming() -> bool {
     hdd_audio_guard()
-        && audio_window_open(
+        && timed_window_open(
             AUDIO_READS.load(Ordering::Acquire),
             AUDIO_LAST_END.load(Ordering::Acquire),
             runtime_ms(),
+            AUDIO_QUIET_MS,
+        )
+}
+
+pub(crate) fn cutscene_streaming() -> bool {
+    hdd_audio_guard()
+        && timed_window_open(
+            CUTSCENE_READS.load(Ordering::Acquire),
+            CUTSCENE_LAST_END.load(Ordering::Acquire),
+            runtime_ms(),
+            CUTSCENE_QUIET_MS,
         )
 }
 
@@ -662,6 +810,30 @@ impl Drop for AudioRead {
     }
 }
 
+/// One cutscene/movie archive read on an HDD, holding back background texture
+/// streaming so sequential cutscene reads do not suffer seek thrashing.
+pub(crate) struct CutsceneRead;
+impl CutsceneRead {
+    pub(crate) fn begin() -> Self {
+        static SEEN: AtomicBool = AtomicBool::new(false);
+        if !SEEN.swap(true, Ordering::Relaxed) && hdd_audio_guard() {
+            tracing::info!(
+                quiet_ms = CUTSCENE_QUIET_MS,
+                "hdd mode: cutscene/movie stream active; background texture reads yield to prevent seek thrashing"
+            );
+        }
+        runtime_ms();
+        CUTSCENE_READS.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+}
+impl Drop for CutsceneRead {
+    fn drop(&mut self) {
+        CUTSCENE_LAST_END.store(runtime_ms() + 1, Ordering::Release);
+        CUTSCENE_READS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Opens `path` for reading; the file object owns the handle.
 extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out: Out) -> HRESULT {
     const GENERIC_READ: u32 = 0x8000_0000;
@@ -676,9 +848,14 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
         String::from_utf16_lossy(std::slice::from_raw_parts(path, len))
     };
     let audio = is_audio_archive(&name);
+    let cutscene = !audio && is_cutscene_archive(&name);
     let plain_audio = audio_reads_plain(audio, hdd_audio_plain());
     let flags = if hdd_override() == Some(true) && !plain_audio {
-        hdd_open_flags()
+        if cutscene && hdd_open_flags() == 0 {
+            FILE_FLAG_SEQUENTIAL_SCAN
+        } else {
+            hdd_open_flags()
+        }
     } else {
         0
     };
@@ -697,32 +874,36 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
         tracing::warn!(path = name, %error, "dstorage: opening a file failed");
         return from_win32(&error);
     }
-    tracing::debug!(path = name, iid = iid_text(iid), "dstorage: file opened");
+    tracing::debug!(path = name, audio, cutscene, iid = iid_text(iid), "dstorage: file opened");
     let host_path = super::files::host_path_for_wide(path);
     // SAFETY: a handle we just opened and nobody else owns.
     let file = unsafe { std::fs::File::from_raw_handle(handle) };
+    let file_len = file.metadata().ok().map_or(0, |m| m.len());
     // The shader copy is on the cache drive: classify it by its own drive.
     let drive_path = super::files::shader_copy_for(&host_path).unwrap_or_else(|| host_path.clone());
-    let (rotational, overlapped) = configure_hdd_on_open(&file, &drive_path, &name);
+    let (rotational, overlapped) = configure_hdd_on_open(&file, &drive_path, &name, cutscene);
     let hdd_plain_audio = plain_audio && (rotational || hdd_mode());
-    let (rotational, overlapped) = if hdd_plain_audio {
-        (false, None)
+    let overlapped = if hdd_plain_audio {
+        // Keep `rotational` accurate so audio queue priority still wins over
+        // texture batches, while skipping overlapped NCQ batching for audio.
+        None
     } else {
-        if (rotational || hdd_mode()) && !audio {
+        if (rotational || hdd_mode()) && !audio && !cutscene {
             lower_io_priority(&file);
             if let Some(ov) = overlapped.as_ref() {
                 lower_io_priority(ov);
             }
         }
-        (rotational, overlapped)
+        overlapped
     };
-    let id = if hdd_plain_audio { None } else { store::FileId::of(&name, &file) };
+    let skip_store = hdd_plain_audio || ((rotational || hdd_mode()) && is_movie_archive(&name));
+    let id = if skip_store { None } else { store::FileId::of(&name, &file) };
     if hdd_plain_audio {
         static SEEN: AtomicBool = AtomicBool::new(false);
         if !SEEN.swap(true, Ordering::Relaxed) {
             tracing::info!(
                 path = name,
-                "mivc: hdd mode: audio archive read as with HDD mode off (no read-ahead, no HDD queue, not stored; MIVC_HDD_AUDIO_PLAIN=0 turns this off)"
+                "mivc: hdd mode: audio archive uses direct low-latency reads with priority guard (MIVC_HDD_AUDIO_PLAIN=0 uses NCQ)"
             );
         }
     }
@@ -738,11 +919,14 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
             file,
             rotational,
             audio,
+            cutscene,
+            file_len,
             overlapped,
             host_path,
             id,
             trace_path_id,
             readers: Readers::default(),
+            seq_cache: Mutex::new(SeqCache::default()),
         },
     );
     put(out, file)
@@ -874,8 +1058,12 @@ struct File {
     /// (per-volume classification; non-rotational files stay on the default
     /// SSD/NVMe path even when another open archive resides on an HDD).
     rotational: bool,
-    /// One of the title's audio archives ([`is_audio_archive`]).
+    /// One of the title's real-time audio archives ([`is_audio_archive`]).
     audio: bool,
+    /// Cutscene / movie archive ([`is_cutscene_archive`]).
+    cutscene: bool,
+    /// Exact file size in bytes (0 if metadata could not be read).
+    file_len: u64,
     overlapped: Option<std::fs::File>,
     host_path: String,
     /// What the decoded-result store knows it by (`None`: its size and
@@ -884,13 +1072,86 @@ struct File {
     trace_path_id: u32,
     /// Handles the workers read through on a drive that does not seek.
     readers: Readers,
+    /// Per-file sequential read-ahead sliding window for rotational HDD streams.
+    seq_cache: Mutex<SeqCache>,
+}
+
+// --- Sequential Read-Ahead Buffer ---
+
+enum SeqWindowState {
+    Reading,
+    Ready(Vec<u8>),
+    Failed,
+}
+
+/// Shared sequential read-ahead window so concurrent workers reading sequential
+/// chunks from the same HDD stream share one contiguous disk read.
+struct SeqWindow {
+    offset: u64,
+    span: usize,
+    state: Mutex<SeqWindowState>,
+    ready: Condvar,
+}
+
+impl SeqWindow {
+    fn copy_slice(&self, buf: &[u8], req_offset: u64, out: &mut [u8]) -> bool {
+        let Some(rel) = req_offset.checked_sub(self.offset).and_then(|d| usize::try_from(d).ok()) else {
+            return false;
+        };
+        let Some(end) = rel.checked_add(out.len()) else {
+            return false;
+        };
+        let Some(src) = buf.get(rel..end) else {
+            return false;
+        };
+        out.copy_from_slice(src);
+        true
+    }
+
+    fn wait_and_copy(&self, req_offset: u64, out: &mut [u8]) -> bool {
+        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            match &*g {
+                SeqWindowState::Reading => {
+                    g = self.ready.wait(g).unwrap_or_else(|e| e.into_inner());
+                }
+                SeqWindowState::Ready(buf) => return self.copy_slice(buf, req_offset, out),
+                SeqWindowState::Failed => return false,
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct SeqCache {
+    last_end: u64,
+    streak: u32,
+    active: Option<Arc<SeqWindow>>,
+}
+
+/// Ensures a `SeqWindow` transitions out of `Reading` even if the leader panics.
+struct SeqWindowGuard<'a> {
+    win: &'a SeqWindow,
+    published: bool,
+}
+
+impl Drop for SeqWindowGuard<'_> {
+    fn drop(&mut self) {
+        if !self.published {
+            let mut g = self.win.state.lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(*g, SeqWindowState::Reading) {
+                *g = SeqWindowState::Failed;
+            }
+            self.win.ready.notify_all();
+        }
+    }
 }
 
 /// Handles reopened from a file's own (`ReOpenFile`, read-only: separate
 /// file objects) and given back after each read. A synchronous handle runs
 /// one read at a time, so workers sharing it waited for each other's reads.
-/// Only for files on a drive that does not seek: a rotational file keeps
-/// its one handle and the sorted order (port of larpcity/larp 447b9cb).
+/// Only for files on a drive that does not seek (or plain direct audio reads):
+/// a rotational archive keeps its one handle and the sorted order.
 #[derive(Default)]
 struct Readers {
     pool: Mutex<Vec<std::fs::File>>,
@@ -901,7 +1162,9 @@ struct Readers {
 impl File {
     /// A handle of its own for one read, or `None` (read through `file`).
     fn reader(&self) -> Option<std::fs::File> {
-        if (self.rotational && !hdd_play_phase()) || self.readers.off.load(Ordering::Relaxed) {
+        if (self.rotational && !hdd_play_phase() && !(self.audio && hdd_audio_plain()))
+            || self.readers.off.load(Ordering::Relaxed)
+        {
             return None;
         }
         if let Some(r) = self.readers.pool.lock().unwrap_or_else(|e| e.into_inner()).pop() {
@@ -932,6 +1195,10 @@ fn reopen_for_read(file: &std::fs::File) -> Option<std::fs::File> {
     Some(unsafe { std::fs::File::from_raw_handle(h) })
 }
 
+const MERGED_PENDING: u8 = 0;
+const MERGED_READING: u8 = 1;
+const MERGED_READY: u8 = 2;
+
 enum MergedState {
     Pending,
     Reading,
@@ -943,11 +1210,35 @@ struct MergedRead {
     source: usize,
     offset: u64,
     length: u32,
+    phase: AtomicU8,
     state: Mutex<MergedState>,
     ready: Condvar,
 }
 
+struct MergedReadingGuard<'a> {
+    merged: &'a MergedRead,
+    finished: bool,
+}
+
+impl Drop for MergedReadingGuard<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            let mut g = self.merged.state.lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(*g, MergedState::Reading) {
+                *g = MergedState::Ready(Err(E_INVALIDARG));
+            }
+            self.merged.phase.store(MERGED_READY, Ordering::Release);
+            self.merged.ready.notify_all();
+            notify_work_if_started();
+        }
+    }
+}
+
 impl MergedRead {
+    fn is_reading(&self) -> bool {
+        self.phase.load(Ordering::Acquire) == MERGED_READING
+    }
+
     fn copy_slice(&self, full: &[u8], req_offset: u64, out: &mut [u8]) -> Option<Result<(), HRESULT>> {
         let rel = usize::try_from(req_offset.checked_sub(self.offset)?).ok()?;
         let end = rel.checked_add(out.len())?;
@@ -956,26 +1247,34 @@ impl MergedRead {
         Some(Ok(()))
     }
 
-    fn read_slice(&self, file: &File, req_offset: u64, out: &mut [u8], urgent: bool) -> Result<(), HRESULT> {
+    fn read_slice(&self, file: &File, req_offset: u64, out: &mut [u8], tier: HddTier) -> Result<(), HRESULT> {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             match &*guard {
                 MergedState::Pending => {
                     *guard = MergedState::Reading;
+                    self.phase.store(MERGED_READING, Ordering::Release);
                     drop(guard);
+                    let mut panic_guard = MergedReadingGuard {
+                        merged: self,
+                        finished: false,
+                    };
                     let mut buf = vec![0u8; self.length as usize];
-                    let res = read_raw_range(file, self.offset, &mut buf, urgent).map(|()| buf);
+                    let res = read_disk_range(file, self.offset, &mut buf, tier).map(|()| buf);
                     let slice_res = match &res {
                         Ok(full) => self.copy_slice(full, req_offset, out),
                         Err(_) => None,
                     };
                     let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
                     *g = MergedState::Ready(res);
+                    self.phase.store(MERGED_READY, Ordering::Release);
+                    panic_guard.finished = true;
                     self.ready.notify_all();
                     drop(g);
+                    notify_work_if_started();
                     return match slice_res {
                         Some(r) => r,
-                        None => read_raw_range(file, req_offset, out, urgent),
+                        None => read_disk_range(file, req_offset, out, tier),
                     };
                 }
                 MergedState::Reading => {
@@ -989,7 +1288,7 @@ impl MergedRead {
                     drop(guard);
                     return match slice_res {
                         Some(r) => r,
-                        None => read_raw_range(file, req_offset, out, urgent),
+                        None => read_disk_range(file, req_offset, out, tier),
                     };
                 }
             }
@@ -1101,6 +1400,10 @@ struct Lanes {
     now: u64,
     lane_now: [u64; PRIORITY_CLASSES],
     hdd_urgent_streak: u8,
+    /// Number of running rotational jobs below `HddTier::Cutscene` (world textures/assets).
+    rot_normal_running: usize,
+    /// Number of worker threads in the pool (0 disables worker-reservation cap).
+    worker_count: usize,
 }
 
 struct QueuedRead {
@@ -1110,8 +1413,10 @@ struct QueuedRead {
     into: Option<Destination>,
     merged: Option<Arc<MergedRead>>,
     rotational: bool,
-    /// From an audio archive on an HDD: started ahead like an urgent read.
+    /// From an audio archive on an HDD: highest priority.
     audio: bool,
+    /// Precomputed HDD tier for this read.
+    tier: HddTier,
 }
 
 /// A queue's requests in the scheduler.
@@ -1150,6 +1455,8 @@ struct Job {
     merged: Option<Arc<MergedRead>>,
     staging: u64,
     queued: Stamp,
+    tier: HddTier,
+    rotational: bool,
 }
 
 // SAFETY: as for `Lane`.
@@ -1187,10 +1494,17 @@ fn dstorage_workers_for(ram_gib: Option<u64>, parallelism: usize) -> usize {
     parallelism.max(1).min(memory_cap(ram_gib))
 }
 
+static SCHEDULER: OnceLock<Option<Scheduler>> = OnceLock::new();
+
+fn notify_work_if_started() {
+    if let Some(Some(s)) = SCHEDULER.get() {
+        s.work.notify_all();
+    }
+}
+
 /// The scheduler, with its workers started on first use; `None` if not
 /// even one worker could start.
 fn scheduler() -> Option<&'static Scheduler> {
-    static SCHEDULER: OnceLock<Option<Scheduler>> = OnceLock::new();
     static STARTED: std::sync::Once = std::sync::Once::new();
     let scheduler = SCHEDULER
         .get_or_init(|| {
@@ -1208,6 +1522,8 @@ fn scheduler() -> Option<&'static Scheduler> {
                     now: 0,
                     lane_now: [0; PRIORITY_CLASSES],
                     hdd_urgent_streak: 0,
+                    rot_normal_running: 0,
+                    worker_count: 0,
                 }),
                 work: Condvar::new(),
                 finished: Condvar::new(),
@@ -1231,6 +1547,7 @@ fn scheduler() -> Option<&'static Scheduler> {
                     .is_ok()
             })
             .count();
+        scheduler.lock().worker_count = started;
         tracing::debug!(workers = started, "dstorage: workers");
         mivc_gpu::on_stall(stall_lines);
         #[cfg(feature = "diagnostics")]
@@ -1379,7 +1696,7 @@ fn work(scheduler: &'static Scheduler) {
         };
         drop(lanes);
         stats::started(job.queued);
-        let result = execute(&job.request, job.into.as_ref(), job.merged.as_deref());
+        let result = execute(&job.request, job.into.as_ref(), job.merged.as_deref(), job.tier);
         // Release source staging budget before synchronous mip landing so another
         // queued read can enter staging without waiting on GPU upload scheduling.
         if matches!(job.into, Some(Destination::Buffer(_))) && job.staging > 0 {
@@ -1411,17 +1728,59 @@ fn work(scheduler: &'static Scheduler) {
 const HDD_URGENT_STREAK_MAX: u8 = 6;
 
 fn lane_has_urgent_hdd_read(lane: &Lane) -> bool {
-    lane.reads.front().is_some_and(|r| {
-        r.rotational && (r.audio || lane.class >= 2 || matches!(r.into, Some(Destination::Buffer(_))))
-    })
+    lane.reads
+        .front()
+        .is_some_and(|r| r.rotational && (r.audio || r.tier >= HddTier::Cutscene || lane.class >= 2))
 }
 
-fn pick_lane_id(
+fn read_is_ready(
+    lane: &Lane,
+    rot_normal_running: usize,
+    rot_normal_limit: usize,
+) -> bool {
+    let Some(r) = lane.reads.front() else {
+        return false;
+    };
+    if r.merged.as_ref().is_some_and(|m| m.is_reading()) {
+        return false;
+    }
+    if r.rotational && r.tier < HddTier::Cutscene && rot_normal_running >= rot_normal_limit {
+        return false;
+    }
+    true
+}
+
+fn rot_normal_worker_limit(worker_count: usize, sound_or_cutscene: bool) -> usize {
+    if worker_count < 3 {
+        return usize::MAX;
+    }
+    if sound_or_cutscene {
+        1
+    } else {
+        (worker_count - 1).min(hdd_concurrency().max(2))
+    }
+}
+
+fn pick_lane_id_with_limits(
     lanes: &HashMap<u64, Lane>,
     clock: &[u64; PRIORITY_CLASSES],
     streak: &mut u8,
+    rot_normal_running: usize,
+    rot_normal_limit: usize,
 ) -> Option<u64> {
-    let busy = || lanes.iter().filter(|(_, l)| !l.reads.is_empty());
+    let busy = || {
+        lanes
+            .iter()
+            .filter(|(_, l)| read_is_ready(l, rot_normal_running, rot_normal_limit))
+    };
+    // Real-time audio reads on an HDD always go immediately without streak caps.
+    if let Some((_, _, id)) = busy()
+        .filter(|(_, l)| l.reads.front().is_some_and(|r| r.rotational && r.audio))
+        .filter_map(|(&id, l)| Some((l.clock, l.reads.front()?.seq, id)))
+        .min()
+    {
+        return Some(id);
+    }
     if *streak < HDD_URGENT_STREAK_MAX {
         if let Some((_, _, id)) = busy()
             .filter(|(_, l)| lane_has_urgent_hdd_read(l))
@@ -1439,6 +1798,15 @@ fn pick_lane_id(
         .filter_map(|(&id, l)| Some((l.clock, l.reads.front()?.seq, id)))
         .min()?;
     Some(id)
+}
+
+#[cfg(test)]
+fn pick_lane_id(
+    lanes: &HashMap<u64, Lane>,
+    clock: &[u64; PRIORITY_CLASSES],
+    streak: &mut u8,
+) -> Option<u64> {
+    pick_lane_id_with_limits(lanes, clock, streak, 0, usize::MAX)
 }
 
 fn has_destination_overlap(segment: &[Option<QueuedRead>]) -> bool {
@@ -1460,6 +1828,26 @@ fn is_coalesceable_file_read(req: &Request) -> bool {
     (req.options & (MEMORY_SOURCE | PAGE_DESTINATION) == 0)
         && !req.source.is_null()
         && req.source_size > 0
+}
+
+fn hdd_merge_span_for(tier: HddTier) -> u64 {
+    match tier {
+        HddTier::Audio => 0,
+        HddTier::Cutscene => {
+            if world_entered() {
+                HDD_CUTSCENE_MERGE_MAX_SPAN
+            } else {
+                HDD_MERGE_MAX_SPAN
+            }
+        }
+        HddTier::Normal | HddTier::Mip | HddTier::Background => {
+            if world_entered() || audio_streaming() || cutscene_streaming() {
+                HDD_PLAY_MERGE_MAX_SPAN
+            } else {
+                HDD_MERGE_MAX_SPAN
+            }
+        }
+    }
 }
 
 fn sort_and_merge_hdd_segment(segment: &mut [Option<QueuedRead>], gap_bytes: u64) {
@@ -1492,13 +1880,16 @@ fn sort_and_merge_hdd_segment(segment: &mut [Option<QueuedRead>], gap_bytes: u64
         .iter()
         .filter_map(|&idx| tail[idx].take())
         .collect();
-    rot_reads.sort_by_key(|r| (r.request.source as usize, r.request.offset, r.seq));
+    // Keep highest HDD priority tiers first, and within each tier sort by (source, offset).
+    rot_reads.sort_by_key(|r| (std::cmp::Reverse(r.tier), r.request.source as usize, r.request.offset, r.seq));
 
     if gap_bytes > 0 {
         let mut i = 0;
         while i < rot_reads.len() {
+            let tier_i = rot_reads[i].tier;
+            let max_span = hdd_merge_span_for(tier_i);
             let req_i = &rot_reads[i].request;
-            if !is_coalesceable_file_read(req_i) {
+            if rot_reads[i].audio || max_span == 0 || !is_coalesceable_file_read(req_i) {
                 i += 1;
                 continue;
             }
@@ -1508,7 +1899,11 @@ fn sort_and_merge_hdd_segment(segment: &mut [Option<QueuedRead>], gap_bytes: u64
             let mut j = i + 1;
             while j < rot_reads.len() {
                 let req_j = &rot_reads[j].request;
-                if !is_coalesceable_file_read(req_j) || req_j.source as usize != source {
+                if rot_reads[j].audio
+                    || rot_reads[j].tier != tier_i
+                    || !is_coalesceable_file_read(req_j)
+                    || req_j.source as usize != source
+                {
                     break;
                 }
                 let next_end = req_j.offset.saturating_add(u64::from(req_j.source_size));
@@ -1516,7 +1911,7 @@ fn sort_and_merge_hdd_segment(segment: &mut [Option<QueuedRead>], gap_bytes: u64
                     break;
                 }
                 let cand_end = run_end.max(next_end);
-                if cand_end.saturating_sub(run_start) > HDD_MERGE_MAX_SPAN {
+                if cand_end.saturating_sub(run_start) > max_span {
                     break;
                 }
                 run_end = cand_end;
@@ -1529,6 +1924,7 @@ fn sort_and_merge_hdd_segment(segment: &mut [Option<QueuedRead>], gap_bytes: u64
                         source,
                         offset: run_start,
                         length,
+                        phase: AtomicU8::new(MERGED_PENDING),
                         state: Mutex::new(MergedState::Pending),
                         ready: Condvar::new(),
                     });
@@ -1609,7 +2005,22 @@ impl Lanes {
         };
 
         let mut next_streak = self.hdd_urgent_streak;
-        let winner_id = pick_lane_id(&self.lanes, &clock, &mut next_streak)?;
+        let rot_limit = rot_normal_worker_limit(
+            self.worker_count,
+            audio_streaming() || cutscene_streaming(),
+        );
+        let Some(winner_id) = pick_lane_id_with_limits(
+            &self.lanes,
+            &clock,
+            &mut next_streak,
+            self.rot_normal_running,
+            rot_limit,
+        ) else {
+            if self.lanes.values().any(|l| !l.reads.is_empty()) {
+                self.starved = true;
+            }
+            return None;
+        };
         let winner = self.lanes.get(&winner_id)?.reads.front()?;
         let winner_seq = winner.seq;
         let winner_staging = staging_bytes(&winner.request);
@@ -1640,6 +2051,7 @@ impl Lanes {
             let Some(bypass_id) = self
                 .lanes
                 .iter()
+                .filter(|(_, l)| read_is_ready(l, self.rot_normal_running, rot_limit))
                 .filter_map(|(&id, l)| {
                     let r = l.reads.front()?;
                     fits(staging_bytes(&r.request), r.rotational)
@@ -1670,8 +2082,13 @@ impl Lanes {
             queued,
             into,
             merged,
+            rotational,
+            tier,
             ..
         } = lane.reads.pop_front()?;
+        if rotational && tier < HddTier::Cutscene {
+            self.rot_normal_running += 1;
+        }
         let staging = staging_bytes(&request);
         lane.running.insert(seq, request.address_destination());
         self.staged += staging;
@@ -1688,6 +2105,8 @@ impl Lanes {
             merged,
             staging,
             queued,
+            tier,
+            rotational,
         })
     }
 
@@ -1697,6 +2116,9 @@ impl Lanes {
 
     fn finish(&mut self, job: &Job, result: Result<(), HRESULT>) {
         self.staged -= job.staging;
+        if job.rotational && job.tier < HddTier::Cutscene {
+            self.rot_normal_running = self.rot_normal_running.saturating_sub(1);
+        }
         if let Some(lane) = self.lanes.get_mut(&job.lane) {
             if let Some(dest) = lane.running.remove(&job.seq) { self.destinations.remove(dest); }
             if let Err(hr) = result {
@@ -1737,6 +2159,9 @@ impl Lanes {
                 Command::Read(request, into, merged) => {
                     let rotational = request_is_rotational(&request) && !hdd_play_phase();
                     let audio = rotational && request_is_audio(&request);
+                    let cutscene = rotational && request_is_cutscene(&request);
+                    let is_mip = matches!(into, Some(Destination::Buffer(_)));
+                    let tier = hdd_tier_for(audio, cutscene, class, is_mip);
                     saw_rotational |= rotational;
                     lane.reads.push_back(QueuedRead {
                         seq,
@@ -1746,6 +2171,7 @@ impl Lanes {
                         merged,
                         rotational,
                         audio,
+                        tier,
                     });
                 }
                 Command::Status(mut status) => {
@@ -2105,12 +2531,17 @@ fn fail(request: &Request, hr: HRESULT, why: &str) -> HRESULT {
 
 /// Reads, inflates and/or unpacks, and writes one request; how it was
 /// served.
-fn execute(request: &Request, into: Option<&Destination>, merged: Option<&MergedRead>) -> Result<Served, HRESULT> {
+fn execute(
+    request: &Request,
+    into: Option<&Destination>,
+    merged: Option<&MergedRead>,
+    tier: HddTier,
+) -> Result<Served, HRESULT> {
     if !super::io_trace::enabled() {
-        return execute_inner(request, into, merged);
+        return execute_inner(request, into, merged, tier);
     }
     let t0 = std::time::Instant::now();
-    let res = execute_inner(request, into, merged);
+    let res = execute_inner(request, into, merged, tier);
     let us_spent = t0.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
     let is_mem = request.options & MEMORY_SOURCE != 0;
     let served = match res {
@@ -2140,7 +2571,12 @@ fn execute(request: &Request, into: Option<&Destination>, merged: Option<&Merged
     res
 }
 
-fn execute_inner(request: &Request, into: Option<&Destination>, merged: Option<&MergedRead>) -> Result<Served, HRESULT> {
+fn execute_inner(
+    request: &Request,
+    into: Option<&Destination>,
+    merged: Option<&MergedRead>,
+    tier: HddTier,
+) -> Result<Served, HRESULT> {
     let _zone = mivc_tracy::zone!("dstorage: request", "{} B", request.destination_size);
     let options = request.options;
     let fail = |hr: HRESULT, why: &str| fail(request, hr, why);
@@ -2163,7 +2599,6 @@ fn execute_inner(request: &Request, into: Option<&Destination>, merged: Option<&
     if request.source.is_null() || request.destination.is_null() {
         return Err(fail(E_INVALIDARG, "no source or destination"));
     }
-    let urgent = matches!(into, Some(Destination::Buffer(_)));
     let bc = ((options & BCPACK) >> 1) as u8;
     let size = request.destination_size as usize;
     if options & (ZLIB | BCPACK) == 0 {
@@ -2200,7 +2635,7 @@ fn execute_inner(request: &Request, into: Option<&Destination>, merged: Option<&
         }
         let bytes = if options & MEMORY_SOURCE == 0 {
             let mut data = vec![0; size];
-            read_into(request, &mut data, merged, urgent).map_err(|hr| fail(hr, "reading the plain source"))?;
+            read_into(request, &mut data, merged, tier).map_err(|hr| fail(hr, "reading the plain source"))?;
             Some(data)
         } else { None };
         let kept = match (&wanted, &bytes) {
@@ -2210,7 +2645,7 @@ fn execute_inner(request: &Request, into: Option<&Destination>, merged: Option<&
         let write_result = stats::timed(Phase::Write, || {
             into_destination(request, into, size, |out| {
                 if let Some(data) = &bytes { out.copy_from_slice(data); }
-                else { read_into(request, out, None, urgent)?; }
+                else { read_into(request, out, None, tier)?; }
                 Ok(size)
             })
         })
@@ -2247,7 +2682,7 @@ fn execute_inner(request: &Request, into: Option<&Destination>, merged: Option<&
         if let (Some(wanted), Some(stored)) = (&wanted, stored) {
             let bytes = stored.bytes();
             if store::check() {
-                let raw = read_source(request, None, false).ok();
+                let raw = read_source(request, None, HddTier::Normal).ok();
                 wanted.checked(request, bytes, raw.as_deref());
             }
             stats::timed(Phase::Write, || {
@@ -2255,7 +2690,7 @@ fn execute_inner(request: &Request, into: Option<&Destination>, merged: Option<&
             })?;
             return Ok(Served::Stored);
         }
-        let source = read_source(request, merged, urgent).map_err(|hr| fail(hr, "reading the source"))?;
+        let source = read_source(request, merged, tier).map_err(|hr| fail(hr, "reading the source"))?;
         let kept = wanted
             .as_ref()
             .and_then(|w| stats::timed(Phase::Store, || w.keep(&source)));
@@ -2275,7 +2710,7 @@ fn execute_inner(request: &Request, into: Option<&Destination>, merged: Option<&
         let bytes = stored.bytes();
         if store::check() {
             let mut decoded = vec![0; size];
-            let n = unpacked_source(request, bc, None, false)
+            let n = unpacked_source(request, bc, None, HddTier::Normal)
                 .and_then(|source| unpack(request, bc, tables, &source, &mut decoded))
                 .ok();
             wanted.checked(request, bytes, n.map(|n| &decoded[..n]));
@@ -2289,7 +2724,7 @@ fn execute_inner(request: &Request, into: Option<&Destination>, merged: Option<&
         })?;
         return Ok(Served::Stored);
     }
-    let source = unpacked_source(request, bc, merged, urgent)?;
+    let source = unpacked_source(request, bc, merged, tier)?;
     let mut kept = None;
     stats::timed(Phase::Write, || {
         into_destination(request, into, size, |out| {
@@ -2365,7 +2800,7 @@ fn unpacked_source(
     request: &Request,
     bc: u8,
     merged: Option<&MergedRead>,
-    urgent: bool,
+    tier: HddTier,
 ) -> Result<Cow<'static, [u8]>, HRESULT> {
     if bc != 0
         && request.options & ZLIB != 0
@@ -2373,7 +2808,7 @@ fn unpacked_source(
     {
         return Ok(Cow::Owned(inflated));
     }
-    let source = read_source(request, merged, urgent).map_err(|hr| fail(request, hr, "reading the source"))?;
+    let source = read_source(request, merged, tier).map_err(|hr| fail(request, hr, "reading the source"))?;
     if bc != 0 && request.options & ZLIB != 0 {
         let mut packed = vec![0; request.intermediate_size as usize];
         let n = inflate(&source, &mut packed).map_err(|hr| fail(request, hr, "zlib"))?;
@@ -2474,7 +2909,7 @@ fn load_bcpack_tables() -> Result<Tables, String> {
 fn read_source(
     request: &Request,
     merged: Option<&MergedRead>,
-    urgent: bool,
+    tier: HddTier,
 ) -> Result<Cow<'static, [u8]>, HRESULT> {
     let _zone = mivc_tracy::zone!("dstorage: read the source");
     let size = request.source_size as usize;
@@ -2484,7 +2919,7 @@ fn read_source(
         return Ok(Cow::Borrowed(bytes));
     }
     let mut bytes = vec![0; size];
-    read_into(request, &mut bytes, merged, urgent)?;
+    read_into(request, &mut bytes, merged, tier)?;
     Ok(Cow::Owned(bytes))
 }
 
@@ -2493,17 +2928,20 @@ fn read_into(
     request: &Request,
     out: &mut [u8],
     merged: Option<&MergedRead>,
-    urgent: bool,
+    tier: HddTier,
 ) -> Result<(), HRESULT> {
     let _zone = mivc_tracy::zone!("dstorage: read");
-    stats::timed(Phase::Read, || read_from(request, out, merged, urgent))
+    stats::timed(Phase::Read, || read_from(request, out, merged, tier))
 }
 
-fn read_raw_range(file: &File, offset: u64, out: &mut [u8], urgent: bool) -> Result<(), HRESULT> {
+/// Performs the physical read (layout, NCQ overlapped, or sync handle) for `[offset..offset + out.len())`.
+fn read_disk_range(file: &File, offset: u64, out: &mut [u8], tier: HddTier) -> Result<(), HRESULT> {
     let _audio_read = (file.audio && hdd_mode()).then(AudioRead::begin);
+    let _cutscene_read =
+        (!file.audio && (file.cutscene || tier >= HddTier::Cutscene) && hdd_mode()).then(CutsceneRead::begin);
     // The HDD layout holds the load's ranges in one file read front to back.
     if layout::active() {
-        let _hdd_permit = HddIoPermit::acquire_for(file.rotational, file.audio);
+        let _hdd_permit = HddIoPermit::acquire_for_tier(file.rotational, tier);
         if layout::read(&file.host_path, offset, out) {
             prefetch::record_disk_read(&file.host_path, offset, out.len().min(u32::MAX as usize) as u32);
             return Ok(());
@@ -2511,12 +2949,22 @@ fn read_raw_range(file: &File, offset: u64, out: &mut [u8], urgent: bool) -> Res
     }
     let res = if file.rotational
         && !hdd_play_phase()
+        && !(file.audio && hdd_audio_plain())
         && hdd_overlapped_qd() > 0
         && let Some(ov_file) = file.overlapped.as_ref()
     {
-        ncq_read(ov_file.as_raw_handle() as usize, offset, out, ncq_tier(file.audio, urgent))
+        ncq_read(
+            ov_file.as_raw_handle() as usize,
+            offset,
+            out,
+            ncq_tier_for_hdd(file.audio, tier),
+        )
     } else {
-        let _hdd_permit = HddIoPermit::acquire_for(file.rotational, file.audio);
+        let _hdd_permit = if file.audio && hdd_audio_plain() {
+            None
+        } else {
+            HddIoPermit::acquire_for_tier(file.rotational, tier)
+        };
         let reader = file.reader();
         let handle = reader.as_ref().unwrap_or(&file.file);
         let mut done = 0;
@@ -2541,11 +2989,161 @@ fn read_raw_range(file: &File, offset: u64, out: &mut [u8], urgent: bool) -> Res
     res
 }
 
+/// Serves sequential rotational HDD reads from a sliding 2-4 MiB read-ahead window so
+/// small sequential chunks (cutscenes, `movies.rpf`, asset streams) avoid per-read seeks.
+fn read_with_seq_ahead(file: &File, offset: u64, out: &mut [u8], tier: HddTier) -> Result<(), HRESULT> {
+    if !file.rotational
+        || file.audio
+        || hdd_play_phase()
+        || file.file_len == 0
+        || out.is_empty()
+        || out.len() > SEQ_MAX_REQ
+        || offset.saturating_add(out.len() as u64) > file.file_len
+    {
+        return read_disk_range(file, offset, out, tier);
+    }
+
+    let req_end = offset + out.len() as u64;
+    let mut prefix_win: Option<(Arc<SeqWindow>, usize)> = None;
+    let mut new_win_info: Option<(Arc<SeqWindow>, u64, usize)> = None;
+
+    {
+        let mut cache = file.seq_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(win) = cache.active.as_ref() {
+            let win_end = win.offset + win.span as u64;
+            if offset >= win.offset && req_end <= win_end {
+                let win = Arc::clone(win);
+                cache.last_end = cache.last_end.max(req_end);
+                cache.streak = cache.streak.saturating_add(1);
+                drop(cache);
+                if win.wait_and_copy(offset, out) {
+                    return Ok(());
+                }
+                return read_disk_range(file, offset, out, tier);
+            }
+            if offset >= win.offset && offset < win_end && req_end > win_end {
+                let prefix_len = (win_end - offset) as usize;
+                prefix_win = Some((Arc::clone(win), prefix_len));
+            }
+        }
+
+        let is_forward_seq = prefix_win.is_some()
+            || (offset >= cache.last_end && offset - cache.last_end <= SEQ_FORWARD_GAP);
+        let initial_cutscene =
+            file.cutscene && cache.active.is_none() && cache.last_end == 0;
+        if initial_cutscene || is_forward_seq {
+            cache.streak = if file.cutscene {
+                cache.streak.max(1).saturating_add(1)
+            } else {
+                cache.streak.saturating_add(1)
+            };
+        } else {
+            cache.streak = 0;
+            cache.active = None;
+            cache.last_end = req_end;
+            drop(cache);
+            return read_disk_range(file, offset, out, tier);
+        }
+
+        cache.last_end = req_end;
+        if cache.streak >= 2 {
+            let fetch_start = prefix_win
+                .as_ref()
+                .map_or(offset, |(w, _)| w.offset + w.span as u64);
+            let need_after = (req_end - fetch_start) as usize;
+            let avail = file.file_len.saturating_sub(fetch_start);
+            if avail >= need_after as u64 {
+                let target = if file.cutscene && !audio_streaming() {
+                    SEQ_CUTSCENE_WINDOW_BYTES
+                } else {
+                    SEQ_WINDOW_BYTES
+                };
+                let span = (target as u64).min(avail).max(need_after as u64) as usize;
+                let win = Arc::new(SeqWindow {
+                    offset: fetch_start,
+                    span,
+                    state: Mutex::new(SeqWindowState::Reading),
+                    ready: Condvar::new(),
+                });
+                cache.active = Some(Arc::clone(&win));
+                new_win_info = Some((win, fetch_start, need_after));
+            }
+        }
+    }
+
+    let prefix_done = match prefix_win {
+        Some((pwin, plen)) if pwin.wait_and_copy(offset, &mut out[..plen]) => plen,
+        _ => 0,
+    };
+
+    if let Some((win, fetch_start, _)) = new_win_info {
+        // If prefix copy succeeded, we only need `out[prefix_done..]` from `win` at `fetch_start`;
+        // if prefix copy failed, `fetch_start` might be past `offset`, so fall back cleanly below.
+        if prefix_done == 0 && fetch_start > offset {
+            let mut g = win.state.lock().unwrap_or_else(|e| e.into_inner());
+            *g = SeqWindowState::Failed;
+            win.ready.notify_all();
+            drop(g);
+            return read_disk_range(file, offset, out, tier);
+        }
+        let mut guard = SeqWindowGuard {
+            win: &win,
+            published: false,
+        };
+        let mut buf = vec![0u8; win.span];
+        match read_disk_range(file, fetch_start, &mut buf, tier) {
+            Ok(()) => {
+                let out_slice = &mut out[prefix_done..];
+                let ok = win.copy_slice(&buf, offset + prefix_done as u64, out_slice);
+                let mut g = win.state.lock().unwrap_or_else(|e| e.into_inner());
+                *g = SeqWindowState::Ready(buf);
+                guard.published = true;
+                win.ready.notify_all();
+                drop(g);
+                if ok {
+                    return Ok(());
+                }
+            }
+            Err(_) => {
+                let mut g = win.state.lock().unwrap_or_else(|e| e.into_inner());
+                *g = SeqWindowState::Failed;
+                guard.published = true;
+                win.ready.notify_all();
+            }
+        }
+    }
+
+    read_disk_range(file, offset + prefix_done as u64, &mut out[prefix_done..], tier)
+}
+
+#[cfg(test)]
+fn read_raw_range(file: &File, offset: u64, out: &mut [u8], urgent: bool) -> Result<(), HRESULT> {
+    let tier = if file.audio {
+        HddTier::Audio
+    } else if urgent {
+        HddTier::Cutscene
+    } else {
+        HddTier::Normal
+    };
+    read_raw_range_with_tier(file, offset, out, tier)
+}
+
+fn read_raw_range_with_tier(file: &File, offset: u64, out: &mut [u8], tier: HddTier) -> Result<(), HRESULT> {
+    if layout::active() {
+        let _hdd_permit = HddIoPermit::acquire_for_tier(file.rotational, tier);
+        if layout::read(&file.host_path, offset, out) {
+            prefetch::record_disk_read(&file.host_path, offset, out.len().min(u32::MAX as usize) as u32);
+            return Ok(());
+        }
+    }
+    read_with_seq_ahead(file, offset, out, tier)
+}
+
 fn read_from(
     request: &Request,
     out: &mut [u8],
     merged: Option<&MergedRead>,
-    urgent: bool,
+    tier: HddTier,
 ) -> Result<(), HRESULT> {
     if request.options & MEMORY_SOURCE != 0 {
         // SAFETY: the title's source holds `out.len()` bytes until completion.
@@ -2557,9 +3155,9 @@ fn read_from(
     if let Some(batch) = merged
         && batch.source == request.source as usize
     {
-        return batch.read_slice(file, request.offset, out, urgent);
+        return batch.read_slice(file, request.offset, out, tier);
     }
-    read_raw_range(file, request.offset, out, urgent)
+    read_raw_range_with_tier(file, request.offset, out, tier)
 }
 
 type NcqReply = Arc<(Mutex<Option<Result<Vec<u8>, HRESULT>>>, Condvar)>;
@@ -2581,10 +3179,21 @@ const NCQ_RESERVED: usize = 2;
 /// While sound streams, texture and world reads keep at most
 /// [`OTHER_READS_DURING_AUDIO`] in flight, so the title's own sound reads
 /// (which never pass this queue) find the disk nearly free.
+#[cfg(test)]
 fn ncq_may_issue(tier: u8, in_flight: usize, qd: usize, sound_streaming: bool) -> bool {
+    ncq_may_issue_for(tier, in_flight, qd, sound_streaming, false)
+}
+
+fn ncq_may_issue_for(
+    tier: u8,
+    in_flight: usize,
+    qd: usize,
+    sound_streaming: bool,
+    cutscene_active: bool,
+) -> bool {
     let limit = if tier != NCQ_NORMAL {
         qd
-    } else if sound_streaming {
+    } else if sound_streaming || cutscene_active {
         qd.min(OTHER_READS_DURING_AUDIO)
     } else if qd > NCQ_RESERVED * 2 {
         qd - NCQ_RESERVED
@@ -2594,10 +3203,21 @@ fn ncq_may_issue(tier: u8, in_flight: usize, qd: usize, sound_streaming: bool) -
     in_flight < limit
 }
 
+#[cfg(test)]
 fn ncq_tier(audio: bool, urgent: bool) -> u8 {
     if audio {
         NCQ_AUDIO
     } else if urgent {
+        NCQ_URGENT
+    } else {
+        NCQ_NORMAL
+    }
+}
+
+fn ncq_tier_for_hdd(audio: bool, tier: HddTier) -> u8 {
+    if audio || tier == HddTier::Audio {
+        NCQ_AUDIO
+    } else if tier >= HddTier::Cutscene {
         NCQ_URGENT
     } else {
         NCQ_NORMAL
@@ -2609,6 +3229,7 @@ struct NcqJob {
     offset: u64,
     len: u32,
     tier: u8,
+    buf: Vec<u8>,
     reply: NcqReply,
 }
 
@@ -2783,14 +3404,21 @@ fn ncq_dispatcher_loop(wake_event: usize, max_qd: usize, pending: Arc<Mutex<Vec<
         }
 
         // 4. Issue up to `effective_qd` overlapped reads concurrently for HDD NCQ;
-        //    texture and world reads leave the last slots to audio and urgent ones.
+        //    texture and world reads leave the last slots to audio and cutscene ones.
         let sound_streaming = audio_streaming();
+        let cutscene_active = cutscene_streaming();
         let mut held_back = false;
         while in_flight.len() < effective_qd {
             let Some(job) = backlog.pop() else {
                 break;
             };
-            if !ncq_may_issue(job.tier, in_flight.len(), effective_qd, sound_streaming) {
+            if !ncq_may_issue_for(
+                job.tier,
+                in_flight.len(),
+                effective_qd,
+                sound_streaming,
+                cutscene_active,
+            ) {
                 // The backlog pops its highest tier first: what is left is all normal.
                 backlog.push(job);
                 held_back = true;
@@ -2808,11 +3436,15 @@ fn ncq_dispatcher_loop(wake_event: usize, max_qd: usize, pending: Arc<Mutex<Vec<
             ov.Anonymous.Anonymous.OffsetHigh = (job.offset >> 32) as u32;
             ov.hEvent = ev as HANDLE;
             head = Some((job.file_handle, job.offset.saturating_add(u64::from(job.len))));
+            let mut buf = job.buf;
+            if buf.len() < job.len as usize {
+                buf.resize(job.len as usize, 0);
+            }
             let mut slot = Box::new(InFlightSlot {
                 file_handle: job.file_handle,
                 event: ev,
                 ov,
-                buf: vec![0u8; job.len as usize],
+                buf,
                 reply: job.reply,
             });
             let mut sync_read = 0u32;
@@ -2864,8 +3496,13 @@ fn ncq_dispatcher_loop(wake_event: usize, max_qd: usize, pending: Arc<Mutex<Vec<
 }
 
 fn ncq_read(raw_handle: usize, offset: u64, out: &mut [u8], tier: u8) -> Result<(), HRESULT> {
+    use std::cell::RefCell;
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::System::Threading::SetEvent;
+    const SCRATCH_CAP: usize = 8 << 20;
+    thread_local! {
+        static NCQ_SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    }
     let Some(disp) = ncq_dispatcher() else {
         return Err(E_OUTOFMEMORY);
     };
@@ -2873,6 +3510,14 @@ fn ncq_read(raw_handle: usize, offset: u64, out: &mut [u8], tier: u8) -> Result<
     let mut done = 0usize;
     while done < out.len() {
         let want = (out.len() - done).min(i32::MAX as usize) as u32;
+        let mut buf = NCQ_SCRATCH
+            .try_with(|cell| {
+                cell.try_borrow_mut()
+                    .map(|mut s| std::mem::take(&mut *s))
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default();
+        buf.resize(want as usize, 0);
         let reply: NcqReply = Arc::new((Mutex::new(None), Condvar::new()));
         {
             let mut q = disp.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -2881,6 +3526,7 @@ fn ncq_read(raw_handle: usize, offset: u64, out: &mut [u8], tier: u8) -> Result<
                 offset: offset + done as u64,
                 len: want,
                 tier,
+                buf,
                 reply: Arc::clone(&reply),
             });
         }
@@ -2901,6 +3547,15 @@ fn ncq_read(raw_handle: usize, offset: u64, out: &mut [u8], tier: u8) -> Result<
         let n = chunk.len().min(out.len() - done);
         out[done..done + n].copy_from_slice(&chunk[..n]);
         done += n;
+        if chunk.capacity() <= SCRATCH_CAP {
+            let _ = NCQ_SCRATCH.try_with(|cell| {
+                if let Ok(mut s) = cell.try_borrow_mut()
+                    && chunk.capacity() > s.capacity()
+                {
+                    *s = chunk;
+                }
+            });
+        }
     }
     Ok(())
 }
@@ -3015,16 +3670,19 @@ mod queue_tests {
     }
 
     #[test]
-    fn hdd_load_only_is_on_unless_turned_off() {
-        use super::parse_load_only;
-        assert!(parse_load_only(None));
-        assert!(parse_load_only(Some("1")));
-        assert!(parse_load_only(Some("on")));
-        assert!(parse_load_only(Some("")));
+    fn hdd_load_only_is_off_by_default_and_parses_overrides() {
+        use super::{parse_default_on, parse_load_only};
+        assert!(!parse_load_only(None));
+        assert!(!parse_load_only(Some("")));
         assert!(!parse_load_only(Some("0")));
         assert!(!parse_load_only(Some(" OFF ")));
         assert!(!parse_load_only(Some("false")));
         assert!(!parse_load_only(Some("no")));
+        assert!(parse_load_only(Some("1")));
+        assert!(parse_load_only(Some("on")));
+        assert!(parse_load_only(Some("TRUE")));
+        assert!(parse_default_on(None));
+        assert!(!parse_default_on(Some("0")));
     }
 
     #[test]
@@ -3123,6 +3781,13 @@ mod queue_tests {
         into: Option<Destination>,
         rotational: bool,
     ) -> QueuedRead {
+        let tier = if !rotational {
+            HddTier::Normal
+        } else if matches!(into, Some(Destination::Buffer(_))) {
+            HddTier::Mip
+        } else {
+            HddTier::Normal
+        };
         QueuedRead {
             seq,
             request,
@@ -3131,6 +3796,7 @@ mod queue_tests {
             merged: None,
             rotational,
             audio: false,
+            tier,
         }
     }
 
@@ -3249,25 +3915,31 @@ mod queue_tests {
             file: std::fs::File::open(&path).unwrap(),
             rotational: true,
             audio: false,
+            cutscene: false,
             overlapped: None,
             host_path: String::new(),
             id: None,
             trace_path_id: 0,
+            file_len: payload.len() as u64,
             readers: Readers::default(),
+            seq_cache: Mutex::new(SeqCache::default()),
         };
         let batch = MergedRead {
             source: 0x1234,
             offset: 0,
             length: 220, // extends past 160-byte EOF
+            phase: AtomicU8::new(MERGED_PENDING),
             state: Mutex::new(MergedState::Pending),
             ready: Condvar::new(),
         };
         let mut bad_out = [0u8; 80];
         let mut good_out = [0u8; 64];
         // Second member hits EOF -> fails with END_OF_FILE
-        assert_eq!(batch.read_slice(&file, 140, &mut bad_out, false), Err(END_OF_FILE));
+        assert_eq!(batch.read_slice(&file, 140, &mut bad_out, HddTier::Normal), Err(END_OF_FILE));
         // Valid sibling [16..80) still succeeds via fallback individual read
-        batch.read_slice(&file, 16, &mut good_out, true).expect("valid sibling falls back cleanly");
+        batch
+            .read_slice(&file, 16, &mut good_out, HddTier::Cutscene)
+            .expect("valid sibling falls back cleanly");
         assert_eq!(&good_out[..], &payload[16..80]);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3329,15 +4001,21 @@ mod queue_tests {
     }
 
     #[test]
-    fn only_audio_archives_are_audio() {
+    fn only_audio_archives_are_audio_and_cutscenes_are_separate() {
         assert!(is_audio_archive(r"F:\ggs\game\audio.rpf"));
         assert!(is_audio_archive(r"\\?\F:\GAME\AUDIO.RPF"));
         assert!(is_audio_archive("D:/game/x64/audio_sfx.rpf"));
-        assert!(is_audio_archive(r"F:\ggs\videogame2\movies.rpf"));
         assert!(is_audio_archive(r"F:\ggs\videogame2\sfx\bank.awc"));
+        assert!(!is_audio_archive(r"F:\ggs\videogame2\movies.rpf"));
         assert!(!is_audio_archive(r"F:\game\textures.rpf"));
         assert!(!is_audio_archive(r"F:\audio\textures.rpf"));
         assert!(!is_audio_archive(r"F:\game\audio.rpf.bak"));
+        assert!(is_movie_archive(r"F:\ggs\videogame2\movies.rpf"));
+        assert!(is_movie_archive(r"D:/game/movies/intro.bik"));
+        assert!(is_cutscene_archive(r"F:\ggs\videogame2\movies.rpf"));
+        assert!(is_cutscene_archive(r"F:\ggs\videogame2\cuts.rpf"));
+        assert!(is_cutscene_archive(r"F:\ggs\videogame2\x64\cutscenes\scene.rpf"));
+        assert!(!is_cutscene_archive(r"F:\game\textures.rpf"));
     }
 
     #[test]
@@ -3390,7 +4068,7 @@ mod queue_tests {
             let file = std::fs::File::open(real_path).unwrap();
             let rotational = classify_path_rotational(Some(virtual_final_path), None, probe_volume);
             let overlapped = rotational
-                .then(|| open_overlapped_file(real_path.to_str().unwrap()))
+                .then(|| open_overlapped_file(real_path.to_str().unwrap(), false))
                 .flatten();
             Instance::create(
                 Object::new("dstorage file", &FILE_VTABLE),
@@ -3398,11 +4076,14 @@ mod queue_tests {
                     file,
                     rotational,
                     audio: false,
+                    cutscene: false,
                     overlapped,
                     host_path: String::new(),
                     id: None,
                     trace_path_id: 0,
+                    file_len: 4096,
                     readers: Readers::default(),
+                    seq_cache: Mutex::new(SeqCache::default()),
                 },
             )
         };
@@ -3586,6 +4267,8 @@ mod queue_tests {
             now: 0,
             lane_now: [0; PRIORITY_CLASSES],
             hdd_urgent_streak: 0,
+            rot_normal_running: 0,
+            worker_count: 0,
         }
     }
 
@@ -3807,11 +4490,14 @@ mod queue_tests {
             file: std::fs::File::open(&path).unwrap(),
             rotational,
             audio: false,
+            cutscene: false,
             overlapped: None,
             host_path: String::new(),
             id: None,
             trace_path_id: 0,
+            file_len: bytes.len() as u64,
             readers: Readers::default(),
+            seq_cache: Mutex::new(SeqCache::default()),
         };
         let ssd = make(false);
         let (a, b) = (ssd.reader().unwrap(), ssd.reader().unwrap());
@@ -3848,14 +4534,14 @@ mod queue_tests {
     fn ncq_backlog_pops_urgent_jobs_first_and_orders_offsets_ascending() {
         let reply = || Arc::new((Mutex::new(None), Condvar::new()));
         let mut backlog = vec![
-            NcqJob { file_handle: 1, offset: 500, len: 16, tier: NCQ_NORMAL, reply: reply() },
-            NcqJob { file_handle: 2, offset: 200, len: 16, tier: NCQ_URGENT, reply: reply() },
-            NcqJob { file_handle: 1, offset: 100, len: 16, tier: NCQ_NORMAL, reply: reply() },
-            NcqJob { file_handle: 1, offset: 900, len: 16, tier: NCQ_URGENT, reply: reply() },
-            NcqJob { file_handle: 1, offset: 300, len: 16, tier: NCQ_URGENT, reply: reply() },
+            NcqJob { file_handle: 1, offset: 500, len: 16, tier: NCQ_NORMAL, buf: Vec::new(), reply: reply() },
+            NcqJob { file_handle: 2, offset: 200, len: 16, tier: NCQ_URGENT, buf: Vec::new(), reply: reply() },
+            NcqJob { file_handle: 1, offset: 100, len: 16, tier: NCQ_NORMAL, buf: Vec::new(), reply: reply() },
+            NcqJob { file_handle: 1, offset: 900, len: 16, tier: NCQ_URGENT, buf: Vec::new(), reply: reply() },
+            NcqJob { file_handle: 1, offset: 300, len: 16, tier: NCQ_URGENT, buf: Vec::new(), reply: reply() },
             // The audio archive with the highest handle: sorted by handle
             // alone it would go last.
-            NcqJob { file_handle: 9, offset: 700, len: 16, tier: NCQ_AUDIO, reply: reply() },
+            NcqJob { file_handle: 9, offset: 700, len: 16, tier: NCQ_AUDIO, buf: Vec::new(), reply: reply() },
         ];
         sort_ncq_backlog(&mut backlog);
         let mut popped = Vec::new();
@@ -4014,11 +4700,196 @@ mod queue_tests {
 }
 
 #[cfg(test)]
+mod hdd_cutscene_tests {
+    use super::*;
+
+    fn dummy_req(offset: u64, size: u32) -> Request {
+        Request {
+            options: 0,
+            destination: std::ptr::null_mut(),
+            _page_offset: 0,
+            destination_size: size,
+            source: std::ptr::null(),
+            offset,
+            source_size: size,
+            intermediate_size: 0,
+            tag: 0,
+            name: std::ptr::null(),
+        }
+    }
+
+    #[test]
+    fn hdd_priority_tiers_prevent_mip_inversion_and_favor_audio_and_cutscenes() {
+        let audio = hdd_tier_for(true, false, 0, true);
+        let cutscene = hdd_tier_for(false, true, 0, false);
+        let high = hdd_tier_for(false, false, 2, false);
+        let normal = hdd_tier_for(false, false, 1, false);
+        let mip = hdd_tier_for(false, false, 1, true);
+        let bg = hdd_tier_for(false, false, 0, false);
+
+        assert!(audio > cutscene);
+        assert_eq!(cutscene, high);
+        assert!(cutscene > normal);
+        assert!(normal > mip);
+        assert!(mip > bg);
+
+        assert_eq!(ncq_tier_for_hdd(true, HddTier::Audio), NCQ_AUDIO);
+        assert_eq!(ncq_tier_for_hdd(false, HddTier::Cutscene), NCQ_URGENT);
+        assert_eq!(ncq_tier_for_hdd(false, HddTier::Mip), NCQ_NORMAL);
+        assert_eq!(ncq_tier_for_hdd(false, HddTier::Normal), NCQ_NORMAL);
+
+        let mut mip_lane = Lane::new(0, 8);
+        mip_lane.reads.push_back(QueuedRead {
+            seq: 1,
+            request: dummy_req(0, 64),
+            queued: Stamp::now(),
+            into: Some(Destination::Title),
+            merged: None,
+            rotational: true,
+            audio: false,
+            tier: HddTier::Mip,
+        });
+        assert!(!lane_has_urgent_hdd_read(&mip_lane));
+
+        let mut cutscene_lane = Lane::new(0, 8);
+        cutscene_lane.reads.push_back(QueuedRead {
+            seq: 2,
+            request: dummy_req(0, 64),
+            queued: Stamp::now(),
+            into: Some(Destination::Title),
+            merged: None,
+            rotational: true,
+            audio: false,
+            tier: HddTier::Cutscene,
+        });
+        assert!(lane_has_urgent_hdd_read(&cutscene_lane));
+
+        let mut lanes = HashMap::new();
+        lanes.insert(1, mip_lane);
+        lanes.insert(2, cutscene_lane);
+        let clock = [0u64; PRIORITY_CLASSES];
+        let mut streak = 0;
+        assert_eq!(pick_lane_id_with_limits(&lanes, &clock, &mut streak, 1, 1), Some(2));
+        assert_eq!(rot_normal_worker_limit(4, true), 1);
+        assert_eq!(rot_normal_worker_limit(2, true), usize::MAX);
+    }
+
+    #[test]
+    fn cutscene_window_and_permits_throttle_world_reads_without_touching_ssd() {
+        assert!(!timed_window_open(0, 0, 10, CUTSCENE_QUIET_MS));
+        assert!(timed_window_open(1, 0, 10, CUTSCENE_QUIET_MS));
+        // Ended at 1000 ms (`last_end = 1001`): open until 1000 + CUTSCENE_QUIET_MS.
+        assert!(timed_window_open(0, 1001, 1000 + CUTSCENE_QUIET_MS - 1, CUTSCENE_QUIET_MS));
+        assert!(!timed_window_open(0, 1001, 1000 + CUTSCENE_QUIET_MS, CUTSCENE_QUIET_MS));
+
+        assert_eq!(permit_limit_for(4, HddTier::Audio, true, true), 5);
+        assert_eq!(permit_limit_for(4, HddTier::Cutscene, false, true), 4);
+        assert_eq!(permit_limit_for(4, HddTier::Cutscene, true, true), OTHER_READS_DURING_AUDIO);
+        assert_eq!(permit_limit_for(4, HddTier::Mip, false, true), OTHER_READS_DURING_AUDIO);
+        assert_eq!(permit_limit_for(4, HddTier::Background, false, true), OTHER_READS_DURING_AUDIO);
+
+        assert!(ncq_may_issue_for(NCQ_NORMAL, 0, 6, false, true));
+        assert!(!ncq_may_issue_for(NCQ_NORMAL, 1, 6, false, true));
+        assert!(ncq_may_issue_for(NCQ_URGENT, 5, 6, false, true));
+        assert!(ncq_may_issue_for(NCQ_AUDIO, 5, 6, true, true));
+
+        // SSD files never acquire rotational permits.
+        assert!(HddIoPermit::acquire_for_tier(false, HddTier::Background).is_none());
+    }
+
+    #[test]
+    fn seq_read_ahead_serves_sequential_reads_and_clamps_eof_on_hdd() {
+        let dir = std::env::temp_dir().join(format!("mivc-dstorage-seq-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("cutscene.bik");
+        let payload: Vec<u8> = (0..4096usize).map(|i| (i * 17 + 3) as u8).collect();
+        std::fs::write(&path, &payload).unwrap();
+
+        let make_file = |rotational: bool, cutscene: bool| File {
+            file: std::fs::File::open(&path).unwrap(),
+            rotational,
+            audio: false,
+            cutscene,
+            overlapped: None,
+            host_path: String::new(),
+            id: None,
+            trace_path_id: 0,
+            file_len: payload.len() as u64,
+            readers: Readers::default(),
+            seq_cache: Mutex::new(SeqCache::default()),
+        };
+
+        let hdd = make_file(true, true);
+        let mut buf = [0u8; 512];
+        read_with_seq_ahead(&hdd, 1024, &mut buf, HddTier::Cutscene).unwrap();
+        assert_eq!(&buf[..], &payload[1024..1536]);
+        {
+            let cache = hdd.seq_cache.lock().unwrap();
+            let win = cache.active.as_ref().expect("cutscene populates seq window immediately");
+            assert_eq!(win.offset, 1024);
+            assert_eq!(win.span, payload.len() - 1024);
+        }
+
+        // Next sequential reads hit the window and never overshoot EOF.
+        read_with_seq_ahead(&hdd, 1536, &mut buf, HddTier::Cutscene).unwrap();
+        assert_eq!(&buf[..], &payload[1536..2048]);
+        let mut tail = [0u8; 768];
+        read_with_seq_ahead(&hdd, 3328, &mut tail, HddTier::Cutscene).unwrap();
+        assert_eq!(&tail[..], &payload[3328..4096]);
+
+        // Backward seek outside the active window invalidates it cleanly and returns exact data.
+        read_with_seq_ahead(&hdd, 128, &mut buf, HddTier::Cutscene).unwrap();
+        assert_eq!(&buf[..], &payload[128..640]);
+        assert!(hdd.seq_cache.lock().unwrap().active.is_none());
+
+        // SSD files bypass sequential read-ahead allocation entirely.
+        let ssd = make_file(false, true);
+        read_with_seq_ahead(&ssd, 0, &mut buf, HddTier::Cutscene).unwrap();
+        assert_eq!(&buf[..], &payload[0..512]);
+        assert!(ssd.seq_cache.lock().unwrap().active.is_none());
+
+        drop((hdd, ssd));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merged_read_reading_phase_skips_idle_workers_and_bounds_spans() {
+        let shared = Arc::new(MergedRead {
+            source: 0x1234,
+            offset: 0,
+            length: 4096,
+            phase: AtomicU8::new(MERGED_PENDING),
+            state: Mutex::new(MergedState::Pending),
+            ready: Condvar::new(),
+        });
+        let mut lane = Lane::new(0, 8);
+        lane.reads.push_back(QueuedRead {
+            seq: 1,
+            request: dummy_req(64, 512),
+            queued: Stamp::now(),
+            into: Some(Destination::Title),
+            merged: Some(Arc::clone(&shared)),
+            rotational: true,
+            audio: false,
+            tier: HddTier::Normal,
+        });
+        assert!(read_is_ready(&lane, 0, usize::MAX));
+        shared.phase.store(MERGED_READING, Ordering::Release);
+        assert!(!read_is_ready(&lane, 0, usize::MAX));
+        shared.phase.store(MERGED_READY, Ordering::Release);
+        assert!(read_is_ready(&lane, 0, usize::MAX));
+
+        assert_eq!(hdd_merge_span_for(HddTier::Audio), 0);
+        assert!(hdd_merge_span_for(HddTier::Cutscene) >= hdd_merge_span_for(HddTier::Normal));
+    }
+}
+
+#[cfg(test)]
 mod ncq_sweep_tests {
     use super::*;
 
     fn job(file_handle: usize, offset: u64, tier: u8) -> NcqJob {
-        NcqJob { file_handle, offset, len: 16, tier, reply: Arc::new((Mutex::new(None), Condvar::new())) }
+        NcqJob { file_handle, offset, len: 16, tier, buf: Vec::new(), reply: Arc::new((Mutex::new(None), Condvar::new())) }
     }
 
     #[test]

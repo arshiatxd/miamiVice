@@ -205,6 +205,7 @@ fn start_worker(shared: &Arc<Shared>) -> Option<(mpsc::Sender<Work>, std::thread
                 };
                 // SAFETY: raises current thread priority to keep hardware-like audio cadence.
                 unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+                super::audio::enable_mmcss_pro_audio();
             }
             for item in work {
                 carry_out(&shared, item);

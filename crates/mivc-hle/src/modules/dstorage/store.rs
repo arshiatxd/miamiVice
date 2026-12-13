@@ -303,14 +303,29 @@ pub(crate) fn open(dir: PathBuf) {
         return;
     }
     STATE.store(LOADING, Release);
+    let cache_rotational = super::path_is_rotational(&dir);
     let started = std::thread::Builder::new()
         .name("dstorage store".into())
         .spawn(move || {
             let Some(store) = STORE.get() else { return };
+            if cache_rotational {
+                // Keep cache writes off the HDD seek head during audio/cutscene streaming.
+                // SAFETY: lowers priority on this background store thread only.
+                unsafe {
+                    windows_sys::Win32::System::Threading::SetThreadPriority(
+                        windows_sys::Win32::System::Threading::GetCurrentThread(),
+                        windows_sys::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL,
+                    );
+                }
+            }
             match load(store, &dir) {
                 Ok(files) => {
+                    if cache_rotational {
+                        super::lower_io_priority(&files.data);
+                        super::lower_io_priority(&files.index);
+                    }
                     STATE.store(READY, Release);
-                    write(store, files);
+                    write(store, files, cache_rotational);
                 }
                 Err(error) => {
                     fail_open_with(store, &STATE, &WRITING);
@@ -756,7 +771,7 @@ fn append_entry(
 /// The writer: appends each queued entry not already stored, data record
 /// first, then its index record, then makes it visible. Stops cleanly after
 /// any write error so late-enqueued entries do not overwrite or spam logs.
-fn write(store: &Store, mut files: Files) {
+fn write(store: &Store, mut files: Files, cache_rotational: bool) {
     let mut write_buf = Vec::new();
     loop {
         let entry = {
@@ -772,6 +787,14 @@ fn write(store: &Store, mut files: Files) {
                 }
             }
         };
+        if cache_rotational {
+            while super::should_yield_background_io() {
+                if !WRITING.load(Acquire) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
         match append_entry(store, &mut files, &entry, &mut write_buf) {
             Ok(WriteOutcome::Stored) => {}
             Ok(WriteOutcome::Duplicate) => {
