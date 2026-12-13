@@ -207,33 +207,53 @@ fn cached(
     container: &[u8],
     translate: impl Fn(&[u8]) -> Result<HostShader, String> + Send + Sync,
 ) -> Result<HostShader, String> {
-    let input = [&build[..], &[u8::from(wave32)], &[u8::from(diagnostics)], &rules[..], container].concat();
-    debug_assert_eq!(input.len(), KEYED + container.len());
+    thread_local! {
+        static INPUT_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
     let converter = Translate {
         id,
         translate,
         ran: AtomicBool::new(false),
     };
-    for _ in 0..2 {
-        let path = cache
-            .get_or_convert(&converter, &input)
-            .map_err(|e| format!("{e:#}"))?;
-        let read = {
-            let _zone = mivc_tracy::zone!("shader cache: read");
-            std::fs::read(&path).ok().and_then(|b| decode(&b))
-        };
-        if let Some(shader) = read {
-            let (counter, what) = if converter.ran.load(Ordering::Relaxed) {
-                (&MISSES, "translated and cached")
-            } else {
-                (&HITS, "from the cache")
+    let read_result = INPUT_SCRATCH.with_borrow_mut(|input| -> Result<Option<HostShader>, String> {
+        input.clear();
+        input.reserve(KEYED + container.len());
+        input.extend_from_slice(build);
+        input.push(u8::from(wave32));
+        input.push(u8::from(diagnostics));
+        input.extend_from_slice(rules);
+        input.extend_from_slice(container);
+        debug_assert_eq!(input.len(), KEYED + container.len());
+        for _ in 0..2 {
+            let path = cache
+                .get_or_convert(&converter, input)
+                .map_err(|e| format!("{e:#}"))?;
+            let read = {
+                let _zone = mivc_tracy::zone!("shader cache: read");
+                std::fs::read(&path).ok().and_then(|b| decode(&b))
             };
-            counter.fetch_add(1, Ordering::Relaxed);
-            tracing::trace!(path = %path.display(), "shader cache: {what}");
-            return Ok(shader);
+            if let Some(shader) = read {
+                let (counter, what) = if converter.ran.load(Ordering::Relaxed) {
+                    (&MISSES, "translated and cached")
+                } else {
+                    (&HITS, "from the cache")
+                };
+                counter.fetch_add(1, Ordering::Relaxed);
+                tracing::trace!(path = %path.display(), "shader cache: {what}");
+                return Ok(Some(shader));
+            }
+            tracing::debug!(path = %path.display(), "shader cache: entry unreadable, translated again");
+            let _ = std::fs::remove_file(&path);
         }
-        tracing::debug!(path = %path.display(), "shader cache: entry unreadable, translated again");
-        let _ = std::fs::remove_file(&path);
+        // Keep TLS buffer bounded so giant outlier shaders do not stay pinned.
+        if input.capacity() > (2 << 20) {
+            input.clear();
+            input.shrink_to_fit();
+        }
+        Ok(None)
+    })?;
+    if let Some(shader) = read_result {
+        return Ok(shader);
     }
     MISSES.fetch_add(1, Ordering::Relaxed);
     (converter.translate)(container)
@@ -497,4 +517,62 @@ fn page_boundary_shader_cache_replays_dispatch() {
     });
     assert_eq!(counts(), (before.0 + 1, before.1 + 1), "warm dispatch must load from disk");
     std::fs::remove_dir_all(dir).expect("remove test shader cache");
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    fn sample_shader(dxil_len: usize) -> HostShader {
+        HostShader {
+            stage: HwStage::Ps,
+            dxil: vec![0xAB; dxil_len],
+            user_data: Vec::new(),
+            samplers: Vec::new(),
+            static_samplers: Vec::new(),
+            root_cbvs: Vec::new(),
+            root_srvs: Vec::new(),
+            root_uavs: Vec::new(),
+            root_indexed_views: Vec::new(),
+            half_views: Vec::new(),
+            half_accesses: 0,
+            lds_meetings: [0; 2],
+            constant_reads: Vec::new(),
+            slot_views: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn cached_translate_reuses_tls_input_buffer_across_sizes() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("mivc-shader-cache-tls-{}-{unique}", std::process::id()));
+        let cache = Cache::open(&dir).expect("create temp shader cache");
+        let build = [7u8; 32];
+        let rules = [9u8; 32];
+        let first_payload = vec![1u8; 64];
+        let second_payload = vec![2u8; 256];
+
+        let a = cached(&cache, "ps", &build, false, false, &rules, &first_payload, |_| {
+            Ok(sample_shader(16))
+        })
+        .expect("cold translate first");
+        assert_eq!(a.dxil.len(), 16);
+
+        let a_warm = cached(&cache, "ps", &build, false, false, &rules, &first_payload, |_| {
+            panic!("expected cache hit on first payload");
+        })
+        .expect("warm hit first");
+        assert_eq!(a_warm.dxil, a.dxil);
+
+        let b = cached(&cache, "ps", &build, false, false, &rules, &second_payload, |_| {
+            Ok(sample_shader(32))
+        })
+        .expect("cold translate second");
+        assert_eq!(b.dxil.len(), 32);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

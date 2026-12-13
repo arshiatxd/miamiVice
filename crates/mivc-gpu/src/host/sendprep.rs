@@ -279,18 +279,27 @@ fn execute_locked(host: &super::Host, submitted: &mut [u64; 2], lists: &[This], 
         let (taken, order) = crate::list::detach(lists);
         return host.execute_late_locked(submitted, taken, order, queue, [0; 2]);
     }
-    let (written, by_copy) = {
-        let line = super::line();
-        (line.written.clone(), line.by_copy.clone())
-    };
-    let sums: Vec<Summary> = hosts.iter().map(|h| summary(h, Some((&written, &by_copy)))).collect();
-    let bounds = plan_bounds(&sums);
-    let mut total_lists = 0;
-    for pair in bounds.windows(2) {
-        let (taken, order) = crate::list::detach(&lists[pair[0]..pair[1]]);
-        total_lists += host.execute_late_locked(submitted, taken, order, queue, [0; 2]);
+    thread_local! {
+        static LINE_SCRATCH: std::cell::RefCell<(
+            Vec<(usize, usize)>,
+            Vec<(usize, usize, usize)>,
+        )> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
     }
-    total_lists
+    LINE_SCRATCH.with_borrow_mut(|(written, by_copy)| {
+        {
+            let line = super::line();
+            line.written.clone_into(written);
+            line.by_copy.clone_into(by_copy);
+        }
+        let sums: Vec<Summary> = hosts.iter().map(|h| summary(h, Some((written, by_copy)))).collect();
+        let bounds = plan_bounds(&sums);
+        let mut total_lists = 0;
+        for pair in bounds.windows(2) {
+            let (taken, order) = crate::list::detach(&lists[pair[0]..pair[1]]);
+            total_lists += host.execute_late_locked(submitted, taken, order, queue, [0; 2]);
+        }
+        total_lists
+    })
 }
 
 // --- Tests ---

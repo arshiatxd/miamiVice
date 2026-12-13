@@ -1215,11 +1215,37 @@ fn reaper_tx() -> Option<&'static std::sync::mpsc::SyncSender<(usize, Vec<Releas
 /// dropped synchronously before returning; `RETIRED_RELEASE` (release-only COM
 /// uploads/shadows) is handed to the bounded `mivc-reaper` worker when enabled
 /// and within `REAPER_BYTE_BUDGET`, falling back to inline drop otherwise.
+fn take_ready_entries<T>(
+    retired: &mut Vec<(u64, usize, T)>,
+    finished: u64,
+) -> Vec<(u64, usize, T)> {
+    if retired.is_empty() || !retired.iter().any(|(at, ..)| *at <= finished) {
+        return Vec::new();
+    }
+    if retired.iter().all(|(at, ..)| *at <= finished) {
+        return std::mem::take(retired);
+    }
+    let mut done = Vec::new();
+    let mut keep_idx = 0;
+    for item in std::mem::take(retired) {
+        if item.0 <= finished {
+            done.push(item);
+        } else {
+            retired.push(item);
+            keep_idx += 1;
+        }
+    }
+    let _ = keep_idx;
+    done
+}
+
 fn bury(finished: u64) {
     let done: Vec<(u64, Retired)> = {
         let mut retired = RETIRED.lock().unwrap_or_else(|e| e.into_inner());
-        if retired.is_empty() {
+        if retired.is_empty() || !retired.iter().any(|(at, _)| *at <= finished) {
             Vec::new()
+        } else if retired.iter().all(|(at, _)| *at <= finished) {
+            std::mem::take(&mut *retired)
         } else {
             let (done, keep) = std::mem::take(&mut *retired)
                 .into_iter()
@@ -1231,14 +1257,7 @@ fn bury(finished: u64) {
     drop(done);
     let release_done: Vec<ReleaseEntry> = {
         let mut retired = RETIRED_RELEASE.lock().unwrap_or_else(|e| e.into_inner());
-        if retired.is_empty() {
-            return;
-        }
-        let (done, keep) = std::mem::take(&mut *retired)
-            .into_iter()
-            .partition(|(at, ..)| *at <= finished);
-        *retired = keep;
-        done
+        take_ready_entries(&mut retired, finished)
     };
     if release_done.is_empty() {
         return;
@@ -7237,14 +7256,19 @@ impl Host {
     /// it is closed and sent.
     fn small_list(&self) -> Option<Small> {
         let finished = FINISHED.load(Ordering::Acquire);
+        let mut dropped_leases = Vec::new();
         let kept = {
             let mut pool = SMALL_LISTS.lock().unwrap_or_else(|e| e.into_inner());
-            // Those whose submission has finished give their allocators back.
+            // Those whose submission has finished give their allocators back
+            // outside the lock so allocator.Reset() does not block other callers.
             for (_, lease, ..) in pool.iter_mut().filter(|(n, ..)| *n <= finished) {
-                *lease = None;
+                if let Some(l) = lease.take() {
+                    dropped_leases.push(l);
+                }
             }
             pool.iter().position(|(n, ..)| *n <= finished).map(|i| pool.swap_remove(i).2)
         };
+        drop(dropped_leases);
         let list = match kept {
             Some(list) => list,
             None => self.closed_list(crate::allocators::DIRECT)?,
@@ -7318,9 +7342,13 @@ impl Host {
         } else {
             Vec::new()
         };
-        let (owned, up): (Vec<_>, Vec<_>) = owned_all
-            .into_iter()
-            .partition(|send| send.copy.readback().is_some());
+        let (owned, up): (Vec<_>, Vec<_>) = if owned_all.iter().any(|s| s.copy.readback().is_some()) {
+            owned_all
+                .into_iter()
+                .partition(|send| send.copy.readback().is_some())
+        } else {
+            (Vec::new(), owned_all)
+        };
         let heap = if crate::heapfeed::queued() {
             crate::heapfeed::take_for_send(number)
         } else {
@@ -7453,7 +7481,11 @@ impl Host {
         if owned.is_empty() {
             return;
         }
-        let (owned, up): (Vec<_>, Vec<_>) = owned.into_iter().partition(|send| send.copy.readback().is_some());
+        let (owned, up): (Vec<_>, Vec<_>) = if owned.iter().any(|s| s.copy.readback().is_some()) {
+            owned.into_iter().partition(|send| send.copy.readback().is_some())
+        } else {
+            (Vec::new(), owned)
+        };
         if !up.is_empty() {
             let copies: Vec<CopyUp> = up
                 .iter()
@@ -7839,7 +7871,7 @@ impl Host {
             crate::cardzones::layer(&list, true, "layer: texture uploads");
             // Each texture moves once to the copy state and once out of it,
             // however many uploads of it the drain has.
-            let mut seen = std::collections::BTreeSet::new();
+            let mut seen = FastSet::default();
             // (Each with its texture, made here if neither the texture
             // thread nor a slot needed it yet; one the host had no memory
             // for has no copy and no state.)
@@ -7944,14 +7976,22 @@ impl Host {
             state: D3D12_RESOURCE_STATES,
         }
         // (A texture the host had no memory for has no copy and no state.)
-        fn find(seen: &mut Vec<Seen>, hosted: &std::sync::Arc<Hosted>) -> Option<usize> {
-            if let Some(i) = seen.iter().position(|s| std::sync::Arc::ptr_eq(&s.hosted, hosted)) {
+        let mut by_ptr: FastMap<usize, usize> = FastMap::default();
+        fn find(
+            seen: &mut Vec<Seen>,
+            by_ptr: &mut FastMap<usize, usize>,
+            hosted: &std::sync::Arc<Hosted>,
+        ) -> Option<usize> {
+            let ptr = std::sync::Arc::as_ptr(hosted) as usize;
+            if let Some(&i) = by_ptr.get(&ptr) {
                 return Some(i);
             }
             let texture = hosted.texture(crate::texevents::Maker::Drain)?.clone();
             let state = if hosted.ready() { hosted.rest() } else { D3D12_RESOURCE_STATE_COPY_DEST };
+            let idx = seen.len();
             seen.push(Seen { hosted: hosted.clone(), texture, state });
-            Some(seen.len() - 1)
+            by_ptr.insert(ptr, idx);
+            Some(idx)
         }
         fn move_to(seen: &mut [Seen], i: usize, state: D3D12_RESOURCE_STATES, barriers: &mut Vec<D3D12_RESOURCE_BARRIER>) {
             if seen[i].state != state {
@@ -7977,7 +8017,7 @@ impl Host {
                     match op {
                         Op::Upload { into, buffer, copies } => {
                             buffers.push(buffer.clone());
-                            let Some(i) = find(&mut seen, into) else { continue };
+                            let Some(i) = find(&mut seen, &mut by_ptr, into) else { continue };
                             move_to(&mut seen, i, D3D12_RESOURCE_STATE_COPY_DEST, &mut barriers);
                             if !barriers.is_empty() {
                                 list.ResourceBarrier(&std::mem::take(&mut barriers));
@@ -7997,7 +8037,7 @@ impl Host {
                             }
                         }
                         Op::Copy { from, into, subresources } => {
-                            let (Some(f), Some(i)) = (find(&mut seen, from), find(&mut seen, into)) else {
+                            let (Some(f), Some(i)) = (find(&mut seen, &mut by_ptr, from), find(&mut seen, &mut by_ptr, into)) else {
                                 continue;
                             };
                             move_to(&mut seen, f, D3D12_RESOURCE_STATE_COPY_SOURCE, &mut barriers);
@@ -8020,7 +8060,7 @@ impl Host {
                             }
                         }
                         Op::Shows { handle, hosted } => {
-                            let _ = find(&mut seen, hosted);
+                            let _ = find(&mut seen, &mut by_ptr, hosted);
                             shows.push((*handle, hosted.clone()));
                         }
                     }
@@ -8088,7 +8128,7 @@ impl Host {
         }
         self.graphics_send(crate::queues::SEND_OBJECT_TEXTURES, |t| uploads.iter().any(|u| t.textures.contains_key(&(std::sync::Arc::as_ptr(&u.host) as usize))));
         // Each texture is taken once to the copy layout and once out of it.
-        let mut seen = std::collections::BTreeSet::new();
+        let mut seen = FastSet::default();
         let mut to_copy = Vec::new();
         let mut back = Vec::new();
         for u in &uploads {
@@ -14225,7 +14265,6 @@ impl Meter {
             Some(busy),
         );
         crate::frame::note_second(frames, draws);
-        crate::drs::note_card_busy(busy);
         crate::overlay::perf::second(busy, copy_mb);
         crate::hostmem::second();
         crate::heapfeed::line(frames);
@@ -14574,9 +14613,7 @@ impl Host {
             };
         }
         let p = presenter.as_mut()?;
-        let mut resized_now = false;
         if (p.width, p.height, p.format) != (width, height, format) {
-            resized_now = true;
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
             let fg_drained = crate::dlssfg::before_resize();
@@ -14626,11 +14663,6 @@ impl Host {
         // Frame generation shows the frame itself, behind the frames it
         // generates before it, unless the frame is read back at once.
         let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
-        // Hide the transient zeroed/pre-exposure settle frames right after a DRS scale change.
-        if !resized_now && !read_now && crate::dlss::consume_drs_hide_frame() {
-            p.meter.frame(p.hwnd);
-            return Some(false);
-        }
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
         // Streamline's frame generation (`crate::slfg`): the swap chain is
         // its own and generates at our present; MiamiVice's own stays out.
@@ -16570,6 +16602,30 @@ mod fault_and_late_signal_tests {
         line.line.clear();
         assert_eq!(refs(f3), 1);
         assert_eq!(release_com(f3), 0);
+    }
+}
+
+#[cfg(test)]
+mod perf_tests {
+    use super::take_ready_entries;
+
+    #[test]
+    fn take_ready_entries_handles_empty_all_none_and_mixed_batches() {
+        let mut empty: Vec<(u64, usize, u32)> = Vec::new();
+        assert!(take_ready_entries(&mut empty, 10).is_empty());
+
+        let mut none_ready = vec![(11, 8, 1u32), (12, 8, 2u32)];
+        assert!(take_ready_entries(&mut none_ready, 10).is_empty());
+        assert_eq!(none_ready, vec![(11, 8, 1), (12, 8, 2)]);
+
+        let mut all_ready = vec![(5, 8, 1u32), (10, 8, 2u32)];
+        assert_eq!(take_ready_entries(&mut all_ready, 10), vec![(5, 8, 1), (10, 8, 2)]);
+        assert!(all_ready.is_empty());
+
+        let mut mixed = vec![(15, 8, 1u32), (8, 8, 2u32), (20, 8, 3u32), (10, 8, 4u32)];
+        let done = take_ready_entries(&mut mixed, 10);
+        assert_eq!(done, vec![(8, 8, 2), (10, 8, 4)]);
+        assert_eq!(mixed, vec![(15, 8, 1), (20, 8, 3)]);
     }
 }
 

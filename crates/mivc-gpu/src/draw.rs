@@ -363,6 +363,11 @@ fn every_rebound_stride_table_lives_until_the_list_is_released() {
 #[derive(Default)]
 pub(crate) struct State {
     hud_radar_group: u8,
+    /// Cached `(targets_key, is_4k_rgba8)` so `hud_viewport()` skips
+    /// `host_copy_made` + `GetDesc()` on 3D world/shadow draws.
+    hud_target_cache: Option<(u64, bool)>,
+    /// Cached `(pipeline, radar_bg, minimap_shaders, native_frontend_shaders)`.
+    pipe_hud_cache: Option<(usize, bool, bool, bool)>,
     pipeline: usize,
     /// View heap, sampler heap.
     heaps: [usize; 2],
@@ -2259,6 +2264,8 @@ impl State {
         use crate::host::Reuse;
         let State {
             hud_radar_group,
+            hud_target_cache,
+            pipe_hud_cache,
             pipeline,
             heaps,
             graphics,
@@ -2328,6 +2335,8 @@ impl State {
             crate::descriptor::release_dynamic(heap, first, n);
         }
         *hud_radar_group = 0;
+        *hud_target_cache = None;
+        *pipe_hud_cache = None;
         *pipeline = 0;
         *heaps = [0; 2];
         graphics.reuse();
@@ -2853,6 +2862,7 @@ impl State {
             )
         };
         self.host_targets_valid = true;
+        self.hud_target_cache = None;
         self.scratch.rtvs = rtvs;
     }
 
@@ -3239,32 +3249,67 @@ impl State {
             // Whether every slot the layout reads got its host copy (one
             // without is asked again by the next draw).
             let mut whole = true;
-            let mut views = [D3D12_VERTEX_BUFFER_VIEW::default(); 32];
+            let max_slots = if slots == 0 {
+                0
+            } else {
+                (u32::BITS - slots.leading_zeros()) as usize
+            };
             let mut count = 0;
-            for (slot, (view, &v)) in views.iter_mut().zip(&self.vertex).enumerate() {
-                if slots & 1 << slot == 0 {
-                    continue;
+            if max_slots <= 8 {
+                let mut views = [D3D12_VERTEX_BUFFER_VIEW::default(); 8];
+                for (slot, (view, &v)) in views[..max_slots].iter_mut().zip(&self.vertex).enumerate() {
+                    if slots & (1 << slot) == 0 {
+                        continue;
+                    }
+                    count = slot + 1;
+                    if v.address == 0 || v.size == 0 {
+                        continue;
+                    }
+                    let Some(shadow) = self.memo.find(v.address, u64::from(v.size), Asker::Vertex) else {
+                        whole = false;
+                        continue;
+                    };
+                    shadow.refresh(list, v.address, u64::from(v.size), Ask::sized(Who::Vertex, u64::from(v.size)));
+                    *view = D3D12_VERTEX_BUFFER_VIEW {
+                        BufferLocation: shadow.gpu(v.address),
+                        SizeInBytes: v.size,
+                        StrideInBytes: v.stride,
+                    };
+                    self.input_copies.push((false, shadow, v.address, u64::from(v.size)));
                 }
-                count = slot + 1;
-                if v.address == 0 || v.size == 0 {
-                    continue;
+                // SAFETY: an open list; the views name live host buffers.
+                unsafe {
+                    if count > 0 {
+                        l.IASetVertexBuffers(0, Some(&views[..count]));
+                    }
                 }
-                let Some(shadow) = self.memo.find(v.address, u64::from(v.size), Asker::Vertex) else {
-                    whole = false;
-                    continue;
-                };
-                shadow.refresh(list, v.address, u64::from(v.size), Ask::sized(Who::Vertex, u64::from(v.size)));
-                *view = D3D12_VERTEX_BUFFER_VIEW {
-                    BufferLocation: shadow.gpu(v.address),
-                    SizeInBytes: v.size,
-                    StrideInBytes: v.stride,
-                };
-                self.input_copies.push((false, shadow, v.address, u64::from(v.size)));
-            }
-            // SAFETY: an open list; the views name live host buffers.
-            unsafe {
-                if count > 0 {
-                    l.IASetVertexBuffers(0, Some(&views[..count]));
+            } else {
+                let mut views = [D3D12_VERTEX_BUFFER_VIEW::default(); 32];
+                for (slot, (view, &v)) in views[..max_slots].iter_mut().zip(&self.vertex).enumerate() {
+                    if slots & (1 << slot) == 0 {
+                        continue;
+                    }
+                    count = slot + 1;
+                    if v.address == 0 || v.size == 0 {
+                        continue;
+                    }
+                    let Some(shadow) = self.memo.find(v.address, u64::from(v.size), Asker::Vertex) else {
+                        whole = false;
+                        continue;
+                    };
+                    shadow.refresh(list, v.address, u64::from(v.size), Ask::sized(Who::Vertex, u64::from(v.size)));
+                    *view = D3D12_VERTEX_BUFFER_VIEW {
+                        BufferLocation: shadow.gpu(v.address),
+                        SizeInBytes: v.size,
+                        StrideInBytes: v.stride,
+                    };
+                    self.input_copies.push((false, shadow, v.address, u64::from(v.size)));
+                }
+                // SAFETY: an open list; the views name live host buffers.
+                unsafe {
+                    if count > 0 {
+                        l.IASetVertexBuffers(0, Some(&views[..count]));
+                    }
                 }
             }
             if whole {
@@ -6630,24 +6675,64 @@ impl State {
         scissors(list, &self.hud_scissors);
     }
 
+    fn pipe_hud_flags(&mut self) -> (bool, bool, bool) {
+        if let Some((pipe, radar_bg, minimap, frontend)) = self.pipe_hud_cache
+            && pipe == self.pipeline
+        {
+            return (radar_bg, minimap, frontend);
+        }
+        let flags = if let Some(pipeline) = crate::pipeline::host_pipeline(self.pipeline as This) {
+            let mut radar_bg = false;
+            let mut has_67e8 = false;
+            let mut has_4644 = false;
+            let mut has_0602 = false;
+            let mut has_a78d = false;
+            for s in &pipeline.stages {
+                match s.shader.hash.as_ref() {
+                    "2372f66e8b65736f" => radar_bg = true,
+                    "67e814f3c3be6dac" => has_67e8 = true,
+                    "46447d58f4954cd1" => has_4644 = true,
+                    "0602c2384acbb3b2" => has_0602 = true,
+                    "a78d088fa55aa495" => has_a78d = true,
+                    _ => {}
+                }
+            }
+            (radar_bg, has_67e8 && has_4644, has_0602 && has_a78d)
+        } else {
+            (false, false, false)
+        };
+        self.pipe_hud_cache = Some((self.pipeline, flags.0, flags.1, flags.2));
+        flags
+    }
+
     fn hud_viewport(&mut self) -> Option<D3D12_VIEWPORT> {
         if !crate::hud_layout::active() {
             return None;
         }
         let &[target] = self.targets.as_slice() else { return None };
-        let resource = crate::resource::host_copy_made(target as This)?;
-        // SAFETY: the shared host copy remains live for this query.
-        let desc = unsafe { resource.texture.GetDesc() };
-        let [viewport] = self.viewports.as_slice() else { return None };
-        if (desc.Width, desc.Height, desc.Format.0) != (3840, 2160, 28)
-            || (viewport.TopLeftX, viewport.TopLeftY, viewport.Width, viewport.Height) != (0.0, 0.0, 3840.0, 2160.0)
-        {
+        let &[viewport] = self.viewports.as_slice() else { return None };
+        if (viewport.TopLeftX, viewport.TopLeftY, viewport.Width, viewport.Height) != (0.0, 0.0, 3840.0, 2160.0) {
             return None;
         }
-        let pipeline = crate::pipeline::host_pipeline(self.pipeline as This)?;
+        let is_4k_rgba8 = if let Some((k, cached)) = self.hud_target_cache
+            && k == self.targets_key
+        {
+            cached
+        } else {
+            let resource = crate::resource::host_copy_made(target as This)?;
+            // SAFETY: the shared host copy remains live for this query.
+            let desc = unsafe { resource.texture.GetDesc() };
+            let ok = (desc.Width, desc.Height, desc.Format.0) == (3840, 2160, 28);
+            self.hud_target_cache = Some((self.targets_key, ok));
+            ok
+        };
+        if !is_4k_rgba8 {
+            return None;
+        }
+        let (radar_bg_pipe, minimap_pipe, _) = self.pipe_hud_flags();
         // A stencil quad begins the radar background group. Identify its
         // geometry as well as its shader, since menus use the same shader.
-        if pipeline.stages.iter().any(|s| s.shader.hash == "2372f66e8b65736f") {
+        if radar_bg_pipe {
             self.hud_radar_group = (|| {
                 let Root::Table(table) = self.roots_ref(false).first()? else { return None };
                 let View::Constant(address, 768) = crate::descriptor::view(*table)? else { return None };
@@ -6658,44 +6743,41 @@ impl State {
                 Some((x - 0.3229167).abs() < 0.0001 && (translation + 0.97083336).abs() < 0.0001)
             })().is_some_and(|matched| matched) as u8;
         }
-        let minimap = (|| {
-            if !pipeline.stages.iter().any(|s| s.shader.hash == "67e814f3c3be6dac")
-                || !pipeline.stages.iter().any(|s| s.shader.hash == "46447d58f4954cd1")
-            {
-                return None;
-            }
-            let Root::Table(table) = self.roots_ref(false).first()? else { return None };
-            let View::Shader(source, _) = crate::descriptor::view(*table)? else { return None };
-            let source = crate::resource::host_copy_made(source as This)?;
-            // SAFETY: the shared host copy remains live for this query.
-            let source = unsafe { source.texture.GetDesc() };
-            // The isolated radar surface observed in the retail Series X capture.
-            Some((source.Width, source.Height, source.Format.0) == (994, 624, 87))
-        })().unwrap_or(false);
+        let minimap = if minimap_pipe {
+            (|| {
+                let Root::Table(table) = self.roots_ref(false).first()? else { return None };
+                let View::Shader(source, _) = crate::descriptor::view(*table)? else { return None };
+                let source = crate::resource::host_copy_made(source as This)?;
+                // SAFETY: the shared host copy remains live for this query.
+                let source = unsafe { source.texture.GetDesc() };
+                // The isolated radar surface observed in the retail Series X capture.
+                Some((source.Width, source.Height, source.Format.0) == (994, 624, 87))
+            })().unwrap_or(false)
+        } else {
+            false
+        };
         let radar_group = self.hud_radar_group != 0;
         if minimap {
             // The adjacent clock and mouse glyph are submitted after the
             // radar texture, until the next stencil group starts.
             self.hud_radar_group = 2;
         }
-        crate::hud_layout::viewport(*viewport, minimap || radar_group)
+        crate::hud_layout::viewport(viewport, minimap || radar_group)
     }
 
-    fn native_frontend_viewport(&self) -> Option<D3D12_VIEWPORT> {
+    fn native_frontend_viewport(&mut self) -> Option<D3D12_VIEWPORT> {
         let &(width, height) = mivc_core::NATIVE_OUTPUT.get()?;
         if self.depth != 0 {
             return None;
         }
-        let [viewport] = self.viewports.as_slice() else {
+        let &[viewport] = self.viewports.as_slice() else {
             return None;
         };
         if (viewport.TopLeftX, viewport.TopLeftY, viewport.Width, viewport.Height) != (0.0, 0.0, width as f32, height as f32) {
             return None;
         }
-        let pipeline = crate::pipeline::host_pipeline(self.pipeline as This)?;
-        if !pipeline.stages.iter().any(|stage| stage.shader.hash == "0602c2384acbb3b2")
-            || !pipeline.stages.iter().any(|stage| stage.shader.hash == "a78d088fa55aa495")
-        {
+        let (_, _, frontend_pipe) = self.pipe_hud_flags();
+        if !frontend_pipe {
             return None;
         }
         let Root::Table(table) = self.roots_ref(false).first()? else {
@@ -6721,7 +6803,7 @@ impl State {
         }
         static FIRST: std::sync::Once = std::sync::Once::new();
         FIRST.call_once(|| tracing::info!("the frontend's legacy 4K projection drawn on the 1440p target"));
-        Some(D3D12_VIEWPORT { Width: 3840.0, Height: 2160.0, ..*viewport })
+        Some(D3D12_VIEWPORT { Width: 3840.0, Height: 2160.0, ..viewport })
     }
 
     /// Binds vertex buffers holding the rectangles of vertices `first..first
@@ -7990,5 +8072,15 @@ mod state_dedup_tests {
         let i = IndexView { address: 0x2000, size: 128, format: 57 };
         assert!(index_view_eq(i, i));
         assert!(!index_view_eq(i, IndexView { format: 42, ..i }));
+    }
+
+    #[test]
+    fn state_clear_resets_hud_and_pipeline_caches() {
+        let mut state = State::default();
+        state.hud_target_cache = Some((42, true));
+        state.pipe_hud_cache = Some((0x1234, true, false, true));
+        state.clear();
+        assert!(state.hud_target_cache.is_none());
+        assert!(state.pipe_hud_cache.is_none());
     }
 }

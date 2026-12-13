@@ -1468,11 +1468,19 @@ fn quad_key(key: &str) -> String {
 /// Title pipelines by key: the title's creation of one the list named
 /// gets the one queued or made already, and so does a second creation of
 /// the same.
-static SHARED: Mutex<Option<HashMap<String, Arc<Pending>>>> = Mutex::new(None);
+static SHARED: std::sync::RwLock<Option<HashMap<String, Arc<Pending>>>> = std::sync::RwLock::new(None);
 
 /// The one pipeline with `p`'s key.
 pub(crate) fn shared(p: Pending) -> Arc<Pending> {
-    let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(pending) = SHARED
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|map| map.get(&p.key).cloned())
+    {
+        return pending;
+    }
+    let mut shared = SHARED.write().unwrap_or_else(|e| e.into_inner());
     shared.get_or_insert_with(HashMap::new).entry(p.key.clone()).or_insert_with(|| Arc::new(p)).clone()
 }
 
@@ -1939,6 +1947,8 @@ struct Queue {
     /// Of those, the ones the first pipeline is still being made with, and
     /// by which worker: until that worker pops again ([`Queue::done`]).
     compiling: Vec<(usize, usize)>,
+    /// O(1) lookup mirror of `compiling` keys for `pop_graphics`.
+    compiling_keys: Option<crate::host::FastSet<usize>>,
 }
 
 impl Queue {
@@ -1949,12 +1959,23 @@ impl Queue {
             requested: VecDeque::new(),
             started: BTreeSet::new(),
             compiling: Vec::new(),
+            compiling_keys: None,
         }
     }
 
     /// Worker `worker` made what it popped last (or leaves).
     fn done(&mut self, worker: usize) {
-        self.compiling.retain(|&(w, _)| w != worker);
+        let keys = &mut self.compiling_keys;
+        self.compiling.retain(|&(w, k)| {
+            if w == worker {
+                if let Some(set) = keys.as_mut() {
+                    set.remove(&k);
+                }
+                false
+            } else {
+                true
+            }
+        });
     }
 
     /// Queues a pipeline, or puts a queued one among those asked for.
@@ -1992,6 +2013,9 @@ impl Queue {
         for key in p.stage_keys() {
             if self.started.insert(key) {
                 self.compiling.push((worker, key));
+                self.compiling_keys
+                    .get_or_insert_with(Default::default)
+                    .insert(key);
             }
         }
         p.queue_state.store(MAKING, Ordering::Relaxed);
@@ -2015,18 +2039,19 @@ impl Queue {
         while self.queued.front().is_some_and(|p| p.queue_state.load(Ordering::Relaxed) != QUEUED) {
             self.queued.pop_front();
         }
-        let compiling = &self.compiling;
-        let at = if compiling.is_empty() {
+        let at = if self.compiling.is_empty() {
             0
-        } else {
+        } else if let Some(keys) = self.compiling_keys.as_ref() {
             self.queued
                 .iter()
                 .take(GRAPHICS_SCAN)
                 .position(|p| {
                     p.queue_state.load(Ordering::Relaxed) == QUEUED
-                        && !p.stage_keys().any(|k| compiling.iter().any(|&(_, c)| c == k))
+                        && !p.stage_keys().any(|k| keys.contains(&k))
                 })
                 .unwrap_or(0)
+        } else {
+            0
         };
         self.queued.remove(at)
     }
@@ -3108,5 +3133,42 @@ mod tests {
         });
         assert!(Pending::new(vec![cull_shader], None).culls());
         assert!(!pending("compute", "non_cull").culls());
+    }
+
+    #[test]
+    fn memory_cap_scales_for_mid_range_and_high_ram() {
+        assert_eq!(super::memory_cap(Some(16)), 4);
+        assert_eq!(super::memory_cap(Some(24)), 6);
+        assert_eq!(super::memory_cap(Some(32)), 12);
+        assert_eq!(super::memory_cap(Some(64)), 16);
+        assert_eq!(super::memory_cap(Some(128)), 24);
+        assert_eq!(super::memory_cap(None), 8);
+    }
+
+    #[test]
+    fn queue_pop_graphics_skips_compiling_stage_conflicts_with_o1_keys() {
+        let mut q = Queue::new();
+        let shared = test_shader("pixel", "shared_ps");
+        let other = test_shader("pixel", "other_ps");
+        let p_conflict_a = Arc::new(Pending::new(vec![shared.clone()], None));
+        let p_conflict_b = Arc::new(Pending::new(vec![shared], None));
+        let p_independent = Arc::new(Pending::new(vec![other], None));
+        q.push(&p_conflict_a, QUEUED);
+        q.push(&p_conflict_b, QUEUED);
+        q.push(&p_independent, QUEUED);
+
+        let first = q.pop(0).expect("first worker pops p_conflict_a");
+        assert!(Arc::ptr_eq(&first, &p_conflict_a));
+
+        // Second worker should skip p_conflict_b (same stage key active on worker 0)
+        // and select p_independent first.
+        let second = q.pop(1).expect("second worker pops independent pipeline");
+        assert!(Arc::ptr_eq(&second, &p_independent));
+
+        // Once worker 0 completes, p_conflict_b becomes available without skipping.
+        q.done(0);
+        let third = q.pop(0).expect("remaining pipeline pops after done");
+        assert!(Arc::ptr_eq(&third, &p_conflict_b));
+        assert!(q.pop(0).is_none());
     }
 }

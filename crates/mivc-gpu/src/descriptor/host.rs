@@ -1696,6 +1696,21 @@ impl HostHeap {
             }
             return None;
         }
+        // Lock-free draw fast path: a slot published via `Release` after its
+        // D3D12 descriptor and metadata are complete requires no stripe lock
+        // when the record key still matches and the view is alive.
+        if !again && for_draw {
+            let prev_made = self.made[index as usize].load(std::sync::atomic::Ordering::Acquire);
+            if prev_made != 0 && prev_made != REMADE_AWAY {
+                let [tag, i, generation] = super::read_record::<3>(handle);
+                let key = u64::from(generation) << 32 | u64::from(i);
+                if tag == VIEW_TAG && prev_made == key {
+                    if let Some(view) = view_at(i, generation) {
+                        return Some(view);
+                    }
+                }
+            }
+        }
         let stripe = &self.made_locks[(index as usize) & (MADE_STRIPES - 1)].0;
         #[cfg(not(feature = "diagnostics"))]
         let _made_guard = stripe.lock().unwrap_or_else(|e| e.into_inner());
@@ -1908,7 +1923,12 @@ impl HostHeap {
                 }
             }
             let later = !for_draw && (view.is_buffer() || waiting.is_some());
-            self.made[index as usize].store(if later { 0 } else { key }, std::sync::atomic::Ordering::Relaxed);
+            if prev_made != 0 {
+                // Invalidate before mutating the slot so lock-free readers take
+                // the stripe lock until the new descriptor is published below.
+                self.made[index as usize].store(0, std::sync::atomic::Ordering::Release);
+            }
+            let mut publish_key = if later { 0 } else { key };
             #[cfg(feature = "diagnostics")]
             let _making = for_draw.then(|| {
                 drawstat::add(drawstat::MADE_BUFFERS, u64::from(view.is_buffer()));
@@ -1942,7 +1962,7 @@ impl HostHeap {
                     // the same words, makes it. (Or the texture could not
                     // be shown.) It shows nothing of the registry.
                     (None, _) => {
-                        self.made[index as usize].store(0, std::sync::atomic::Ordering::Relaxed);
+                        publish_key = 0;
                         crate::texevents::unshown(handle);
                     }
                     (Some(_), Some(m)) => crate::texevents::slot_made(m),
@@ -1988,6 +2008,9 @@ impl HostHeap {
             self.set_null_why(index, Some(crate::nullviews::last()).filter(|&w| w != crate::nullviews::NOT_FILLED).unwrap_or(0));
             if !skip_keep_none {
                 self.keep(index, kept.flatten());
+            }
+            if publish_key != 0 {
+                self.made[index as usize].store(publish_key, std::sync::atomic::Ordering::Release);
             }
         }
         Some(view)

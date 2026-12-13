@@ -258,8 +258,9 @@ pub(crate) fn host_written(resource: This) {
         let words = unsafe { std::ptr::from_ref(&desc).cast::<[u32; 14]>().read_unaligned() };
         let bytes = crate::resource::placed_bytes(&words).unwrap_or(0);
         if !at.is_null() && bytes > 0 {
+            HAS_HOST_WRITTEN.store(true, std::sync::atomic::Ordering::Release);
             HOST_WRITTEN_AT
-                .lock()
+                .write()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(at as u64, (bytes, words[4], words[6], words[7], words[8], resource as usize));
         }
@@ -269,8 +270,9 @@ pub(crate) fn host_written(resource: This) {
 /// The title memory of textures the host copied into, by address: bytes
 /// and description words 4, 6, 7 and 8 (width, height, layers and levels,
 /// format).
-static HOST_WRITTEN_AT: Mutex<std::collections::BTreeMap<u64, (u64, u32, u32, u32, u32, usize)>> =
-    Mutex::new(std::collections::BTreeMap::new());
+static HAS_HOST_WRITTEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HOST_WRITTEN_AT: std::sync::RwLock<std::collections::BTreeMap<u64, (u64, u32, u32, u32, u32, usize)>> =
+    std::sync::RwLock::new(std::collections::BTreeMap::new());
 
 /// A texture the title placed at `address` (description words `desc`) was
 /// made: says so (the first 200) if it lies in the memory of a texture the host
@@ -278,8 +280,11 @@ static HOST_WRITTEN_AT: Mutex<std::collections::BTreeMap<u64, (u64, u32, u32, u3
 /// wrote: the copied texels are on the card in the other texture, and only
 /// [`alias`] brings them to this view.
 pub(crate) fn placed_in_host_written(address: u64, desc: &[u32; 14]) {
+    if !HAS_HOST_WRITTEN.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
     let hit = {
-        let map = HOST_WRITTEN_AT.lock().unwrap_or_else(|e| e.into_inner());
+        let map = HOST_WRITTEN_AT.read().unwrap_or_else(|e| e.into_inner());
         map.range(..=address)
             .next_back()
             .filter(|(at, d)| address < **at + d.0)
@@ -319,7 +324,13 @@ pub(crate) fn forget(resource: usize) {
     // Its memory may be given to other textures now (one run: most of the
     // lines of `placed_in_host_written` were views in memory a released
     // texture had held).
-    HOST_WRITTEN_AT.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, d| d.5 != resource);
+    if HAS_HOST_WRITTEN.load(std::sync::atomic::Ordering::Acquire) {
+        let mut map = HOST_WRITTEN_AT.write().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, d| d.5 != resource);
+        if map.is_empty() {
+            HAS_HOST_WRITTEN.store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
     let mut through = THROUGH.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(through) = through.as_mut() {
         through.remove(&resource);
@@ -546,4 +557,16 @@ pub(crate) fn mapped_bytes(at: *const u8, len: usize) -> u64 {
         block += n;
     }
     there
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_written_empty_fast_path_handles_lookups_and_forget() {
+        let desc = [0u32; 14];
+        placed_in_host_written(0x1000, &desc);
+        forget(0xDEAD_BEEF);
+    }
 }
