@@ -309,6 +309,9 @@ const RETIRED: &[&str] = &[
     "5bd95fdec765c0d6.mesh",
     // Bright block artifacts in volumetric local light fog march.
     "6697dff15287e544.compute",
+    // Final full-screen tonemap/3D-LUT pass: bypasses NVIDIA USER_ZERO and can trigger
+    // cached-blob color posterization (oil-painting banding); the translator's shader caches cleanly.
+    "7c649c422f6208e4.pixel",
 ];
 
 /// Whether `name` (`<hash>.<stage>.<extension>`) belongs to a retired replacement.
@@ -1097,6 +1100,7 @@ mod tests {
     #[test]
     fn retired_replacements_match_whole_names_only() {
         assert!(retired("6697dff15287e544.compute.dxil"));
+        assert!(retired("7c649c422f6208e4.pixel.dxil"));
         assert!(retired("adc5c689b0552cc2.mesh.dxil"));
         assert!(retired("b7a81f5b96f4ca93.mesh.views"));
         assert!(!retired("adc5c689b0552cc2.meshx.dxil"));

@@ -54,7 +54,7 @@ MiamiVice is a Windows / DirectX 12 compatibility runtime (`MiamiViceRuntime.exe
 
 ## Quick Start
 
-1. Download `MiamiVice-Setup-v1.1.4.exe` or `MiamiVice-v1.1.4-win64.zip` from [Releases](https://github.com/arshiatxd/miamiVice/releases) and install it, preferably on an SSD.
+1. Download `MiamiVice-Setup-v1.1.5.exe` or `MiamiVice-v1.1.5-win64.zip` from [Releases](https://github.com/arshiatxd/miamiVice/releases) and install it, preferably on an SSD.
 2. Start `MiamiVice.exe`. A short tour shows where everything is.
 3. Click **Play** and pick the folder with `game_scarlett_master.exe`. Cache and save folders go to your fastest SSD unless you choose others.
 4. *(Optional)* In **Performance > Upscaler SDKs**, fetch NVIDIA DLSS, AMD FSR, the Intel XeSS SDK or, on RTX 20/30, dlssg_sm86.
@@ -128,7 +128,7 @@ Windows 10/11 64-bit and a DirectX 12 graphics card are needed on every tier. Th
 | 5.5 to 10 GB | 16 GB or less, or game on an HDD | Xbox Series S | 2048 | 1080p upscaled | off |
 | 8 to 10 GB | more than 16 GB, game on an SSD | Xbox Series X | 2048 | 1080p upscaled | off |
 | 10 to 15 GB | 16 GB or less | Xbox Series S | 2048 | 1080p | off |
-| 12 GB or more | more than 16 GB, more than 12 CPU threads | Xbox Series X | full | 1080p (1440p from 14 GB, on an SSD) | on with a card that supports it |
+| 12 GB or more | more than 16 GB, more than 12 CPU threads | Xbox Series X | full | 1080p (1440p from 12-14 GB, 4K from 20 GB on an SSD) | on with a card that supports it |
 
 - **Page file:** keep one of at least 8 to 16 GB on an SSD (16 GB with 16 GB of RAM). Without it the game can stop when memory runs short while textures stream.
 - **Free space:** MiamiVice takes about 0.2 GB. Keep 15 GB free on the cache drive: below 15 GB the launcher warns, and below 6 GB the texture store stops writing.
@@ -137,7 +137,7 @@ Windows 10/11 64-bit and a DirectX 12 graphics card are needed on every tier. Th
 
 ## Release Notes
 
-Patch notes for each version are on the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (latest: [v1.1.4 release notes](docs/release-notes/v1.1.4.md), archive in [docs/release-notes](docs/release-notes)).
+Patch notes for each version are on the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (latest: [v1.1.5 release notes](docs/release-notes/v1.1.5.md), archive in [docs/release-notes](docs/release-notes)).
 
 ### Verified v1.1.4 Hardware Benchmark (Ryzen 5 3600X 6C/12T · 16 GB RAM · RTX 3080 10 GB · 7200 RPM HDD, 1080p DLSS Quality)
 

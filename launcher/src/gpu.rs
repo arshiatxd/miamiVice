@@ -282,6 +282,7 @@ fn describe_adapter(adapter: &IDXGIAdapter1) -> Option<(String, GpuVendor, u64, 
     Some((name, vendor, vram_mb, dxr))
 }
 
+// --- GPU Tier Classification ---
 /// Classifies adapter compute tier using architecture family and VRAM capacity.
 fn classify_gpu(name: &str, vram_mb: u64) -> GpuTier {
     let u = name.to_ascii_uppercase();
@@ -293,6 +294,7 @@ fn classify_gpu(name: &str, vram_mb: u64) -> GpuTier {
         || u.contains("RX 6500")
         || u.contains("RTX 2060")
         || u.contains("RTX 3050")
+        || u.contains("RTX 5050")
         || u.contains("ARC A380")
         || vram_mb <= 6500
     {
@@ -311,7 +313,7 @@ fn classify_gpu(name: &str, vram_mb: u64) -> GpuTier {
         || u.contains("7800")
         || u.contains("7900")
         || u.contains("9070")
-        || vram_mb >= 14_000
+        || (!u.contains("9060") && !u.contains("B570") && vram_mb >= 14_000)
     {
         return GpuTier::High;
     }
@@ -323,9 +325,11 @@ fn classify_gpu(name: &str, vram_mb: u64) -> GpuTier {
         || u.contains("6700")
         || u.contains("7600")
         || u.contains("7700")
+        || u.contains("9060")
         || u.contains("ARC A580")
         || u.contains("ARC A750")
         || u.contains("ARC A770")
+        || u.contains("ARC B570")
         || u.contains("ARC B580")
     {
         return GpuTier::Mid;
@@ -828,5 +832,14 @@ mod tests {
         let unknown = with(16_384, 0);
         assert_eq!(unknown.page_file_mb(), 0);
         assert!(!unknown.page_file_short());
+    }
+
+    #[test]
+    fn classify_gpu_covers_modern_mid_and_entry_cards() {
+        assert_eq!(classify_gpu("NVIDIA GeForce RTX 5050", 8_192), GpuTier::Entry);
+        assert_eq!(classify_gpu("AMD Radeon RX 9060 XT", 16_384), GpuTier::Mid);
+        assert_eq!(classify_gpu("AMD Radeon RX 9060 XT", 8_192), GpuTier::Mid);
+        assert_eq!(classify_gpu("Intel(R) Arc(TM) B570 Graphics", 10_240), GpuTier::Mid);
+        assert_eq!(classify_gpu("AMD Radeon RX 9070 XT", 16_384), GpuTier::High);
     }
 }

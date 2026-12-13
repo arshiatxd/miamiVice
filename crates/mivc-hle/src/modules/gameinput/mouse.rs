@@ -71,7 +71,7 @@ static SENS_BITS: AtomicU32 = AtomicU32::new(0);
 static INVERT_Y: AtomicBool = AtomicBool::new(false);
 static WHEEL_INVERT: AtomicBool = AtomicBool::new(false);
 /// `lmb_melee` / `MIVC_LMB_MELEE` (on by default): on foot and unarmed, the
-/// left mouse button also presses X (melee). Needs the weapon read
+/// left mouse button also presses B (unarmed melee punch). Needs the weapon read
 /// (`crate::vehicle::is_unarmed`, build 1.0.2.1).
 static LMB_MELEE: AtomicBool = AtomicBool::new(true);
 /// `scroll_weapons` (on by default): the mouse wheel presses D-pad Left / Right.
@@ -210,15 +210,15 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     ControlMeta {
         key: "jump",
         aliases: &["x"],
-        label: "Jump / Melee (X)",
-        about: "Xbox X: jump/climb/melee on foot, switch weapon in vehicles.",
+        label: "Jump / Climb (X)",
+        about: "Xbox X: jump/climb on foot, switch weapon in vehicles.",
         default_text: "Space",
     },
     ControlMeta {
         key: "reload",
         aliases: &["b"],
-        label: "Reload / Melee (B)",
-        about: "Xbox B: reload weapon (R), back in menus. In the weapon wheel R switches the wheel tab.",
+        label: "Reload / Unarmed Melee (B)",
+        about: "Xbox B: reload weapon or unarmed melee punch on foot, back in menus. In the weapon wheel R switches the wheel tab.",
         default_text: "R",
     },
     ControlMeta {
@@ -732,8 +732,8 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
     push_bind(&["map"], &[b'M'], VIEW);
     push_bind(&["a", "sprint"], &[0xA0], A);
     push_bind(&["confirm"], &[0x0D], A);
-    push_bind(&["x", "jump", "melee"], &[0x20], X);
-    push_bind(&["b", "reload"], &[b'R'], B);
+    push_bind(&["x", "jump"], &[0x20], X);
+    push_bind(&["b", "reload", "melee"], &[b'R'], B);
     push_bind(&["cancel"], &[0x08], B);
     push_bind(&["y", "enter_vehicle"], &[b'F', b'E'], Y);
     // E / F already press Y, which interacts and enters vehicles in this game.
@@ -1643,11 +1643,11 @@ pub fn weapon_read_wanted() -> bool {
     LMB_MELEE.load(Ordering::Relaxed) || ads_multiplier() != 1.0
 }
 
-/// On foot and unarmed, LMB also presses X (melee) when `lmb_melee` is on.
-/// Unknown weapon state: nothing, so hip fire never reloads.
+/// On foot and unarmed, LMB presses B (unarmed melee punch) rather than X (jump)
+/// when `lmb_melee` is on. Unknown weapon state: nothing, so hip fire never reloads.
 fn apply_lmb_melee(on_foot: bool, wheel_open: bool, mb: u32, enabled: bool, unarmed: Option<bool>, buttons: &mut u32) {
     if enabled && on_foot && !wheel_open && mb & MB_LEFT != 0 && unarmed == Some(true) {
-        *buttons |= X;
+        *buttons |= B;
     }
 }
 
@@ -2643,15 +2643,15 @@ mod tests {
         let run = |on_foot, wheel, mb, enabled, unarmed| {
             let mut b = 0;
             apply_lmb_melee(on_foot, wheel, mb, enabled, unarmed, &mut b);
-            b & X != 0
+            b
         };
-        assert!(run(true, false, MB_LEFT, true, Some(true)));
-        assert!(!run(true, false, MB_LEFT, false, Some(true)));
-        assert!(!run(true, false, MB_LEFT, true, Some(false)));
-        assert!(!run(true, false, MB_LEFT, true, None));
-        assert!(!run(false, false, MB_LEFT, true, Some(true)));
-        assert!(!run(true, true, MB_LEFT, true, Some(true)));
-        assert!(!run(true, false, MB_RIGHT, true, Some(true)));
+        assert_eq!(run(true, false, MB_LEFT, true, Some(true)), B);
+        assert_eq!(run(true, false, MB_LEFT, false, Some(true)), 0);
+        assert_eq!(run(true, false, MB_LEFT, true, Some(false)), 0);
+        assert_eq!(run(true, false, MB_LEFT, true, None), 0);
+        assert_eq!(run(false, false, MB_LEFT, true, Some(true)), 0);
+        assert_eq!(run(true, true, MB_LEFT, true, Some(true)), 0);
+        assert_eq!(run(true, false, MB_RIGHT, true, Some(true)), 0);
     }
 
     #[test]
@@ -2827,10 +2827,10 @@ mod tests {
         assert_eq!(parse_vk("Mouse2"), Some(0x02));
         assert_eq!(vk_name(0x01), "Mouse1");
         assert_eq!(vk_name(0x02), "Mouse2");
-        // `melee = Mouse4`: Mouse4 presses X (melee), not the LB fallback.
+        // `melee = Mouse4`: Mouse4 presses B (unarmed melee), not the LB fallback.
         let map = parse_ini_text("melee = Mouse4\n");
         let b = build_bindings(&map);
-        assert_eq!(eval_buttons(&b, &[], MB_X1, false, false, false), X);
+        assert_eq!(eval_buttons(&b, &[], MB_X1, false, false, false), B);
         // `rt = Mouse4`: Mouse4 is claimed by the trigger, no LB fallback.
         let map = parse_ini_text("rt = Mouse4\n");
         let b = build_bindings(&map);
