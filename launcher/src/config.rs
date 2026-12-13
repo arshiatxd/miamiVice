@@ -10,7 +10,7 @@ use crate::gpu::{GpuTier, GpuVendor, HardwareInfo};
 pub const FRAME_LOCK_VSYNC: u32 = 0;
 pub const FRAME_LOCK_MAX_CAP: u32 = 240;
 pub const FRAME_LOCK_UNLIMITED: u32 = 241;
-pub const CURRENT_CONFIG_REVISION: u32 = 3;
+pub const CURRENT_CONFIG_REVISION: u32 = 4;
 
 fn default_legacy_config_revision() -> u32 {
     0
@@ -526,7 +526,7 @@ impl ContextActionMap {
             move_right: ActionBind::new("D", "", BindTrigger::Press),
             sprint: ActionBind::new("LShift", "", BindTrigger::Hold),
             jump: ActionBind::new("Space", "", BindTrigger::Tap),
-            crouch_stealth: ActionBind::new("C", "", BindTrigger::Press),
+            crouch_stealth: ActionBind::new("LControl", "", BindTrigger::Press),
             enter_vehicle: ActionBind::new("F", "", BindTrigger::Tap),
             interact: ActionBind::new("E", "", BindTrigger::Press),
             cover: ActionBind::new("Q", "", BindTrigger::Press),
@@ -547,7 +547,7 @@ impl ContextActionMap {
             handbrake: ActionBind::new("Space", "", BindTrigger::Press),
             horn: ActionBind::new("E", "", BindTrigger::Tap),
             radio_wheel: ActionBind::new("Q", "", BindTrigger::Hold),
-            look_behind_veh: ActionBind::new("Mouse3", "", BindTrigger::Press),
+            look_behind_veh: ActionBind::new("C", "Mouse3", BindTrigger::Press),
             veh_aim_npc: ActionBind::new("MouseRight", "", BindTrigger::Hold),
             veh_fire_driveby: ActionBind::new("MouseLeft", "", BindTrigger::Press),
             veh_duck: ActionBind::new("X", "LControl", BindTrigger::Press),
@@ -567,7 +567,7 @@ impl ContextActionMap {
             air_landing_gear: ActionBind::new("G", "", BindTrigger::Tap),
             air_countermeasures: ActionBind::new("X", "", BindTrigger::Press),
             camera_mode: ActionBind::new("V", "", BindTrigger::Tap),
-            look_behind: ActionBind::new("Mouse3", "", BindTrigger::Press),
+            look_behind: ActionBind::new("C", "Mouse3", BindTrigger::Press),
             pause_menu: ActionBind::new("Escape", "P", BindTrigger::Press),
             map_shortcut: ActionBind::new("M", "", BindTrigger::Tap),
             phone: ActionBind::new("Up", "", BindTrigger::Tap),
@@ -613,6 +613,21 @@ impl ContextActionMap {
             ActionBind::new("CapsLock", "Mouse3", BindTrigger::Press),
             &new.special_ability,
         );
+    }
+
+    /// Moves untouched v3 defaults to the RDR2 + GTA V hybrid PC layout
+    /// (`LControl` crouch/stealth, `C, Mouse3` look behind), preserving custom rebinds.
+    pub fn migrate_to_layout_v4(&mut self) {
+        let new = Self::defaults();
+        if self.crouch_stealth == ActionBind::new("C", "", BindTrigger::Press) {
+            self.crouch_stealth = new.crouch_stealth.clone();
+        }
+        if self.look_behind == ActionBind::new("Mouse3", "", BindTrigger::Press) {
+            self.look_behind = new.look_behind.clone();
+        }
+        if self.look_behind_veh == ActionBind::new("Mouse3", "", BindTrigger::Press) {
+            self.look_behind_veh = new.look_behind_veh.clone();
+        }
     }
 }
 
@@ -673,6 +688,9 @@ pub struct LauncherConfig {
     pub population_density: f32,
     pub vehicle_density: f32,
     pub lod_scale: f32,
+    pub draw_scale: f32,
+    pub crowd_density: f32,
+    pub traffic_density: f32,
     pub grass_lod: f32,
     pub small_cull_threshold: f32,
     pub texture_max_dim: u32,
@@ -687,6 +705,12 @@ pub struct LauncherConfig {
     pub texture_catchup: bool,
     pub thin_threads: u32,
     pub pipeline_workers: u32,
+    /// Prioritize GPU command recording worker queue scheduling (`MIVC_OPT_RECORD_PRIORITY`).
+    pub opt_record_priority: bool,
+    /// Live gameplay compute pipeline wait cap in milliseconds (`MIVC_LASTING_LIVE_WAIT_MS`).
+    pub lasting_live_wait_ms: u32,
+    /// Decode Opus voices off the title's mixer thread (`MIVC_OPUS_ASYNC`).
+    pub opus_async: bool,
     pub vendor_cache_mode: VendorCacheMode,
     pub pipeline_binary_cache: bool,
     pub disk_texture_store: bool,
@@ -869,6 +893,9 @@ impl Default for LauncherConfig {
             population_density: 1.0,
             vehicle_density: 1.0,
             lod_scale: 1.0,
+            draw_scale: 1.0,
+            crowd_density: 1.0,
+            traffic_density: 1.0,
             grass_lod: 0.85,
             small_cull_threshold: 1.0,
             texture_max_dim: 0,
@@ -882,6 +909,9 @@ impl Default for LauncherConfig {
             texture_catchup: false,
             thin_threads: 0,
             pipeline_workers: 4,
+            opt_record_priority: true,
+            lasting_live_wait_ms: 50,
+            opus_async: true,
             vendor_cache_mode: VendorCacheMode::AutoDetect,
             pipeline_binary_cache: true,
             disk_texture_store: true,
@@ -1249,15 +1279,16 @@ impl LauncherConfig {
             } else {
                 pick_res(1920, 1080)
             };
-            // At 1080p or less a fast card renders the full output (DLAA or
-            // native AA): the sharpest picture, and a lower render scale saves
-            // little when the CPU is the limit.
-            self.upscale_quality =
-                if u64::from(self.resolution.width) * u64::from(self.resolution.height) <= 1920 * 1080 {
-                    UpscaleQuality::DlaaNative
-                } else {
-                    UpscaleQuality::Quality
-                };
+            // Use Quality on 10 GB cards / 16 GB RAM / HDD at 1080p for sharper throughput; reserve DLAA for headroom systems.
+            self.upscale_quality = if u64::from(self.resolution.width) * u64::from(self.resolution.height) <= 1920 * 1080
+                && hw.vram_mb > 10_500
+                && !hw.is_16gb_or_less()
+                && !hw.game_is_hdd
+            {
+                UpscaleQuality::DlaaNative
+            } else {
+                UpscaleQuality::Quality
+            };
             self.shadow_quality = 3;
             self.reflection_quality = 3;
             self.water_quality = 1;
@@ -1267,53 +1298,66 @@ impl LauncherConfig {
             self.anisotropic = 16;
         }
 
+        let slow_drive = hw.game_is_hdd;
         let cpu_tier = if hw.logical_cpus <= 6 || !hw.avx2_supported {
             self.cpu_draw_boost = true;
-            self.population_density = 0.45;
-            self.vehicle_density = 0.45;
-            self.lod_scale = 0.55;
+            self.draw_scale = 0.55;
+            self.crowd_density = 0.30;
+            self.traffic_density = 0.30;
+            self.population_density = 0.35;
+            self.vehicle_density = 0.35;
+            self.lod_scale = 0.50;
             self.grass_lod = 0.25;
             self.small_cull_threshold = 3.0;
-            self.pipeline_workers = 2;
+            self.shadow_quality = 1;
             "Low CPU"
         } else if hw.logical_cpus <= 12 {
             self.cpu_draw_boost = true;
-            self.population_density = 0.70;
-            self.vehicle_density = 0.70;
-            self.lod_scale = 0.80;
-            self.grass_lod = 0.55;
-            self.small_cull_threshold = 1.75;
-            self.pipeline_workers = 4;
+            self.draw_scale = if slow_drive { 0.45 } else { 0.70 };
+            self.crowd_density = if slow_drive { 0.35 } else { 0.55 };
+            self.traffic_density = if slow_drive { 0.35 } else { 0.55 };
+            self.population_density = if slow_drive { 0.45 } else { 0.60 };
+            self.vehicle_density = if slow_drive { 0.45 } else { 0.60 };
+            self.lod_scale = if slow_drive { 0.45 } else { 0.70 };
+            self.grass_lod = if slow_drive { 0.25 } else { 0.45 };
+            self.small_cull_threshold = if slow_drive { 3.0 } else { 2.0 };
+            if slow_drive {
+                self.shadow_quality = self.shadow_quality.min(1);
+            }
             "Mid CPU"
         } else if hw.logical_cpus <= 16 {
             self.cpu_draw_boost = false;
+            self.draw_scale = 0.95;
+            self.crowd_density = 0.85;
+            self.traffic_density = 0.85;
             self.population_density = 0.90;
             self.vehicle_density = 0.90;
             self.lod_scale = 0.95;
             self.grass_lod = 0.75;
             self.small_cull_threshold = 1.15;
-            self.pipeline_workers = if hw.is_16gb_or_less() { 4 } else { 6 };
             "High CPU"
         } else {
             self.cpu_draw_boost = false;
+            self.draw_scale = 1.0;
+            self.crowd_density = 1.0;
+            self.traffic_density = 1.0;
             self.population_density = 1.0;
             self.vehicle_density = 1.0;
             self.lod_scale = 1.0;
             self.grass_lod = 0.90;
             self.small_cull_threshold = 1.0;
-            self.pipeline_workers = if hw.is_16gb_or_less() { 4 } else { 8 };
             "Ultra CPU"
         };
         self.thin_threads = 0;
-        // A game on a hard drive, as slow-drive modes do (Cyberpunk 2077's Slow HDD Mode, RDR2 on the
-        // last-generation consoles): fewer people and cars and nearer detail, so less is streamed while
-        // moving and the drive keeps up. A seek costs about 10 ms there against 0.1 ms on an SSD.
-        let slow_drive = hw.game_is_hdd;
+        // RDR2 / Cyberpunk Slow HDD Mode: cap density and distance so streaming seeks keep pace on spinning disks.
         if slow_drive {
-            self.population_density = self.population_density.min(0.60);
+            self.draw_scale = self.draw_scale.min(0.65);
+            self.crowd_density = self.crowd_density.min(0.45);
+            self.traffic_density = self.traffic_density.min(0.45);
+            self.population_density = self.population_density.min(0.55);
             self.vehicle_density = self.vehicle_density.min(0.55);
-            self.lod_scale = self.lod_scale.min(0.75);
-            self.grass_lod = self.grass_lod.min(0.45);
+            self.lod_scale = self.lod_scale.min(0.70);
+            self.grass_lod = self.grass_lod.min(0.40);
             self.small_cull_threshold = self.small_cull_threshold.max(1.75);
         }
         // Ultra shadows add shadow-pass draws, which a CPU with 12 threads or
@@ -1333,9 +1377,7 @@ impl LauncherConfig {
 
         self.texture_max_dim = if hw.vram_mb < 5_500 || (hw.is_8gb_tier() && hw.vram_mb <= 6_500) {
             1024
-        } else if hw.vram_mb < 10_000 {
-            2048
-        } else if hw.vram_mb <= 15_000 && hw.is_16gb_or_less() {
+        } else if hw.vram_mb <= 10_500 || (hw.vram_mb <= 15_000 && hw.is_16gb_or_less()) {
             2048
         } else {
             0
@@ -1480,12 +1522,16 @@ impl LauncherConfig {
         self.hdd_layout_enabled = game_is_hdd;
         self.dstorage_staging_mb = if hw.is_8gb_tier() || hw.total_ram_mb <= 10_000 {
             128
+        } else if game_is_hdd && hw.is_16gb_or_less() {
+            192
         } else if game_is_hdd || hw.total_ram_mb < 28_000 {
             256
         } else {
             512
         };
-        self.texture_stage_ms = if !game_is_hdd && !cache_is_hdd && hw.logical_cpus >= 16 && hw.vram_mb >= 12_000 {
+        self.texture_stage_ms = if game_is_hdd && hw.is_16gb_or_less() {
+            12
+        } else if !game_is_hdd && !cache_is_hdd && hw.logical_cpus >= 16 && hw.vram_mb >= 12_000 {
             32
         } else {
             16
@@ -1496,6 +1542,8 @@ impl LauncherConfig {
         self.vendor_cache_mode = VendorCacheMode::AutoDetect;
         self.pipeline_workers = if hw.logical_cpus <= 6 || hw.total_ram_mb <= 10_000 {
             2
+        } else if hw.logical_cpus <= 12 && hw.is_16gb_or_less() {
+            3
         } else if hw.logical_cpus <= 12 || hw.is_16gb_or_less() || cache_is_hdd {
             4
         } else if hw.logical_cpus <= 16 {
@@ -1503,6 +1551,9 @@ impl LauncherConfig {
         } else {
             8
         };
+        self.opt_record_priority = true;
+        self.lasting_live_wait_ms = 50;
+        self.opus_async = true;
         self.thin_threads = 0;
         self.preload_before_launch = false;
         self.skip_startup_pipeline_hold = false;
@@ -1664,6 +1715,10 @@ impl LauncherConfig {
         }
         if self.config_revision < 3 {
             self.keybinds.migrate_to_layout_v3();
+            changed = true;
+        }
+        if self.config_revision < 4 {
+            self.keybinds.migrate_to_layout_v4();
             changed = true;
         }
         if self.config_revision < CURRENT_CONFIG_REVISION {
@@ -1837,6 +1892,8 @@ impl LauncherConfig {
         let sprev_ini = or_none(&kb.shop_prev);
         let snext_ini = or_none(&kb.shop_next);
         let sexit_ini = or_none(&kb.shop_exit);
+        let hb_ini = or_none(&kb.handbrake);
+        let map_ini = or_none(&kb.map_shortcut);
         let body = format!(
             "# MiamiVice Multi-Context Controls (controls.ini)\r\n\
              [Controls]\r\n\
@@ -1868,6 +1925,8 @@ impl LauncherConfig {
              shop_prev = {sprev_ini}\r\n\
              shop_next = {snext_ini}\r\n\
              shop_exit = {sexit_ini}\r\n\
+             handbrake = {hb_ini}\r\n\
+             map = {map_ini}\r\n\
              horn = {}\r\n\
              radio_wheel = {}\r\n\
              headlights = {}\r\n\
@@ -2550,9 +2609,22 @@ pub fn auto_advanced_options(
                     "shadow_particle_shadows" | "shadow_long_shadows" => "off",
                     "tree_quality"
                     | "volumetrics_lighting_quality"
-                    | "shadow_soft_shadows"
                     | "shadow_grass_shadows"
+                    | "shadow_soft_shadows"
                     | "water_simulation_quality" => "low",
+                    _ => value,
+                };
+            } else if cpu_draw_boost && slow_drive {
+                value = match *key {
+                    "vehicle_hd_count" => "0",
+                    "shadow_particle_shadows" | "shadow_long_shadows" => "off",
+                    "tree_quality"
+                    | "volumetrics_lighting_quality"
+                    | "shadow_grass_shadows"
+                    | "shadow_soft_shadows"
+                    | "imposter_quality" => "low",
+                    "water_simulation_quality" => "low",
+                    "ped_max_texture_quality" => "medium",
                     _ => value,
                 };
             } else if cpu_draw_boost {
@@ -2757,8 +2829,9 @@ mod tests {
 
         assert_eq!(cfg.keybinds.enter_vehicle.primary, "F");
         assert_eq!(cfg.keybinds.interact.primary, "E");
-        assert_eq!(cfg.keybinds.crouch_stealth.primary, "C");
-        assert_eq!(cfg.keybinds.look_behind.primary, "Mouse3");
+        assert_eq!(cfg.keybinds.crouch_stealth.primary, "LControl");
+        assert_eq!(cfg.keybinds.look_behind.primary, "C");
+        assert_eq!(cfg.keybinds.look_behind.secondary, "Mouse3");
         assert_eq!(cfg.keybinds.reload.primary, "R");
         assert_eq!(cfg.keybinds.melee.primary, "MouseLeft");
         assert_eq!(cfg.keybinds.special_ability.primary, "CapsLock");
@@ -2771,8 +2844,10 @@ mod tests {
         assert!(text.contains("b = tap:R\r\n"), "{text}");
         assert!(text.contains("interact = none\r\n"), "{text}");
         assert!(text.contains("focus = CapsLock\r\n"), "{text}");
-        assert!(text.contains("ls = C\r\n"), "{text}");
-        assert!(text.contains("rs = Mouse3\r\n"), "{text}");
+        assert!(text.contains("ls = LControl\r\n"), "{text}");
+        assert!(text.contains("rs = C,Mouse3\r\n"), "{text}");
+        assert!(text.contains("handbrake = Space\r\n"), "{text}");
+        assert!(text.contains("map = tap:M\r\n"), "{text}");
         assert!(text.contains("lmb_melee = 1\r\n"), "{text}");
         assert!(text.contains("scroll_weapons = 1\r\n"), "{text}");
         assert!(text.contains("walk = hold:LAlt\r\n"), "{text}");
@@ -2899,13 +2974,28 @@ mod tests {
         kb.look_behind = ActionBind::new("B", "", BindTrigger::Press);
         assert!(cfg.apply_migrations());
         let kb = &cfg.keybinds;
-        assert_eq!(kb.crouch_stealth.primary, "C");
+        assert_eq!(kb.crouch_stealth.primary, "LControl");
         assert_eq!(kb.enter_vehicle.primary, "F");
         assert_eq!(kb.interact.primary, "E");
         assert_eq!(kb.melee.primary, "MouseLeft");
         assert_eq!(kb.look_behind.primary, "B");
         assert_eq!(cfg.config_revision, CURRENT_CONFIG_REVISION);
         assert!(!cfg.apply_migrations());
+    }
+
+    #[test]
+    fn layout_v4_migration_moves_untouched_v3_defaults_to_rdr2_gtav_hybrid() {
+        let mut cfg: LauncherConfig = serde_json::from_str(r#"{"config_revision": 3}"#).unwrap();
+        let kb = &mut cfg.keybinds;
+        kb.crouch_stealth = ActionBind::new("C", "", BindTrigger::Press);
+        kb.look_behind = ActionBind::new("Mouse3", "", BindTrigger::Press);
+        kb.look_behind_veh = ActionBind::new("X", "", BindTrigger::Press);
+        assert!(cfg.apply_migrations());
+        assert_eq!(cfg.keybinds.crouch_stealth.primary, "LControl");
+        assert_eq!(cfg.keybinds.look_behind.primary, "C");
+        assert_eq!(cfg.keybinds.look_behind.secondary, "Mouse3");
+        assert_eq!(cfg.keybinds.look_behind_veh.primary, "X");
+        assert_eq!(cfg.config_revision, CURRENT_CONFIG_REVISION);
     }
 
     #[test]
@@ -3009,9 +3099,10 @@ mod tests {
             Some(80.0),
         );
         assert!(cfg.dstorage_hdd_io);
-        assert_eq!(cfg.dstorage_staging_mb, 256);
+        assert_eq!(cfg.dstorage_staging_mb, 192);
+        assert_eq!(cfg.texture_stage_ms, 12);
         assert!(!cfg.texture_catchup);
-        assert_eq!(cfg.pipeline_workers, 4);
+        assert_eq!(cfg.pipeline_workers, 3);
 
         // HDD game + HDD cache enables catch-up and emits SSD tip.
         let msg_hdd_cache = cfg.apply_streaming_auto_optimize_with(
@@ -3025,7 +3116,7 @@ mod tests {
         assert!(cfg.dstorage_hdd_io);
         assert!(cfg.texture_catchup);
         assert!(!cfg.disk_texture_store);
-        assert_eq!(cfg.pipeline_workers, 4);
+        assert_eq!(cfg.pipeline_workers, 3);
         assert!(msg_hdd_cache.contains("move Cache Folder to an SSD"), "{msg_hdd_cache}");
 
         // High-end NVMe + NVMe system (32 GB RAM, 20T, 16 GB VRAM) unlocks 512 MB / 32 ms / 8 workers.
@@ -3300,27 +3391,33 @@ mod tests {
         };
         let msg = cfg.apply_auto_optimize(&hw, true, true);
         assert_eq!(cfg.resolution, DisplayResolution::new(1920, 1080), "{msg}");
-        assert!(cfg.upscale_quality == UpscaleQuality::DlaaNative, "{msg}");
+        assert_eq!(cfg.upscale_quality, UpscaleQuality::Quality, "{msg}");
         let fg = cfg.resolve_frame_gen(&hw, true, true);
         assert!(fg.active, "{msg}");
         assert_eq!(cfg.frame_lock * fg.effective_mult, 60, "{msg}");
         assert!(!cfg.motion_blur, "{msg}");
         assert!(!cfg.allow_tearing, "{msg}");
-        assert!(cfg.shadow_quality <= 2, "{msg}");
+        assert!(cfg.shadow_quality <= 1, "{msg}");
         assert!(cfg.cpu_draw_boost, "{msg}");
         assert_eq!(cfg.thin_threads, 0, "{msg}");
-        assert!(cfg.dstorage_staging_mb <= 256, "{msg}");
+        assert_eq!(cfg.dstorage_staging_mb, 192, "{msg}");
+        assert_eq!(cfg.texture_stage_ms, 12, "{msg}");
+        assert_eq!(cfg.pipeline_workers, 3, "{msg}");
+        assert!(cfg.opt_record_priority && cfg.opus_async && cfg.lasting_live_wait_ms == 50, "{msg}");
+        assert!((cfg.draw_scale - 0.45).abs() < 1e-6, "{msg}");
+        assert!((cfg.crowd_density - 0.35).abs() < 1e-6 && (cfg.traffic_density - 0.35).abs() < 1e-6, "{msg}");
         assert_eq!(cfg.dlssg_sm86_sr, "precision", "{msg}");
         assert!(msg.contains("60 Hz") && msg.contains("30 fps lock"), "{msg}");
         // The CPU holds the frame: no dynamic resolution, whose tries would only flash the screen.
         assert_eq!(cfg.drs_target_fps, 0, "{msg}");
         // The game is on an HDD: the slow-drive caps on people, cars and detail.
-        assert!(cfg.population_density <= 0.60 && cfg.vehicle_density <= 0.55, "{msg}");
-        assert!(cfg.lod_scale <= 0.75 && cfg.grass_lod <= 0.45, "{msg}");
+        assert!(cfg.population_density <= 0.55 && cfg.vehicle_density <= 0.55, "{msg}");
+        assert!(cfg.lod_scale <= 0.70 && cfg.grass_lod <= 0.40, "{msg}");
         assert!(msg.contains("game on an HDD"), "{msg}");
         let ssd = HardwareInfo { game_is_hdd: false, ..hw.clone() };
         let ssd_msg = cfg.apply_auto_optimize(&ssd, true, true);
-        assert!((cfg.population_density - 0.70).abs() < 1e-6 && (cfg.lod_scale - 0.80).abs() < 1e-6, "{ssd_msg}");
+        assert!((cfg.population_density - 0.60).abs() < 1e-6 && (cfg.lod_scale - 0.70).abs() < 1e-6, "{ssd_msg}");
+        assert!((cfg.draw_scale - 0.70).abs() < 1e-6, "{ssd_msg}");
         assert!(!ssd_msg.contains("game on an HDD"), "{ssd_msg}");
 
         let fast = HardwareInfo { logical_cpus: 24, total_ram_mb: 32_768, refresh_hz: 60, ..hw.clone() };
@@ -3388,8 +3485,8 @@ mod tests {
         for expected in [
             "tree_quality = low",
             "volumetrics_lighting_quality = low",
-            "shadow_grass_shadows = medium",
-            "shadow_soft_shadows = medium",
+            "shadow_grass_shadows = low",
+            "shadow_soft_shadows = low",
             "shadow_particle_shadows = off",
             "vehicle_hd_count = 1",
             "imposter_quality = medium",

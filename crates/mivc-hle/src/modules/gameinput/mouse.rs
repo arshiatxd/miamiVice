@@ -205,7 +205,7 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         aliases: &["a"],
         label: "Sprint / Handbrake (A)",
         about: "Xbox A: sprint on foot, handbrake in vehicles, confirm in menus.",
-        default_text: "Shift",
+        default_text: "LShift",
     },
     ControlMeta {
         key: "jump",
@@ -254,14 +254,14 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         aliases: &["ls"],
         label: "Crouch / Horn (LS)",
         about: "Left stick click: crouch/stealth on foot, horn in vehicles.",
-        default_text: "C",
+        default_text: "LCtrl",
     },
     ControlMeta {
         key: "look_behind",
         aliases: &["rs"],
         label: "Look behind (RS)",
-        about: "Right stick click: look behind you (MMB also triggers RS).",
-        default_text: "Mouse3",
+        about: "Right stick click: look behind you (C / MMB).",
+        default_text: "C, Mouse3",
     },
     ControlMeta {
         key: "focus",
@@ -315,16 +315,16 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     ControlMeta {
         key: "shoot_key",
         aliases: &["rt"],
-        label: "Shoot fallback (RT)",
-        about: "Keyboard fallback for Right Trigger (LMB always fires/accelerates).",
-        default_text: "X",
+        label: "Fire / Attack (RT)",
+        about: "Right Trigger: fire weapon, melee attack, or vehicle throttle trigger.",
+        default_text: "LMB",
     },
     ControlMeta {
         key: "aim_key",
         aliases: &["lt"],
-        label: "Aim fallback (LT)",
-        about: "Keyboard fallback for Left Trigger (RMB always aims/brakes).",
-        default_text: "Z",
+        label: "Aim / Focus (LT)",
+        about: "Left Trigger: aim weapon, focus prompt, or vehicle brake trigger.",
+        default_text: "RMB",
     },
     ControlMeta {
         key: "handbrake",
@@ -559,18 +559,34 @@ fn normalize_rebind_vk(vk: u8) -> u8 {
     }
 }
 
+// --- INI Section Parser ---
+/// Parses `controls.ini`, letting canonical `[Controls]` or sectionless entries
+/// override descriptive subsections (`[OnFoot]`, `[InVehicle]`, etc.) while skipping
+/// `[ControllerRemap]`.
 fn parse_ini_text(text: &str) -> HashMap<String, String> {
     let mut custom = HashMap::new();
+    let mut section = String::new();
     for line in text.trim_start_matches('\u{FEFF}').lines() {
         let t = line.split([';', '#']).next().unwrap_or("").trim();
-        if t.is_empty() || t.starts_with('[') {
+        if t.is_empty() {
+            continue;
+        }
+        if t.starts_with('[') && t.ends_with(']') {
+            section = t[1..t.len() - 1].trim().to_ascii_lowercase();
+            continue;
+        }
+        if section == "controllerremap" {
             continue;
         }
         if let Some((k, v)) = t.split_once('=') {
             let key = k.trim().trim_start_matches('\u{FEFF}').to_ascii_lowercase();
             let val = v.trim().to_owned();
             if !key.is_empty() && !val.is_empty() {
-                custom.insert(key, val);
+                if section.is_empty() || section == "controls" {
+                    custom.insert(key, val);
+                } else {
+                    custom.entry(key).or_insert(val);
+                }
             }
         }
     }
@@ -707,12 +723,14 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
             buttons.push((vk, bit));
         }
     };
-    push_bind(&["menu", "start"], &[0x1B], MENU);
-    push_bind(&["pause"], &[b'P'], MENU);
+    push_bind(&["menu", "start"], &[0x1B, b'P'], MENU);
+    if custom.contains_key("pause") || (!custom.contains_key("menu") && !custom.contains_key("start")) {
+        push_bind(&["pause"], &[b'P'], MENU);
+    }
     push_bind(&["view", "back", "select"], &[b'V'], VIEW);
     // The map is the pad's View button.
     push_bind(&["map"], &[b'M'], VIEW);
-    push_bind(&["a", "sprint"], &[0x10], A);
+    push_bind(&["a", "sprint"], &[0xA0], A);
     push_bind(&["confirm"], &[0x0D], A);
     push_bind(&["x", "jump", "melee"], &[0x20], X);
     push_bind(&["b", "reload"], &[b'R'], B);
@@ -722,16 +740,12 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
     push_bind(&["interact"], &[], RIGHT);
     push_bind(&["lb", "weapon_wheel"], &[0x09], LEFT_SHOULDER);
     push_bind(&["rb", "cover"], &[b'Q'], RIGHT_SHOULDER);
-    push_bind(&["ls", "crouch"], &[b'C'], LEFT_STICK);
-    push_bind(&["rs", "look_behind"], &[0x04], RIGHT_STICK);
+    push_bind(&["ls", "crouch"], &[0xA2], LEFT_STICK);
+    push_bind(&["rs", "look_behind"], &[b'C', 0x04], RIGHT_STICK);
     push_bind(&["dpadup", "dpad_up"], &[0x26], UP);
     push_bind(&["dpaddown", "dpad_down"], &[0x28], DOWN);
     push_bind(&["dpadleft", "dpad_left"], &[0x25], LEFT);
     push_bind(&["dpadright", "dpad_right"], &[0x27], RIGHT);
-    buttons.push((b'1', UP));
-    buttons.push((b'2', DOWN));
-    buttons.push((b'3', LEFT));
-    buttons.push((b'4', RIGHT));
 
     let single_key = |names: &[&str], default: u8| -> u8 {
         for &name in names {
@@ -754,18 +768,46 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
         keys_for(names, defaults).into_iter().filter(|&vk| vk != 0).collect()
     };
 
+    let focus_vks = keys_for(&["focus"], &[0x14]);
+    let left_trigger_vk = single_key(&["lt", "aim_key"], 0x02);
+    let right_trigger_vk = single_key(&["rt", "shoot_key"], 0x01);
+    let move_up = single_key(&["moveup", "move_up"], b'W');
+    let move_down = single_key(&["movedown", "move_down"], b'S');
+    let move_left = single_key(&["moveleft", "move_left"], b'A');
+    let move_right = single_key(&["moveright", "move_right"], b'D');
+    let handbrake_vk = single_key(&["handbrake"], 0x20);
+    let right_stick_mouse_vk = single_key(&["rightstickmouse", "right_stick_mouse"], 0xA5);
+    let walk_vks = walk_keys(custom);
+
+    for (vk, bit) in [(b'1', UP), (b'2', DOWN), (b'3', LEFT), (b'4', RIGHT)] {
+        let claimed = buttons.iter().any(|&(k, _)| k == vk)
+            || focus_vks.contains(&vk)
+            || walk_vks.contains(&vk)
+            || vk == left_trigger_vk
+            || vk == right_trigger_vk
+            || vk == handbrake_vk
+            || vk == right_stick_mouse_vk
+            || vk == move_up
+            || vk == move_down
+            || vk == move_left
+            || vk == move_right;
+        if !claimed {
+            buttons.push((vk, bit));
+        }
+    }
+
     Bindings {
         buttons,
-        focus_vks: keys_for(&["focus"], &[0x14]),
-        left_trigger_vk: single_key(&["lt", "aim_key"], b'Z'),
-        right_trigger_vk: single_key(&["rt", "shoot_key"], b'X'),
-        move_up: single_key(&["moveup", "move_up"], b'W'),
-        move_down: single_key(&["movedown", "move_down"], b'S'),
-        move_left: single_key(&["moveleft", "move_left"], b'A'),
-        move_right: single_key(&["moveright", "move_right"], b'D'),
-        handbrake_vk: single_key(&["handbrake"], 0x20),
-        right_stick_mouse_vk: single_key(&["rightstickmouse", "right_stick_mouse"], 0xA5),
-        walk_vks: walk_keys(custom),
+        focus_vks,
+        left_trigger_vk,
+        right_trigger_vk,
+        move_up,
+        move_down,
+        move_left,
+        move_right,
+        handbrake_vk,
+        right_stick_mouse_vk,
+        walk_vks,
         horn_vks: optional_keys(&["horn"], &[b'E']),
         radio_vks: optional_keys(&["radio_wheel"], &[b'Q']),
         headlights_vks: optional_keys(&["headlights"], &[b'H']),
@@ -1522,9 +1564,21 @@ fn bound_keys_of(cfg: &Bindings) -> Vec<(mivc_core::pad::PadControl, Vec<u8>)> {
         (C::RightShoulder, then_mouse(keys(RIGHT_SHOULDER), VK_XBUTTON2)),
         (C::LeftStick, keys(LEFT_STICK)),
         (C::RightStick, then_mouse(keys(RIGHT_STICK), VK_MBUTTON)),
-        // The mouse buttons are the triggers first (`mnk_pad`): aim and shoot.
-        (C::LeftTrigger, then(vec![VK_RBUTTON], &[cfg.left_trigger_vk])),
-        (C::RightTrigger, then(vec![VK_LBUTTON], &[cfg.right_trigger_vk])),
+        // Active bound trigger keys take priority for on-screen key caps, keeping mouse defaults first when RMB/LMB.
+        (C::LeftTrigger, if cfg.left_trigger_vk == 0 {
+            vec![VK_RBUTTON]
+        } else if !is_mouse_vk(cfg.left_trigger_vk) {
+            then(one(cfg.left_trigger_vk), &[VK_RBUTTON])
+        } else {
+            one(cfg.left_trigger_vk)
+        }),
+        (C::RightTrigger, if cfg.right_trigger_vk == 0 {
+            vec![VK_LBUTTON]
+        } else if !is_mouse_vk(cfg.right_trigger_vk) {
+            then(one(cfg.right_trigger_vk), &[VK_LBUTTON])
+        } else {
+            one(cfg.right_trigger_vk)
+        }),
         (C::LeftStickUp, one(cfg.move_up)),
         (C::LeftStickDown, one(cfg.move_down)),
         (C::LeftStickLeft, one(cfg.move_left)),
@@ -2684,8 +2738,9 @@ mod tests {
         assert_eq!(keys_of(&bound, C::LeftStick), vec![0x11]);
         assert_eq!(keys_of(&bound, C::RightStick), vec![b'C']);
         assert_eq!(keys_of(&bound, C::LeftShoulder), vec![0x09, 0x05]);
-        assert_eq!(keys_of(&bound, C::RightTrigger), vec![0x01, b'X']);
-        assert_eq!(keys_of(&bound, C::LeftTrigger), vec![0x02, b'Z']);
+        // Custom non-mouse trigger binds lead the list so on-screen prompts show the rebound key before hard LMB/RMB.
+        assert_eq!(keys_of(&bound, C::RightTrigger), vec![b'X', 0x01]);
+        assert_eq!(keys_of(&bound, C::LeftTrigger), vec![b'Z', 0x02]);
         assert_eq!(keys_of(&bound, C::LeftStickUp), vec![b'W']);
         // The mouse is the right stick: no keys, so its prompts stay a stick.
         assert!(keys_of(&bound, C::RightStickUp).is_empty());
@@ -2781,14 +2836,22 @@ mod tests {
         let b = build_bindings(&map);
         assert_eq!(b.right_trigger_vk, 0x05);
         assert_eq!(eval_buttons(&b, &[], MB_X1, false, false, false), 0);
+        assert_eq!(
+            bound_keys_of(&b).into_iter().find(|(c, _)| *c == mivc_core::pad::PadControl::RightTrigger).unwrap().1,
+            vec![0x05]
+        );
     }
 
     #[test]
-    fn rdr2_default_kbm_keybinds_match_expected_layout() {
+    fn rdr2_gtav_hybrid_kbm_keybinds_and_prompts_match() {
         let b = build_bindings(&HashMap::new());
+        // Y: F/E, B: R, crouch LS: LCtrl, look behind RS: C/MMB, sprint A: LShift, jump X: Space, cover RB: Q, map: M
         assert_eq!(eval_buttons(&b, &[ks(b'E')], 0, false, false, false), Y);
         assert_eq!(eval_buttons(&b, &[ks(b'R')], 0, false, false, false), B);
         assert_eq!(eval_buttons(&b, &[ks(b'F')], 0, false, false, false), Y);
+        assert_eq!(eval_buttons(&b, &[ks(0xA2)], 0, false, false, false), LEFT_STICK);
+        assert_eq!(eval_buttons(&b, &[ks(b'C')], 0, false, false, false), RIGHT_STICK);
+        assert_eq!(eval_buttons(&b, &[ks(0xA0)], 0, false, false, false), A);
         assert_eq!(eval_buttons(&b, &[ks(b'G')], 0, false, false, false), 0);
         assert_eq!(eval_buttons(&b, &[ks(b'M')], 0, false, false, false), VIEW);
         assert_eq!(b.walk_vks, vec![0xA4]);
@@ -2797,6 +2860,32 @@ mod tests {
         assert_eq!(b.horn_vks, vec![b'E']);
         assert_eq!(b.radio_vks, vec![b'Q']);
         assert_eq!(b.headlights_vks, vec![b'H']);
+
+        let bound = bound_keys_of(&b);
+        use mivc_core::pad::PadControl as C;
+        assert_eq!(keys_of(&bound, C::A), vec![0xA0, 0x0D]);
+        assert_eq!(keys_of(&bound, C::B), vec![b'R', 0x08]);
+        assert_eq!(keys_of(&bound, C::X), vec![0x20]);
+        assert_eq!(keys_of(&bound, C::Y), vec![b'F', b'E']);
+        assert_eq!(keys_of(&bound, C::LeftStick), vec![0xA2]);
+        assert_eq!(keys_of(&bound, C::RightStick), vec![b'C', 0x04]);
+        assert_eq!(keys_of(&bound, C::LeftTrigger), vec![0x02]);
+        assert_eq!(keys_of(&bound, C::RightTrigger), vec![0x01]);
+    }
+
+    #[test]
+    fn controls_section_overrides_subsections_and_prompts_follow_rebinds() {
+        let ini = "[Controls]\nls = X\ny = E,F\nrt = G\n[OnFoot]\nmelee = MouseLeft\n[Melee]\nstrike = K\n";
+        let map = parse_ini_text(ini);
+        assert_eq!(map.get("ls").map(String::as_str), Some("X"));
+        assert_eq!(map.get("melee").map(String::as_str), Some("MouseLeft"));
+        let b = build_bindings(&map);
+        assert_eq!(eval_buttons(&b, &[ks(b'X')], 0, false, false, false), LEFT_STICK);
+        let bound = bound_keys_of(&b);
+        use mivc_core::pad::PadControl as C;
+        assert_eq!(keys_of(&bound, C::LeftStick), vec![b'X']);
+        assert_eq!(keys_of(&bound, C::Y), vec![b'E', b'F']);
+        assert_eq!(keys_of(&bound, C::RightTrigger), vec![b'G', 0x01]);
     }
 
     #[test]
@@ -2822,11 +2911,12 @@ mod tests {
         assert_eq!(run(&[ks(b'F')], 0, false, false), Y);
         assert_eq!(run(&[ks(b'Q')], 0, false, false), RIGHT_SHOULDER);
         assert_eq!(run(&[ks(0x1B)], 0, false, false), MENU);
-        // C crouches (LS), CapsLock is the ability (LS + RS).
-        assert_eq!(run(&[ks(b'C')], 0, false, false), LEFT_STICK);
+        // LCtrl crouches (LS), C looks behind (RS), CapsLock is the ability (LS + RS).
+        assert_eq!(run(&[ks(0xA2)], 0, false, false), LEFT_STICK);
+        assert_eq!(run(&[ks(b'C')], 0, false, false), RIGHT_STICK);
         assert_eq!(run(&[ks(0x14)], 0, false, false), LEFT_STICK | RIGHT_STICK);
-        // Driving: C does not honk, E is the horn (L3), F still exits (Y).
-        assert_eq!(eval_buttons(&b, &[ks(b'C')], 0, true, false, false), 0);
+        // Driving: LCtrl does not honk, E is the horn (L3), F still exits (Y).
+        assert_eq!(eval_buttons(&b, &[ks(0xA2)], 0, true, false, false), 0);
         assert_eq!(eval_buttons(&b, &[ks(b'E')], 0, true, false, false), LEFT_STICK);
         assert_eq!(eval_buttons(&b, &[ks(b'F')], 0, true, false, false), Y);
     }

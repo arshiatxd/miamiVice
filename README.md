@@ -42,9 +42,9 @@ MiamiVice is a Windows / DirectX 12 compatibility runtime (`MiamiViceRuntime.exe
 - A disk texture store, so decoded textures load without being decoded again.
 
 **Launcher**
-- Controller and keyboard remapping for DualSense, DualShock 4, Xbox Series, Xbox 360 and keyboard and mouse, with tap, hold and two binds per action.
+- Controller and keyboard remapping for DualSense, DualShock 4, Xbox Series, Xbox 360 and RDR2 + GTA V hybrid PC keyboard & mouse defaults (`LShift` sprint, `LCtrl` crouch, `F`/`E` vehicle/interact, `Q` cover/radio, `Tab` holster/wheel, `CapsLock` focus, `C`/`Mouse3` look behind, `M` map), with tap, hold, two binds per action, and matching live on-screen keyboard key-cap overlays (`Controls > Sensitivity & Hotkeys > On-Screen Prompts`).
 - In game, F10 > Controls > Gamepad: pad button binds, vibration strength (0 to 200 %), stick dead zone and a vibration test. The F3 overlay shows the pad type and battery.
-- Save Manager: save list, editor (cash, Criminal Status, Love Meter, health, armour, ammo, time of day, cheats), one-click backups and restore, and Xbox cloud saves (experimental).
+- Save Manager: save list, Save Garage editor (cash, Criminal Status, Love Meter, Skill Stat Booster, health, armour, ammo, Leonida Teleport, map fog reveal, Vehicle Tracker removal, parked vehicle viewer, time of day, cheats), bidirectional **PS5 <-> Xbox Series <-> MiamiVice (v2)** save converter, one-click backups and restore, and Xbox cloud saves (experimental).
 - Mod Manager: install, switch on or off, update and remove mods and script hooks (see [Mods](#mods)). Every download is checked against a fixed SHA-256 and scanned with Windows Defender.
 - Plain explanations beside every setting, dark and light themes, a guided tour, updater and uninstaller.
 - The Auto upscaler and the missing-SDK download follow the card actually in your PC (NVIDIA, AMD or Intel).
@@ -54,7 +54,7 @@ MiamiVice is a Windows / DirectX 12 compatibility runtime (`MiamiViceRuntime.exe
 
 ## Quick Start
 
-1. Download `MiamiVice-Setup-v1.1.3.exe` or `MiamiVice-v1.1.3-win64.zip` from [Releases](https://github.com/arshiatxd/miamiVice/releases) and install it, preferably on an SSD.
+1. Download `MiamiVice-Setup-v1.1.4.exe` or `MiamiVice-v1.1.4-win64.zip` from [Releases](https://github.com/arshiatxd/miamiVice/releases) and install it, preferably on an SSD.
 2. Start `MiamiVice.exe`. A short tour shows where everything is.
 3. Click **Play** and pick the folder with `game_scarlett_master.exe`. Cache and save folders go to your fastest SSD unless you choose others.
 4. *(Optional)* In **Performance > Upscaler SDKs**, fetch NVIDIA DLSS, AMD FSR, the Intel XeSS SDK or, on RTX 20/30, dlssg_sm86.
@@ -137,7 +137,16 @@ Windows 10/11 64-bit and a DirectX 12 graphics card are needed on every tier. Th
 
 ## Release Notes
 
-Patch notes for each version are on the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (also in [docs/release-notes](docs/release-notes)).
+Patch notes for each version are on the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (latest: [v1.1.4 release notes](docs/release-notes/v1.1.4.md), archive in [docs/release-notes](docs/release-notes)).
+
+### Verified v1.1.4 Hardware Benchmark (Ryzen 5 3600X 6C/12T · 16 GB RAM · RTX 3080 10 GB · 7200 RPM HDD, 1080p DLSS Quality)
+
+| Profile | World Entry | Raw FPS (Median / Peak Traversal) | Shown FPS (2x DLSS FG) | 10th-Pct Low | Max Frame Hitch | DRS Flashes / Slow-Audio Storms |
+|---|---|---|---|---|---|---|
+| Raw 1080p Auto-Optimize | `187 s` | `17.1` (`p90 20.6`) | - | `10.5` | `6427 ms` (`MIVC_TEXTURE_AT_CACHE=0`) | - |
+| Raw 1080p + AT Cache Fix | `187 s` | `17.1` (`p90 20.0`) | - | `13.8` (`+31%`) | `1846 ms` (`3.5x` better) | `0` / `0` |
+| Winning v1.1.4 + 2x DLSS FG | `137 s` | `16.7` (peak `19.7-22.2`) | **`31-44 FPS`** | - | Smooth pacing (`3212` draws/frame) | `0` / `0` |
+| DRS (`target 45`, DLAA, HDD) | `107 s` | `16.6` (`p90 17.5`) | - | GPU `62%` (`p90 76%`) | CPU-bound guard active | `0` / `0` |
 
 ---
 
@@ -148,7 +157,7 @@ MiamiVice builds on the work of these projects and their authors:
 **Runtime**
 - [Marvisak/VIctory](https://github.com/Marvisak/VIctory): the original Xbox Series compatibility layer MiamiVice comes from.
 - [larpcity/larp](https://github.com/larpcity/larp): the larp runtime and its fixes.
-- [iceboerg00/larp-amd](https://github.com/iceboerg00/larp-amd): AMD Radeon support and Intel XeSS frame generation (itself from MrEikka/jaxe).
+- [iceboerg00/larp-amd](https://github.com/iceboerg00/larp-amd): AMD Radeon support and Intel XeSS frame generation.
 - [arshiatxd/Drift-Lift](https://github.com/arshiatxd/Drift-Lift).
 
 **Frame generation and upscaling**
@@ -156,7 +165,7 @@ MiamiVice builds on the work of these projects and their authors:
 - [sdli1995/dlssg_for_sm86](https://github.com/sdli1995/dlssg_for_sm86) (MIT): DLSS frame generation on RTX 20/30; its NVIDIA files keep NVIDIA's terms.
 - [ItsAdeline/NVSmooth30](https://github.com/ItsAdeline/NVSmooth30) (MIT): Smooth Motion on RTX 30.
 - Intel's [XeSS SDK](https://github.com/intel/xess), fetched unmodified under the Intel Simplified Software License.
-- The Anti-Lag 2 integration came to larp-amd from eikkapine/jaxe via RedHex; the DSP gain switch is an idea from the Gimzzy build.
+- The Anti-Lag 2 integration came to larp-amd via RedHex; the DSP gain switch is an idea from the Gimzzy build.
 
 **Mods and saves**
 - [modpapi/scripthook-vi](https://github.com/modpapi/scripthook-vi), [ACDevkit/Kerosene](https://github.com/ACDevkit/Kerosene), [letilav0/VISE](https://github.com/letilav0/VISE), [Modmee/modmee-character-editor](https://github.com/Modmee/modmee-character-editor), and SCRAT for No Top Gradient. Mods keep their authors' credits and license files in their install folders.

@@ -6,10 +6,10 @@ use egui::{
 };
 
 use crate::config::LauncherConfig;
-use crate::runner::open_folder;
+use crate::runner::{open_folder, runtime_exe_path};
 use crate::saves::{
-    CarriedItem, SaveEditorDraft, SaveInventory, archive_and_delete_slot, backup_all_saves, backup_single_slot,
-    restore_backup,
+    CarriedItem, LEONIDA_SPOTS, SaveEditorDraft, SaveExportFormat, SaveInventory, archive_and_delete_slot,
+    backup_all_saves, backup_single_slot, export_slot_as, import_external_save, restore_backup,
 };
 use crate::theme::{Palette, helper_text, primary_btn, rounded_card, section_header, soft_btn};
 
@@ -110,46 +110,52 @@ pub fn draw_saves_panel(
         if save_inv.slots.is_empty() {
             ui.label(RichText::new("No story saves found yet. Play until the game saves once.").size(13.0).color(pal.text_muted));
         } else {
-            for (idx, slot) in save_inv.slots.iter().enumerate() {
-                let selected = *selected_save_idx == Some(idx);
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 64.0), Sense::click());
-                let bg = if selected {
-                    pal.pink_deep.gamma_multiply(if pal.dark { 0.32 } else { 0.16 })
-                } else if resp.hovered() {
-                    pal.card_alt.gamma_multiply(0.95)
-                } else {
-                    pal.card_alt.gamma_multiply(0.65)
-                };
-                ui.painter().rect(
-                    rect,
-                    CornerRadius::same(7),
-                    bg,
-                    Stroke::new(if selected { 1.6_f32 } else { 1.0_f32 }, if selected { pal.pink } else { pal.border.gamma_multiply(0.5) }),
-                    egui::StrokeKind::Inside,
-                );
-                let lx = rect.left() + 14.0;
-                ui.painter().text(Pos2::new(lx, rect.top() + 14.0), egui::Align2::LEFT_TOP, &slot.mission_name, FontId::proportional(14.5), pal.text);
-                let badge = if slot.is_autosave { "AUTOSAVE" } else { "MANUAL" };
-                ui.painter().text(Pos2::new(rect.right() - 14.0, rect.top() + 14.0), egui::Align2::RIGHT_TOP, badge, FontId::proportional(10.5), if slot.is_autosave { pal.peach } else { pal.cyan });
-                ui.painter().text(
-                    Pos2::new(lx, rect.top() + 34.0),
-                    egui::Align2::LEFT_TOP,
-                    format!("{} · v{} · {:.0} KB · {}", slot.slot_id, slot.version_num, slot.size_kb(), slot.display_date()),
-                    FontId::proportional(11.0),
-                    pal.text_muted,
-                );
-                ui.painter().text(
-                    Pos2::new(rect.right() - 14.0, rect.bottom() - 12.0),
-                    egui::Align2::RIGHT_BOTTOM,
-                    format!("{:.2}%", slot.progress_pct),
-                    FontId::proportional(11.5),
-                    pal.peach,
-                );
-                if resp.clicked() {
-                    *selected_save_idx = Some(idx);
-                }
-                ui.add_space(5.0);
-            }
+            egui::ScrollArea::vertical()
+                .id_salt("saves_slot_list")
+                .max_height(210.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for (idx, slot) in save_inv.slots.iter().enumerate() {
+                        let selected = *selected_save_idx == Some(idx);
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 64.0), Sense::click());
+                        let bg = if selected {
+                            pal.pink_deep.gamma_multiply(if pal.dark { 0.32 } else { 0.16 })
+                        } else if resp.hovered() {
+                            pal.card_alt.gamma_multiply(0.95)
+                        } else {
+                            pal.card_alt.gamma_multiply(0.65)
+                        };
+                        ui.painter().rect(
+                            rect,
+                            CornerRadius::same(7),
+                            bg,
+                            Stroke::new(if selected { 1.6_f32 } else { 1.0_f32 }, if selected { pal.pink } else { pal.border.gamma_multiply(0.5) }),
+                            egui::StrokeKind::Inside,
+                        );
+                        let lx = rect.left() + 14.0;
+                        ui.painter().text(Pos2::new(lx, rect.top() + 14.0), egui::Align2::LEFT_TOP, &slot.mission_name, FontId::proportional(14.5), pal.text);
+                        let badge = if slot.is_autosave { "AUTOSAVE" } else { "MANUAL" };
+                        ui.painter().text(Pos2::new(rect.right() - 14.0, rect.top() + 14.0), egui::Align2::RIGHT_TOP, badge, FontId::proportional(10.5), if slot.is_autosave { pal.peach } else { pal.cyan });
+                        ui.painter().text(
+                            Pos2::new(lx, rect.top() + 34.0),
+                            egui::Align2::LEFT_TOP,
+                            format!("{} · v{} · {:.0} KB · {}", slot.slot_id, slot.version_num, slot.size_kb(), slot.display_date()),
+                            FontId::proportional(11.0),
+                            pal.text_muted,
+                        );
+                        ui.painter().text(
+                            Pos2::new(rect.right() - 14.0, rect.bottom() - 12.0),
+                            egui::Align2::RIGHT_BOTTOM,
+                            format!("{:.2}%", slot.progress_pct),
+                            FontId::proportional(11.5),
+                            pal.peach,
+                        );
+                        if resp.clicked() {
+                            *selected_save_idx = Some(idx);
+                        }
+                        ui.add_space(5.0);
+                    }
+                });
         }
     });
 
@@ -189,6 +195,44 @@ pub fn draw_saves_panel(
                             *toast_out = Some(format!("Archived {} to {}", slot.slot_id, arch.file_name().unwrap_or_default().to_string_lossy()));
                         }
                         Err(e) => *toast_out = Some(e),
+                    }
+                }
+                if ui.add(soft_btn("Export for PS5", pal)).clicked() {
+                    if let Some(dest) = rfd::FileDialog::new()
+                        .set_title("Export Save for PS5 (ASAV v1)")
+                        .set_file_name(if slot.is_autosave { "memory.dat".to_owned() } else { format!("{}_ps5.bin", slot.slot_id) })
+                        .save_file()
+                    {
+                        let rt = runtime_exe_path(cfg);
+                        match export_slot_as(&rt, Path::new(&cfg.game_exe), &slot, SaveExportFormat::Ps5, &dest) {
+                            Ok(m) | Err(m) => *toast_out = Some(m),
+                        }
+                    }
+                }
+                if ui.add(soft_btn("Export for Xbox (.zip)", pal)).clicked() {
+                    if let Some(dest) = rfd::FileDialog::new()
+                        .set_title("Export Save for Xbox Connected Storage (.zip)")
+                        .add_filter("ZIP archive", &["zip"])
+                        .set_file_name(format!("{}_xbox.zip", slot.slot_id))
+                        .save_file()
+                    {
+                        let rt = runtime_exe_path(cfg);
+                        match export_slot_as(&rt, Path::new(&cfg.game_exe), &slot, SaveExportFormat::Xbox, &dest) {
+                            Ok(m) | Err(m) => *toast_out = Some(m),
+                        }
+                    }
+                }
+                if ui.add(soft_btn("Export PC Zip", pal)).clicked() {
+                    if let Some(dest) = rfd::FileDialog::new()
+                        .set_title("Export Portable MiamiVice Save (.zip)")
+                        .add_filter("ZIP archive", &["zip"])
+                        .set_file_name(format!("{}_miamivice.zip", slot.slot_id))
+                        .save_file()
+                    {
+                        let rt = runtime_exe_path(cfg);
+                        match export_slot_as(&rt, Path::new(&cfg.game_exe), &slot, SaveExportFormat::PortableZip, &dest) {
+                            Ok(m) | Err(m) => *toast_out = Some(m),
+                        }
                     }
                 }
             });
@@ -356,6 +400,16 @@ pub fn draw_saves_panel(
                                     ui.add(egui::DragValue::new(&mut save_draft.clock_day).range(0..=9999).prefix("Day "));
                                 });
                                 ui.end_row();
+                                ui.label(RichText::new("Time Presets").color(pal.text_muted));
+                                ui.horizontal_wrapped(|ui| {
+                                    for (lbl, h, m) in [("Dawn", 6, 0), ("Noon", 12, 0), ("Sunset", 18, 30), ("Night", 0, 0)] {
+                                        if ui.add(soft_btn(lbl, pal)).clicked() {
+                                            save_draft.clock_hour = h;
+                                            save_draft.clock_min = m;
+                                        }
+                                    }
+                                });
+                                ui.end_row();
                                 if !save_draft.game_date.is_empty() {
                                     ui.label(RichText::new("Game Date").color(pal.text_muted));
                                     ui.label(RichText::new(&save_draft.game_date).color(pal.text));
@@ -367,7 +421,7 @@ pub fn draw_saves_panel(
                                 &mut save_draft.unlock_outfits,
                                 format!("Unlock Secret Outfits ({}/{} unlocked)", save_draft.outfits_unlocked, save_draft.outfits_total),
                             );
-                            ui.checkbox(&mut save_draft.max_lucia_jason_attrs, "Max All Lucia & Jason Attributes (37 Skills)");
+                            ui.checkbox(&mut save_draft.max_lucia_jason_attrs, "Max Lucia & Jason Skills (99) + Special Meter");
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
                                 if ui.add(soft_btn("Unlock & Max All", pal)).clicked() {
@@ -408,6 +462,9 @@ pub fn draw_saves_panel(
             });
         });
     }
+
+    ui.add_space(12.0);
+    draw_cross_platform_converter(ui, pal, cfg, save_inv, req_refresh, toast_out, game_running);
 
     ui.add_space(12.0);
     rounded_card(ui, pal, |ui| {
@@ -673,8 +730,145 @@ fn spaced(buttons: &str) -> String {
     buttons.chars().map(String::from).collect::<Vec<_>>().join(" ")
 }
 
-/// Armour, ammo, consumables and cheats, from Save Garage's save research.
+/// Cross-platform PS5 / Xbox / PC save converter & importer card.
+fn draw_cross_platform_converter(
+    ui: &mut Ui,
+    pal: &Palette,
+    cfg: &LauncherConfig,
+    save_inv: &SaveInventory,
+    req_refresh: &mut bool,
+    toast_out: &mut Option<String>,
+    game_running: bool,
+) {
+    let slot_id_key = egui::Id::new("mivc_import_target_slot");
+    let mut target_idx: usize = ui.data_mut(|d| d.get_temp(slot_id_key).unwrap_or(0));
+    let slots = [
+        "SARC0000", "SARC0001", "SARC0002", "SARC0003", "SARC0004",
+        "SARC0005", "SARC0006", "SARC0007", "SARC0008", "SARC0015",
+    ];
+    target_idx = target_idx.min(slots.len() - 1);
+
+    rounded_card(ui, pal, |ui| {
+        section_header(ui, pal, "Cross-Platform Save Converter (PS5 / Xbox / PC)");
+        helper_text(
+            ui,
+            pal,
+            "Convert story saves from PS5 (ASAV v1, memory.dat, GarlicSaves chives.dat), Xbox Series, or Whiplash/PC (.zip or folder) directly into your MiamiVice save slots — or export your PC slots above back out for PS5 or Xbox.",
+        );
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Target Slot:").size(12.0).color(pal.text_muted));
+            let label = if slots[target_idx] == "SARC0015" {
+                "SARC0015 (Autosave)".to_owned()
+            } else {
+                slots[target_idx].to_owned()
+            };
+            egui::ComboBox::from_id_salt("save_conv_slot_combo")
+                .selected_text(label)
+                .show_ui(ui, |ui| {
+                    for (i, s) in slots.iter().enumerate() {
+                        let txt = if *s == "SARC0015" { "SARC0015 (Autosave)" } else { *s };
+                        ui.selectable_value(&mut target_idx, i, txt);
+                    }
+                });
+            ui.data_mut(|d| d.insert_temp(slot_id_key, target_idx));
+
+            let rt = runtime_exe_path(cfg);
+            let game_exe = Path::new(&cfg.game_exe);
+            let can_import = !game_running && rt.is_file() && game_exe.is_file();
+            let disabled_reason = if game_running {
+                GAME_RUNNING_NOTE
+            } else {
+                "Select a valid game folder and ensure MiamiViceRuntime.exe is present first."
+            };
+            if ui
+                .add_enabled(can_import, primary_btn("Import Save File / Zip...", pal))
+                .on_disabled_hover_text(disabled_reason)
+                .clicked()
+                && let Some(src) = rfd::FileDialog::new()
+                    .set_title("Select PS5, Xbox, GarlicSaves, or PC Save File (.zip / .dat / 0)")
+                    .pick_file()
+            {
+                match import_external_save(&rt, game_exe, save_inv, &cfg.data_root, &src, slots[target_idx]) {
+                    Ok(msg) | Err(msg) => {
+                        *req_refresh = true;
+                        *toast_out = Some(msg);
+                    }
+                }
+            }
+            if ui
+                .add_enabled(can_import, soft_btn("Import Save Folder...", pal))
+                .on_disabled_hover_text(disabled_reason)
+                .clicked()
+                && let Some(dir) = rfd::FileDialog::new()
+                    .set_title("Select PS5 / Xbox / Whiplash Save Folder")
+                    .pick_folder()
+            {
+                match import_external_save(&rt, game_exe, save_inv, &cfg.data_root, &dir, slots[target_idx]) {
+                    Ok(msg) | Err(msg) => {
+                        *req_refresh = true;
+                        *toast_out = Some(msg);
+                    }
+                }
+            }
+        });
+    });
+}
+
+/// Armour, ammo, consumables, world/teleport, map fog, garage & cheats from Save Garage research.
 fn draw_save_extras(ui: &mut Ui, pal: &Palette, d: &mut SaveEditorDraft) {
+    ui.add_space(10.0);
+    extras_frame(pal).show(ui, |ui| {
+        ui.label(RichText::new("World Teleport, Leonida Map Reveal & Garage").size(13.0).strong().color(pal.pink));
+        ui.add_space(6.0);
+        ui.columns(2, |cols| {
+            cols[0].vertical(|ui| {
+                ui.checkbox(&mut d.teleport_enabled, "Teleport Player Spawn & Ped Coordinates");
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("X").color(pal.text_muted));
+                    ui.add(egui::DragValue::new(&mut d.pos_x).range(-15000.0..=15000.0).speed(1.0).max_decimals(2));
+                    ui.label(RichText::new("Y").color(pal.text_muted));
+                    ui.add(egui::DragValue::new(&mut d.pos_y).range(-15000.0..=15000.0).speed(1.0).max_decimals(2));
+                    ui.label(RichText::new("Z").color(pal.text_muted));
+                    ui.add(egui::DragValue::new(&mut d.pos_z).range(-200.0..=2500.0).speed(0.5).max_decimals(2));
+                });
+                ui.add_space(4.0);
+                egui::ComboBox::from_id_salt("leonida_spot_combo")
+                    .selected_text("Jump to Leonida Spot...")
+                    .show_ui(ui, |ui| {
+                        for (name, x, y, z) in LEONIDA_SPOTS {
+                            if ui.selectable_label(false, name).clicked() {
+                                d.pos_x = x;
+                                d.pos_y = y;
+                                d.pos_z = z;
+                                d.teleport_enabled = true;
+                            }
+                        }
+                    });
+            });
+            cols[1].vertical(|ui| {
+                let total = d.map_regions_total.max(1);
+                ui.label(
+                    RichText::new(format!("Leonida Map Regions: {} / {total} uncovered", d.map_regions_found))
+                        .size(12.0)
+                        .color(pal.text),
+                );
+                ui.checkbox(&mut d.reveal_map, "Reveal Full Leonida Map (Clear Fog of War)");
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!("Garage & Parked Vehicles: {} container row(s)", d.vehicles_count))
+                        .size(12.0)
+                        .color(pal.text),
+                );
+                if d.tracker_removal_unlocked {
+                    muted_note(ui, pal, "Mod Shop advanced tracker removal is already unlocked.");
+                } else {
+                    ui.checkbox(&mut d.unlock_tracker_removal, "Unlock Early Mod Shop Tracker Removal");
+                }
+            });
+        });
+    });
+
     ui.add_space(10.0);
     ui.columns(2, |cols| {
         extras_frame(pal).show(&mut cols[0], |ui| {

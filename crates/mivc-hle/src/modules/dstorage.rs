@@ -214,14 +214,14 @@ pub(crate) fn hdd_mode() -> bool {
     hdd_override().unwrap_or_else(|| ROTATIONAL_VOLUME_SEEN.load(Ordering::Relaxed))
 }
 
-/// Whether `path` names one of the title's audio archives (`audio*.rpf` in
-/// any folder). Their reads go ahead of texture and world reads on an HDD,
-/// or with HDD sequential order on: a sound bank read sorted behind a long
-/// batch of other files' reads leaves the audio ring empty, which is heard
-/// as crackle and lag.
+/// Whether `path` names one of the title's audio/streaming media archives (`audio*.rpf`,
+/// `movies.rpf`, or `*.awc`). Their reads go ahead of texture and world reads on an HDD so
+/// sound banks never starve behind batch reads.
 pub(crate) fn is_audio_archive(path: &str) -> bool {
     let name = path.rsplit(['\\', '/']).next().unwrap_or(path).to_ascii_lowercase();
-    name.starts_with("audio") && name.ends_with(".rpf")
+    (name.starts_with("audio") && name.ends_with(".rpf"))
+        || name == "movies.rpf"
+        || name.ends_with(".awc")
 }
 
 /// Whether HDD mode leaves the audio archives alone: our DirectStorage
@@ -472,7 +472,7 @@ fn hdd_concurrency() -> usize {
             .filter_map(|k| std::env::var(k).ok())
             .find_map(|s| s.trim().parse::<usize>().ok())
             .map(|n| n.clamp(1, 8))
-            .unwrap_or(4)
+            .unwrap_or(2)
     })
 }
 
@@ -485,8 +485,8 @@ fn hdd_open_flags() -> u32 {
             .next();
         match raw.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
             Some("rand" | "random") => FILE_FLAG_RANDOM_ACCESS,
-            Some("none" | "0" | "off") => 0,
-            _ => FILE_FLAG_SEQUENTIAL_SCAN,
+            Some("seq" | "sequential") => FILE_FLAG_SEQUENTIAL_SCAN,
+            _ => 0,
         }
     })
 }
@@ -511,7 +511,7 @@ fn hdd_overlapped_qd() -> usize {
             .filter_map(|k| std::env::var(k).ok())
             .find_map(|s| s.trim().parse::<usize>().ok())
             .map(|n| n.clamp(0, 63))
-            .unwrap_or(16)
+            .unwrap_or(4)
     })
 }
 
@@ -532,17 +532,17 @@ impl HddIoPermit {
         Self::acquire_for(rotational, false)
     }
 
-    /// As [`Self::acquire_rotational`]; an audio archive read may take one
-    /// slot past the limit, so the startup warm read, the prefetcher and
-    /// texture reads holding every slot never hold up a sound bank read.
+    /// Bounds concurrent non-audio HDD reads during loading and whenever audio streams in play so
+    /// real-time audio bank reads never stall behind queued world/texture seeks.
     pub(crate) fn acquire_for(rotational: bool, audio: bool) -> Option<Self> {
-        if !rotational {
+        if audio || !rotational {
             return None;
         }
-        if hdd_play_phase() {
+        let streaming = audio_streaming();
+        if hdd_play_phase() && !streaming {
             return None;
         }
-        let limit = || permit_limit(hdd_concurrency(), audio, audio_streaming());
+        let limit = || permit_limit(hdd_concurrency(), false, audio_streaming());
         let (mtx, cv) = HDD_IO_LOCK.get_or_init(|| (Mutex::new(0), Condvar::new()));
         let mut active = mtx.lock().unwrap_or_else(|e| e.into_inner());
         while *active >= limit() {
@@ -604,9 +604,9 @@ static AUDIO_LAST_END: AtomicU64 = AtomicU64::new(0);
 /// own sound reads are synchronous and never pass our queue, so on an HDD
 /// they waited behind every texture read already sent to the disk (up to
 /// the overlapped queue depth), heard as noise and crackle.
-const AUDIO_QUIET_MS: u64 = 400;
+const AUDIO_QUIET_MS: u64 = 600;
 /// HDD reads other than audio allowed at once while sound streams.
-const OTHER_READS_DURING_AUDIO: usize = 2;
+const OTHER_READS_DURING_AUDIO: usize = 1;
 /// An audio read that took this long is logged (at each power of two).
 const SLOW_AUDIO_READ_MS: u64 = 30;
 
@@ -705,7 +705,17 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
     let drive_path = super::files::shader_copy_for(&host_path).unwrap_or_else(|| host_path.clone());
     let (rotational, overlapped) = configure_hdd_on_open(&file, &drive_path, &name);
     let hdd_plain_audio = plain_audio && (rotational || hdd_mode());
-    let (rotational, overlapped) = if hdd_plain_audio { (false, None) } else { (rotational, overlapped) };
+    let (rotational, overlapped) = if hdd_plain_audio {
+        (false, None)
+    } else {
+        if (rotational || hdd_mode()) && !audio {
+            lower_io_priority(&file);
+            if let Some(ov) = overlapped.as_ref() {
+                lower_io_priority(ov);
+            }
+        }
+        (rotational, overlapped)
+    };
     let id = if hdd_plain_audio { None } else { store::FileId::of(&name, &file) };
     if hdd_plain_audio {
         static SEEN: AtomicBool = AtomicBool::new(false);
@@ -2916,8 +2926,12 @@ fn into_destination(
             // SAFETY: the buffer holds the request's `destination_size`
             // bytes, at least `len`, and the request's hold keeps them until
             // it has run.
-            let out = unsafe { std::slice::from_raw_parts_mut(request.destination.cast::<u8>(), len) };
-            return fill(out).map(drop);
+            let whole = request.destination_size as usize;
+            let out = unsafe { std::slice::from_raw_parts_mut(request.destination.cast::<u8>(), whole) };
+            let written = fill(&mut out[..len])?;
+            // Zero any trailing bytes so pooled mip buffers never leak stale data into detilers.
+            zero_rest(out, written);
+            return Ok(());
         }
         // (None: a page destination, which `execute` fails before.)
         Some(Destination::Refused) | None => return Err(E_INVALIDARG),
@@ -2936,6 +2950,13 @@ fn into_destination(
     // nothing to tell it again. (After a failure too: part may be written.)
     mivc_gpu::kernel_wrote(request.destination as usize, len);
     done.map(drop)
+}
+
+/// Zeroes `out` past `written` so pooled destination buffers stay clean.
+fn zero_rest(out: &mut [u8], written: usize) {
+    if let Some(rest) = out.get_mut(written..) {
+        rest.fill(0);
+    }
 }
 
 /// Slots by the 2020 order, which the argument shapes at
@@ -2971,6 +2992,19 @@ pub(crate) fn module() -> HleModule {
 
 #[cfg(test)]
 mod queue_tests {
+    #[test]
+    fn the_rest_of_a_buffer_destination_is_zeroed() {
+        let mut out = [0xA5u8; 16];
+        super::zero_rest(&mut out, 10);
+        assert_eq!(out[..10], [0xA5; 10]);
+        assert_eq!(out[10..], [0; 6]);
+        let mut full = [0xA5u8; 4];
+        super::zero_rest(&mut full, 4);
+        assert_eq!(full, [0xA5; 4]);
+        super::zero_rest(&mut full, 9);
+        assert_eq!(full, [0xA5; 4]);
+    }
+
     #[test]
     fn only_audio_archives_get_the_hdd_off_handling() {
         use super::audio_reads_plain;
@@ -3299,6 +3333,8 @@ mod queue_tests {
         assert!(is_audio_archive(r"F:\ggs\game\audio.rpf"));
         assert!(is_audio_archive(r"\\?\F:\GAME\AUDIO.RPF"));
         assert!(is_audio_archive("D:/game/x64/audio_sfx.rpf"));
+        assert!(is_audio_archive(r"F:\ggs\videogame2\movies.rpf"));
+        assert!(is_audio_archive(r"F:\ggs\videogame2\sfx\bank.awc"));
         assert!(!is_audio_archive(r"F:\game\textures.rpf"));
         assert!(!is_audio_archive(r"F:\audio\textures.rpf"));
         assert!(!is_audio_archive(r"F:\game\audio.rpf.bak"));
@@ -3313,7 +3349,7 @@ mod queue_tests {
         assert_eq!(permit_limit(4, false, false), 4);
         assert_eq!(permit_limit(4, true, false), 5);
         assert_eq!(permit_limit(4, true, true), 5);
-        assert_eq!(permit_limit(4, false, true), 2);
+        assert_eq!(permit_limit(4, false, true), 1);
         assert_eq!(permit_limit(1, false, true), 1);
     }
 
@@ -3326,8 +3362,8 @@ mod queue_tests {
         assert!(!audio_window_open(0, 1001, 1000 + AUDIO_QUIET_MS));
         assert!(ncq_may_issue(NCQ_NORMAL, 13, 16, false));
         assert!(!ncq_may_issue(NCQ_NORMAL, 14, 16, false));
-        assert!(ncq_may_issue(NCQ_NORMAL, 1, 16, true));
-        assert!(!ncq_may_issue(NCQ_NORMAL, 2, 16, true));
+        assert!(ncq_may_issue(NCQ_NORMAL, 0, 16, true));
+        assert!(!ncq_may_issue(NCQ_NORMAL, 1, 16, true));
         assert!(ncq_may_issue(NCQ_AUDIO, 15, 16, true));
         assert!(ncq_may_issue(NCQ_URGENT, 15, 16, true));
     }

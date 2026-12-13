@@ -21,7 +21,7 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result, bail};
 
-use super::JsavDoc;
+use super::{JsavDoc, fogdata};
 
 /// The game's joaat (Jenkins one-at-a-time hash) of `name`, as given.
 pub(super) fn joaat(name: &str) -> u32 {
@@ -245,6 +245,35 @@ const K_SECOND: &str = "$0xae65d6cb";
 const K_DAY: &str = "$0xdbcb068b";
 const K_MONTH: &str = "$0xbb64a995";
 const K_YEAR: &str = "$0x9ebbbabf";
+
+const PED_POS: &str = "$0x0c928991";
+const SPAWN_BLOCK: &str = "$0x45a134ec";
+const SPAWN_DATA: &str = "$0xdee94c27";
+const K_LAST_POS: &str = "$0x2118c848";
+
+const FOG_SEC: u32 = 0x6ac5_93ca;
+const FOG_VERSION_KEY: &str = "$0x3521b964";
+const FOG_LIST_KEY: &str = "$0x31bfd061";
+const FOG_ID_KEY: &str = "$0xbf2c8a79";
+const FOG_TYPE_KEY: &str = "$0x9e96c714";
+const FOG_TOTAL: usize = 889;
+
+const K_VEHICLES: &str = "$0x6ebbccb1";
+
+const SEC_UNLOCK: u32 = 0x6df5_d2cf;
+const TRACKER_SET_ID: u32 = 0x7411_3c00;
+const TRACKER_OR_ID: u32 = 0x1430_11d4;
+const SEC_AO: u32 = 0x8657_2177;
+const AO_LIST: &str = "$0xf0bdb803";
+const AO_ID: &str = "$0xe30a73b2";
+const AO_KEY: &str = "0x7915dfdf";
+const AO_VAL: &str = "$0x4b621302";
+const AO_BIT: i64 = 0x40;
+const SEC_SCP: u32 = 0xc5c8_9169;
+const SCP_LIST: &str = "$0x7e28a2a9";
+const SCP_ID: &str = "$0x6098a50e";
+const SCP_VAL: &str = "$0xf4e53011";
+const SCP_BOOLS: [&str; 2] = ["0x1b81b212", "0x247feca8"];
 
 /// fHealth, the health the game uses; fMaxHealth (`$0x4802abf7`) stays as written.
 const HEALTH: &str = "$0x0834e1d0";
@@ -579,6 +608,232 @@ fn apply_cheats(doc: &mut JsavDoc, all: bool, early: bool) -> Result<Vec<String>
     Ok(log)
 }
 
+// --- Save Garage Ports: Teleport, Map Reveal, Vehicles, Tracker Unlock ---
+
+/// Sets player spawn coordinates in both `PlayerPed` (`0xe528fe31`) and `ScriptInitialSpawn` (`0xec2a7ce9`).
+pub(super) fn set_teleport(doc: &mut JsavDoc, x: f64, y: f64, z: f64) -> Result<Option<String>> {
+    if !(x.is_finite() && y.is_finite() && z.is_finite())
+        || !(-15000.0..=15000.0).contains(&x)
+        || !(-15000.0..=15000.0).contains(&y)
+        || !(-200.0..=2500.0).contains(&z)
+    {
+        bail!("teleport coordinates out of bounds ({x}, {y}, {z})");
+    }
+    let mut moved = 0usize;
+    let vals = [format!("{x:.6}"), format!("{y:.6}"), format!("{z:.6}")];
+    let axes = ["$x", "$y", "$z"];
+
+    if let Some((i, t)) = section(doc, PED) {
+        let mut edits = Vec::new();
+        for (ax, val) in axes.iter().zip(&vals) {
+            if let Some(sp) = find(t.as_bytes(), &path(PED, &[PED_POS, ax])) {
+                edits.push((sp.0, sp.1, val.clone()));
+            }
+        }
+        if !edits.is_empty() {
+            moved += 1;
+            rewrite(doc, i, &t, edits)?;
+        }
+    }
+    if let Some((i, t)) = section(doc, SPAWN) {
+        let base_path = vec![
+            SCRIPT.to_owned(),
+            key(SPAWN),
+            SPAWN_BLOCK.to_owned(),
+            SPAWN_DATA.to_owned(),
+            K_LAST_POS.to_owned(),
+        ];
+        let mut edits = Vec::new();
+        for (ax, val) in axes.iter().zip(&vals) {
+            let mut p = base_path.clone();
+            p.push((*ax).to_owned());
+            if let Some(sp) = find(t.as_bytes(), &p) {
+                edits.push((sp.0, sp.1, val.clone()));
+            }
+        }
+        if !edits.is_empty() {
+            moved += 1;
+            rewrite(doc, i, &t, edits)?;
+        }
+    }
+    if moved == 0 {
+        return Ok(None);
+    }
+    Ok(Some(format!("teleported to ({x:.2}, {y:.2}, {z:.2})")))
+}
+
+fn fog_regions_info(b: &[u8]) -> Option<((usize, usize), Vec<u32>)> {
+    let ver = int(b, find(b, &path(FOG_SEC, &[FOG_VERSION_KEY]))?)?;
+    if ver != 9 {
+        return None;
+    }
+    let list = find(b, &path(FOG_SEC, &[FOG_LIST_KEY]))?;
+    let (els, end) = container(b, list.0)?;
+    let mut ids = Vec::with_capacity(els.len());
+    for (_, s, _) in els {
+        if let Some(sp) = member(b, s, FOG_ID_KEY)
+            && let Some(id) = int(b, sp)
+        {
+            ids.push(id as u32);
+        }
+    }
+    Some(((list.0, end), ids))
+}
+
+/// Appends every known Leonida named region and map cell missing from `FogOfWar` (`0x6ac593ca`).
+fn reveal_map(doc: &mut JsavDoc) -> Result<Option<String>> {
+    let Some((i, t)) = section(doc, FOG_SEC) else {
+        return Ok(None);
+    };
+    let Some(((list_start, list_end), existing)) = fog_regions_info(t.as_bytes()) else {
+        return Ok(None);
+    };
+    let have: HashSet<u32> = existing.iter().copied().collect();
+    let mut added = Vec::new();
+    for name in fogdata::NAMED {
+        let id = joaat(name);
+        if !have.contains(&id) {
+            added.push((id, 2u8));
+        }
+    }
+    for &cell in &fogdata::CELLS {
+        if !have.contains(&cell) {
+            added.push((cell, 1u8));
+        }
+    }
+    if added.is_empty() {
+        return Ok(None);
+    }
+    let count = added.len();
+    let mut chunk = String::with_capacity(count * 34);
+    if !existing.is_empty() {
+        chunk.push(',');
+    }
+    for (idx, (id, kind)) in added.into_iter().enumerate() {
+        if idx > 0 {
+            chunk.push(',');
+        }
+        chunk.push_str(&format!("{{\"{FOG_ID_KEY}\":{id},\"{FOG_TYPE_KEY}\":{kind}}}"));
+    }
+    let insert_at = list_end - 1;
+    let _ = list_start;
+    rewrite(doc, i, &t, vec![(insert_at, insert_at, chunk)])?;
+    Ok(Some(format!("revealed {count} map regions (Leonida fog cleared)")))
+}
+
+/// Applies the early tracker-removal unlock across `0x6df5d2cf`, `0x86572177`, and `0xc5c89169`.
+fn unlock_tracker_removal(doc: &mut JsavDoc) -> Result<Vec<String>> {
+    let mut log = Vec::new();
+    if let Some((i, t)) = section(doc, SEC_UNLOCK)
+        && let Some((ids, sts)) = read_unlock_list(&t, SEC_UNLOCK)
+    {
+        let mut edits = Vec::new();
+        for (id, (st, sp)) in ids.iter().zip(&sts) {
+            if *id == TRACKER_SET_ID && *st != 15 {
+                edits.push((sp.0, sp.1, "15".to_owned()));
+            } else if *id == TRACKER_OR_ID && (*st & 2) == 0 {
+                edits.push((sp.0, sp.1, (st | 2).to_string()));
+            }
+        }
+        if !edits.is_empty() {
+            log.push(format!("tracker removal unlock table updated ({} flags)", edits.len()));
+            rewrite(doc, i, &t, edits)?;
+        }
+    }
+    if let Some((i, t)) = section(doc, SEC_AO) {
+        let p = [SCRIPT.to_owned(), key(SEC_AO), SPAWN_BLOCK.to_owned(), AO_LIST.to_owned()];
+        if let Some(list_sp) = find(t.as_bytes(), &p)
+            && let Some((els, _)) = container(t.as_bytes(), list_sp.0)
+        {
+            let mut edits = Vec::new();
+            for (_, es, _) in els {
+                let id_ok = member(t.as_bytes(), es, AO_ID)
+                    .and_then(|sp| member(t.as_bytes(), sp.0, "$data"))
+                    .and_then(|sp| text(t.as_bytes(), sp))
+                    .is_some_and(|raw| raw.trim_matches('"') == AO_KEY);
+                if id_ok
+                    && let Some(v_sp) = member(t.as_bytes(), es, AO_VAL)
+                    && let Some(cur) = int(t.as_bytes(), v_sp)
+                    && (cur & AO_BIT) == 0
+                {
+                    edits.push((v_sp.0, v_sp.1, (cur | AO_BIT).to_string()));
+                }
+            }
+            if !edits.is_empty() {
+                log.push("showroom contact bit unlocked for tracker removal".to_owned());
+                rewrite(doc, i, &t, edits)?;
+            }
+        }
+    }
+    if let Some((i, t)) = section(doc, SEC_SCP) {
+        let p = [SCRIPT.to_owned(), key(SEC_SCP), SPAWN_BLOCK.to_owned(), SCP_LIST.to_owned()];
+        if let Some(list_sp) = find(t.as_bytes(), &p)
+            && let Some((els, list_end)) = container(t.as_bytes(), list_sp.0)
+        {
+            let mut seen = HashSet::new();
+            let mut edits = Vec::new();
+            for (_, es, _) in &els {
+                let Some(key_name) = member(t.as_bytes(), *es, SCP_ID)
+                    .and_then(|sp| member(t.as_bytes(), sp.0, "$data"))
+                    .and_then(|sp| text(t.as_bytes(), sp))
+                    .map(|raw| raw.trim_matches('"').to_owned())
+                else {
+                    continue;
+                };
+                if SCP_BOOLS.contains(&key_name.as_str()) {
+                    seen.insert(key_name);
+                    if let Some(v_sp) = member(t.as_bytes(), *es, SCP_VAL)
+                        && text(t.as_bytes(), v_sp) != Some("true")
+                    {
+                        edits.push((v_sp.0, v_sp.1, "true".to_owned()));
+                    }
+                }
+            }
+            let missing: Vec<&str> = SCP_BOOLS
+                .iter()
+                .copied()
+                .filter(|b| !seen.contains(*b))
+                .collect();
+            if !missing.is_empty() {
+                let mut append = String::new();
+                if !els.is_empty() {
+                    append.push(',');
+                }
+                for (idx, h) in missing.iter().enumerate() {
+                    if idx > 0 {
+                        append.push(',');
+                    }
+                    append.push_str(&format!("{{\"{SCP_ID}\":{{\"$data\":\"{h}\"}},\"{SCP_VAL}\":true}}"));
+                }
+                let at = list_end - 1;
+                edits.push((at, at, append));
+            }
+            if !edits.is_empty() {
+                log.push("persistent tracker removal script flags enabled".to_owned());
+                rewrite(doc, i, &t, edits)?;
+            }
+        }
+    }
+    Ok(log)
+}
+
+/// Parses parked vehicles from Lucia's inventory (`0xd3f59a5e`, list 2 `K_VEHICLES`).
+fn inspect_vehicles(b: &[u8]) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    let Some(invs) = find(b, &path(INVENTORY, &[INVENTORIES])) else { return out };
+    let Some((list, _)) = container(b, invs.0) else { return out };
+    let Some((_, inv0, _)) = list.into_iter().next() else { return out };
+    let Some(vehs) = member(b, inv0, K_VEHICLES) else { return out };
+    let col = |k: &str| member(b, vehs.0, k).and_then(|m| typed_elems(b, m.0));
+    let (Some(items), Some(slots)) = (col(K_ITEM), col(K_SLOT)) else { return out };
+    for (it, sl) in items.iter().zip(&slots) {
+        if let (Some(item), Some(slot)) = (int(b, *it), int(b, *sl)) {
+            out.push((slot as u32, item as u32));
+        }
+    }
+    out
+}
+
 // ---------------------------------------------------------------- entry points
 
 /// The Save Editor's optional edits.
@@ -589,6 +844,11 @@ pub(super) struct Extras {
     pub(super) full_armour: bool,
     pub(super) unlock_cheats: bool,
     pub(super) cheats_early: bool,
+    pub(super) pos_x: Option<f64>,
+    pub(super) pos_y: Option<f64>,
+    pub(super) pos_z: Option<f64>,
+    pub(super) reveal_map: bool,
+    pub(super) unlock_tracker_removal: bool,
 }
 
 /// Applies `x`; returns one line per change.
@@ -626,6 +886,19 @@ pub(super) fn apply_extras(doc: &mut JsavDoc, x: &Extras) -> Result<Vec<String>>
     if x.unlock_cheats || x.cheats_early {
         log.extend(apply_cheats(doc, x.unlock_cheats, x.cheats_early)?);
     }
+    if let (Some(px), Some(py), Some(pz)) = (x.pos_x, x.pos_y, x.pos_z)
+        && let Some(l) = set_teleport(doc, px, py, pz)?
+    {
+        log.push(l);
+    }
+    if x.reveal_map
+        && let Some(l) = reveal_map(doc)?
+    {
+        log.push(l);
+    }
+    if x.unlock_tracker_removal {
+        log.extend(unlock_tracker_removal(doc)?);
+    }
     Ok(log)
 }
 
@@ -653,6 +926,26 @@ pub(super) fn inspect(doc: &JsavDoc) -> Vec<String> {
                 out.push(format!("{kind}={}|{label}|{}|{most}", WHO[r.who], r.qty));
             }
         }
+        let vehs = inspect_vehicles(t.as_bytes());
+        out.push(format!("vehicles_count={}", vehs.len()));
+        for (slot, item) in vehs.into_iter().take(32) {
+            out.push(format!("vehicle=0x{slot:08x}|0x{item:08x}"));
+        }
+    }
+    if let Some((_, t)) = section(doc, FOG_SEC)
+        && let Some((_, ids)) = fog_regions_info(t.as_bytes())
+    {
+        out.push(format!("map_regions_found={}", ids.len()));
+    }
+    out.push(format!("map_regions_total={FOG_TOTAL}"));
+    if let Some((_, t)) = section(doc, SEC_UNLOCK)
+        && let Some((ids, sts)) = read_unlock_list(&t, SEC_UNLOCK)
+    {
+        let unlocked = ids
+            .iter()
+            .zip(&sts)
+            .any(|(id, (st, _))| *id == TRACKER_SET_ID && *st == 15);
+        out.push(format!("tracker_removal_unlocked={unlocked}"));
     }
     let states = cheat_states(doc);
     let on = |id: &u32| states.get(id).is_some_and(|s| s & UNLOCKED != 0);
@@ -784,5 +1077,43 @@ mod tests {
     fn broken_json_is_refused() {
         assert!(splice(r#"{"a":1}"#, vec![(5, 6, "[".into())]).is_err());
         assert!(splice(r#"{"a":1}"#, vec![(5, 6, "2.500000".into())]).is_ok());
+    }
+
+    #[test]
+    fn teleport_fog_and_tracker_removal_apply_cleanly() {
+        let ped = r#"{"$0x7a47cb05":{"$0xe528fe31":{"$0x0c928991":{"$x":1.000000,"$y":2.000000,"$z":3.000000}}}}"#;
+        let spawn = r#"{"$0x24d043f2":{"$0xec2a7ce9":{"$0x45a134ec":{"$0xdee94c27":{"$0x2118c848":{"$x":1.000000,"$y":2.000000,"$z":3.000000}}}}}}"#;
+        let fog = r#"{"$0x7a47cb05":{"$0x6ac593ca":{"$0x3521b964":9,"$0x31bfd061":[{"$0xbf2c8a79":3191252,"$0x9e96c714":1}]}}}"#;
+        let unlock = r#"{"$0x7a47cb05":{"$0x6df5d2cf":{"$0xc17a88eb":{"$content":"int_array","$data":[A,B]},"$0xd681b464":{"$content":"char_array","$data":[0,0]}}}}"#
+            .replace('A', &(TRACKER_SET_ID as i32).to_string())
+            .replace('B', &(TRACKER_OR_ID as i32).to_string());
+        let ao = r#"{"$0x24d043f2":{"$0x86572177":{"$0x45a134ec":{"$0xf0bdb803":[{"$0xe30a73b2":{"$data":"0x7915dfdf"},"$0x4b621302":61}]}}}}"#;
+        let scp = r#"{"$0x24d043f2":{"$0xc5c89169":{"$0x45a134ec":{"$0x7e28a2a9":[{"$0x6098a50e":{"$data":"0x1b81b212"},"$0xf4e53011":false}]}}}}"#;
+        let mut d = doc(&[
+            (PED, ped),
+            (SPAWN, spawn),
+            (FOG_SEC, fog),
+            (SEC_UNLOCK, &unlock),
+            (SEC_AO, ao),
+            (SEC_SCP, scp),
+        ]);
+        let x = Extras {
+            pos_x: Some(-172.684982),
+            pos_y: Some(1051.723267),
+            pos_z: Some(6.743542),
+            reveal_map: true,
+            unlock_tracker_removal: true,
+            ..Extras::default()
+        };
+        let log = apply_extras(&mut d, &x).unwrap();
+        assert!(log.len() >= 4, "{log:?}");
+        assert!(sec(&d, PED).contains("-172.684982"));
+        assert!(sec(&d, SPAWN).contains("1051.723267"));
+        assert!(sec(&d, SEC_UNLOCK).contains(r#""$data":[15,2]"#));
+        assert!(sec(&d, SEC_AO).contains(r#""$0x4b621302":125"#));
+        assert!(sec(&d, SEC_SCP).contains("0x247feca8"));
+        let lines = inspect(&d);
+        assert!(lines.contains(&"map_regions_found=889".to_owned()), "{lines:?}");
+        assert!(lines.contains(&"tracker_removal_unlocked=true".to_owned()), "{lines:?}");
     }
 }

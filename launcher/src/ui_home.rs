@@ -45,6 +45,7 @@ pub fn draw_home_panel(
     demo_progress: Option<f32>,
     ui_progress: &mut f32,
     quick_popup_open: &mut bool,
+    upd_notes_expanded: &mut bool,
     status_toast: &str,
     anchors: &mut TourAnchors,
 ) -> HomeFrameActions {
@@ -111,10 +112,39 @@ pub fn draw_home_panel(
         );
         match upd_status {
             UpdateStatus::Available(release) => {
+                let release_ver = release.version.clone();
                 let release_url = release.html_url.clone();
-                let release_notes = release.notes.trim().to_owned();
+                let release_notes = crate::updater::sanitize_ui_text(release.notes.trim());
                 let mut b_ui = ui.new_child(egui::UiBuilder::new().max_rect(banner_rect).layout(Layout::left_to_right(Align::Center)));
-                b_ui.label(RichText::new(format!("Update available (v{})", release.version)).size(12.5).color(faded));
+                // Vector notice icon badge + version label.
+                let (badge_rect, _) = b_ui.allocate_exact_size(Vec2::new(16.0, 16.0), egui::Sense::hover());
+                b_ui.painter().circle_stroke(badge_rect.center(), 7.0, Stroke::new(1.3_f32, faded));
+                b_ui.painter().text(badge_rect.center(), egui::Align2::CENTER_CENTER, "!", FontId::proportional(11.0), faded);
+                b_ui.label(RichText::new(format!("Update available (v{release_ver})")).size(12.5).color(faded));
+
+                // Faint down-arrow toggle for inline patch notes dropdown.
+                let (arrow_rect, arrow_resp) = b_ui.allocate_exact_size(Vec2::new(22.0, 22.0), egui::Sense::click());
+                let arrow_alpha = if arrow_resp.hovered() || *upd_notes_expanded { 0.85 } else { 0.42 };
+                let arrow_col = faded.gamma_multiply(arrow_alpha);
+                if arrow_resp.hovered() || *upd_notes_expanded {
+                    b_ui.painter().rect_filled(arrow_rect, CornerRadius::same(4), btn_fill);
+                }
+                let cx = arrow_rect.center().x;
+                let cy = arrow_rect.center().y;
+                if *upd_notes_expanded {
+                    b_ui.painter().line_segment([Pos2::new(cx - 4.5, cy + 2.0), Pos2::new(cx, cy - 2.5)], Stroke::new(1.5_f32, arrow_col));
+                    b_ui.painter().line_segment([Pos2::new(cx, cy - 2.5), Pos2::new(cx + 4.5, cy + 2.0)], Stroke::new(1.5_f32, arrow_col));
+                } else {
+                    b_ui.painter().line_segment([Pos2::new(cx - 4.5, cy - 2.0), Pos2::new(cx, cy + 2.5)], Stroke::new(1.5_f32, arrow_col));
+                    b_ui.painter().line_segment([Pos2::new(cx, cy + 2.5), Pos2::new(cx + 4.5, cy - 2.0)], Stroke::new(1.5_f32, arrow_col));
+                }
+                if arrow_resp
+                    .on_hover_text(if *upd_notes_expanded { "Hide patch notes" } else { "Show patch notes for this update" })
+                    .clicked()
+                {
+                    *upd_notes_expanded = !*upd_notes_expanded;
+                }
+
                 let dl_lbl = if release.download_url.is_some() { "Download Now" } else { "Download on GitHub" };
                 let dl = egui::Button::new(RichText::new(dl_lbl).size(11.5).color(faded))
                     .fill(btn_fill)
@@ -122,29 +152,84 @@ pub fn draw_home_panel(
                     .corner_radius(CornerRadius::same(5))
                     .min_size(Vec2::new(92.0, 23.0));
                 if b_ui.add(dl).clicked() {
+                    *upd_notes_expanded = false;
                     spawn_update_download(Arc::clone(updater), release, cfg.runtime_dir.clone(), Some(ctx.clone()));
                 }
-                let notes_btn = egui::Button::new(RichText::new("Release Notes").size(11.5).color(faded))
+                let notes_btn = egui::Button::new(RichText::new("GitHub").size(11.5).color(faded))
                     .fill(Color32::TRANSPARENT)
                     .stroke(Stroke::new(1.0_f32, btn_stroke))
                     .corner_radius(CornerRadius::same(5))
-                    .min_size(Vec2::new(88.0, 23.0));
-                let notes_resp = if release_notes.is_empty() {
-                    b_ui.add(notes_btn)
-                } else {
-                    b_ui.add(notes_btn).on_hover_text(release_notes)
-                };
-                if notes_resp.clicked() {
+                    .min_size(Vec2::new(58.0, 23.0));
+                if b_ui.add(notes_btn).on_hover_text("Open full release page on GitHub").clicked() {
                     open_url(&release_url);
                 }
                 let later = egui::Button::new(RichText::new("Later").size(11.5).color(faded))
                     .fill(Color32::TRANSPARENT)
                     .stroke(Stroke::new(1.0_f32, btn_stroke))
                     .corner_radius(CornerRadius::same(5))
-                    .min_size(Vec2::new(50.0, 23.0));
+                    .min_size(Vec2::new(48.0, 23.0));
                 if b_ui.add(later).clicked() {
+                    *upd_notes_expanded = false;
                     let mut st = updater.lock().unwrap_or_else(|e| e.into_inner());
                     st.dismissed = true;
+                }
+
+                if *upd_notes_expanded {
+                    let drop_w = banner_rect.width().min(540.0);
+                    let drop_rect = Rect::from_min_size(
+                        Pos2::new(banner_rect.left(), banner_rect.bottom() + 6.0),
+                        Vec2::new(drop_w, 178.0),
+                    );
+                    let drop_bg = if pal.dark {
+                        Color32::from_rgba_unmultiplied(18, 12, 34, 235)
+                    } else {
+                        Color32::from_rgba_unmultiplied(249, 246, 255, 240)
+                    };
+                    ui.painter().rect(
+                        drop_rect,
+                        CornerRadius::same(8),
+                        drop_bg,
+                        Stroke::new(1.0_f32, btn_stroke),
+                        egui::StrokeKind::Inside,
+                    );
+                    let mut d_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(drop_rect.shrink2(Vec2::new(12.0, 10.0)))
+                            .layout(Layout::top_down(Align::LEFT)),
+                    );
+                    d_ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("Patch Notes -- v{release_ver}"))
+                                .size(12.5)
+                                .strong()
+                                .color(if pal.dark { pal.cyan } else { pal.purple }),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.small_button("Close").clicked() {
+                                *upd_notes_expanded = false;
+                            }
+                            if ui.small_button("Open on GitHub").clicked() {
+                                open_url(&release_url);
+                            }
+                        });
+                    });
+                    d_ui.add_space(4.0);
+                    let body = if release_notes.is_empty() {
+                        "No release notes were published for this release. Click Open on GitHub to view full details."
+                            .to_owned()
+                    } else {
+                        release_notes
+                    };
+                    egui::ScrollArea::vertical()
+                        .id_salt("home_update_patch_notes")
+                        .max_height(132.0)
+                        .auto_shrink([false, false])
+                        .show(&mut d_ui, |ui| {
+                            ui.add(
+                                egui::Label::new(RichText::new(body).size(12.0).color(pal.text))
+                                    .wrap(),
+                            );
+                        });
                 }
             }
             UpdateStatus::Downloading { version, progress, status } => {
@@ -259,9 +344,46 @@ pub fn draw_home_panel(
         }
     } else {
         *ui_progress = 0.0;
+        let game_ok = !cfg.game_exe.trim().is_empty() && std::path::Path::new(&cfg.game_exe).is_file();
+        let rt_ok = crate::runner::runtime_exe_path(cfg).is_file();
+        let ready = game_ok && rt_ok;
+        let chip_txt = if ready {
+            format!("Ready · {} · {} {} · {}", cfg.preset.label(), cfg.upscaler.label(), cfg.upscale_quality.label(), hw.gpu_name)
+        } else if !game_ok {
+            "Setup needed · Select game folder in Game & Paths".to_owned()
+        } else {
+            "Setup needed · Runtime binary missing".to_owned()
+        };
+        let chip_y = if status_toast.is_empty() { full.bottom() - 36.0 } else { full.bottom() - 62.0 };
+        let chip_bg = if pal.dark {
+            Color32::from_rgba_unmultiplied(18, 13, 32, 185)
+        } else {
+            Color32::from_rgba_unmultiplied(245, 240, 252, 200)
+        };
+        let chip_rect = Rect::from_min_size(
+            Pos2::new(full.left() + 22.0, chip_y - 12.0),
+            Vec2::new((full.width() - 320.0).clamp(220.0, 480.0), 24.0),
+        );
+        ui.painter().rect(
+            chip_rect,
+            CornerRadius::same(12),
+            chip_bg,
+            Stroke::new(1.0_f32, pal.border.gamma_multiply(0.5)),
+            egui::StrokeKind::Inside,
+        );
+        let dot_col = if ready { pal.cyan } else { pal.peach };
+        ui.painter().circle_filled(Pos2::new(chip_rect.left() + 12.0, chip_rect.center().y), 3.8, dot_col);
+        ui.painter().text(
+            Pos2::new(chip_rect.left() + 22.0, chip_rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            chip_txt,
+            FontId::proportional(11.5),
+            pal.text_muted,
+        );
+
         if !status_toast.is_empty() {
             ui.painter().text(
-                Pos2::new(full.left() + 26.0, full.bottom() - 38.0),
+                Pos2::new(full.left() + 26.0, full.bottom() - 32.0),
                 egui::Align2::LEFT_CENTER,
                 status_toast,
                 FontId::proportional(13.0),

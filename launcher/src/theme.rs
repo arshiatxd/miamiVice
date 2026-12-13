@@ -802,9 +802,12 @@ pub fn estimate_system_budgets(cfg: &LauncherConfig, hw: &HardwareInfo) -> (u64,
     };
     let water_mb = if cfg.water_quality > 0 { 185.0 } else { 40.0 };
     let dxr_mb = if cfg.ray_tracing { 1120.0 } else { 0.0 };
-    let world_mb = cfg.lod_scale * 380.0
-        + cfg.population_density * 220.0
-        + cfg.vehicle_density * 240.0
+    let world_mb = cfg.lod_scale * 340.0
+        + cfg.draw_scale * 160.0
+        + cfg.population_density * 140.0
+        + cfg.crowd_density * 90.0
+        + cfg.vehicle_density * 150.0
+        + cfg.traffic_density * 100.0
         + cfg.grass_lod * 160.0;
 
     let used_mb = (base_mb + rt_targets + fg_mb + tex_mb + shadow_mb + refl_mb + water_mb + dxr_mb + world_mb)
@@ -822,10 +825,13 @@ pub fn estimate_system_budgets(cfg: &LauncherConfig, hw: &HardwareInfo) -> (u64,
     let cpu_threads = (hw.logical_cpus as f32).clamp(4.0, 24.0);
     let cpu_headroom = (12.0 / cpu_threads).clamp(0.55, 1.35);
     let cull_relief = ((cfg.small_cull_threshold - 1.0) * 0.055).clamp(-0.04, 0.14);
-    let raw_cpu = (0.20
-        + cfg.population_density * 0.22
-        + cfg.vehicle_density * 0.22
-        + cfg.lod_scale * 0.14
+    let raw_cpu = (0.18
+        + cfg.population_density * 0.14
+        + cfg.crowd_density * 0.10
+        + cfg.vehicle_density * 0.14
+        + cfg.traffic_density * 0.10
+        + cfg.lod_scale * 0.10
+        + cfg.draw_scale * 0.10
         + cfg.grass_lod * 0.08
         + (cfg.shadow_quality as f32) * 0.03
         + if cfg.ray_tracing { 0.12 } else { 0.0 }

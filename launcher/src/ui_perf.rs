@@ -558,7 +558,7 @@ fn draw_streaming_subtab(
     if !focus_key.starts_with("dstorage")
         && !matches!(
             focus_key.as_str(),
-            "staging_mb" | "stage_budget" | "texture_catchup" | "store_cap" | "hdd_layout" | "stream_budget" | "kept_mips" | "pipeline_workers" | "vendor_cache" | "binary_cache" | "preload_launch" | "skip_pipeline_hold" | "zlib_unpack" | "ssd_shaders" | "ssd_pipelines"
+            "staging_mb" | "stage_budget" | "texture_catchup" | "store_cap" | "hdd_layout" | "stream_budget" | "kept_mips" | "pipeline_workers" | "opt_record_priority" | "opus_async" | "lasting_live_wait_ms" | "vendor_cache" | "binary_cache" | "preload_launch" | "skip_pipeline_hold" | "zlib_unpack" | "ssd_shaders" | "ssd_pipelines"
         )
     {
         *focus_key = "dstorage_hdd".into();
@@ -582,13 +582,14 @@ fn draw_streaming_subtab(
         });
     ui.add_space(8.0);
 
+    let pane_h = ui.available_height().clamp(540.0, 660.0);
     let avail_w = ui.available_width();
     let left_w = (avail_w * 0.60).clamp(320.0, 480.0);
     let right_w = (avail_w - left_w - 14.0).max(220.0);
 
     ui.horizontal_top(|ui| {
         let left = ui.allocate_ui_with_layout(
-            Vec2::new(left_w, 540.0),
+            Vec2::new(left_w, pane_h),
             Layout::top_down(Align::LEFT),
             |ui| {
                 ui.set_min_width(left_w);
@@ -607,7 +608,7 @@ fn draw_streaming_subtab(
                 *focus_key = "dstorage_hdd".into();
             }
 
-            let stages = [64u32, 128, 256, 512];
+            let stages = [64u32, 128, 192, 256, 512];
             let s_idx = stages.iter().position(|s| *s == cfg.dstorage_staging_mb).unwrap_or(2);
             let (d_s, f_s) = console_stepper_row(
                 ui,
@@ -627,7 +628,7 @@ fn draw_streaming_subtab(
                 cfg.dstorage_staging_mb = stages[next];
             }
 
-            let budgets = [16u32, 32, 48, 64, 96, 128];
+            let budgets = [12u32, 16, 32, 48, 64, 96, 128];
             let b_idx = budgets.iter().position(|b| *b == cfg.texture_stage_ms).unwrap_or(0);
             let (d_b, f_b) = console_stepper_row(
                 ui,
@@ -831,7 +832,7 @@ fn draw_streaming_subtab(
             }
 
             console_section_label(ui, pal, "Shader Caches & Workers");
-            let w_counts = [2u32, 4, 6, 8];
+            let w_counts = [2u32, 3, 4, 6, 8];
             let w_idx = w_counts.iter().position(|w| *w == cfg.pipeline_workers).unwrap_or(1);
             let (d_w, f_w) = console_stepper_row(
                 ui,
@@ -918,12 +919,61 @@ fn draw_streaming_subtab(
             if f_sh {
                 *focus_key = "skip_pipeline_hold".into();
             }
+
+            let (_, f_prio) = console_toggle_row(
+                ui,
+                pal,
+                focus_key == "opt_record_priority",
+                false,
+                "Audio / Asset Stream Priority",
+                &mut cfg.opt_record_priority,
+            );
+            if f_prio {
+                *focus_key = "opt_record_priority".into();
+            }
+
+            let (_, f_opus) = console_toggle_row(
+                ui,
+                pal,
+                focus_key == "opus_async",
+                false,
+                "Async Opus Audio Decode",
+                &mut cfg.opus_async,
+            );
+            if f_opus {
+                *focus_key = "opus_async".into();
+            }
+
+            let waits = [25u32, 50, 100, 250, 4000];
+            let lw_idx = waits.iter().position(|w| *w == cfg.lasting_live_wait_ms).unwrap_or(1);
+            let lw_lbl = if waits[lw_idx] >= 4000 {
+                "4000 ms (Full)".to_owned()
+            } else {
+                format!("{} ms", waits[lw_idx])
+            };
+            let (d_lw, f_lw) = console_stepper_row(
+                ui,
+                pal,
+                focus_key == "lasting_live_wait_ms",
+                false,
+                "Live Pipeline Wait Cap",
+                &lw_lbl,
+                lw_idx,
+                waits.len(),
+            );
+            if f_lw {
+                *focus_key = "lasting_live_wait_ms".into();
+            }
+            if d_lw != 0 {
+                let next = (lw_idx as i32 + d_lw).rem_euclid(waits.len() as i32) as usize;
+                cfg.lasting_live_wait_ms = waits[next];
+            }
         },
         );
 
         ui.add_space(14.0);
         ui.allocate_ui_with_layout(
-            Vec2::new(right_w, 540.0),
+            Vec2::new(right_w, pane_h),
             Layout::top_down(Align::LEFT),
             |ui| {
                 ui.set_min_width(right_w);

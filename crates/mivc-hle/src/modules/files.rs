@@ -254,6 +254,15 @@ pub(crate) fn warm_archive_sequential(path: &Path) {
                     if super::dstorage::hdd_play_phase() {
                         break;
                     }
+                    while super::dstorage::audio_streaming() {
+                        if super::dstorage::hdd_play_phase() {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                    }
+                    if super::dstorage::hdd_play_phase() {
+                        break;
+                    }
                     let _permit = super::dstorage::HddIoPermit::acquire();
                     match file.read(&mut buf) {
                         Ok(n) => n,

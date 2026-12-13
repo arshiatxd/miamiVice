@@ -340,6 +340,42 @@ pub fn describe_setting(
             warning: None,
             preview_kind: "none",
         },
+        "draw_scale" => SettingDoc {
+            title: "World Draw Scale".into(),
+            summary: "Direct draw-call / render range budget scaling across buildings, props, and street details.".into(),
+            value_name: format!("{:.2}x", cfg.draw_scale),
+            value_detail: if cfg.draw_scale <= 0.70 {
+                "RDR2/Cyberpunk mid-range optimization: trims distant CPU draw-call submission overhead for higher minimum FPS.".into()
+            } else {
+                "Preserves full console draw distance across the Vice City skyline and beaches.".into()
+            },
+            warning: None,
+            preview_kind: "none",
+        },
+        "crowd_density" => SettingDoc {
+            title: "Crowd Density (HLE Population Hook)".into(),
+            summary: "Multiplier applied by MiamiVice's runtime population hook to ambient sidewalk and beach pedestrians.".into(),
+            value_name: format!("{:.2}x", cfg.crowd_density),
+            value_detail: if cfg.crowd_density <= 0.65 {
+                "Cuts pedestrian AI, pathing, and skinned mesh draw calls cleanly on 6-core CPUs.".into()
+            } else {
+                "High pedestrian density for busy boardwalks and clubs.".into()
+            },
+            warning: None,
+            preview_kind: "none",
+        },
+        "traffic_density" => SettingDoc {
+            title: "Traffic Density (HLE Vehicle Hook)".into(),
+            summary: "Multiplier applied by MiamiVice's runtime population hook to ambient street and highway vehicles.".into(),
+            value_name: format!("{:.2}x", cfg.traffic_density),
+            value_detail: if cfg.traffic_density <= 0.65 {
+                "Reduces vehicle physics ticks and unique chassis/texture uploads while driving on HDDs.".into()
+            } else {
+                "Full rush-hour traffic streams along downtown avenues and bridges.".into()
+            },
+            warning: None,
+            preview_kind: "none",
+        },
         "lod_scale" => SettingDoc {
             title: "World LOD Scale".into(),
             summary: "How far away buildings and objects keep their full detail.".into(),
@@ -686,6 +722,42 @@ pub fn describe_setting(
                 "Clears blurry cutscene textures slightly faster at the cost of occasional micro-hitches.".into()
             } else {
                 "Recommended OFF — prevents sudden 200ms frame freezes during world streaming.".into()
+            },
+            warning: None,
+            preview_kind: "workload",
+        },
+        "opt_record_priority" => SettingDoc {
+            title: "Audio / Asset Stream Priority".into(),
+            summary: "Keeps sequential DirectStorage asset/audio stream reads prioritized on spinning HDDs without starving other requests.".into(),
+            value_name: if cfg.opt_record_priority { "On" } else { "Off" }.into(),
+            value_detail: if cfg.opt_record_priority {
+                "Recommended ON on HDDs: lowers background non-audio HDD I/O priority so voice & radio Opus decoding stays crackle-free.".into()
+            } else {
+                "Standard uniform stream scheduling across all pending asset reads.".into()
+            },
+            warning: None,
+            preview_kind: "workload",
+        },
+        "opus_async" => SettingDoc {
+            title: "Async Opus Audio Decode".into(),
+            summary: "Offloads compressed Opus voice/radio decoding to background worker threads instead of blocking the audio thread.".into(),
+            value_name: if cfg.opus_async { "On" } else { "Off" }.into(),
+            value_detail: if cfg.opus_async {
+                "Recommended ON: eliminates audio crackling and buffer underruns when textures stream from HDD.".into()
+            } else {
+                "Decodes Opus frames inline; increases sensitivity to CPU spikes.".into()
+            },
+            warning: None,
+            preview_kind: "workload",
+        },
+        "lasting_live_wait_ms" => SettingDoc {
+            title: "Live Pipeline Wait Cap".into(),
+            summary: "Maximum milliseconds a live frame waits on newly seen non-cull shader pipelines after world entry.".into(),
+            value_name: if cfg.lasting_live_wait_ms >= 4000 { "4000 ms (Full)".into() } else { format!("{} ms", cfg.lasting_live_wait_ms) },
+            value_detail: if cfg.lasting_live_wait_ms <= 100 {
+                "Caps mid-frame shader wait stalls at 50-100 ms while background workers finish compiling.".into()
+            } else {
+                "Allows up to full pipeline wait time; fewer missing materials on first sight, longer traversal pauses.".into()
             },
             warning: None,
             preview_kind: "workload",

@@ -49,6 +49,8 @@ fn run_headless_relaunch() {
     if !exe.is_file() {
         return;
     }
+    cfg.sync_engine_settings_ini();
+    cfg.sync_game_xml();
     let env = build_launch_env(&cfg, &hw, None);
     let game_dir = Path::new(&cfg.game_exe)
         .parent()

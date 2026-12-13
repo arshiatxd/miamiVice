@@ -25,7 +25,7 @@ mod menu;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 
 use mivc_game::hooks::SettingsManager;
 use mivc_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, size, size_of};
@@ -171,6 +171,16 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 /// A change waits for the manager's update: the one thing the update's
 /// hook reads while none does.
 static QUEUED: AtomicBool = AtomicBool::new(false);
+/// Whether the settings manager update condition is hooked (live changes apply at once).
+static LIVE: AtomicBool = AtomicBool::new(false);
+/// Key of the option whose value the world LOD scale is held at (`lod_scale`).
+const LOD_KEY: &str = "lod_scale";
+/// World LOD scale requested (`0` = title default), held against startup/subsystem resets.
+static LOD_WANT: AtomicU32 = AtomicU32::new(0);
+/// Address of the title's world LOD scale global (`0` until installed by `apps/mivc`).
+static LOD_SCALE_AT: AtomicUsize = AtomicUsize::new(0);
+/// Number of LOD hold corrections logged this run (capped at 16).
+static LOD_SAID: AtomicU8 = AtomicU8::new(0);
 /// Whether the F10 settings menu overlay is currently open (lock-free read).
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 
@@ -189,6 +199,70 @@ pub(crate) fn set_menu_open_for_test(open: bool) {
 
 fn state() -> std::sync::MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Process-wide test lock for tests that touch `STATE`, `LOD_WANT`, `LOD_SCALE_AT`, or `QUEUED`.
+#[cfg(test)]
+pub(crate) fn test_globals() -> std::sync::MutexGuard<'static, ()> {
+    static HELD: Mutex<()> = Mutex::new(());
+    HELD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// --- World LOD Hold ---
+
+/// Whether the title's update condition is hooked for live changes and per-frame LOD hold.
+pub fn live() -> bool {
+    LIVE.load(Ordering::Relaxed)
+}
+
+/// Registers the image address of the title's world LOD scale global (`mivc_game::hooks::LodScale`).
+pub fn lod_scale_at(at: usize) {
+    LOD_SCALE_AT.store(at, Ordering::Relaxed);
+}
+
+/// Sets the target world LOD scale (`None` -> `0` to leave the title's own scale untouched).
+fn lod_want(want: Option<f64>) {
+    LOD_WANT.store(want.map_or(0, |v| (v as f32).to_bits()), Ordering::Relaxed);
+}
+
+/// Checks and restores the title's world LOD scale if clobbered, returning the overwritten bits.
+fn lod_hold(want: u32, at: usize) -> Option<u32> {
+    if want == 0 || at == 0 {
+        return None;
+    }
+    // SAFETY: `at` points to the build's mapped `f32` global registered before title start.
+    let was = unsafe { (at as *const u32).read_volatile() };
+    if was == want {
+        return None;
+    }
+    // SAFETY: same `f32`-width global; atomic-width volatile store matches title writes.
+    unsafe { (at as *mut u32).write_volatile(want) };
+    Some(was)
+}
+
+/// Rate-limits LOD hold correction logs to 16 lines per run.
+fn lod_say(said: &AtomicU8) -> bool {
+    let n = said.load(Ordering::Relaxed);
+    if n >= 16 {
+        return false;
+    }
+    said.store(n + 1, Ordering::Relaxed);
+    true
+}
+
+/// Restores the requested world LOD scale whenever the title's startup or init overwrites it.
+pub fn lod_scale_once() {
+    let want = LOD_WANT.load(Ordering::Relaxed);
+    let Some(was) = lod_hold(want, LOD_SCALE_AT.load(Ordering::Relaxed)) else {
+        return;
+    };
+    if lod_say(&LOD_SAID) {
+        tracing::info!(
+            "settings: lod_scale restored to {} (title stored {})",
+            f32::from_bits(want),
+            f32::from_bits(was)
+        );
+    }
 }
 
 fn output_size_alias(text: &str) -> &str {
@@ -282,6 +356,17 @@ fn parse_env_texture_detail(s: &Setting, raw: &str) -> Option<f64> {
     }
 }
 
+/// Parses percentage (`50%`) or decimal (`0.5`) scale multipliers within `min..=max`.
+fn parse_scale_env(text: &str, min: f64, max: f64) -> Option<f64> {
+    let t = text.trim();
+    let v = if let Some(pct) = t.strip_suffix('%') {
+        pct.trim().parse::<f64>().ok()? / 100.0
+    } else {
+        t.parse::<f64>().ok()?
+    };
+    (v.is_finite() && (min..=max).contains(&v)).then_some(v)
+}
+
 /// The environment's value for `s`, if a variable fixes it.
 fn env(s: &Setting) -> Option<(String, f64)> {
     let var = s.env?;
@@ -364,6 +449,8 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "1" | "on" | "true" | "yes" => Some(1.0),
             _ => None,
         },
+        Target::DrawScale => parse_scale_env(&text, 0.20, 1.50),
+        Target::CrowdDensity | Target::TrafficDensity => parse_scale_env(&text, 0.0, 1.50),
         Target::Language => {
             let trimmed = text.trim();
             if trimmed.eq_ignore_ascii_case("auto") || trimmed.eq_ignore_ascii_case("system") {
@@ -407,6 +494,8 @@ fn ours(target: Target, value: Option<f64>) {
         Target::TextureDetail => mivc_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::NvapiCvv => mivc_gpu::nvapi::ask(value.is_some_and(|v| v >= 0.5)),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
+        Target::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
+        Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
         Target::Language => {
             const LANG_TAGS: [&str; 9] =
                 ["en", "de", "fr", "pl", "tr", "zh-CN", "zh-TW", "es", "pt-BR"];
@@ -416,7 +505,7 @@ fn ours(target: Target, value: Option<f64>) {
             };
             mivc_core::i18n::set_language(tag);
         }
-        Target::Field { .. } | Target::OutputSize { .. } => {}
+        Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => {}
     }
 }
 
@@ -460,7 +549,13 @@ fn ours_status(target: Target) -> String {
         Target::FrameGenerator => mivc_gpu::dlssfg::status(),
         Target::TextureDetail => mivc_gpu::cardmem::texture_drop_status(),
         Target::NvapiCvv => mivc_gpu::nvapi::status(),
-        Target::Language | Target::FirstPerson | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
+        Target::CrowdDensity => crate::population::crowd_status(),
+        Target::TrafficDensity => crate::population::traffic_status(),
+        Target::Language
+        | Target::FirstPerson
+        | Target::DrawScale
+        | Target::Field { .. }
+        | Target::OutputSize { .. } => String::new(),
     }
 }
 
@@ -762,6 +857,7 @@ pub fn load(path: PathBuf) {
 /// The title's settings manager is hooked: its apply always, its update's
 /// condition if `live` (else every change waits for the next start).
 pub fn hooked(manager: &'static SettingsManager, live: bool) {
+    LIVE.store(live, Ordering::Relaxed);
     if let Some(s) = state().as_mut() {
         s.manager = Some(manager);
         s.live = live;
@@ -916,7 +1012,10 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::TextureDetail
             | Target::NvapiCvv
             | Target::FirstPerson
-            | Target::Language => None,
+            | Target::Language
+            | Target::DrawScale
+            | Target::CrowdDensity
+            | Target::TrafficDensity => None,
         }
     }
 }
@@ -962,7 +1061,74 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::TextureDetail
             | Target::NvapiCvv
             | Target::FirstPerson
-            | Target::Language => {}
+            | Target::Language
+            | Target::DrawScale
+            | Target::CrowdDensity
+            | Target::TrafficDensity => {}
+        }
+    }
+}
+
+// --- Composite Draw Distance Scaling ---
+
+fn is_draw_scale_controlled(key: &str) -> bool {
+    matches!(key, "lod_scale" | "grass_lod" | "small_cull_threshold")
+}
+
+fn draw_scale_value(opts: &[Opt]) -> Option<f64> {
+    opts.iter()
+        .find(|o| o.def.target == Target::DrawScale)
+        .and_then(Opt::written)
+}
+
+/// Scales un-overridden draw-distance fields (`lod_scale`, `grass_lod`, and inverse
+/// `small_cull_threshold` for `< 1.0`) from captured `o.title`, or restores `o.title` when `None`.
+///
+/// # Safety
+/// `block` must be a writable settings block of [`BLOCK_SIZE`] bytes.
+unsafe fn apply_draw_scale(block: *mut u8, opts: &[Opt], scale: Option<f64>) {
+    for o in opts {
+        if !is_draw_scale_controlled(o.def.key) || o.written().is_some() {
+            continue;
+        }
+        let Some(base) = o.title else {
+            continue;
+        };
+        let val = match scale {
+            None => base,
+            Some(s) => match o.def.key {
+                "lod_scale" => {
+                    if base > 0.0 {
+                        (base * s).clamp(0.15, 4.0)
+                    } else {
+                        base
+                    }
+                }
+                "grass_lod" => {
+                    if base > 0.0 {
+                        (base * s).clamp(0.10, 4.0)
+                    } else {
+                        base
+                    }
+                }
+                "small_cull_threshold" => {
+                    if s < 1.0 {
+                        if base > 0.0 {
+                            (base / s).min(4.0)
+                        } else {
+                            ((1.0 - s) * 2.5).clamp(0.0, 4.0)
+                        }
+                    } else {
+                        base
+                    }
+                }
+                _ => base,
+            },
+        };
+        // SAFETY: `o.def.target` is a valid `Target::Field` within `BLOCK_SIZE` bytes of `block`.
+        unsafe { put(block, o.def.target, val) };
+        if o.def.key == LOD_KEY {
+            lod_want(scale.map(|_| val).filter(|v| v.is_finite() && *v > 0.0));
         }
     }
 }
@@ -979,14 +1145,25 @@ pub unsafe fn applying(block: *mut u8) {
     let Some(s) = guard.as_mut() else { return };
     let first = !s.applied;
     s.applied = true;
+    let draw_scale = draw_scale_value(&s.opts);
     let mut ours = Vec::new();
     for o in &mut s.opts {
+        if o.def.key == LOD_KEY {
+            lod_want(o.written());
+        }
         // SAFETY: the caller's block.
         let Some(was) = (unsafe { get(block, o.def.target) }) else {
             continue;
         };
         match o.written() {
-            None => o.title = Some(was),
+            None => {
+                if first
+                    || o.title.is_none()
+                    || !(draw_scale.is_some() && is_draw_scale_controlled(o.def.key))
+                {
+                    o.title = Some(was);
+                }
+            }
             Some(v) => {
                 if first {
                     o.title = Some(was);
@@ -1007,6 +1184,13 @@ pub unsafe fn applying(block: *mut u8) {
                     );
                 }
             }
+        }
+    }
+    if let Some(scale) = draw_scale {
+        // SAFETY: `block` is writable (`BLOCK_SIZE` bytes) per caller contract.
+        unsafe { apply_draw_scale(block, &s.opts, Some(scale)) };
+        if first {
+            ours.push(format!("draw_scale {}%", (scale * 100.0).round() as u32));
         }
     }
     if first {
@@ -1052,6 +1236,16 @@ pub unsafe fn updating(manager: usize) {
 /// `manager` must be the title's settings manager, at the entry of its
 /// update's condition.
 pub unsafe fn asking(manager: usize) {
+    // SAFETY: per caller contract.
+    unsafe { hand_over(manager) };
+    lod_scale_once();
+}
+
+/// Hands queued live option changes over to `manager`'s `set` when idle.
+///
+/// # Safety
+/// As [`asking`].
+unsafe fn hand_over(manager: usize) {
     #[cfg(feature = "diagnostics")]
     count::asked();
     if !QUEUED.load(Ordering::Acquire) {
@@ -1081,18 +1275,36 @@ pub unsafe fn asking(manager: usize) {
         std::ptr::copy_nonoverlapping((manager + m.current_at) as *const u8, block, BLOCK_SIZE)
     };
     let mut given = Vec::new();
+    let mut recalc_draw_scale = false;
     for o in &mut s.opts {
         let Some(pick) = o.queued.take() else {
             continue;
         };
         o.running = pick;
-        if o.def.target.in_block()
+        if o.def.target == Target::DrawScale {
+            recalc_draw_scale = true;
+            given.push(format!(
+                "draw_scale={}",
+                pick.map_or("default", |i| o.def.choices[i].text)
+            ));
+        } else if o.def.target.in_block()
             && let Some(v) = pick.map(|i| o.def.choices[i].value).or(o.title)
         {
             // SAFETY: our copy, BLOCK_SIZE bytes.
             unsafe { put(block, o.def.target, v) };
             given.push(format!("{}={}", o.def.key, o.number(v)));
+            if o.def.key == LOD_KEY {
+                lod_want(pick.map(|_| v).filter(|v| v.is_finite() && *v > 0.0));
+            }
+            if is_draw_scale_controlled(o.def.key) && pick.is_none() {
+                recalc_draw_scale = true;
+            }
         }
+    }
+    if recalc_draw_scale {
+        let scale = draw_scale_value(&s.opts);
+        // SAFETY: our copy, BLOCK_SIZE bytes.
+        unsafe { apply_draw_scale(block, &s.opts, scale) };
     }
     QUEUED.store(false, Ordering::Release);
     drop(guard);
@@ -1141,12 +1353,14 @@ fn thread() -> String {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::sync::atomic::Ordering;
 
     use mivc_game::settings::{BLOCK_SIZE, SETTINGS, Target, size_of};
 
     use super::{
-        Opt, Pick, State, applying, file, get, legacy_ui_size, menu, parse, parse_env_field,
-        parse_env_texture_detail, put, state,
+        Opt, Pick, State, apply_draw_scale, applying, file, get, legacy_ui_size, lod_hold,
+        lod_say, menu, parse, parse_env_field, parse_env_texture_detail, parse_scale_env, put,
+        state, test_globals,
     };
 
     #[test]
@@ -1187,6 +1401,7 @@ mod tests {
     /// sets [`super::STATE`].
     #[test]
     fn taa_at_default_leaves_the_titles_value_untouched() {
+        let _globals = test_globals();
         let taa = SETTINGS
             .iter()
             .find(|s| s.key == "taa")
@@ -1244,5 +1459,116 @@ mod tests {
         assert_eq!(parse_env_texture_detail(td, "full"), Some(0.0));
         assert_eq!(parse_env_texture_detail(td, "medium"), Some(1.0));
         assert_eq!(parse_env_texture_detail(td, "low"), Some(2.0));
+    }
+
+    #[test]
+    fn lod_hold_corrects_differing_values_and_caps_log_lines() {
+        let mut cell = 1.0f32.to_bits();
+        let at = std::ptr::addr_of_mut!(cell) as usize;
+        let read = || unsafe { (at as *const u32).read_volatile() };
+        assert_eq!(lod_hold(2.0f32.to_bits(), at), Some(1.0f32.to_bits()));
+        assert_eq!(f32::from_bits(read()), 2.0);
+        assert_eq!(lod_hold(2.0f32.to_bits(), at), None);
+        assert_eq!(lod_hold(0, at), None);
+        assert_eq!(lod_hold(2.0f32.to_bits(), 0), None);
+        let said = std::sync::atomic::AtomicU8::new(0);
+        for _ in 0..16 {
+            assert!(lod_say(&said));
+        }
+        assert!(!lod_say(&said));
+    }
+
+    #[test]
+    fn parse_scale_env_accepts_percent_and_float_and_rejects_out_of_range() {
+        assert_eq!(parse_scale_env("50%", 0.20, 1.50), Some(0.5));
+        assert_eq!(parse_scale_env(" 125 % ", 0.20, 1.50), Some(1.25));
+        assert_eq!(parse_scale_env("0.75", 0.20, 1.50), Some(0.75));
+        assert_eq!(parse_scale_env("0%", 0.20, 1.50), None);
+        assert_eq!(parse_scale_env("0%", 0.0, 1.50), Some(0.0));
+        assert_eq!(parse_scale_env("1.5", 0.0, 1.50), Some(1.5));
+        assert_eq!(parse_scale_env("200%", 0.0, 1.50), None);
+        assert_eq!(parse_scale_env("2", 0.20, 1.50), None);
+        assert_eq!(parse_scale_env("-0.5", 0.0, 1.50), None);
+        assert_eq!(parse_scale_env("NaN", 0.0, 1.50), None);
+        assert_eq!(parse_scale_env("abc", 0.0, 1.50), None);
+    }
+
+    #[test]
+    fn draw_scale_scales_restores_and_respects_overrides() {
+        let _globals = test_globals();
+        let saved_want = super::LOD_WANT.load(Ordering::Relaxed);
+        let find = |key: &str| SETTINGS.iter().find(|s| s.key == key).expect(key);
+        let draw_def = find("draw_scale");
+        let lod_def = find("lod_scale");
+        let grass_def = find("grass_lod");
+        let cull_def = find("small_cull_threshold");
+
+        let half_pick = draw_def.choices.iter().position(|c| c.text == "50%");
+        let boost_pick = draw_def.choices.iter().position(|c| c.text == "125%");
+        assert!(half_pick.is_some() && boost_pick.is_some());
+
+        let mut opts = vec![
+            Opt { def: draw_def, wanted: half_pick, running: half_pick, queued: None, title: None, env: None },
+            Opt { def: lod_def, wanted: None, running: None, queued: None, title: Some(1.0), env: None },
+            Opt { def: grass_def, wanted: None, running: None, queued: None, title: Some(1.0), env: None },
+            Opt { def: cull_def, wanted: None, running: None, queued: None, title: Some(0.0), env: None },
+        ];
+
+        let mut copy = vec![0u128; BLOCK_SIZE.div_ceil(16)];
+        let block = copy.as_mut_ptr().cast::<u8>();
+
+        unsafe {
+            apply_draw_scale(block, &opts, Some(0.5));
+            assert!((get(block, lod_def.target).unwrap() - 0.5).abs() < 1e-6);
+            assert!((get(block, grass_def.target).unwrap() - 0.5).abs() < 1e-6);
+            assert!((get(block, cull_def.target).unwrap() - 1.25).abs() < 1e-6);
+            assert_eq!(super::LOD_WANT.load(Ordering::Relaxed), 0.5f32.to_bits());
+            apply_draw_scale(block, &opts, Some(0.5));
+            assert_eq!(opts[1].title, Some(1.0));
+            assert!((get(block, lod_def.target).unwrap() - 0.5).abs() < 1e-6);
+            assert_eq!(super::LOD_WANT.load(Ordering::Relaxed), 0.5f32.to_bits());
+        }
+
+        opts[1].title = Some(0.0);
+        unsafe {
+            apply_draw_scale(block, &opts, Some(0.5));
+            assert!((get(block, lod_def.target).unwrap() - 0.0).abs() < 1e-6);
+            assert_eq!(super::LOD_WANT.load(Ordering::Relaxed), 0);
+        }
+        opts[1].title = Some(1.0);
+
+        opts[3].title = Some(1.0);
+        unsafe {
+            apply_draw_scale(block, &opts, Some(0.5));
+            assert!((get(block, cull_def.target).unwrap() - 2.0).abs() < 1e-6);
+            assert_eq!(super::LOD_WANT.load(Ordering::Relaxed), 0.5f32.to_bits());
+            apply_draw_scale(block, &opts, Some(1.25));
+            assert!((get(block, lod_def.target).unwrap() - 1.25).abs() < 1e-6);
+            assert!((get(block, cull_def.target).unwrap() - 1.0).abs() < 1e-6);
+            assert_eq!(super::LOD_WANT.load(Ordering::Relaxed), 1.25f32.to_bits());
+        }
+
+        let lod_2x = lod_def.choices.iter().position(|c| (c.value - 2.0).abs() < 1e-6);
+        opts[1].wanted = lod_2x;
+        opts[1].running = lod_2x;
+        super::lod_want(Some(2.0));
+        unsafe {
+            put(block, lod_def.target, 2.0);
+            apply_draw_scale(block, &opts, Some(0.5));
+            assert!((get(block, lod_def.target).unwrap() - 2.0).abs() < 1e-6);
+            assert!((get(block, grass_def.target).unwrap() - 0.5).abs() < 1e-6);
+            assert_eq!(super::LOD_WANT.load(Ordering::Relaxed), 2.0f32.to_bits());
+        }
+
+        opts[1].wanted = None;
+        opts[1].running = None;
+        unsafe {
+            apply_draw_scale(block, &opts, None);
+            assert!((get(block, lod_def.target).unwrap() - 1.0).abs() < 1e-6);
+            assert!((get(block, grass_def.target).unwrap() - 1.0).abs() < 1e-6);
+            assert!((get(block, cull_def.target).unwrap() - 1.0).abs() < 1e-6);
+            assert_eq!(super::LOD_WANT.load(Ordering::Relaxed), 0);
+        }
+        super::LOD_WANT.store(saved_want, Ordering::Relaxed);
     }
 }

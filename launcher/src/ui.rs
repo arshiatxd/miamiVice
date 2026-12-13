@@ -175,6 +175,7 @@ pub struct MiamiViceApp {
     save_job_result: Arc<Mutex<Option<Result<(SaveEditorDraft, Option<String>), String>>>>,
     last_dark_applied: Option<bool>,
     frame_tick: u32,
+    upd_notes_expanded: bool,
     nv_heap: crate::nvheap::SharedHeap,
 }
 
@@ -204,6 +205,7 @@ impl MiamiViceApp {
         let mut ctrl_subtab = if detected_controller == ControllerLayout::KeyboardMouse { 1 } else { 0 };
         let mut selected_pad_btn = None;
         let quick_popup_open = false;
+        let mut upd_notes_expanded = false;
         let mut demo_progress = None;
         let mut tour_open = !cfg.tour_dismissed;
         let mut tour_step = 0usize;
@@ -212,6 +214,23 @@ impl MiamiViceApp {
         if let Some(mode) = preview_mode.as_deref() {
             tour_open = false;
             match mode {
+                "home_update" | "home_update_notes" => {
+                    cfg.dark_mode = true;
+                    tab = Tab::Home;
+                    upd_notes_expanded = mode == "home_update_notes";
+                    if let Ok(mut st) = updater.lock() {
+                        st.dismissed = false;
+                        st.status = crate::updater::UpdateStatus::Available(crate::updater::UpdateRelease {
+                            version: "1.1.4".into(),
+                            html_url: "https://github.com/arshiatxd/miamiVice/releases/latest".into(),
+                            download_url: Some("https://github.com/arshiatxd/miamiVice/releases/download/v1.1.4/MiamiVice-Setup-v1.1.4.exe".into()),
+                            asset_name: Some("MiamiVice-Setup-v1.1.4.exe".into()),
+                            asset_size: 27_100_000,
+                            sha256: None,
+                            notes: "What's New in v1.1.4\n\n- RDR2 & Cyberpunk style mid-range & HDD optimization pass (World Draw Scale, Crowd/Traffic Density, DirectStorage HDD pacing)\n- Seamless low-overhead DRS with 2-frame post-reset flash suppression\n- Save Manager Garage enhancements & Cross-Platform PS5/Xbox Save Converter\n- Sequential HDD audio crackling elimination & Home Patch Notes dropdown".into(),
+                        });
+                    }
+                }
                 "collapsed_header" => {
                     cfg.dark_mode = true;
                     cfg.sidebar_open = false;
@@ -269,6 +288,11 @@ impl MiamiViceApp {
                     tab = Tab::Performance;
                     perf_subtab = 0;
                     demo_progress = Some(0.92);
+                }
+                "performance_streaming" => {
+                    cfg.dark_mode = true;
+                    tab = Tab::Performance;
+                    perf_subtab = 1;
                 }
                 "controls_controller" => {
                     cfg.dark_mode = true;
@@ -418,6 +442,7 @@ impl MiamiViceApp {
             selected_pad_btn,
             last_pad_poll: Instant::now(),
             quick_popup_open,
+            upd_notes_expanded,
             diag_expanded: false,
             demo_progress,
             ui_progress,
@@ -1036,6 +1061,7 @@ impl eframe::App for MiamiViceApp {
                         self.demo_progress,
                         &mut self.ui_progress,
                         &mut self.quick_popup_open,
+                        &mut self.upd_notes_expanded,
                         &self.status_toast,
                         &mut self.tour_anchors,
                     );

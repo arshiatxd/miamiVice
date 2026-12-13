@@ -30,10 +30,13 @@
 //! made makes it itself, and a dispatch dropped meanwhile loses what later
 //! passes and frames read ([`Pending::lasting`]).
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+use blake3::hazmat::{ChainingValue, HasherExt, Mode, left_subtree_len, merge_subtrees_non_root, merge_subtrees_root};
 
 use super::Shader;
 use super::host::{GraphicsState, HostPipeline};
@@ -66,6 +69,8 @@ pub(crate) struct Pending {
     /// The quad mask variant of this one's pipeline ([`Pending::quad_of`]),
     /// made with its graphics state.
     base: Option<Arc<Pending>>,
+    /// One of the title's culling programs (`BatchCull`, `CullMeshlets`, `DepthPyramid`, `HiZ`, `Hzb`, `ResetCount`).
+    culls: OnceLock<bool>,
 }
 
 // SAFETY: D3D12 objects are free-threaded; the graphics state (whose input
@@ -77,15 +82,28 @@ unsafe impl Sync for Pending {}
 impl Pending {
     pub(crate) fn new(shaders: Vec<Arc<Shader>>, graphics: Option<Arc<GraphicsState>>) -> Pending {
         let described = graphics.as_deref().map(GraphicsState::describe);
-        Self::new_described(shaders, graphics, described.as_deref().unwrap_or(""))
+        let key = key_of_described(
+            shaders.iter().map(|s| (s.stage, s.hash.as_str())),
+            described.as_deref().unwrap_or(""),
+        );
+        Self::with_key(shaders, graphics, key)
     }
 
+    /// Creates a `Pending` reusing precomputed subtree hashes via `Described` when present.
     pub(crate) fn new_described(
         shaders: Vec<Arc<Shader>>,
         graphics: Option<Arc<GraphicsState>>,
-        described: &str,
+        described: Option<&Described>,
     ) -> Pending {
-        let key = key_of_described(shaders.iter().map(|s| (s.stage, s.hash.as_str())), described);
+        let named = shaders.iter().map(|s| (s.stage, s.hash.as_str()));
+        let key = match described {
+            Some(described) => described.key(named),
+            None => key_of_described(named, ""),
+        };
+        Self::with_key(shaders, graphics, key)
+    }
+
+    fn with_key(shaders: Vec<Arc<Shader>>, graphics: Option<Arc<GraphicsState>>, key: String) -> Pending {
         Pending {
             shaders,
             graphics,
@@ -99,6 +117,7 @@ impl Pending {
             dropped_once: AtomicBool::new(false),
             dropped_since: OnceLock::new(),
             base: None,
+            culls: OnceLock::new(),
         }
     }
 
@@ -119,6 +138,7 @@ impl Pending {
             dropped_once: AtomicBool::new(false),
             dropped_since: OnceLock::new(),
             base: Some(base.clone()),
+            culls: OnceLock::new(),
         }
     }
 
@@ -279,6 +299,16 @@ impl Pending {
         self.shaders.iter().any(|s| crate::draw::BAKE_PIXEL_SHADERS.contains(&s.hash.as_str()))
     }
 
+    /// Whether this pipeline runs a culling/Hi-Z program that must never be dropped in live play.
+    pub(crate) fn culls(&self) -> bool {
+        *self.culls.get_or_init(|| {
+            const NAMES: [&[u8]; 6] = [b"BatchCull", b"CullMeshlets", b"DepthPyramid", b"HiZ", b"Hzb", b"ResetCount"];
+            self.shaders
+                .iter()
+                .any(|s| NAMES.iter().any(|n| s.container.windows(n.len()).any(|w| w == *n)))
+        })
+    }
+
     /// Whether what a draw or dispatch with it would have written can be
     /// lost for good when it is dropped ([`wait_lasting`]): a dispatch's
     /// results are read by later passes and frames, and the title's
@@ -313,6 +343,62 @@ pub(crate) fn key_of_described<'a>(
     }
     key.update(described.as_bytes());
     key.finalize().to_hex()[..32].to_owned()
+}
+
+// --- Cached Pipeline Description Key Subtrees ---
+
+/// Cached formatted `GraphicsState::describe()` text plus BLAKE3 right-subtree chaining
+/// values indexed by shader-name prefix byte length.
+pub(crate) struct Described {
+    text: String,
+    tails: RefCell<Vec<(usize, Vec<ChainingValue>)>>,
+}
+
+impl Described {
+    pub(crate) fn new(text: String) -> Self {
+        Self { text, tails: RefCell::new(Vec::new()) }
+    }
+
+    /// Computes [`key_of_described`] of `shaders` and `self.text` using cached right subtrees.
+    pub(crate) fn key<'a>(&self, shaders: impl Iterator<Item = (&'a str, &'a str)> + Clone) -> String {
+        let text = self.text.as_bytes();
+        let names: usize = shaders.clone().map(|(stage, hash)| stage.len() + hash.len()).sum();
+        if names >= blake3::CHUNK_LEN || names + text.len() <= blake3::CHUNK_LEN {
+            return key_of_described(shaders, &self.text);
+        }
+        let mut tails = self.tails.borrow_mut();
+        let at = tails.iter().position(|(n, _)| *n == names).unwrap_or_else(|| {
+            tails.push((names, right_subtrees(names, text)));
+            tails.len() - 1
+        });
+        let mut first = blake3::Hasher::new();
+        for (stage, hash) in shaders {
+            first.update(stage.as_bytes());
+            first.update(hash.as_bytes());
+        }
+        first.update(&text[..blake3::CHUNK_LEN - names]);
+        let mut left = first.finalize_non_root();
+        let (root, below) = tails[at].1.split_first().expect("more than one chunk");
+        for right in below.iter().rev() {
+            left = merge_subtrees_non_root(&left, right, Mode::Hash);
+        }
+        merge_subtrees_root(&left, root, Mode::Hash).to_hex()[..32].to_owned()
+    }
+}
+
+/// Computes right-subtree chaining values from root down to chunk 1 for inputs > 1 chunk.
+fn right_subtrees(names: usize, text: &[u8]) -> Vec<ChainingValue> {
+    let mut rights = Vec::new();
+    let mut len = names + text.len();
+    while len > blake3::CHUNK_LEN {
+        let left = left_subtree_len(len as u64) as usize;
+        let mut right = blake3::Hasher::new();
+        right.set_input_offset(left as u64);
+        right.update(&text[left - names..len - names]);
+        rights.push(right.finalize_non_root());
+        len = left;
+    }
+    rights
 }
 
 /// What identifies a title pipeline across runs: its shaders, by stage and
@@ -660,9 +746,22 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
                 match wait_policy(p.is_one_shot_bake(), p.computes(), waits_for_all(), blob_on_disk, has_heartbeat) {
                     WaitPolicy::WaitFor => wait_for(p, frame),
                     WaitPolicy::BudgetedThenLasting => {
-                        wait(p, frame);
-                        if p.made.get().is_none() && p.lasting() && p.asked.load(Ordering::Relaxed) == frame {
-                            wait_lasting(p, frame);
+                        let cap = if p.lasting() {
+                            lasting_budget_now(p, frame)
+                        } else {
+                            WAIT_BUDGET
+                        };
+                        if p.lasting() && cap < WAIT_BUDGET {
+                            if p.asked.load(Ordering::Relaxed) == frame {
+                                wait_lasting_capped(p, frame, cap);
+                            } else {
+                                wait_budgeted(p, frame, cap);
+                            }
+                        } else {
+                            wait(p, frame);
+                            if p.made.get().is_none() && p.lasting() && p.asked.load(Ordering::Relaxed) == frame {
+                                wait_lasting_capped(p, frame, cap);
+                            }
                         }
                     }
                 }
@@ -1230,17 +1329,53 @@ pub(crate) fn making_now() -> u64 {
     BUSY.load(Ordering::Relaxed) + HERE_NOW.load(Ordering::Relaxed)
 }
 
-/// What all of a frame's waits past its budget may take ([`wait_lasting`]).
+/// What all of a frame's waits past its budget may take ([`wait_lasting_capped`]).
 const LASTING_FRAME: Duration = Duration::from_secs(4);
+/// Initial startup frames that always receive the full [`LASTING_FRAME`] wait.
+const BOOT_LASTING_FRAMES: u64 = 120;
+
+// --- Live Compute Pipeline Wait Cap ---
+
+/// Caps live-world compute pipeline waits (`MIVC_LASTING_LIVE_WAIT_MS`, default 50 ms) so
+/// background compiles do not stall live gameplay frames for seconds at a time.
+fn lasting_live_wait_cap() -> Duration {
+    static CAP: OnceLock<Duration> = OnceLock::new();
+    *CAP.get_or_init(|| {
+        let ms = mivc_core::env("MIVC_LASTING_LIVE_WAIT_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(50);
+        let d = Duration::from_millis(ms);
+        tracing::info!(
+            millis = d.as_millis() as u64,
+            "pipelines: live compute wait cap (MIVC_LASTING_LIVE_WAIT_MS)"
+        );
+        d
+    })
+}
+
+/// Computes the lasting wait cap for a pipeline given startup state, cull status, and one-shot bake status.
+fn lasting_wait_cap_for(cap: Duration, culls: bool, is_bake: bool, in_startup: bool) -> Duration {
+    if cap >= LASTING_FRAME || culls || is_bake || in_startup {
+        LASTING_FRAME
+    } else {
+        cap
+    }
+}
+
+fn lasting_budget_now(p: &Pending, frame: u64) -> Duration {
+    let in_startup = holding_input() || AT_PHASES.load(Ordering::Relaxed) || frame < BOOT_LASTING_FRAMES;
+    lasting_wait_cap_for(lasting_live_wait_cap(), p.culls(), p.is_one_shot_bake(), in_startup)
+}
 
 /// Waits on for `p` after the frame's budget ([`wait`]) when what its draw
-/// or dispatch writes would be lost for good: up to [`LASTING_FRAME`] for
+/// or dispatch writes would be lost for good: up to `frame_cap` for
 /// all of a frame's such waits together, and what is banked
 /// ([`LASTING_BANK`]), so no frame is held anywhere near the title's watchdog (about 30 s
 /// without its main thread advancing, `mivc-loader` `hooks`). A compute
 /// pipeline is waited for, not made here: one can take a driver many
 /// seconds, and a wait can end.
-fn wait_lasting(p: &Arc<Pending>, frame: u64) {
+fn wait_lasting_capped(p: &Arc<Pending>, frame: u64, frame_cap: Duration) {
     let _zone = mivc_tracy::zone!("pipeline: wait past the frame's budget");
     /// The frame `frame_spent` is of; what was taken of it; what is
     /// banked ([`LASTING_BANK`]) and when that was last counted.
@@ -1263,7 +1398,7 @@ fn wait_lasting(p: &Arc<Pending>, frame: u64) {
         let (banked, at) = spent.bank.unwrap_or((LASTING_BANK, now));
         let room = (banked + now.duration_since(at) / 4).min(LASTING_BANK);
         spent.bank = Some((room, now));
-        let left = LASTING_FRAME.saturating_sub(spent.frame_spent).min(room);
+        let left = frame_cap.saturating_sub(spent.frame_spent).min(room);
         spent.frame_spent += left;
         if let Some((banked, _)) = spent.bank.as_mut() {
             *banked = banked.saturating_sub(left);
@@ -2910,5 +3045,68 @@ mod tests {
         worker.join().unwrap();
         assert!(matches!(p.made.get(), Some(None)));
         assert!(next_made.load(Ordering::Relaxed), "worker did not process its next job");
+    }
+
+    #[test]
+    fn a_cached_description_keys_as_the_plain_hash_does() {
+        let hash = "0123456789abcdef";
+        let long = "s".repeat(1100);
+        let name_sets: [&[(&str, &str)]; 6] = [
+            &[],
+            &[("compute", hash)],
+            &[("vertex", hash), ("pixel", hash)],
+            &[("mesh", hash), ("amplification", hash), ("pixel", hash)],
+            &[(&long[..1008], hash)],
+            &[(&long, hash)],
+        ];
+        let lengths = [
+            0, 1, 950, 981, 982, 1001, 1023, 1024, 1025, 2000, 2047, 2048, 2049, 3071, 3072, 4095,
+            4096, 4097, 5000, 8192, 9001,
+        ];
+        for len in lengths {
+            let text: String = (0..len).map(|i| char::from(b'!' + (i * 7 % 90) as u8)).collect();
+            let described = Described::new(text.clone());
+            for names in name_sets.iter().chain(&name_sets) {
+                let plain = key_of_described(names.iter().copied(), &text);
+                assert_eq!(described.key(names.iter().copied()), plain, "text of {len} bytes after {names:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn different_hashes_of_the_same_length_share_only_the_right_subtrees() {
+        let text = "s".repeat(4097);
+        let described = Described::new(text.clone());
+        let first = [("compute", "0123456789abcdef")];
+        let second = [("compute", "fedcba9876543210")];
+        let first_plain = key_of_described(first.iter().copied(), &text);
+        let second_plain = key_of_described(second.iter().copied(), &text);
+        assert_ne!(first_plain, second_plain);
+        assert_eq!(described.key(first.iter().copied()), first_plain);
+        assert_eq!(described.key(second.iter().copied()), second_plain);
+        assert_eq!(described.key(first.iter().copied()), first_plain);
+    }
+
+    #[test]
+    fn lasting_wait_cap_preserves_full_wait_for_cull_bake_and_startup() {
+        let cap = std::time::Duration::from_millis(50);
+        assert_eq!(super::lasting_wait_cap_for(cap, false, false, false), cap);
+        assert_eq!(super::lasting_wait_cap_for(cap, true, false, false), super::LASTING_FRAME);
+        assert_eq!(super::lasting_wait_cap_for(cap, false, true, false), super::LASTING_FRAME);
+        assert_eq!(super::lasting_wait_cap_for(cap, false, false, true), super::LASTING_FRAME);
+        assert_eq!(
+            super::lasting_wait_cap_for(std::time::Duration::from_secs(10), false, false, false),
+            super::LASTING_FRAME
+        );
+
+        let cull_shader = Arc::new(crate::pipeline::Shader {
+            stage: "compute",
+            hash: "0000000000000001".to_owned(),
+            container: b"DXBC_CS_Tree_BatchCull_Wrapped".to_vec(),
+            translated: std::sync::OnceLock::new(),
+            quad: std::sync::OnceLock::new(),
+        });
+        assert!(Pending::new(vec![cull_shader], None).culls());
+        assert!(!pending("compute", "non_cull").culls());
     }
 }

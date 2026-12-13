@@ -56,13 +56,14 @@ pub fn draw_graphics_panel(
         });
 
         ui.add_space(10.0);
+        let pane_h = ui.available_height().clamp(390.0, 560.0);
         let avail_w = ui.available_width();
         let left_w = (avail_w * 0.60).clamp(320.0, 480.0);
         let right_w = (avail_w - left_w - 14.0).max(220.0);
 
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(
-                Vec2::new(left_w, 390.0),
+                Vec2::new(left_w, pane_h),
                 egui::Layout::top_down(Align::LEFT),
                 |ui| {
                     ui.set_min_width(left_w);
@@ -70,7 +71,7 @@ pub fn draw_graphics_panel(
                     // Scrolls when an open Advanced dropdown makes a tab taller.
                     egui::ScrollArea::vertical()
                         .id_salt(("graphics_left", *sub_tab))
-                        .max_height(390.0)
+                        .max_height(pane_h)
                         .auto_shrink([false, true])
                         .show(ui, |ui| match *sub_tab {
                             0 => draw_display_tab(ui, pal, cfg, hw, focus_key),
@@ -82,7 +83,7 @@ pub fn draw_graphics_panel(
             );
             ui.add_space(14.0);
             ui.allocate_ui_with_layout(
-                Vec2::new(right_w, 390.0),
+                Vec2::new(right_w, pane_h),
                 egui::Layout::top_down(Align::LEFT),
                 |ui| {
                     ui.set_min_width(right_w);
@@ -870,6 +871,60 @@ fn draw_cpu_textures_tab(
         *focus_key = "vehicle_density".into();
     }
     if c_veh {
+        cfg.preset = HardwarePreset::Custom;
+    }
+
+    let draw_str = format!("{:.2}x", cfg.draw_scale);
+    let (c_draw, f_draw) = console_slider_row(
+        ui,
+        pal,
+        focus_key == "draw_scale",
+        false,
+        "World Draw Scale",
+        &mut cfg.draw_scale,
+        0.20..=1.50,
+        &draw_str,
+    );
+    if f_draw {
+        *focus_key = "draw_scale".into();
+    }
+    if c_draw {
+        cfg.preset = HardwarePreset::Custom;
+    }
+
+    let crowd_str = format!("{:.2}x", cfg.crowd_density);
+    let (c_crowd, f_crowd) = console_slider_row(
+        ui,
+        pal,
+        focus_key == "crowd_density",
+        false,
+        "Crowd Density",
+        &mut cfg.crowd_density,
+        0.0..=1.50,
+        &crowd_str,
+    );
+    if f_crowd {
+        *focus_key = "crowd_density".into();
+    }
+    if c_crowd {
+        cfg.preset = HardwarePreset::Custom;
+    }
+
+    let traffic_str = format!("{:.2}x", cfg.traffic_density);
+    let (c_traffic, f_traffic) = console_slider_row(
+        ui,
+        pal,
+        focus_key == "traffic_density",
+        false,
+        "Traffic Density",
+        &mut cfg.traffic_density,
+        0.0..=1.50,
+        &traffic_str,
+    );
+    if f_traffic {
+        *focus_key = "traffic_density".into();
+    }
+    if c_traffic {
         cfg.preset = HardwarePreset::Custom;
     }
 

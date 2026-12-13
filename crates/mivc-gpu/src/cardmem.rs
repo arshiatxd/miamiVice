@@ -275,7 +275,7 @@ pub(crate) fn may_place(bytes: u64) -> bool {
 }
 
 fn reserve_placement(placed: &AtomicU64, used: u64, limit: u64, bytes: u64) -> bool {
-    placed.fetch_update(Relaxed, Relaxed, |current| {
+    placed.try_update(Relaxed, Relaxed, |current| {
         let next = current.checked_add(bytes)?;
         (next <= limit.checked_sub(used)?).then_some(next)
     }).is_ok()

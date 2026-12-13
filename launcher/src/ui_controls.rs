@@ -96,7 +96,7 @@ fn draw_kbm_table(
     helper_text(
         ui,
         pal,
-        "Click any key slot to capture a key or mouse button (Esc cancels), and choose Press, Tap, or Hold for dual-purpose actions.",
+        "RDR2 + GTA V hybrid PC defaults: click any key slot to rebind (Esc cancels). On-screen keyboard key-cap overlays follow these binds automatically.",
     );
 
     if !BindContext::KBM.contains(ctx_tab) {
@@ -200,6 +200,28 @@ fn draw_sensitivity_and_hotkeys(ui: &mut Ui, pal: &Palette, cfg: &mut LauncherCo
                     ui.selectable_value(&mut cfg.controls_mode, m, m.label());
                 }
             });
+        ui.add_space(16.0);
+        ui.label(RichText::new("On-Screen Prompts").color(pal.text_muted));
+        let prompt_opts = [
+            ("auto", "Auto (match device)"),
+            ("keys", "Keyboard Key Caps"),
+            ("playstation", "PlayStation"),
+            ("xbox", "Xbox"),
+        ];
+        let prompt_label = prompt_opts
+            .iter()
+            .find(|(k, _)| *k == cfg.mod_prompts.as_str())
+            .map_or("Auto (match device)", |(_, l)| *l);
+        egui::ComboBox::from_id_salt("ctrl_prompts_v4")
+            .width(190.0)
+            .selected_text(prompt_label)
+            .show_ui(ui, |ui| {
+                for (val, lbl) in prompt_opts {
+                    if ui.selectable_label(cfg.mod_prompts == val, lbl).clicked() {
+                        cfg.mod_prompts = val.to_owned();
+                    }
+                }
+            });
     });
     if cfg.controls_mode == ControlsMode::KeyboardMouse {
         ui.checkbox(&mut cfg.use_both_inputs, "Keep Controller active alongside Keyboard & Mouse");
@@ -226,7 +248,7 @@ fn draw_sensitivity_and_hotkeys(ui: &mut Ui, pal: &Palette, cfg: &mut LauncherCo
     ui.add_space(6.0);
     for (key, desc) in [
         ("F1", "Open / Close MiamiVice In-Game Settings Overlay"),
-        ("F2", "Toggle In-Game Mod Menu Overlay (enable in Others tab)"),
+        ("F2", "Toggle In-Game Mod Menu Overlay (enable in Mods tab)"),
         ("F3", "Toggle Performance & Frame Generation HUD"),
         ("F7", "Toggle First-Person Camera Mode"),
         ("F8", "Cycle Vehicle Camera Auto-Center (Off / Auto / On)"),

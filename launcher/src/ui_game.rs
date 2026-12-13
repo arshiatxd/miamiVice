@@ -232,8 +232,9 @@ fn path_picker_row(
     let mut changed = false;
     let label_w = 132.0;
     let btn_w = 34.0;
+    let open_w = 50.0;
     let row_w = ui.available_width().min(740.0);
-    let field_w = (row_w - label_w - btn_w - 38.0).max(160.0);
+    let field_w = (row_w - label_w - btn_w - open_w - 46.0).max(150.0);
 
     ui.horizontal(|ui| {
         ui.set_max_width(row_w);
@@ -265,6 +266,21 @@ fn path_picker_row(
             if let Some(p) = picked {
                 *value = p.to_string_lossy().into_owned();
                 changed = true;
+            }
+        }
+        if ui
+            .add_sized([open_w, 28.0], crate::theme::soft_btn("Open", pal))
+            .on_hover_text("Open folder in Explorer")
+            .clicked()
+        {
+            let p = PathBuf::from(value.as_str());
+            let dir = if is_exe {
+                p.parent().map(Path::to_path_buf).unwrap_or_default()
+            } else {
+                p
+            };
+            if dir.exists() {
+                crate::runner::open_folder(&dir);
             }
         }
     });

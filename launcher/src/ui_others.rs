@@ -69,6 +69,80 @@ pub fn draw_others_panel(
                 *toast_out = Some("Checking GitHub for updates...".into());
                 spawn_update_check(Arc::clone(updater), Some(ui.ctx().clone()), true);
             }
+            if ui.add(soft_btn("Open Install Folder", pal)).clicked() {
+                let target = if !cfg.runtime_dir.trim().is_empty() && std::path::Path::new(&cfg.runtime_dir).exists() {
+                    std::path::PathBuf::from(&cfg.runtime_dir)
+                } else {
+                    std::env::current_exe()
+                        .ok()
+                        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+                        .unwrap_or_else(|| std::path::PathBuf::from("."))
+                };
+                open_folder(&target);
+            }
+            if ui.add(soft_btn("Export Config (.json)", pal)).clicked()
+                && let Some(dest) = rfd::FileDialog::new()
+                    .set_title("Export MiamiVice Config")
+                    .set_file_name("miamivice_launcher.json")
+                    .add_filter("JSON Config", &["json"])
+                    .save_file()
+            {
+                match serde_json::to_string_pretty(cfg) {
+                    Ok(json) => {
+                        if let Err(err) = std::fs::write(&dest, json) {
+                            *toast_out = Some(format!("Failed to export config: {err}"));
+                        } else {
+                            *toast_out = Some(format!("Exported config to {}", dest.display()));
+                        }
+                    }
+                    Err(err) => *toast_out = Some(format!("Failed to serialize config: {err}")),
+                }
+            }
+            if ui.add(soft_btn("Import Config (.json)", pal)).clicked()
+                && let Some(src) = rfd::FileDialog::new()
+                    .set_title("Import MiamiVice Config")
+                    .add_filter("JSON Config", &["json"])
+                    .pick_file()
+            {
+                match std::fs::read_to_string(&src)
+                    .map_err(|e| e.to_string())
+                    .and_then(|raw| serde_json::from_str::<LauncherConfig>(&raw).map_err(|e| e.to_string()))
+                {
+                    Ok(loaded) => {
+                        *cfg = loaded;
+                        *on_save_apply = true;
+                        *toast_out = Some(format!("Imported config from {}", src.display()));
+                    }
+                    Err(err) => *toast_out = Some(format!("Invalid config file: {err}")),
+                }
+            }
+            if ui.add(soft_btn("Reset to Defaults", pal)).clicked() {
+                let saved_paths = (
+                    cfg.game_exe.clone(),
+                    cfg.runtime_dir.clone(),
+                    cfg.cache_root.clone(),
+                    cfg.data_root.clone(),
+                    cfg.cache_root_custom,
+                    cfg.data_root_custom,
+                );
+                *cfg = LauncherConfig::default();
+                if !saved_paths.0.is_empty() {
+                    cfg.game_exe = saved_paths.0;
+                }
+                if !saved_paths.1.is_empty() {
+                    cfg.runtime_dir = saved_paths.1;
+                }
+                if saved_paths.4 && !saved_paths.2.is_empty() {
+                    cfg.cache_root = saved_paths.2;
+                    cfg.cache_root_custom = true;
+                }
+                if saved_paths.5 && !saved_paths.3.is_empty() {
+                    cfg.data_root = saved_paths.3;
+                    cfg.data_root_custom = true;
+                }
+                *on_save_apply = true;
+                *toast_out = Some("Reset launcher settings to defaults (paths preserved).".into());
+            }
             if let Some(Ok(_)) = &shortcut_res {
                 ui.label(RichText::new("Shortcut saved on Desktop").size(12.0).color(pal.cyan));
             } else if let Some(Err(err)) = &shortcut_res {
@@ -113,7 +187,7 @@ pub fn draw_others_panel(
             }
             UpdateStatus::Failed(err) => {
                 ui.add_space(6.0);
-                ui.label(RichText::new(err).size(11.5).color(pal.coral));
+                ui.label(RichText::new(crate::updater::sanitize_ui_text(&err)).size(11.5).color(pal.coral));
             }
             UpdateStatus::Idle => {}
         }

@@ -130,6 +130,11 @@ const LAYOUT: &[(&str, &str, &[(&str, &str, &[&str])])] = &[
         "Mods",
         &[("look.section.mods", "Runtime QoL & Mods", &["*mod_direct_cam", "*mod_map_mouse", "*mod_bridge"])],
     ),
+    (
+        "look.tab.performance",
+        "Performance",
+        &[("look.section.world_draws", "World density & draws", &["draw_scale", "crowd_density", "traffic_density"])],
+    ),
 ];
 
 /// The untested options' tabs, by their keys.
@@ -1964,6 +1969,17 @@ mod tests {
                 .iter()
                 .any(|(_, _, items)| items.contains(&"*keyboard_driving"))
         );
+    }
+
+    #[test]
+    fn performance_tab_includes_draw_and_density_sliders() {
+        let perf = LAYOUT
+            .iter()
+            .find(|(tab, _, _)| *tab == "look.tab.performance")
+            .expect("performance tab");
+        assert!(perf.2.iter().any(|(_, _, items)| items.contains(&"draw_scale")));
+        assert!(perf.2.iter().any(|(_, _, items)| items.contains(&"crowd_density")));
+        assert!(perf.2.iter().any(|(_, _, items)| items.contains(&"traffic_density")));
     }
 
     #[test]

@@ -148,6 +148,45 @@ pub(crate) fn asked_scale() -> f64 {
     f64::from(f32::from_bits(ASKED_SCALE.load(Relaxed)))
 }
 
+// --- Seamless DRS Flash Suppression ---
+
+/// Set when [`crate::drs`] updates dynamic render scale so the subsequent frame reset suppresses its white flash.
+static DRS_PENDING_RESET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Remaining post-reset frames hidden from SwapChain::Present while render targets & auto-exposure settle.
+static DRS_HIDE_FRAMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Marks a pending DRS render-scale change so the next frame reset hides its reset flash frames.
+pub(crate) fn note_drs_scale_change() {
+    DRS_PENDING_RESET.store(true, std::sync::atomic::Ordering::Release);
+}
+
+/// Whether DRS flash suppression (`MIVC_DRS_HIDE_FLASH`, default on) is active.
+fn drs_hide_flash_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !mivc_core::env("MIVC_DRS_HIDE_FLASH")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    })
+}
+
+/// Consumes one hidden reset-settle frame from [`DRS_HIDE_FRAMES`]; returns true while DWM should keep the last clean image.
+pub(crate) fn consume_drs_hide_frame() -> bool {
+    let mut cur = DRS_HIDE_FRAMES.load(Relaxed);
+    while cur > 0 {
+        match DRS_HIDE_FRAMES.compare_exchange_weak(
+            cur,
+            cur - 1,
+            std::sync::atomic::Ordering::AcqRel,
+            Relaxed,
+        ) {
+            Ok(_) => return true,
+            Err(next) => cur = next,
+        }
+    }
+    false
+}
+
 /// Dynamic resolution asks for `scale` (`None`: the settings' alone); taken at the title's frame reset as
 /// any change of scale is, never above the settings' scale.
 pub(crate) fn set_dynamic_scale(scale: Option<f64>) {
@@ -297,6 +336,9 @@ pub fn resetting() {
     let asked = asked_for();
     let was = TAKEN.swap(asked, Relaxed);
     if was != asked {
+        if DRS_PENDING_RESET.swap(false, std::sync::atomic::Ordering::AcqRel) && drs_hide_flash_enabled() {
+            DRS_HIDE_FRAMES.store(2, std::sync::atomic::Ordering::Release);
+        }
         tracing::info!(
             upscaler = name(upscaler_of(asked)),
             scale = f32::from_bits(asked as u32),
@@ -2049,6 +2091,14 @@ mod tests {
                 assert!(w <= width && h <= height);
             }
         }
+    }
+
+    #[test]
+    fn drs_hide_frames_drain_exactly_two_frames_then_resume() {
+        super::DRS_HIDE_FRAMES.store(2, std::sync::atomic::Ordering::Release);
+        assert!(super::consume_drs_hide_frame());
+        assert!(super::consume_drs_hide_frame());
+        assert!(!super::consume_drs_hide_frame());
     }
 }
 

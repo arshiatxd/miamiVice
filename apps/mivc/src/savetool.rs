@@ -17,6 +17,7 @@ use windows_sys::Win32::System::Memory::{GetProcessHeap, HEAP_ZERO_MEMORY, HeapA
 use windows_sys::Win32::System::Threading::{CRITICAL_SECTION, InitializeCriticalSection};
 
 mod feat;
+mod fogdata;
 
 #[derive(Subcommand)]
 pub(crate) enum SaveToolCmd {
@@ -113,6 +114,39 @@ pub(crate) enum SaveToolCmd {
         /// Let cheats be used before the story ends (the story unlock marker).
         #[arg(long)]
         cheats_before_story_end: bool,
+        /// Teleport PlayerPed and ScriptInitialSpawn X coordinate.
+        #[arg(long, allow_hyphen_values = true)]
+        pos_x: Option<f64>,
+        /// Teleport PlayerPed and ScriptInitialSpawn Y coordinate.
+        #[arg(long, allow_hyphen_values = true)]
+        pos_y: Option<f64>,
+        /// Teleport PlayerPed and ScriptInitialSpawn Z coordinate.
+        #[arg(long, allow_hyphen_values = true)]
+        pos_z: Option<f64>,
+        /// Reveal all known Leonida regions and fog-of-war cells.
+        #[arg(long)]
+        reveal_map: bool,
+        /// Unlock early Mod Shop tracker removal.
+        #[arg(long)]
+        unlock_tracker_removal: bool,
+    },
+    /// Convert an ASAV save container across MiamiVice/Xbox (version 2) and PS5 (version 1) slots.
+    Convert {
+        #[arg(long)]
+        exe: PathBuf,
+        #[arg(long)]
+        input: PathBuf,
+        /// Target platform: mivc, xbox, or ps5.
+        #[arg(long)]
+        target_platform: String,
+        /// Target slot name (SARC0000..SARC0015).
+        #[arg(long)]
+        slot: String,
+        #[arg(long)]
+        output: PathBuf,
+        /// Optional companion Xbox/MiamiVice "1" (Save Game Header) file to write.
+        #[arg(long)]
+        blob1: Option<PathBuf>,
     },
 }
 
@@ -153,6 +187,11 @@ pub(crate) fn run(cmd: SaveToolCmd) -> Result<()> {
             full_armour,
             unlock_cheats,
             cheats_before_story_end,
+            pos_x,
+            pos_y,
+            pos_z,
+            reveal_map,
+            unlock_tracker_removal,
         } => cmd_apply_stats(
             &exe,
             &input,
@@ -180,9 +219,22 @@ pub(crate) fn run(cmd: SaveToolCmd) -> Result<()> {
                     full_armour,
                     unlock_cheats,
                     cheats_early: cheats_before_story_end,
+                    pos_x,
+                    pos_y,
+                    pos_z,
+                    reveal_map,
+                    unlock_tracker_removal,
                 },
             },
         ),
+        SaveToolCmd::Convert {
+            exe,
+            input,
+            target_platform,
+            slot,
+            output,
+            blob1,
+        } => cmd_convert(&exe, &input, &target_platform, &slot, &output, blob1.as_deref()),
     }
 }
 
@@ -885,11 +937,20 @@ fn decompress_if_needed(flags: u32, raw_body: &[u8], expected_plain_len: usize) 
     Ok(raw_body.to_vec())
 }
 
+/// Trims a 2 MiB PS5 autosave buffer to its header logical container end when valid.
+fn trim_asav_logical_end(buf: &mut Vec<u8>, mac_size: usize) {
+    let end = read_i32_le(buf, 0x168).unwrap_or(0) as usize;
+    if end >= 0x170 + mac_size && end <= buf.len() {
+        buf.truncate(end);
+    }
+}
+
 fn decrypt_with_cipher(cipher: &AsavCipher, input: &Path) -> Result<(Vec<u8>, Vec<u8>, bool, bool)> {
     let mut buf = std::fs::read(input).with_context(|| format!("reading {}", input.display()))?;
     if buf.len() < 0x170 + cipher.mac_size || &buf[..4] != b"ASAV" {
         bail!("{}: not a valid ASAV save file", input.display());
     }
+    trim_asav_logical_end(&mut buf, cipher.mac_size);
     let stored_joaat = read_i32_le(&buf, 0x160).unwrap_or(0) as u32;
     let joaat_ok = compute_asav_header_joaat(&buf).is_ok_and(|c| c == stored_joaat);
     let mac_ok = cipher.mac_verify(&mut buf);
@@ -920,6 +981,24 @@ fn compute_blob1_header_hash(b1: &[u8]) -> u32 {
     h = joaat_signed(&b1[0x1c..0x20], h);
     h = joaat_signed(&b1[0x20..0x24], h);
     joaat_signed(&b1[0x08..0x0c], h)
+}
+
+/// Builds a fresh 296-byte (`0x128`) Xbox/MiamiVice companion "Save Game Header" (`blob 1`) from a sealed ASAV `blob0`.
+fn build_blob1_from_asav(blob0: &[u8]) -> Result<Vec<u8>> {
+    if blob0.len() < 0x170 || &blob0[..4] != b"ASAV" {
+        bail!("invalid ASAV container for Save Game Header generation");
+    }
+    let mut b1 = vec![0u8; 0x128];
+    b1[0x00..0x04].copy_from_slice(&6u32.to_le_bytes());
+    b1[0x04..0x08].copy_from_slice(&(blob0.len() as u32).to_le_bytes());
+    b1[0x08..0x0c].copy_from_slice(&joaat_signed(blob0, 0).to_le_bytes());
+    b1[0x10..0x18].copy_from_slice(&blob0[0x20..0x28]);
+    b1[0x18..0x1c].copy_from_slice(&blob0[0x154..0x158]);
+    b1[0x1c..0x24].copy_from_slice(&blob0[0x18..0x20]);
+    b1[0x24..0x124].copy_from_slice(&blob0[0x28..0x128]);
+    let hdr_hash = compute_blob1_header_hash(&b1);
+    b1[0x0c..0x10].copy_from_slice(&hdr_hash.to_le_bytes());
+    Ok(b1)
 }
 
 fn update_blob1(
@@ -1228,6 +1307,7 @@ fn cmd_verify(exe: &Path, input: &Path) -> Result<()> {
     if buf.len() < 0x170 + cipher.mac_size || &buf[..4] != b"ASAV" {
         bail!("{}: not a valid ASAV save file", input.display());
     }
+    trim_asav_logical_end(&mut buf, cipher.mac_size);
     let stored_joaat = read_i32_le(&buf, 0x160).unwrap_or(0) as u32;
     let computed_joaat = compute_asav_header_joaat(&buf)?;
     let joaat_ok = stored_joaat == computed_joaat;
@@ -1264,6 +1344,96 @@ fn cmd_verify(exe: &Path, input: &Path) -> Result<()> {
     if !mac_ok || !joaat_ok {
         bail!("verification failed (mac_ok={mac_ok}, joaat_ok={joaat_ok})");
     }
+    Ok(())
+}
+
+fn parse_slot_index(slot: &str) -> Result<u32> {
+    let suffix = slot
+        .strip_prefix("SARC")
+        .filter(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_digit()))
+        .with_context(|| format!("invalid target save slot '{slot}' (expected SARC0000..SARC0015)"))?;
+    let idx: u32 = suffix.parse()?;
+    if idx > 15 {
+        bail!("slot index {idx} out of range (expected 0..15)");
+    }
+    Ok(idx)
+}
+
+// --- PS5 / Xbox / MiamiVice Container Conversion ---
+
+/// Converts an encrypted ASAV save container across platforms (PS5 v1 <-> Xbox/MiamiVice v2) and slots,
+/// preserving ciphertext, recomputing JOAAT + HMAC trailer, and optionally generating companion `blob 1`.
+fn cmd_convert(
+    exe: &Path,
+    input: &Path,
+    target_platform: &str,
+    slot: &str,
+    output: &Path,
+    blob1: Option<&Path>,
+) -> Result<()> {
+    let version = match target_platform.trim().to_ascii_lowercase().as_str() {
+        "mivc" | "miamivice" | "xbox" | "pc" | "victory" | "whiplash" => 2u32,
+        "ps5" => 1u32,
+        other => bail!("unsupported target platform '{other}' (expected mivc, xbox, or ps5)"),
+    };
+    let slot_upper = slot.trim().to_ascii_uppercase();
+    let slot_idx = parse_slot_index(&slot_upper)?;
+
+    let cipher = AsavCipher::load(exe)?;
+    let mut buf = std::fs::read(input).with_context(|| format!("reading {}", input.display()))?;
+    if buf.len() < 0x170 + cipher.mac_size || &buf[..4] != b"ASAV" {
+        bail!("{}: not a valid ASAV container", input.display());
+    }
+    trim_asav_logical_end(&mut buf, cipher.mac_size);
+    let src_version = read_i32_le(&buf, 0x04).unwrap_or(0) as u32;
+    let src_mac_ok = cipher.mac_verify(&mut buf);
+    let src_joaat_ok = compute_asav_header_joaat(&buf).is_ok_and(|c| c == read_i32_le(&buf, 0x160).unwrap_or(0) as u32);
+    if !src_mac_ok || !src_joaat_ok {
+        eprintln!("warning: source container checksum status (version={src_version}, mac={src_mac_ok}, joaat={src_joaat_ok}); re-sealing");
+    }
+
+    let logical_len = buf.len();
+    buf[0x04..0x08].copy_from_slice(&version.to_le_bytes());
+    buf[0x128..0x150].fill(0);
+    let slot_bytes = slot_upper.as_bytes();
+    buf[0x128..0x128 + slot_bytes.len()].copy_from_slice(slot_bytes);
+    let autosave_flag: u32 = if slot_idx == 15 { 0x1_0000 } else { 0 };
+    buf[0x150..0x154].copy_from_slice(&autosave_flag.to_le_bytes());
+    buf[0x15c..0x160].copy_from_slice(&slot_idx.to_le_bytes());
+    buf[0x168..0x16c].copy_from_slice(&(logical_len as u32).to_le_bytes());
+    let joaat = compute_asav_header_joaat(&buf)?;
+    buf[0x160..0x164].copy_from_slice(&joaat.to_le_bytes());
+
+    if !cipher.mac_sign(&mut buf) {
+        bail!("ASAV MAC signing failed for converted version {version}");
+    }
+    if !cipher.mac_verify(&mut buf) {
+        bail!("ASAV MAC verification failed after re-signing (version {version})");
+    }
+
+    if let Some(parent) = output.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    // PS5 Autosave (SARC0015 / memory.dat) is zero-padded to a fixed 2 MiB image.
+    const PS5_AUTOSAVE_SIZE: usize = 2 * 1024 * 1024;
+    if version == 1 && slot_idx == 15 && buf.len() < PS5_AUTOSAVE_SIZE {
+        let mut padded = buf.clone();
+        padded.resize(PS5_AUTOSAVE_SIZE, 0);
+        std::fs::write(output, &padded)?;
+    } else {
+        std::fs::write(output, &buf)?;
+    }
+
+    if let Some(b1_path) = blob1 {
+        let b1 = build_blob1_from_asav(&buf)?;
+        if let Some(parent) = b1_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(b1_path, &b1)?;
+    }
+    println!(
+        "converted_ok=true src_version={src_version} dst_version={version} slot={slot_upper} bytes={logical_len}"
+    );
     Ok(())
 }
 
@@ -1627,5 +1797,25 @@ mod tests {
         assert_eq!(stored_b0, joaat_signed(&blob0, 0));
         assert_eq!(stored_hdr, compute_blob1_header_hash(&updated));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_blob1_from_asav_matches_sgh_chain() {
+        let mut asav = vec![0u8; 0x200];
+        asav[0..4].copy_from_slice(b"ASAV");
+        asav[0x04..0x08].copy_from_slice(&2u32.to_le_bytes());
+        asav[0x18..0x1c].copy_from_slice(&0x190u32.to_le_bytes());
+        asav[0x1c..0x20].copy_from_slice(&0x300u32.to_le_bytes());
+        asav[0x20..0x28].copy_from_slice(&1_730_000_000u64.to_le_bytes());
+        asav[0x28..0x30].copy_from_slice(b"T\0e\0s\0t\0");
+        asav[0x154..0x158].copy_from_slice(&0x1234_5678u32.to_le_bytes());
+
+        let b1 = build_blob1_from_asav(&asav).unwrap();
+        assert_eq!(b1.len(), 0x128);
+        assert_eq!(u32::from_le_bytes(b1[0..4].try_into().unwrap()), 6);
+        assert_eq!(u32::from_le_bytes(b1[4..8].try_into().unwrap()), 0x200);
+        assert_eq!(u32::from_le_bytes(b1[8..12].try_into().unwrap()), joaat_signed(&asav, 0));
+        assert_eq!(u32::from_le_bytes(b1[12..16].try_into().unwrap()), compute_blob1_header_hash(&b1));
+        assert_eq!(&b1[0x24..0x2c], b"T\0e\0s\0t\0");
     }
 }

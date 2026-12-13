@@ -173,6 +173,7 @@ pub(crate) struct Glyph {
 fn key_label(virtual_key: u8) -> Option<&'static str> {
     const LETTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
     const DIGITS: &str = "0123456789";
+    const NUMPADS: [&str; 10] = ["N0", "N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9"];
     Some(match virtual_key {
         0x01 => "LMB",
         0x02 => "RMB",
@@ -198,6 +199,7 @@ fn key_label(virtual_key: u8) -> Option<&'static str> {
         VK_DOWN => "\u{2193}",
         0x2D => "Ins",
         0x2E => "Del",
+        0x60..=0x69 => NUMPADS[usize::from(virtual_key - 0x60)],
         0x70 => "F1",
         0x71 => "F2",
         0x72 => "F3",
@@ -210,6 +212,17 @@ fn key_label(virtual_key: u8) -> Option<&'static str> {
         0x79 => "F10",
         0x7A => "F11",
         0x7B => "F12",
+        0xBA => ";",
+        0xBB => "=",
+        0xBC => ",",
+        0xBD => "-",
+        0xBE => ".",
+        0xBF => "/",
+        0xC0 => "`",
+        0xDB => "[",
+        0xDC => "\\",
+        0xDD => "]",
+        0xDE => "'",
         b'0'..=b'9' => {
             let at = usize::from(virtual_key - b'0');
             DIGITS.get(at..=at)?
@@ -1132,6 +1145,23 @@ mod tests {
     fn a_label_with_a_character_without_a_glyph_is_not_drawn() {
         assert_eq!(label(&["A", "B"], &squares("A")), None);
         assert_eq!(label(&[], &squares("A")), None);
+    }
+
+    #[test]
+    fn hybrid_rdr2_gtav_keys_and_numpad_punctuation_have_prompt_labels() {
+        for vk in [
+            b'W', b'A', b'S', b'D', b'R', b'F', b'E', b'Q', b'C', b'V',
+            0xA0, 0x20, 0x09, 0xA2, 0x14, 0x01, 0x02, 0x04, 0x1B,
+            0x26, 0x28, 0x25, 0x27,
+            0x60, 0x69, 0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, 0xC0, 0xDB, 0xDC, 0xDD, 0xDE,
+        ] {
+            assert!(key_label(vk).is_some(), "missing prompt key_label for VK {vk:#x}");
+        }
+        assert_eq!(key_label(0x60), Some("N0"));
+        assert_eq!(key_label(0x69), Some("N9"));
+        assert_eq!(key_label(0xA2), Some("Ctrl"));
+        assert_eq!(key_label(b'C'), Some("C"));
+        assert_eq!(key_label(b'F'), Some("F"));
     }
 
     #[test]

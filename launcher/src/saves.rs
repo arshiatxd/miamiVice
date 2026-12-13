@@ -75,6 +75,10 @@ pub struct SaveEditorDraft {
     pub pos_x: f64,
     pub pos_y: f64,
     pub pos_z: f64,
+    pub pos_x_orig: f64,
+    pub pos_y_orig: f64,
+    pub pos_z_orig: f64,
+    pub teleport_enabled: bool,
     pub clock_hour: i64,
     pub clock_min: i64,
     pub clock_sec: i64,
@@ -94,6 +98,13 @@ pub struct SaveEditorDraft {
     pub cheats_found: usize,
     pub cheats_unlocked: usize,
     pub cheats_before_story_end: bool,
+    pub map_regions_found: usize,
+    pub map_regions_total: usize,
+    pub reveal_map: bool,
+    pub tracker_removal_unlocked: bool,
+    pub unlock_tracker_removal: bool,
+    pub vehicles_count: usize,
+    pub vehicles: Vec<(String, String)>,
     pub refill_ammo: bool,
     pub max_consumables: bool,
     pub full_armour: bool,
@@ -155,6 +166,10 @@ impl Default for SaveEditorDraft {
             pos_x: 0.0,
             pos_y: 0.0,
             pos_z: 0.0,
+            pos_x_orig: 0.0,
+            pos_y_orig: 0.0,
+            pos_z_orig: 0.0,
+            teleport_enabled: false,
             clock_hour: 12,
             clock_min: 0,
             clock_sec: 0,
@@ -172,6 +187,13 @@ impl Default for SaveEditorDraft {
             cheats_found: 0,
             cheats_unlocked: 0,
             cheats_before_story_end: false,
+            map_regions_found: 0,
+            map_regions_total: 889,
+            reveal_map: false,
+            tracker_removal_unlocked: false,
+            unlock_tracker_removal: false,
+            vehicles_count: 0,
+            vehicles: Vec::new(),
             refill_ammo: false,
             max_consumables: false,
             full_armour: false,
@@ -639,16 +661,19 @@ pub fn parse_inspect_output(stdout: &str, slot: &SaveSlot) -> SaveEditorDraft {
             "pos_x" => {
                 if let Ok(x) = v.parse::<f64>() {
                     d.pos_x = x;
+                    d.pos_x_orig = x;
                 }
             }
             "pos_y" => {
                 if let Ok(x) = v.parse::<f64>() {
                     d.pos_y = x;
+                    d.pos_y_orig = x;
                 }
             }
             "pos_z" => {
                 if let Ok(x) = v.parse::<f64>() {
                     d.pos_z = x;
+                    d.pos_z_orig = x;
                 }
             }
             "clock_hour" => {
@@ -707,6 +732,27 @@ pub fn parse_inspect_output(stdout: &str, slot: &SaveSlot) -> SaveEditorDraft {
             }
             "cheats_before_story_end" => d.cheats_before_story_end = v == "true",
             "cheat" => d.cheats.extend(parse_cheat(v)),
+            "map_regions_found" => {
+                if let Ok(x) = v.parse::<usize>() {
+                    d.map_regions_found = x;
+                }
+            }
+            "map_regions_total" => {
+                if let Ok(x) = v.parse::<usize>() {
+                    d.map_regions_total = x.max(1);
+                }
+            }
+            "tracker_removal_unlocked" => d.tracker_removal_unlocked = v == "true",
+            "vehicles_count" => {
+                if let Ok(x) = v.parse::<usize>() {
+                    d.vehicles_count = x;
+                }
+            }
+            "vehicle" => {
+                if let Some((slot_h, item_h)) = v.split_once('|') {
+                    d.vehicles.push((slot_h.trim().to_owned(), item_h.trim().to_owned()));
+                }
+            }
             _ => {}
         }
     }
@@ -755,7 +801,11 @@ pub fn inspect_save_slot(
     Ok(parse_inspect_output(&stdout, slot))
 }
 
+/// Raises Lucia & Jason skill slots `[9, 10, 13, 15, 19, 20, 35]` to 99 and special meter slot `24`
+/// to 100 while preserving slot `14` (`BodyWeight`) and all story/physique attributes intact.
 pub fn max_attr_list(csv: &str) -> Option<String> {
+    const SKILL_SLOTS: [usize; 7] = [9, 10, 13, 15, 19, 20, 35];
+    const SPECIAL_SLOT: usize = 24;
     let mut vals: Vec<i64> = csv
         .split(',')
         .filter_map(|t| t.trim().parse::<i64>().ok())
@@ -763,9 +813,20 @@ pub fn max_attr_list(csv: &str) -> Option<String> {
     if vals.is_empty() {
         return None;
     }
-    for v in &mut vals {
-        if *v >= 0 && *v < 100 {
-            *v = 100;
+    if vals.len() >= 36 {
+        for &idx in &SKILL_SLOTS {
+            if vals[idx] < 99 {
+                vals[idx] = 99;
+            }
+        }
+        if vals[SPECIAL_SLOT] < 100 {
+            vals[SPECIAL_SLOT] = 100;
+        }
+    } else {
+        for (idx, v) in vals.iter_mut().enumerate() {
+            if idx != 14 && *v >= 0 && *v < 99 {
+                *v = 99;
+            }
         }
     }
     Some(
@@ -847,10 +908,20 @@ pub fn apply_save_stats(
         (draft.full_armour, "--full-armour"),
         (draft.unlock_cheats, "--unlock-cheats"),
         (draft.cheats_early, "--cheats-before-story-end"),
+        (draft.reveal_map, "--reveal-map"),
+        (draft.unlock_tracker_removal, "--unlock-tracker-removal"),
     ] {
         if on {
             cmd.arg(flag);
         }
+    }
+    let pos_changed = (draft.pos_x - draft.pos_x_orig).abs() > 0.01
+        || (draft.pos_y - draft.pos_y_orig).abs() > 0.01
+        || (draft.pos_z - draft.pos_z_orig).abs() > 0.01;
+    if draft.teleport_enabled || pos_changed {
+        cmd.args(["--pos-x", &format!("{:.6}", draft.pos_x)]);
+        cmd.args(["--pos-y", &format!("{:.6}", draft.pos_y)]);
+        cmd.args(["--pos-z", &format!("{:.6}", draft.pos_z)]);
     }
 
     let l_attrs = if draft.max_lucia_jason_attrs {
@@ -922,6 +993,318 @@ pub fn apply_save_stats(
     inspect_save_slot(runtime_exe, game_exe, slot)
 }
 
+// --- PS5 / Xbox / MiamiVice Save Conversion & Landmarks ---
+
+/// Curated Leonida coordinates from `NotHGM/save-garage` (`engine/teleportdata.py`).
+pub const LEONIDA_SPOTS: [(&str, f64, f64, f64); 8] = [
+    ("Vice City · Ocean View / Dirty Work", -172.684982, 1051.723267, 6.743542),
+    ("Vice City · Downtown (End of the Road)", -1206.411621, -1910.605469, 3.866677),
+    ("Vice City · East Side Pier", 1947.553345, 1121.169434, 5.133718),
+    ("Vice City · High-Rise Rooftop", -15.996575, -930.735229, 184.291718),
+    ("Vice City · Delivery Method", -1268.618530, -1006.421753, 2.857897),
+    ("Vice City · West Approach", -2158.790283, -922.129944, 10.135620),
+    ("Vice City · North Docks", 1776.660278, 1139.043335, 3.450235),
+    ("Vice City · Hidden Charges", -729.133789, -499.360962, 3.894170),
+];
+
+/// Supported external export formats for a MiamiVice story save slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveExportFormat {
+    Ps5,
+    Xbox,
+    PortableZip,
+}
+
+fn runtime_cwd(runtime_exe: &Path) -> Option<PathBuf> {
+    runtime_exe
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .map(Path::to_path_buf)
+}
+
+fn unwrap_slayer_if_needed(bytes: &[u8]) -> Option<Vec<u8>> {
+    if !bytes.starts_with(b"SLAYER1\0") || bytes.len() < 12 {
+        return None;
+    }
+    let mut at = 12usize;
+    while at + 4 <= bytes.len() {
+        let name_len = u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?) as usize;
+        at += 4;
+        at = at.checked_add(name_len)?;
+        let data_len = u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?) as usize;
+        at += 8;
+        let payload = bytes.get(at..at.checked_add(data_len)?)?;
+        if is_story_asav(payload) {
+            return Some(payload.to_vec());
+        }
+        at += data_len;
+    }
+    None
+}
+
+fn is_story_asav(bytes: &[u8]) -> bool {
+    bytes.len() >= ASAV_HEADER_MIN
+        && &bytes[0..4] == ASAV_MAGIC
+        && u32::from_le_bytes(bytes[0x08..0x0C].try_into().unwrap_or([0; 4])) == 1
+}
+
+fn find_story_asav_file(root: &Path, depth: usize) -> Option<(PathBuf, u32)> {
+    if depth > 6 {
+        return None;
+    }
+    if root.is_file() {
+        let bytes = fs::read(root).ok()?;
+        let effective = unwrap_slayer_if_needed(&bytes).unwrap_or(bytes);
+        if is_story_asav(&effective) {
+            let ver = u32::from_le_bytes(effective[0x04..0x08].try_into().unwrap_or([0; 4]));
+            return Some((root.to_path_buf(), ver));
+        }
+        return None;
+    }
+    let entries = fs::read_dir(root).ok()?;
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for p in paths {
+        if let Some(hit) = find_story_asav_file(&p, depth + 1) {
+            return Some(hit);
+        }
+    }
+    None
+}
+
+fn write_zip_from_dir(src_dir: &Path, dest_zip: &Path) -> Result<(), String> {
+    let q = |p: &Path| p.display().to_string().replace('\'', "''");
+    if dest_zip.exists() {
+        let _ = fs::remove_file(dest_zip);
+    }
+    if let Some(parent) = dest_zip.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Creating folder: {e}"))?;
+    }
+    let ps = format!(
+        "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::CreateFromDirectory('{}', '{}', [IO.Compression.CompressionLevel]::Optimal, $false)",
+        q(src_dir),
+        q(dest_zip)
+    );
+    let mut cmd = std::process::Command::new("powershell");
+    cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps]);
+    let out = run_hidden_command(cmd).map_err(|e| format!("Packing archive failed: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("Packing archive failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(())
+}
+
+/// Imports a PS5 (`memory.dat` / `SARC*` / `chives.dat`), Xbox (`Save Game Data` / `.zip`), or PC/Whiplash
+/// story save into `target_slot` (`SARC0000..SARC0015`) inside `cfg_data_root`, auto-backing up first.
+pub fn import_external_save(
+    runtime_exe: &Path,
+    game_exe: &Path,
+    inv: &SaveInventory,
+    cfg_data_root: &str,
+    source_path: &Path,
+    target_slot: &str,
+) -> Result<String, String> {
+    if !runtime_exe.is_file() {
+        return Err(format!("Missing runtime binary: {}", runtime_exe.display()));
+    }
+    if !game_exe.is_file() {
+        return Err(format!("Missing title executable: {}", game_exe.display()));
+    }
+    if !source_path.exists() {
+        return Err(format!("Save source not found: {}", source_path.display()));
+    }
+    let tmp = std::env::temp_dir().join(format!("mivc_save_import_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).map_err(|e| format!("Creating temp staging dir: {e}"))?;
+
+    let result = (|| {
+        let search_root = if source_path.is_file()
+            && source_path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+        {
+            let unpack_dir = tmp.join("unpacked");
+            let ps = crate::unzip::powershell_command(source_path, &unpack_dir);
+            let mut ucmd = std::process::Command::new("powershell");
+            ucmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps]);
+            let uout = run_hidden_command(ucmd).map_err(|e| format!("Unpacking save archive: {e}"))?;
+            if !uout.status.success() {
+                return Err(format!("Unpacking save archive failed: {}", String::from_utf8_lossy(&uout.stderr).trim()));
+            }
+            unpack_dir
+        } else {
+            source_path.to_path_buf()
+        };
+
+        let (found_file, src_ver) = find_story_asav_file(&search_root, 0)
+            .ok_or_else(|| "No valid GTA VI story save (ASAV kind=1 / SLAYER1) was found at that path.".to_owned())?;
+        let raw_bytes = fs::read(&found_file).map_err(|e| format!("Reading {}: {e}", found_file.display()))?;
+        let input_asav = if let Some(unwrapped) = unwrap_slayer_if_needed(&raw_bytes) {
+            let p = tmp.join("unwrapped_asav.bin");
+            fs::write(&p, &unwrapped).map_err(|e| format!("Staging unwrapped ASAV: {e}"))?;
+            p
+        } else {
+            found_file
+        };
+
+        if inv.active_saves_dir.is_some() {
+            let _ = backup_all_saves(inv)?;
+        }
+
+        let out_0 = tmp.join("0");
+        let out_1 = tmp.join("1");
+        let mut cmd = std::process::Command::new(runtime_exe);
+        if let Some(dir) = runtime_cwd(runtime_exe) {
+            cmd.current_dir(dir);
+        }
+        cmd.args(["save-tool", "convert", "--exe"])
+            .arg(game_exe)
+            .arg("--input")
+            .arg(&input_asav)
+            .args(["--target-platform", "mivc", "--slot", target_slot])
+            .arg("--output")
+            .arg(&out_0)
+            .arg("--blob1")
+            .arg(&out_1);
+        let out = run_hidden_command(cmd).map_err(|e| format!("Running save-tool convert: {e}"))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(format!("Save conversion failed: {}", err.trim()));
+        }
+
+        let b0 = fs::read(&out_0).map_err(|e| format!("Reading converted save payload: {e}"))?;
+        let b1 = fs::read(&out_1).map_err(|e| format!("Reading converted header blob: {e}"))?;
+        let display_title = if b0.len() >= 0x128 {
+            let t = read_utf16le_z(&b0[0x28..0x128]);
+            if t.is_empty() { target_slot.to_owned() } else { t }
+        } else {
+            target_slot.to_owned()
+        };
+
+        let provider = inv
+            .active_saves_dir
+            .as_deref()
+            .and_then(crate::xboxsaves::provider_dir)
+            .unwrap_or_else(|| {
+                Path::new(cfg_data_root)
+                    .join("7952987A")
+                    .join("saves")
+                    .join("0009000000000001")
+                    .join("00000000-0000-0000-0000-00007952987a")
+            });
+        crate::xboxsaves::write_container(
+            &provider,
+            target_slot,
+            &display_title,
+            &[("Save Game Data".into(), b0), ("Save Game Header".into(), b1)],
+        )
+        .map_err(|e| format!("Writing converted container: {e}"))?;
+
+        let src_label = match src_ver {
+            1 => "PS5",
+            2 => "Xbox / PC",
+            _ => "ASAV",
+        };
+        Ok(format!(
+            "Converted {src_label} save (\"{display_title}\") into {target_slot}. Previous saves backed up first."
+        ))
+    })();
+
+    let _ = fs::remove_dir_all(&tmp);
+    result
+}
+
+/// Exports an existing MiamiVice save slot to PS5 (ASAV v1), Xbox connected-storage zip, or Portable PC zip.
+pub fn export_slot_as(
+    runtime_exe: &Path,
+    game_exe: &Path,
+    slot: &SaveSlot,
+    format: SaveExportFormat,
+    dest_path: &Path,
+) -> Result<String, String> {
+    if format == SaveExportFormat::PortableZip {
+        let tmp = std::env::temp_dir().join(format!("mivc_save_exp_pc_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let folder = crate::xboxsaves::container_folder(&slot.slot_id);
+        let (_, vdir) = latest_version_dir(&slot.container_dir)
+            .ok_or_else(|| "No version directory found in selected slot.".to_owned())?;
+        let dst = tmp
+            .join("7952987A")
+            .join("saves")
+            .join("0009000000000001")
+            .join("00000000-0000-0000-0000-00007952987a")
+            .join(folder)
+            .join(format!("v{}", slot.version_num.max(1)));
+        let res = copy_dir_recursive(&vdir, &dst)
+            .map_err(|e| format!("Staging PC export: {e}"))
+            .and_then(|()| write_zip_from_dir(&tmp, dest_path));
+        let _ = fs::remove_dir_all(&tmp);
+        res?;
+        return Ok(format!("Exported {} portable PC save archive to {}", slot.slot_id, dest_path.display()));
+    }
+
+    if !runtime_exe.is_file() || !game_exe.is_file() {
+        return Err("Runtime binary and title executable must be valid to convert and re-sign saves.".to_owned());
+    }
+    let (blob0, _) = slot_blob_paths(slot)?;
+    let tmp = std::env::temp_dir().join(format!("mivc_save_exp_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).map_err(|e| format!("Creating export temp dir: {e}"))?;
+
+    let result = (|| {
+        match format {
+            SaveExportFormat::Ps5 => {
+                if let Some(parent) = dest_path.parent() {
+                    fs::create_dir_all(parent).map_err(|e| format!("Creating output folder: {e}"))?;
+                }
+                let mut cmd = std::process::Command::new(runtime_exe);
+                if let Some(dir) = runtime_cwd(runtime_exe) {
+                    cmd.current_dir(dir);
+                }
+                cmd.args(["save-tool", "convert", "--exe"])
+                    .arg(game_exe)
+                    .arg("--input")
+                    .arg(&blob0)
+                    .args(["--target-platform", "ps5", "--slot", &slot.slot_id])
+                    .arg("--output")
+                    .arg(dest_path);
+                let out = run_hidden_command(cmd).map_err(|e| format!("Running save-tool convert: {e}"))?;
+                if !out.status.success() {
+                    return Err(format!("PS5 export failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+                }
+                Ok(format!("Converted & exported {} as PS5 save to {}", slot.slot_id, dest_path.display()))
+            }
+            SaveExportFormat::Xbox => {
+                let slot_dir = tmp.join(&slot.slot_id);
+                let out_data = slot_dir.join("Save Game Data");
+                let out_hdr = slot_dir.join("Save Game Header");
+                let mut cmd = std::process::Command::new(runtime_exe);
+                if let Some(dir) = runtime_cwd(runtime_exe) {
+                    cmd.current_dir(dir);
+                }
+                cmd.args(["save-tool", "convert", "--exe"])
+                    .arg(game_exe)
+                    .arg("--input")
+                    .arg(&blob0)
+                    .args(["--target-platform", "xbox", "--slot", &slot.slot_id])
+                    .arg("--output")
+                    .arg(&out_data)
+                    .arg("--blob1")
+                    .arg(&out_hdr);
+                let out = run_hidden_command(cmd).map_err(|e| format!("Running save-tool convert: {e}"))?;
+                if !out.status.success() {
+                    return Err(format!("Xbox export failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+                }
+                write_zip_from_dir(&tmp, dest_path)?;
+                Ok(format!("Exported {} as Xbox connected-storage zip to {}", slot.slot_id, dest_path.display()))
+            }
+            SaveExportFormat::PortableZip => unreachable!(),
+        }
+    })();
+
+    let _ = fs::remove_dir_all(&tmp);
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -952,5 +1335,36 @@ mod tests {
         assert_eq!(d.cheats[0].name, "$250,000");
         assert_eq!(d.cheats[1].state, "off");
         assert!(!d.refill_ammo && !d.unlock_cheats);
+    }
+
+    #[test]
+    fn max_attr_list_preserves_bodyweight_slot_14_and_raises_skills() {
+        let mut attrs = vec!["10"; 37];
+        attrs[14] = "42";
+        let out = max_attr_list(&attrs.join(",")).unwrap();
+        let parts: Vec<&str> = out.split(',').collect();
+        assert_eq!(parts.len(), 37);
+        assert_eq!(parts[14], "42");
+        assert_eq!(parts[9], "99");
+        assert_eq!(parts[24], "100");
+        assert_eq!(parts[35], "99");
+    }
+
+    #[test]
+    fn slayer_unwrapper_finds_nested_story_asav() {
+        let mut fake_asav = vec![0u8; ASAV_HEADER_MIN + 16];
+        fake_asav[0..4].copy_from_slice(b"ASAV");
+        fake_asav[0x04..0x08].copy_from_slice(&1u32.to_le_bytes());
+        fake_asav[0x08..0x0C].copy_from_slice(&1u32.to_le_bytes());
+
+        let mut slayer = b"SLAYER1\0\x01\x00\x00\x00".to_vec();
+        let name = b"SARC0000";
+        slayer.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        slayer.extend_from_slice(name);
+        slayer.extend_from_slice(&(fake_asav.len() as u64).to_le_bytes());
+        slayer.extend_from_slice(&fake_asav);
+
+        let extracted = unwrap_slayer_if_needed(&slayer).unwrap();
+        assert_eq!(extracted, fake_asav);
     }
 }
