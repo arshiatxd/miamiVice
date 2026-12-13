@@ -55,6 +55,25 @@ pub enum PipelinesFrom {
     Settings,
 }
 
+// --- Client Preflight Overlay Env ---
+
+/// Returns whether the in-game preflight warning overlay is enabled (`MIVC_PREFLIGHT_OVERLAY`).
+/// Enabled by default; `"0"`, `"off"`, `"false"`, or `"hidden"` suppress it.
+pub fn preflight_overlay_enabled() -> bool {
+    preflight_overlay_from_env(crate::env("MIVC_PREFLIGHT_OVERLAY").ok().as_deref())
+}
+
+/// Evaluates `MIVC_PREFLIGHT_OVERLAY` text into an enabled flag.
+pub fn preflight_overlay_from_env(raw: Option<&str>) -> bool {
+    let Some(val) = raw.map(str::trim).filter(|v| !v.is_empty()) else {
+        return true;
+    };
+    !matches!(
+        val.to_ascii_lowercase().as_str(),
+        "0" | "off" | "false" | "no" | "hidden"
+    )
+}
+
 /// Resolves pipeline cache override directory from `MIVC_PIPELINE_CACHE_DIR` or settings file.
 pub fn pipelines_override(env: Option<&OsStr>, setting: Option<&str>) -> Option<(PathBuf, PipelinesFrom)> {
     if let Some(dir) = env.filter(|v| !v.is_empty()) {
@@ -210,6 +229,18 @@ mod tests {
         let inside = Path::new(env!("CARGO_MANIFEST_DIR")).join("pipelines-never-made");
         assert!(cache_dir_at(&inside).is_err());
         assert!(!inside.exists());
+    }
+
+    #[test]
+    fn preflight_overlay_env_defaults_on_and_honors_disable_tokens() {
+        assert!(preflight_overlay_from_env(None));
+        assert!(preflight_overlay_from_env(Some("")));
+        assert!(preflight_overlay_from_env(Some("1")));
+        assert!(preflight_overlay_from_env(Some("on")));
+        assert!(preflight_overlay_from_env(Some("true")));
+        for off in ["0", "off", "OFF", "false", "no", "hidden", "  0  "] {
+            assert!(!preflight_overlay_from_env(Some(off)), "{off:?}");
+        }
     }
 }
 

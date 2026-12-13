@@ -106,7 +106,12 @@ pub fn set_mode(new_mode: Mode) {
 }
 
 /// Cycles `Hidden -> Compact -> Detailed -> Hidden`.
+/// When the client-preflight banner is visible and `F9` triggered this toggle,
+/// it dismisses the banner cleanly instead of opening the performance HUD.
 pub fn toggle() {
+    if super::preflight::handle_perf_toggle_if_f9() {
+        return;
+    }
     let current = mode();
     set_mode(current.next());
 }

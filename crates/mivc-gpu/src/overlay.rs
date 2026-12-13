@@ -17,6 +17,13 @@
 pub mod canvas;
 mod font;
 pub mod perf;
+pub mod preflight;
+
+pub use preflight::{
+    PreflightCode, PreflightSeverity, PreflightWarning, dismiss as dismiss_preflight,
+    is_shown as is_preflight_shown, set_warnings as set_preflight_warnings,
+    warnings as preflight_warnings,
+};
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -149,9 +156,10 @@ enum Place {
     Middle = 0,
     Corner = 1,
     Top = 2,
+    TopRight = 3,
 }
 
-const PLACES: [Place; 3] = [Place::Middle, Place::Corner, Place::Top];
+const PLACES: [Place; 4] = [Place::Middle, Place::Corner, Place::Top, Place::TopRight];
 
 /// A place's panel: whether it shows, and the panel with its number (one
 /// more at each show, over all places).
@@ -172,7 +180,7 @@ enum Content {
     Painted(Painter),
 }
 
-static SLOTS: [Slot; 3] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; 3];
+static SLOTS: [Slot; 4] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; 4];
 /// Whether any panel shows: the one thing the present reads while none does.
 static SHOWN: AtomicBool = AtomicBool::new(false);
 /// Held while a place's flag and [`SHOWN`] change together, so that one
@@ -274,6 +282,17 @@ pub(crate) fn show_at_top(panel: Panel) {
 /// Shows no panel at the top from the next present on.
 pub(crate) fn hide_top() {
     take_away(Place::Top);
+}
+
+/// Shows an alpha-blended painted picture in the top right corner from the
+/// next present on.
+pub(crate) fn show_in_top_right_painted(painter: Painter) {
+    put_content(Place::TopRight, Content::Painted(painter));
+}
+
+/// Shows no panel in the top right corner from the next present on.
+pub(crate) fn hide_top_right() {
+    take_away(Place::TopRight);
 }
 
 /// Whether a panel is to be drawn.
@@ -989,7 +1008,7 @@ mod copy {
         ((dpi as f32 / 96.0 * AT_96_DPI * stretch * 8.0).round() / 8.0).clamp(0.5, 4.0)
     }
 
-    static DRAWN: [Mutex<Option<Drawn>>; 3] = [const { Mutex::new(None) }; 3];
+    static DRAWN: [Mutex<Option<Drawn>>; 4] = [const { Mutex::new(None) }; 4];
 
     fn texel(format: DXGI_FORMAT) -> Option<Texel> {
         Some(match format {
@@ -1014,6 +1033,7 @@ mod copy {
         width: u32,
         height: u32,
     ) -> Option<Vec<ID3D12Resource>> {
+        super::preflight::poll_f9_dismiss();
         let texel = texel(format)?;
         let buffers: Vec<ID3D12Resource> = PLACES
             .iter()
@@ -1050,7 +1070,7 @@ mod copy {
                     (s > 0).then_some(())?;
                     (raster(panel, Look::menu(s)), 0)
                 }
-                Place::Corner | Place::Top => {
+                Place::Corner | Place::Top | Place::TopRight => {
                     let mut s = corner_scale(height);
                     let mut look = Look::corner(s);
                     let (w, h) = size(panel, &look);
@@ -1088,7 +1108,7 @@ mod copy {
                 d.number = number;
                 d.inset = match place {
                     Place::Middle => 0,
-                    Place::Corner | Place::Top => {
+                    Place::Corner | Place::Top | Place::TopRight => {
                         (16.0 * (height as f32 / 1080.0)).round().clamp(8.0, 48.0) as u32
                     }
                 };
@@ -1132,6 +1152,7 @@ mod copy {
                 (inset, inset)
             }
             Place::Top => ((width - f.Width) / 2, inset),
+            Place::TopRight => (width - f.Width - inset, inset),
         };
         let from = D3D12_TEXTURE_COPY_LOCATION {
             // SAFETY: a borrowed pointer the location never releases.
@@ -1177,6 +1198,10 @@ mod copy {
                 (inset, inset)
             }
             Place::Top => ((width - f.Width) / 2, d.inset.min(height - f.Height)),
+            Place::TopRight => {
+                let inset = d.inset.min(width - f.Width).min(height - f.Height);
+                (width - f.Width - inset, inset)
+            }
         };
         super::blend::draw(host, list, back, format, (width, height), buffer, f.RowPitch, at, (f.Width, f.Height))
             .then(|| buffer.clone())

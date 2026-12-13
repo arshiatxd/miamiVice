@@ -93,7 +93,9 @@ pub fn run(
         keep.as_deref(),
     ));
     let images = cfg.cache_subdir("images")?;
-    mivc_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?, pipelines_dir(&cfg, &settings)?);
+    let shaders_dir = cfg.cache_subdir("shaders")?;
+    let pipelines_cache_dir = pipelines_dir(&cfg, &settings)?;
+    mivc_hle::modules::d3d12x::use_shader_cache(shaders_dir.clone(), pipelines_cache_dir.clone());
     // Our replacement shaders, before the title starts.
     mivc_hle::modules::d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
     // DirectStorage's decoded results, beside the translations.
@@ -237,6 +239,15 @@ pub fn run(
     mivc_hle::modules::placement::start();
     // The settings file before the hooks that read it.
     mivc_hle::settings::load(mivc_hle::runtime::title().settings_file());
+    // --- Client Preflight Overlay ---
+    crate::advisor::check_preflight(&crate::advisor::PreflightContext {
+        exe_path: std::env::current_exe().ok(),
+        title_dir: title_dir.to_path_buf(),
+        shader_cache_dir: Some(shaders_dir),
+        pipeline_cache_dir: Some(pipelines_cache_dir),
+        settings_path: mivc_hle::runtime::title().settings_file(),
+        series_x: matches!(console, Console::SeriesX),
+    });
     if let Some(res) = mivc_hle::settings::requested_resolution() {
         let series_s = matches!(console, Console::SeriesS);
         if matches!(res, (3440, 1440) | (5120, 1440)) {
