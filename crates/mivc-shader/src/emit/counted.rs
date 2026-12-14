@@ -1,24 +1,5 @@
 //! Loops that count to a literal: a loop whose one back edge is taken on a
 //! compare of a counter with a constant, where the counter starts at a
-//! constant and is stepped by a constant once a pass, ends after a number
-//! of passes the code states. The lowering leaves the iteration limit
-//! (`lower::LOOP_LIMIT`) off such a loop: the limit is for a loop whose end
-//! depends on data, and it cut these short where the title counts past it
-//! (three pixel programs that take 1,024 samples a pixel were left after
-//! 128: a run's loop report).
-//!
-//! The shape, on the IR's values: the header has one back edge, from a
-//! block that ends in `s_cbranch_scc0` or `s_cbranch_scc1`; SCC there is
-//! made by `s_cmp_*` or `s_cmpk_*` (32 bits) of a value with a constant;
-//! that value is one of the header's joins plus a constant (through
-//! `s_add_*`, `s_sub_*`, `s_addk_i32` of constants and plain copies: a
-//! loop the title's compiler unrolled steps its counter several times a
-//! pass), and the join takes a constant from every entry and itself plus a
-//! constant from the back edge. The values are SSA, so each is that
-//! function of the join wherever its instruction stands in the loop; a
-//! scalar instruction runs in every thread that reaches it
-//! (`structure::Structured::guards`), so every thread makes the same
-//! passes.
 
 use std::collections::HashMap;
 

@@ -1,29 +1,4 @@
 //! The display planes of a present, drawn into the window's back buffer.
-//!
-//! The title hands the display one or two planes with each present
-//! (`frame_end`): its back buffer, and, where its video settings ask for a
-//! user interface of its own size (its Series S preset does), a second
-//! back buffer that its HUD phase draws the whole interface into: start
-//! screen, menus, map, HUD (`pass_rphase_hud_postfx_q`; with one plane it
-//! draws the interface into a target of its own and lays that over its
-//! back buffer itself). Each plane covers the whole screen (the placement
-//! it passes is the constant 0, 0, 1, 1) whatever its size, and the
-//! console's display lays them over each other.
-//!
-//! Here the window's back buffer is the screen: every plane is drawn over
-//! all of it, stretched if it is of another size, the base plane as it is
-//! and each other one, in the order the title gives them, blended over what
-//! is there by its alpha. The blend takes the plane's colours as already
-//! weighted by its alpha (one, one minus alpha): that is what blending
-//! interface elements into a cleared target leaves in it.
-//!
-//! The base is the first plane, except under an HDR output mode with two
-//! planes: there `frame_end` gives the interface first (sRGB, 8 bits) and
-//! the scene second (HDR10 colour space, 10 bits), and the scene is the
-//! base, the interface blended over it (`queue::base_plane`).
-//!
-//! Not read in the title: the blend its own one-plane path uses for the
-//! same picture.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -292,15 +267,6 @@ impl Pass {
 
 /// Records into `list`, a list of the layer's own, the draw of `plane`
 /// over all of `back`: `back` a render target of `size` and `format`,
-/// `plane` readable by pixel shaders and viewed as `viewed`; blended over
-/// what `back` holds (`blend`) or in place of it. The draw sets the list's
-/// descriptor heap, root signature, pipeline, target, viewport, scissor
-/// and topology and puts none of them back. False if nothing was drawn.
-/// Computes an aspect-preserving viewport inside `buf` (`[buf_w, buf_h]`) for a window
-/// client size `win` (`[win_w, win_h]`) so DWM's stretch onto 16:10 (`1920x1200`),
-/// 21:9 (`3440x1440`), or 32:9 (`5120x1440`) monitors produces unstretched square pixels
-/// with black letterbox/pillarbox bars (Issue #22). Returns `None` when the aspect ratio
-/// already matches within 1% (all 16:9 monitors) or when `MIVC_STRETCH=1` is set.
 fn aspect_viewport_for(buf: [u32; 2], win: [u32; 2]) -> Option<D3D12_VIEWPORT> {
     if buf[0] == 0 || buf[1] == 0 || win[0] == 0 || win[1] == 0 {
         return None;
@@ -356,8 +322,6 @@ pub(crate) fn record(
 
 /// As [`record`], into a render target view the caller made of the back
 /// buffer and with its viewport: for a list of another thread's (AMD's swap
-/// chain's present callback, `crate::fsrfg`), which must not share the
-/// host's views.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn record_to(
     host: &crate::host::Host,

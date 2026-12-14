@@ -1,9 +1,4 @@
 //! Rule #1, enforced at runtime: game-derived data never lands in the repo.
-//!
-//! Everything MiamiVice produces from the user's files (converted assets,
-//! prepared images, shader caches, crash dumps) is as much "from the game"
-//! as the files themselves. Every tool that writes such output must call
-//! [`ensure_outside_repo`] on the destination first.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -31,11 +26,6 @@ pub enum PolicyError {
 }
 
 /// Returns `Ok` only if `path` is outside every mivc source tree.
-///
-/// `path` does not have to exist yet. Two checks are made:
-/// 1. it is not below the source tree this binary was built from;
-/// 2. none of its ancestors contains the [`ROOT_MARKER`] file (catches
-///    other clones/copies of the repository).
 pub fn ensure_outside_repo(path: &Path) -> Result<(), PolicyError> {
     let resolved = resolve(path)?;
 

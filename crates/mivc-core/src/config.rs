@@ -246,8 +246,6 @@ mod tests {
 
 /// The folder [`default_dir`] is under: `LOCALAPPDATA`, else
 /// `XDG_CACHE_HOME`, else `.cache` in `HOME`. A value that is empty or not
-/// absolute is as unset, so the folders are never made relative to the
-/// folder the runtime was started in.
 fn default_base(
     local: Option<&std::ffi::OsStr>,
     xdg: Option<&std::ffi::OsStr>,

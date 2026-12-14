@@ -1,17 +1,5 @@
 //! Typed buffer accesses as the console's buffer unit makes them, after
 //! cool_fox 9a6c829d6 (whose `valu_tests` these follow):
-//!
-//! - Normalized buffer codes load as the float nearest their quotient
-//!   (`lower.rs` `norm_quotient`, `exact_norm`; VIctory da82e444). The
-//!   method itself is checked for every code of every width it takes, on
-//!   the CPU, by a model of the emitted arithmetic (`u32` integers,
-//!   conversions of integers below 2^24 to `f32`).
-//! - d16 data through a typed view of an integer format the program picks
-//!   from the view heap keeps its 16 bits (`lower.rs` `integer_view`,
-//!   `shader.rs` `VIEW_INTEGER`; VIctory 4243a96a).
-//!
-//! On Windows, synthetic console programs are translated and run on the
-//! host GPU and on WARP, their results compared bit for bit.
 
 /// `(Q, r)`: `Q = floor(a * 2^32 / d)` as the translation computes it in
 /// 32 bits, `d = 2^w - 1`, and the remainder of `a * (2^32 mod d)` by `d`.
@@ -180,8 +168,6 @@ pub(super) mod gpu {
 
     /// A one-thread console compute program: 4 dwords of root constants in
     /// `s0..s3` (copied to `v1..v4`), the descriptor of a raw buffer from a
-    /// table (user data `s4`) in `s[8:11]`; runs `body`, then stores `v0` to
-    /// byte 0 of the buffer. Translated, and validated where `dxil.dll` is.
     fn build_valu_cs(body: &[u32]) -> HostShader {
         build_cs(body, false)
     }
@@ -374,11 +360,6 @@ pub(super) mod gpu {
 
     /// What the view heap holds besides the raw view of the buffer at slot
     /// 0: at `slot`, a typed view of `format` of 4 elements, and the host's
-    /// table of strides by slot ([`super::super::SLOT_STRIDES`]) its
-    /// `stride` there. An unordered view of the buffer from byte 64 (for
-    /// stores; the translation reads a view the program picks from the heap
-    /// and does not write as a shader resource), or with `read` a shader
-    /// resource view of other memory whose first two dwords are those.
     #[derive(Clone, Copy)]
     pub(in crate::emit) struct Typed {
         slot: u32,
@@ -389,9 +370,6 @@ pub(super) mod gpu {
 
     /// Runs `shader` once per case (the case in its root constants) on
     /// `host`; the dword it stores, per case. The table's list (t252), the
-    /// shifts (t253) and every other root view the translation declares
-    /// read zeros (the table's descriptor is the raw view at heap slot 0),
-    /// but the table of strides, which holds `typed`'s.
     pub(in crate::emit) fn run(host: &Host, shader: &HostShader, cases: &[[u32; 4]], typed: Option<Typed>) -> Result<Vec<u32>, String> {
         let (root, pso) = host.compute_pipeline(shader)?;
         let device = &host.device;
@@ -626,8 +604,6 @@ pub(super) mod gpu {
 
     /// Every normalized code loads as the float nearest its exact quotient,
     /// as the console's buffer unit converts it, not as the host divides:
-    /// unsigned and signed, 8, 10 (the x channel of 2_10_10_10) and 16
-    /// bits, the signed formats' two lowest codes -1.0.
     #[test]
     fn normalized_buffer_formats_load_correctly_rounded_quotients() {
         // (format, bits, signed): 8_UNORM, 16_UNORM, 8_SNORM, 16_SNORM,
@@ -655,8 +631,6 @@ pub(super) mod gpu {
 
     /// A title truncates `x * (2^n - 1)` back to the code it stored (a
     /// material index read from a vertex colour's alpha, as
-    /// `v_mul_legacy_f32` by 255.0 then `v_cvt_u32_f32`): every code comes
-    /// back as itself, which a quotient one ulp low breaks.
     #[test]
     fn normalized_codes_truncate_back_to_themselves() {
         for (format, bits) in [(1u8, 8u32), (7, 16)] {
@@ -676,12 +650,6 @@ pub(super) mod gpu {
 
     /// d16 data through a typed view the program picks from the view heap,
     /// as the face network keeps its tensors (`R16G16B16A16_UINT`): stored
-    /// (`buffer_store_format_d16_xyzw` at element 0 of the unordered view at
-    /// slot 1, then the memory read back raw) and loaded
-    /// (`buffer_load_format_d16_xyzw` of the view at slot 2), each channel's
-    /// 16 bits through a view of an integer format, unsigned or signed, as
-    /// they are; through a float view (`R16G16B16A16_FLOAT`) halves, as
-    /// before.
     #[test]
     fn d16_data_of_integer_views_picked_from_the_heap_keeps_its_bits() {
         use super::super::{VIEW_INTEGER, VIEW_SIGNED};

@@ -1,32 +1,5 @@
 //! The synthetic instructions of [`super::super::sites`](crate::emit::sites) as inline DXIL ray queries
 //! (`AllocateRayQuery`, `TraceRayInline`, `Proceed`, `CommittedStatus`), and the counting
-//! of the sites with a candidate body (diagnostics builds).
-//!
-//! The query of a site without a candidate body, under the instruction's lane guard:
-//!
-//! ```text
-//! ray valid (no NaN among t min, t max, origin, direction; t min <= t max):
-//!     q = AllocateRayQuery(flags); TraceRayInline(q, structure, flags, mask, ray)
-//!     while Proceed(q) {}      (triangles only, all opaque: no candidate to look at)
-//!     hit = CommittedStatus(q) == triangle
-//!     t = CommittedRayT(q)    (when an output gives it)
-//! else: a miss
-//! ```
-//!
-//! A site with a candidate body is a loop the program's own control flow makes
-//! ([`sites`]' substitution); each synthetic instruction of it does one step, under its
-//! lane guard:
-//!
-//! ```text
-//! E (Trace):          q = AllocateRayQuery(flags); traced = guard and ray valid;
-//!                     where traced: TraceRayInline(q, ...)
-//! P (Proceed):        flag = traced and Proceed(q)        (in every lane)
-//! P' (Candidate):     candidate registers and fields from q's candidate getters -> C
-//! J (Commit):         where the decision register holds a commit value:
-//!                     CommitNonOpaqueTriangleHit(q)        -> P
-//! X' (Committed):     outputs and committed fields from q's committed getters, the
-//!                     outputs' values at E where it missed -> X
-//! ```
 
 use super::super::sites::{self, Kind, Meaning, RTAS_VIEWS, SLOT_RT_COUNTS, SLOT_RTAS, SAMPLE_DWORDS, SAMPLE_SITES, SAMPLES_AT, SAMPLES_KEPT, SITE_SAMPLES, SPARES, Synthetic, Tmin, USER_RTAS};
 use super::{Attr, Bin, Cast, Inst, Lower, Reg, Term, V, Why, pred};

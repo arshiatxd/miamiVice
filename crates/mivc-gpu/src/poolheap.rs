@@ -1,60 +1,5 @@
 //! The title's alias pool on the host: its resources' host copies share
 //! memory where the title has them share physical pages.
-//!
-//! The title's render targets, the other textures its passes write and its
-//! pass-lifetime buffers lie in one reservation, the alias pool, whose
-//! address pages show few physical pages: resources whose passes do not
-//! overlap are given the same pages.
-//! A drive as a Series S had 1,739 MiB of addresses over 360 MiB of pages.
-//! A host copy of memory of its own for each resource holds what the
-//! addresses come to, not what the pages do: 1,072 MiB for the 530
-//! resources used in one run, 1,645 for all 644.
-//!
-//! Here the pool's resources are placed in one heap, and two of them
-//! overlap in it only if the title has them share a physical page. That
-//! restriction is what makes the title's own records enough: the title
-//! takes a resource into use by a barrier from the undefined layout, with
-//! the discard flag or a clear behind it for a texture, and at that barrier
-//! puts every resource that shares a page with it back to undefined
-//! (`crate::barriers` passes them unchanged), which is what D3D12 asks of
-//! resources that share memory. Two resources the title does not have
-//! share get no such barriers between them, however far apart their passes
-//! are, so they never overlap here. The title's pages cannot be followed
-//! page by page: it gives a resource pages that are not next to each
-//! other, and a placed resource is one range of its heap. So the layer
-//! packs them itself under the restriction, which came to 387 MiB for
-//! those 530 resources and 476 for the 644.
-//!
-//! **The members** are the title's objects at addresses in the pool
-//! ([`member`], at `crate::resource` `create_at_address`; [`gone`] at their
-//! end). The title places the pool and creates every object of it before
-//! any is used, at start-up and again at a frame reset, where it frees the
-//! reservation and takes a new one.
-//!
-//! **The layout** of a reservation is made at the first host copy asked
-//! for in it ([`texture`], [`buffer`]): each member's size and alignment
-//! from the device, the physical pages under it from `mivc_hle`
-//! (`crate::regions::pool_pages`), the members packed largest first at the
-//! lowest offset where everything they would overlap shares a page with
-//! them, and a heap of what that comes to. A host whose heaps hold one kind
-//! of resource gets a heap for targets, one for other textures and one for
-//! buffers. A member made after the layout, or whose description is not
-//! the one laid out, gets memory of its own as before (counted).
-//!
-//! A placed resource holds its heap (private data), so a layout whose
-//! reservation the title freed is dropped here and its heap goes with the
-//! last resource in it.
-//!
-//! Sharing is for a card that has no room for a host copy each
-//! (`crate::cardmem::share_pool`); with room, nothing here is used.
-//!
-//! Lock order: [`STATE`] is taken under a texture's own lock
-//! (`crate::resource` `hosted`); a buffer's copy asks for its place with no
-//! lock of `crate::shadow`'s held. Under it only the reservations' lock
-//! (`crate::regions`) is taken, and `mivc_hle`'s table of pages is
-//! asked without waiting for it. A place is fixed per member and nothing
-//! is reserved by asking: a copy made and let go unused (another thread's
-//! was stored first) leaves nothing behind.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
@@ -140,8 +85,6 @@ static LAST: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
 /// The title made `object`, of host description `desc`, at `[address,
 /// end)` (a buffer's: its bytes on 64 KiB): a member, if the address is in
-/// the pool.
-/// `casts`: the formats a texture's host copy is made castable to.
 pub(crate) fn member(object: usize, address: usize, end: usize, desc: D3D12_RESOURCE_DESC, casts: Box<[u32]>) {
     if crate::regions::pool_range_of(address).is_none() {
         return;

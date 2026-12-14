@@ -1,12 +1,4 @@
 //! Hands the redrawn icon movie to the title.
-//!
-//! The UI runtime asks one title function, through a pointer, for the address
-//! of every movie it loads. [`install`] puts [`movie_address`] in that
-//! pointer. The streaming store hands a movie over as an address in memory;
-//! when that movie is the icon movie, a redrawn copy is kept. A movie that
-//! later loads the icon movie by name is answered with the copy's address;
-//! one that asks while the copy is still being drawn gets the original.
-//! Nothing else about a request changes.
 
 use std::cell::OnceCell;
 use std::ffi::{CString, c_char, c_void};
@@ -161,12 +153,6 @@ pub enum Refused {
 
 /// Replaces the title's movie address pointer with [`movie_address`], which
 /// answers with the icon movie redrawn in `style`. The pointer is read and
-/// checked, and the title's functions kept, before it is written.
-///
-/// # Safety
-///
-/// `image` is the mapped and bound image of the build `offsets` belong to,
-/// and no title thread runs yet.
 pub unsafe fn install(
     image: &LoadedImage,
     offsets: HookOffsets,
@@ -253,10 +239,6 @@ impl UiText {
 
     /// The text of `string`. `None` when it is empty, does not fit the
     /// buffer with its NUL, or is not UTF-8.
-    ///
-    /// # Safety
-    ///
-    /// `string` is a live UI runtime string that no other thread changes.
     unsafe fn read(string: UiString) -> Option<Self> {
         let block = string.0 & !STRING_FLAG_MASK;
         if block == 0 {
@@ -283,10 +265,6 @@ impl UiText {
 
 /// A copy of the movie at `memory`; `None` when its header does not name
 /// an uncompressed movie of that length.
-///
-/// # Safety
-///
-/// `memory` names bytes the title holds readable for this call.
 unsafe fn copy_of(memory: &InMemory) -> Option<Box<[u8]>> {
     let from = memory.address as *const u8;
     // SAFETY: the first bytes of the ones the title names; `InMemory`
@@ -369,10 +347,6 @@ fn redrawn(original: Box<[u8]>) -> Option<&'static [u8]> {
 
 /// Keeps a redrawn copy of the movie at `memory` when it is the icon movie,
 /// and forgets what the store kept under its tag before.
-///
-/// # Safety
-///
-/// `memory` names bytes the title holds readable for this call.
 unsafe fn keep(memory: &InMemory) {
     // SAFETY: forwarded from the caller.
     let redrawn = unsafe { copy_of(memory) }.and_then(redrawn);
@@ -431,10 +405,6 @@ fn serve(title: &Title, out: *mut UiString, name: UiString, memory: &InMemory) {
 
 /// The title's movie address function, with the icon movie's address
 /// replaced by our copy's.
-///
-/// The UI runtime calls it from any thread that loads a movie. It takes the
-/// [`KEPT`] lock to look up or change an entry, and redraws a movie the
-/// store hands over outside it.
 extern "system" fn movie_address(this: *mut c_void, out: *mut UiString, location: *const Location) {
     let Some(title) = TITLE.get() else {
         return;

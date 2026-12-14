@@ -1,10 +1,4 @@
 //! IR to DXIL, one machine instruction at a time (decision 0003).
-//!
-//! Every register dword is an `i32` (SCC an `i1`); float operations bitcast
-//! their operands. Lane masks exist only as the per-lane booleans of
-//! structurisation; branches and guards are built from them. A value the
-//! emitter cannot express is `Missing` with a reason, and only fails the
-//! program when something with an effect (an export, a branch) needs it.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -99,9 +93,6 @@ enum Stop {
     Retry(Value, Why),
     /// Branches a stripped form left out (by block) with a meeting of the group behind
     /// them: redo with the whole group asked there whether a lane is left ([`Lower::gone`]);
-    /// and those behind which lanes may not leave loops on their own ([`Lower::exit`]);
-    /// and those of the first where each console wave can answer for itself
-    /// ([`Lower::gone`]).
     Ask(Vec<usize>, Vec<usize>, Vec<usize>),
     Fail(ShaderError),
 }
@@ -165,9 +156,6 @@ enum Numeric {
 
 /// A GFX10 buffer format (the unified format of typed buffer loads): the
 /// channel widths from the lowest bits up, and how the channels convert.
-/// Formats are numbered in families (`8`, `16`, `8_8`, ...: AMD names
-/// list channels from the highest bits), each with its numeric formats in
-/// the order unorm, snorm, uscaled, sscaled, uint, sint, float.
 fn buffer_format(format: u8) -> Option<(&'static [u32], Numeric)> {
     use Numeric::*;
     const NORM: &[Numeric] = &[Unorm, Snorm, Uscaled, Sscaled, Uint, Sint];
@@ -175,8 +163,6 @@ fn buffer_format(format: u8) -> Option<(&'static [u32], Numeric)> {
     const WIDE: &[Numeric] = &[Uint, Sint, Float];
     // Numbers and order from LLVM's `UfmtGFX10` (`SIDefines.h`); the GFX10
     // buffer formats have no 5_9_9_9. Channel order from Mesa
-    // (`ac_formats.c`): R11G11B10_FLOAT is 10_11_11, and 10_10_10_2 has
-    // its 2-bit channel in the lowest bits.
     const FAMILIES: [(&[u32], &[Numeric]); 14] = [
         (&[8], NORM),
         (&[16], ALL),
@@ -205,9 +191,6 @@ fn buffer_format(format: u8) -> Option<(&'static [u32], Numeric)> {
 
 /// How far a float channel of `width` bits (16, or the unsigned 11- and
 /// 10-bit floats of the packed formats) shifts up to be a half:
-/// the small floats are a half's exponent (5 bits, biased 15) and the top
-/// of its mantissa, without the sign, so `legacyF16ToF32` widens them
-/// exactly, denormals, infinities and NaNs included.
 fn half_shift(width: u32) -> u32 {
     debug_assert!(matches!(width, 10 | 11 | 16), "{width}-bit float");
     if width == 16 { 0 } else { 15 - width }
@@ -215,9 +198,6 @@ fn half_shift(width: u32) -> u32 {
 
 /// Who reads each value of a program, and which descriptors each load's dwords make; built once
 /// per lowering for [`Lower::read_as_numbers`], which asks it at every descriptor load. Walking
-/// the whole program there instead (every phi until nothing changes, then every descriptor and
-/// every instruction) made the question grow with the square of the program's size: over half of
-/// all translation time.
 struct Readers {
     /// The phis a value is an argument of.
     phis: HashMap<Value, Vec<Value>>,
@@ -298,9 +278,6 @@ struct Lower<'a> {
     constant_reads: BTreeMap<(u8, u32), (u32, u32)>,
     /// Table entries (root parameter, entry) whose word the code takes as
     /// a view's slot alone, as lowered so far: a handle that does not take
-    /// a list's word either way ([`Self::listed`]) was made of it; every
-    /// entry of a table ([`super::EVERY_ENTRY`]) where one was made at a
-    /// place the code does not fix. ([`super::HostShader::slot_views`].)
     slot_entries: std::collections::BTreeSet<(u8, u32)>,
     /// [`Self::places_read_as_halves`], found before the code is lowered.
     halves_only: std::collections::BTreeSet<(u8, u32)>,
@@ -531,8 +508,6 @@ fn round16_after(inst: &Inst, mode: Option<u8>) -> Option<u8> {
 
 /// The round mode of 16-bit float results each block starts with: nearest even at the
 /// program's start, then as the MODE writes on the way set it; `None` where paths that set
-/// it differently join (or a write is not a constant). (The start: every program record of
-/// the title holds 0xC0 at +0x44, read as its FLOAT_MODE: every rounding to nearest even.)
 fn round16(p: &Program) -> Vec<Option<u8>> {
     // None: not reached yet; Some(m): the mode (m None: not known).
     let mut entry: Vec<Option<Option<u8>>> = vec![None; p.blocks.len()];
@@ -592,17 +567,10 @@ struct Span {
 
 /// Iterations after which a loop is left (per entry into it), unless
 /// [`super::loop_limit`] says otherwise. The console runs a loop as long as
-/// its data says; data the host has not mirrored yet (a null view reads
-/// zeros) can make that four billion iterations, which hangs the host GPU
-/// until the driver resets it. A lane that reaches the limit leaves the
-/// program as killed (a pixel discards).
-// shortcut: a genuine loop of more iterations than this is cut short too.
 pub(super) const LOOP_LIMIT: u32 = 1 << 20;
 
 /// Lane masks read as numbers (`s_bcnt1`, `s_ff1`, `v_mbcnt`, scalar
 /// compares, bit tests) are ballots of the lanes' booleans, taken where the
-/// mask is written: structurisation's `active` masks hold only lanes that
-/// reach that block, so the ballot misses none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MaskData {
     /// Compute: host lane n is console lane n (the program declares the
@@ -611,9 +579,6 @@ enum MaskData {
     Console,
     /// Pixel and vertex programs: ballots over the host's wave, whatever its
     /// size. Only uses that mean the same on any wave are allowed: counts,
-    /// the first lane, the count below a lane, equality (the HLSL wave
-    /// operations the console compiler expands). Lane numbers stay host
-    /// lanes throughout (`v_mbcnt`, `v_readlane` at a computed lane).
     Host,
     /// Mesh programs: their lanes and waves (LDS per console wave) are the
     /// console's but no host wave size can be declared.
@@ -628,9 +593,6 @@ pub(super) const MASK_ELSEWHERE: Why = "a lane mask holding lanes elsewhere read
 
 /// Instructions that read a lane mask (not EXEC implicitly, not a lane's
 /// bit) as a number.
-/// Per IR block: every lane of the wave that started the program runs it â€“ no per-lane branch
-/// separates it from the entry (it lies in no lane branch's region: the blocks reachable from
-/// the branch that do not post-dominate it). None with an indirect exit (not followed).
 pub(super) fn all_lane_blocks(st: &Structured) -> Option<Vec<bool>> {
     let n = st.exits.len();
     let mut all = vec![true; n];
@@ -707,15 +669,6 @@ pub(super) fn branch_regions(st: &Structured, every: bool) -> Option<Vec<(usize,
         }
         // [`with_console_branches`]: a branch that is reached again that way closes a loop the
         // lanes go around on their own, so after the first round its own block holds only the
-        // lanes still going around. What else is not whole depends on the side the console's
-        // wave takes as soon as one lane asks for it ([`Structured::wave_any`]), carrying the
-        // other lanes along masked. If that side stays in the loop (a loop each lane leaves on
-        // its own), the lanes that left wait where the loop ends and the wave arrives there
-        // whole, once. If it is the side that leaves the loop (lanes that step out and come
-        // back: a `continue` with work, a `break` that may yet return), the console runs that
-        // side's blocks once per round with every lane, but here only the lanes that asked
-        // come, each in its own round: those blocks, as far as they lead back to the
-        // branch, are not whole either.
         if own && seen[d] {
             seen[d] = true;
             let reach = |from: usize, inside: Option<&[bool]>, back: bool| {
@@ -757,11 +710,6 @@ pub(super) fn branch_regions(st: &Structured, every: bool) -> Option<Vec<(usize,
 
 /// Per IR block: it ends in a per-lane branch that is reached again from itself by way of
 /// blocks only some lanes run ([`lane_regions`]), and the lanes it lets go come together again
-/// with those that stay (the branch has a post-dominator) â€“ the test of a loop each lane
-/// leaves on its own. Every lane runs such a block once ([`all_lane_blocks`] counts it in),
-/// but a further round holds only the lanes still going around: the threads of a group pass
-/// through it a different number of times, and all of them run on behind the loop. None with
-/// an indirect exit.
 pub(super) fn own_loop_tests(st: &Structured) -> Option<Vec<bool>> {
     let n = st.exits.len();
     let succ = |b: usize| -> Vec<usize> {
@@ -784,11 +732,6 @@ pub(super) fn own_loop_tests(st: &Structured) -> Option<Vec<bool>> {
 
 /// Per IR block: the lanes of a quad are in it together, all of them or none, so quad reads
 /// there see the whole quad. No per-lane branch whose lanes can differ within a quad
-/// separates the block from the entry: branches on uniform conditions, those the wave takes
-/// together, and those whose condition is made of whole-quad answers ([`Atom::Quad`],
-/// [`Atom::QuadLive`]) do not. A kill's way out ([`Atom::QuadLive`]) is not followed: a
-/// quad takes it whole, or no lane does ([`Lower::quad_live`]), so it does not keep the
-/// lanes of another branch from meeting again. None with an indirect exit.
 pub(super) fn quad_blocks(st: &Structured) -> Option<Vec<bool>> {
     let n = st.exits.len();
     let by_quad = |d: usize, when: Bool| {
@@ -866,10 +809,6 @@ pub(super) fn quad_blocks(st: &Structured) -> Option<Vec<bool>> {
 
 /// Scalars (SGPR values that are not lane masks, and SCC) written where only some lanes run
 /// (in the region of a per-lane branch) and read where the others run too: (code offset of
-/// the block that writes, of the block that reads). A thread that was not in the region
-/// holds another value there than one that was, where the console has one value for the
-/// wave; a wave-wide branch, a scalar branch or an exchange that depends on such a value
-/// would not be the same in every thread. None with an indirect exit.
 pub(super) fn scalar_escapes(p: &Program, st: &Structured) -> Option<Vec<(usize, usize)>> {
     let is_mask = |v: Value| st.masks.contains_key(&v) || st.highs.contains_key(&v);
     let scalar = |r: Reg, v: Value| match r {
@@ -925,8 +864,6 @@ pub(super) fn scalar_escapes(p: &Program, st: &Structured) -> Option<Vec<(usize,
 
 /// The per-lane branches (by block) whose regions hold a block of `needs` (blocks where two
 /// host waves must meet, [`take_needs`]): the ones to take wave-wide
-/// ([`crate::structure::structure_wide`]) so that every lane runs those blocks. None if one
-/// of them is a branch whose wave-wide meaning is not known ([`Structured::wave_any`]).
 pub(super) fn branches_around(st: &Structured, needs: &[usize]) -> Option<Vec<usize>> {
     let mut out = Vec::new();
     for (d, region) in lane_regions(st)? {
@@ -986,10 +923,6 @@ fn need(block: usize) {
 
 /// VGPR values that are the same in every lane holding them (`all` is [`all_lane_blocks`]):
 /// written by an instruction every arriving lane runs (no guard), lane by lane, from scalars,
-/// constants and such values; or loaded from an address made of them. The compiler keeps
-/// wave-uniform data in VGPRs and fetches it with `v_readfirstlane`.
-/// shortcut: a value joined by a phi counts only where every predecessor is a block all lanes
-/// run (no lane branch can have split the arriving lanes); loop-carried values never do.
 pub(super) fn lane_uniform(p: &Program, st: &Structured, all: &[bool]) -> HashSet<Value> {
     let is_mask = |v: Value| st.masks.contains_key(&v) || st.highs.contains_key(&v);
     let mut same: HashSet<Value> = HashSet::new();
@@ -1052,23 +985,6 @@ struct Made {
 
 /// The compiler computes with scalars in VGPRs (a float operation has no scalar form) and
 /// takes the result back with `v_readfirstlane_b32`: every lane in EXEC holds the same number,
-/// a function of scalars. Two host waves need not exchange such a read (two or four group
-/// barriers): each lane computes the number itself, with the operation's operands replaced by
-/// the numbers they were made as, whether it is in EXEC or not (a lane outside EXEC keeps
-/// its register, which the value proper still says).
-///
-/// A value is made of scalars when a plain operation (or a buffer load at such an address)
-/// writes it from constants, scalars the whole console wave shares, and such values; or a
-/// join brings such values over edges the wave takes together (`all`: the blocks every lane
-/// runs). An operand, and the read at the end, must stand where the lanes in EXEC all hold
-/// the made number: the write was not masked (every lane that passed it has it), or it was
-/// masked by an EXEC that holds every lane of the EXEC here and that no block between the
-/// two can have changed (`covers`).
-/// `shared` are the scalars that are not the wave's: a waterfall loop's first-lane reads and
-/// what a loop over a wave OR's own bits keeps per host wave, with all that derives from them.
-// shortcut: with no lane in EXEC the console's first-lane read gives lane 0's register, which
-// such a lane does not hold as made; the made number is given all the same. The compiler reads
-// a first lane only for values it uses under that EXEC.
 fn scalar_made(p: &Program, st: &Structured, all: &[bool], per_lane: &[Value]) -> Made {
     const PLAIN: &[&str] = &[
         "v_mov_b32", "v_add_f32", "v_sub_f32", "v_subrev_f32", "v_mul_f32", "v_mul_legacy_f32",
@@ -1274,16 +1190,6 @@ enum Wave {
 
 /// Whether a console wave64 program may run with each host wave as a wave of its own
 /// ([`with_local_waves`]): its wave-wide values are used only as the allocation idiom uses
-/// them, which does not care how the threads are divided into waves. A first-lane number only
-/// picks the first lane; a count or sum only goes into that lane's atomic on a shared counter;
-/// a prefix only goes onto the base that atomic returned; the first lane does nothing else.
-/// Anything else done with them takes one wave to be the whole thread group (a tile's result,
-/// say) and is refused, with the offset and what was found.
-/// Lane masks read as numbers by other instructions and lane reads outside whole-wave sections
-/// are stopped by the lowering itself.
-// shortcut: `v_readfirstlane` of a value that differs between lanes is taken as it is (this
-// host wave's first lane), and a guarded write of a plain value over a wave-dependent one is
-// the only mix of old and new lanes that is looked at.
 pub(super) fn wave_local(p: &Program, st: &Structured) -> Result<(), (usize, &'static str)> {
     use super::wave::{Op, Shape};
     const FIRST: Why = "a wave's first-lane number used as data";
@@ -1430,8 +1336,6 @@ pub(super) fn wave_local(p: &Program, st: &Structured) -> Result<(), (usize, &'s
             }
             // The multiply and the add above in one instruction: a prefix times a plain size,
             // onto the reserved base or not. The compiler makes it where every lane takes the
-            // same number of slots (the first lane reserves count * size, each lane takes
-            // base + prefix * size; CS_ScanMip0-3 at 0x6b4 / 0x61c).
             ("v_mad_u32_u24", [Wave::Prefix, Wave::Plain, c] | [Wave::Plain, Wave::Prefix, c]) if !wild(*c) => {
                 if *c == Wave::Base { Wave::Base } else { Wave::Prefix }
             }
@@ -1567,10 +1471,6 @@ pub(super) fn wave_local(p: &Program, st: &Structured) -> Result<(), (usize, &'s
                     };
                     // A guarded write leaves the old value in the lanes outside EXEC: mixed,
                     // but plain to what reads it under the same guard (`own`). The compiler
-                    // reuses a register that held a prefix for the record the lanes store
-                    // (CS_TemporalResolve2_Opaque_FrameStatistics at 0x2098: v4, the count
-                    // below from 0x2060, becomes a copy of the record under the guard of the
-                    // store at 0x20a4).
                     if let Some(g) = guard
                         && matches!(r, Reg::V(_))
                         && kw == Wave::Plain
@@ -1628,26 +1528,6 @@ const MEETING_MODE: u32 = 1 | 8;
 
 /// LDS accesses of a console wave run as two host waves, where some sit in blocks that only
 /// some lanes run (`all` is [`all_lane_blocks`]): per IR block, whether the host waves meet (a
-/// group barrier) at its start and before its exit. `None` if barriers cannot keep the
-/// console's order.
-///
-/// The console runs the wave's lanes in step, so an LDS write is seen by every later read. Two
-/// host waves keep that order if they meet between any two accesses of which one writes. A
-/// barrier must be run by every thread, so it cannot stand in a lane branch's region; but
-/// every way into and out of such a region passes a block all lanes run, and the waves meet
-/// there: before the exit of an all-lane block into a region with LDS accesses, and at the
-/// start of an all-lane block entered from one. Accesses in all-lane blocks get their own
-/// barrier as before. What that cannot order is a write and a read inside one region (blocks
-/// joined without an all-lane block between them): refused.
-/// shortcut: two writes in one region are taken not to hit the same dword from both halves.
-///
-/// `lane`: the lanes' numbers in a thread group that is one console wave ([`half_lane`]). A
-/// region that only lanes of one half of the console wave enter (lanes 0..31, or 32..63: one
-/// host wave) may then read and write: that host wave runs its lanes in step, as the console
-/// runs the wave, and the other half is not there. Only for a region of one block that an
-/// all-lane block's branch skips to the block the region ends in (`if (lane < 16) { ... }`):
-/// the lanes in it run the same instructions in the same order, and the other half goes
-/// straight from the meeting before the region to the meeting after it.
 fn lds_meetings(
     p: &crate::ir::Program,
     st: &Structured,
@@ -1786,15 +1666,6 @@ fn lds_use(inst: &Inst) -> LdsUse {
 
 /// The LDS meetings of a split program left out:
 /// a meeting not before a write, where no LDS write lies after the last meeting kept on any way
-/// from the program's entry. The two host waves met there, or since the entry neither wrote; no
-/// write lies between that meeting and the next one kept either (a write's own meeting, and the
-/// one before a region that writes, always stay), so leaving it out joins two stretches between
-/// meetings that hold only reads, which need no order between the halves.
-///
-/// `all`: the blocks every lane runs, where each LDS access gets its meeting (with `meet` `None`,
-/// every block, which then holds all the accesses). `meet`: [`lds_meetings`]. The program's
-/// `s_barrier` in such a block counts as a meeting kept; the barriers the lowering adds for its
-/// own dwords (`group_sync`) do not count.
 fn lds_left_out(p: &Program, st: &Structured, all: &[bool], meet: Option<&[Meetings]>) -> LdsLeft {
     let n = p.blocks.len().min(st.exits.len()).min(all.len());
     let none = Meetings::default();
@@ -1960,8 +1831,6 @@ fn lane_constant_masks(st: &Structured) -> bool {
     let mut work: Vec<Bool> = st.guards.iter().flatten().flatten().copied().chain(whens).collect();
     // Through lane-mask joins too: an edge that brings a number or a constant lane set needs
     // the lane's own bit of it.
-    // shortcut: masks only selects read (`v_cndmask_b32`, carries in) are not followed; such
-    // a program still stops with "a constant lane mask" or "an opaque lane mask".
     let (mut seen, mut joins) = (HashSet::new(), HashSet::new());
     while let Some(g) = work.pop() {
         if !seen.insert(g) {
@@ -2031,13 +1900,6 @@ pub fn set_ps_keep_waterfall_default(on: bool) {
 
 /// Whether pixel shaders keep the console's own bounded waterfall loops instead of collapsing
 /// `offset_at` loops into `createHandleFromHeap(..., nonUniform=true)`.
-///
-/// On Windows AMD RDNA 1 (`amdxc64.dll`), `createHandleFromHeap(..., nonUniform=true)` feeding
-/// implicit-LOD `dx.op.sample` / `sampleBias` triggers a WQM waterfall deadlock
-/// (`DXGI_ERROR_DEVICE_HUNG` `0x887A0006`, `PAGE FAULT: NONE`, upstream larp #417). Keeping the
-/// console's bounded waterfall loop keeps `nonUniform=false` with pixel-exact per-lane
-/// sampling. Default on on Windows AMD RDNA 1, off elsewhere; `MIVC_PS_KEEP_WATERFALL=0|1`
-/// (or `LARP_PS_KEEP_WATERFALL`) overrides. The switch is read once.
 pub fn ps_keep_waterfall_enabled() -> bool {
     #[cfg(test)]
     if let Some(v) = TEST_PS_KEEP_WATERFALL.get() {
@@ -2089,8 +1951,6 @@ pub fn host_is_amd() -> bool {
 
 /// Whether the BVH builder's (`crate::spill::is_spilled`) buffer and global atomics are
 /// preceded by a UAV device memory fence (`dx.op.barrier` mode 2), so leaf and node writes
-/// before an atomic are seen across thread groups: on by default on AMD hosts, off
-/// elsewhere; `MIVC_BVH_FENCES=0|1` (or `LARP_BVH_FENCES`) overrides.
 pub fn bvh_fences_enabled() -> bool {
     bvh_fences_for(crate::env_var("MIVC_BVH_FENCES").as_deref(), host_is_amd())
 }
@@ -2148,10 +2008,6 @@ fn host_rdna2() -> bool {
 
 /// Whether a pixel program's live-quad test (`quad_live`: helper lanes and quad reads ahead of
 /// a discard) is made: off by default on [`set_host_rdna2`] hosts, on elsewhere;
-/// `MIVC_QUAD_LIVE=0|1` (or `LARP_QUAD_LIVE`) overrides. Off, the quad counts as live (as where
-/// the test cannot be made). Why: on RDNA 2 under Windows, `createHandleFromHeap` inside the
-/// divergent code the test makes faulted even with a non-uniform index (RX 6750 XT), and with
-/// heap indices read as one value ([`heap_first_lane`]) an RX 6800 XT still lost the device.
 pub fn quad_live_on() -> bool {
     quad_live_for(crate::env_var("MIVC_QUAD_LIVE").as_deref(), host_rdna2())
 }
@@ -2166,16 +2022,6 @@ fn quad_live_for(asked: Option<&str>, rdna2: bool) -> bool {
 
 /// Programs whose every non-constant heap index is marked non-uniform (`NonUniformResourceIndex`)
 /// in [`super::shader::Shader::heap_handle`], by the 16-hex-digit hash the log names them by.
-///
-/// In these compute programs the lowering gives the lanes of one wave different indices (a
-/// scalar joined behind a per-lane branch) without the mark; on RDNA 2 the wave then samples a
-/// slot holding another kind of view, a page fault outside every resource. 3e28ebd6128bd351 is
-/// the first-cutscene and damage-effect crash (an RX 6650 XT ran it marked without the fault).
-/// Marking every index of non-pixel programs made amdxc64 crash on an RX 7800 XT, so it stays a
-/// short list. On by default on [`set_host_rdna2`] hosts. `MIVC_HEAP_NONUNIFORM`: unset, empty
-/// or `default` the host's default; `on`/`1` the default list on any host; `off`/`0`/`none`
-/// none; or hashes separated by commas (`0x` allowed), which replace the list (`default` among
-/// them adds the default list). A value with none of these keeps the default.
 pub fn heap_nonuniform_programs() -> Vec<u64> {
     const RDNA2: &[u64] = &[0x3e28_ebd6_128b_d351];
     let host = if host_is_amd() && host_rdna2() { RDNA2.to_vec() } else { Vec::new() };
@@ -2259,13 +2105,6 @@ mod rdna2_tests {
 
 /// Whether a heap index that is not marked non-uniform is read as one value for the wave
 /// (`WaveReadLaneFirst`) before its handle is made: on by default on every AMD host, else off;
-/// `MIVC_HEAP_FIRST_LANE=0|1` (or `LARP_HEAP_FIRST_LANE`) overrides.
-///
-/// AMD's Windows driver (amdxc64) makes a wrong address from `createHandleFromHeap` with an
-/// index loaded per lane inside a pixel program's divergent code: the card faults inside the
-/// view heap's range although the index is clamped ("device hung" seconds into the world, seen
-/// on RX 6750 XT, RX 7800 XT and RX 7900 XTX). An index without the non-uniform mark is the same
-/// in every lane by D3D12's rules, so reading it once changes no result where the rules hold.
 pub fn heap_first_lane() -> bool {
     let asked = std::env::var("MIVC_HEAP_FIRST_LANE").or_else(|_| std::env::var("LARP_HEAP_FIRST_LANE")).ok();
     heap_first_lane_for(asked.as_deref(), host_is_amd())
@@ -2336,8 +2175,6 @@ thread_local! {
 
 /// Runs `f` with console wave64 programs on 32-lane hosts lowered with their first-lane
 /// reads of values made of scalars alone given as what the scalars make ([`super::made`]):
-/// no wave operation and no exchange between the two host waves for those. Exact; asked for
-/// per program (`super::by_hash`), so that every other program's translation stays as it is.
 pub(super) fn with_made<R>(f: impl FnOnce() -> R) -> R {
     let was = MADE.replace(true);
     let r = f();
@@ -2352,9 +2189,6 @@ pub(super) fn made_on() -> bool {
 
 /// Runs `f` with the lowering of a program taken as the console runs it
 /// ([`super::by_hash::Rule::ConsoleBranches`]): a console wave as two host waves that exchange,
-/// with the rules that keep the exchanges (two group barriers each) to the values that do
-/// depend on the other half. Those rules are only on here, so every other program is lowered
-/// as before.
 pub(super) fn with_console_branches<R>(f: impl FnOnce() -> R) -> R {
     let was = CONSOLE_BRANCHES.replace(true);
     let r = f();
@@ -2364,11 +2198,6 @@ pub(super) fn with_console_branches<R>(f: impl FnOnce() -> R) -> R {
 
 /// As [`with_local_waves`], with every other use of a lane mask as a number
 /// and every lane read and write taken per host wave too: the program runs
-/// as it would on a console of 32-lane waves, lanes numbered 0..31 or
-/// 32..63 by half. Right for code that only relies on what HLSL's wave
-/// operations promise; a program that takes one wave to be its whole
-/// thread group gets per-half results. The last resort for programs that
-/// do not translate otherwise.
 pub(super) fn with_local_waves_any<R>(f: impl FnOnce() -> R) -> R {
     let was = LOCAL_ANY.replace(true);
     let r = with_local_waves(f);
@@ -2378,9 +2207,6 @@ pub(super) fn with_local_waves_any<R>(f: impl FnOnce() -> R) -> R {
 
 /// Runs `f` with (`on`) the LDS reads of lanes outside EXEC kept inside the group's memory:
 /// such a lane reads dword 0, where it otherwise reads at whatever its address register
-/// holds (the result is dropped either way; `Lower::ds`). For the programs
-/// [`super::by_hash::idle_lds_reads`] names, so that every other program is lowered as
-/// before.
 pub(super) fn with_idle_lds_reads<R>(on: bool, f: impl FnOnce() -> R) -> R {
     let was = IDLE_LDS_READS.replace(on);
     let r = f();
@@ -2390,20 +2216,6 @@ pub(super) fn with_idle_lds_reads<R>(on: bool, f: impl FnOnce() -> R) -> R {
 
 /// Runs `f` with console wave64 programs on 32-lane hosts lowered with each
 /// host wave as a wave of its own ("local"): no exchange between the two
-/// halves of a console wave, so no barriers and no need for every lane to
-/// reach the code. What HLSL's wave operations promise holds for any
-/// division of the threads into waves, and the idiom the title's compute
-/// programs use them for does not care which wave a thread is in: count or
-/// sum over the wave, the first lane reserves that many slots with an atomic
-/// add, every lane takes the base (`WaveReadLaneFirst`) plus its prefix.
-/// Each lane still gets a slot of its own; only the order differs.
-/// Only that idiom's operations are lowered this way: a lane mask read as
-/// a number by anything but a bit count, a first-set-bit or `v_mbcnt`, and
-/// lane reads and writes outside whole-wave sections, stop the translation.
-/// shortcut: where a count or sum goes is not checked. A program that uses
-/// a wave-wide result as data for the whole console wave (a tile's maximum,
-/// say, with one wave per thread group) gets its half's result. It is used
-/// only for programs that do not translate otherwise.
 pub(super) fn with_local_waves<R>(f: impl FnOnce() -> R) -> R {
     let was = LOCAL_WAVES.replace(true);
     let r = f();
@@ -2421,9 +2233,6 @@ thread_local! {
 
 /// Runs `f` with eight-dword descriptor loads no instruction uses taken for 2D images
 /// whose size the program reads (Trexies/VIwork c62ce6f6, 5b18c7ed: the title's
-/// PS_PuddleDetect programs). Only for programs refused otherwise: a refused load is
-/// harmless where nothing needs its dwords, and those programs must keep translating as
-/// they did.
 pub(super) fn with_measured_descriptors<R>(f: impl FnOnce() -> R) -> R {
     let was = MEASURED.replace(true);
     let r = f();
@@ -2440,10 +2249,6 @@ thread_local! {
 
 /// Runs `f` with pixel programs lowered as their quad mask variant
 /// ([`super::translate_quad_masked`]): the program begins by killing the pixel
-/// whose bit of the [`super::shader::USER_QUAD_MASK`] dword is clear, reads
-/// `SV_Position` for it (declared if the program does not), and is not
-/// depth-tested before it runs (a killed pixel must not write depth or
-/// stencil). Every other translation is as before.
 pub(super) fn with_quad_mask<R>(f: impl FnOnce() -> R) -> R {
     let was = QUAD_MASK.replace(true);
     let r = f();
@@ -2453,11 +2258,6 @@ pub(super) fn with_quad_mask<R>(f: impl FnOnce() -> R) -> R {
 
 /// Runs `f` with console wave64 compute programs lowered as for a host of 64-lane waves and
 /// then rewritten so that every host thread carries console lanes `n` and `n + 32`
-/// ([`super::shader::Shader::pair_lanes`]): a host wave of 32 then is a whole console wave.
-/// For the program as the console runs it (every branch on a lane mask taken by the wave,
-/// [`crate::structure::structure_wide`]); other programs are refused by the rewrite.
-/// Whether the program is being lowered with console lanes in pairs ([`with_lane_pairs`]),
-/// where a wave operation in a lane branch is not expected.
 pub(super) fn in_lane_pairs() -> bool {
     LANE_PAIRS.get()
 }
@@ -2483,8 +2283,6 @@ fn quad_swizzle(offset: u32) -> bool {
 
 /// The instructions of `p` (a program of `stage`) that read other lanes as the console's
 /// lanes, by kind: a pixel program's reads within its quads (`ds_swizzle` and DPP quad
-/// permutations: [`Lower::quad_read`]); a compute program's samples with implicit derivatives
-/// ([`Lower::quad_lanes`]); its `ds_bpermute_b32` in a wave of 64 (each half on its own).
 pub(super) fn lane_reads(p: &Program, stage: HwStage, wave64: bool) -> [usize; 3] {
     let mut n = [0; 3];
     for inst in p.blocks.iter().flat_map(|b| &b.insts) {
@@ -2538,8 +2336,6 @@ pub(super) fn host_runs_wave64() -> bool {
 
 /// Runs `f` (one program's translation) with the forms for a host of 32-lane waves, on a
 /// host whose widest waves are 64 lanes: for a program that does not translate for 64
-/// lanes. What it makes declares its wave size (`WaveSize(32)`, or 64 where it still needs
-/// them), which such a host takes either way.
 pub(super) fn with_forced_wave32<R>(f: impl FnOnce() -> R) -> R {
     let was = FORCED_WAVE32.replace(true);
     let r = f();
@@ -2574,19 +2370,6 @@ pub(super) fn reads_mask_as_data(st: &Structured, i: &Inst) -> bool {
 
 /// The parameters packing 16-bit rows two per dword and where each lays
 /// its elements out: (first row, [(dword, register, column, columns)]).
-///
-/// The console gives every 16-bit element whole dwords. A parameter leads
-/// with the first element of its first row, then the first element of its
-/// second row. An element that shares a register behind another one (the
-/// signature packs a short element into the free columns of an earlier
-/// register) is NOT in that row's halves: it follows in the first
-/// parameter, in row order, that has whole dwords left.
-/// The title's packed pedestrian shaders show both cases: TEXCOORD7 (register 1,
-/// columns 2-3, behind the two columns of TEXCOORD0) is exported in dword 3
-/// of parameter 0, after TEXCOORD1's two dwords; TEXCOORD6 (register 4,
-/// column 3, behind the three columns of TEXCOORD4) in dword 3 of
-/// parameter 3, after TEXCOORD5 and TEXCOORD7, while the high half of
-/// TEXCOORD4's second dword stays zero.
 type PackedLayout = Vec<(u8, Vec<(u8, u8, u8, u8)>)>;
 
 fn packed_layout(elements: &[SigElement], packs: &[(u8, Option<u8>)]) -> PackedLayout {
@@ -2633,8 +2416,6 @@ fn packed_layout(elements: &[SigElement], packs: &[(u8, Option<u8>)]) -> PackedL
 
 /// Where half `h` (dword h / 2, the high half when odd) of the parameter
 /// whose first 16-bit row is `a` comes from: a register and column of
-/// `elements`, none for padding ([`packed_layout`]; `packs` lists every
-/// parameter packing two 16-bit rows per dword).
 fn packed_half(
     elements: &[SigElement],
     packs: &[(u8, Option<u8>)],
@@ -2707,9 +2488,6 @@ fn half_outputs(io: &StageIo, outputs: &[SigElement]) -> HashMap<u8, (bool, Opti
 
 /// Pixel inputs packing two 16-bit rows per dword whose second row the
 /// metadata leaves out (`row2` = `row`): as for outputs
-/// ([`half_outputs`]), the next 16-bit row of the signature that no input
-/// entry names, taken in row order (rows the metadata does give are taken
-/// first).
 fn half_input_partners(io: &StageIo, inputs: &[SigElement]) -> HashMap<u8, u8> {
     let StageIo::Ps {
         inputs: entries, ..
@@ -2744,12 +2522,6 @@ fn unsupported(offset: usize, what: Why) -> Stop {
 
 /// Whether the console runs a pixel program's depth and stencil tests
 /// before the program (`DB_SHADER_CONTROL` bit 12, DEPTH_BEFORE_SHADER:
-/// what HLSL's `[earlydepthstencil]` sets), and the host can be told the
-/// same (ShaderFlags ForceEarlyDepthStencil): not for a program that
-/// exports depth, a stencil value or a coverage mask (bits 0 to 2 and 8,
-/// or such an output), which the host cannot test before it has run.
-/// Without it the host tests after the program, and what the program
-/// stores through unordered views is stored for pixels the test rejects.
 pub(super) fn early_depth(io: &StageIo, outputs: &[SigElement]) -> bool {
     const DEPTH_BEFORE_SHADER: u32 = 1 << 12;
     // Z_EXPORT_ENABLE, STENCIL_TEST_VAL_EXPORT_ENABLE,
@@ -2855,13 +2627,6 @@ impl<'a> Lower<'a> {
             let one_wave = group <= wave;
             // A host whose waves are at most 32 lanes (NVIDIA) refuses `WaveSize(64)`. A console
             // wave64 program whose cross-lane code stays inside 32-lane halves â€“ DPP rows,
-            // `ds_swizzle`, `v_permlane16` / `v_permlanex16`, which the ISA confines there â€“ runs
-            // exactly in waves of 32: the thread relabelling makes each host wave one half of a
-            // console wave (lanes 32k..32k+31); so does `ds_bpermute`, which permutes within
-            // each half of a wave of 64. Not when it crosses halves (`v_mbcnt`,
-            // `v_readlane`, `v_writelane`, `ds_permute`, masks as numbers or lane-constant
-            // masks), nor when LDS may be shared within the console wave without barriers (a
-            // group over 32 threads with LDS): those still need 64-lane waves.
             if wave == 64 && host_uses_wave32() && (console_lanes || one_wave && s.lds_dwords > 0) {
                 let crosses = insts().any(|i| {
                     let n = i.name();
@@ -2876,10 +2641,6 @@ impl<'a> Lower<'a> {
                 } else {
                     // (Groups of several console waves too: each console wave is two host
                     // waves, which exchange through their own pair of dwords.)
-                    // LDS the console shares within its one wave without barriers: split into
-                    // two waves of 32, a group barrier before every LDS access keeps their order
-                    // â€“ where every thread of the group gets there (no lane branch around it,
-                    // no guard), else a barrier would hang the group
                     let lds = |i: &Inst| {
                         matches!(i.fields, Fields::Ds { .. })
                             && !(i.name().starts_with("ds_swizzle") || i.name().contains("permute"))
@@ -2903,18 +2664,6 @@ impl<'a> Lower<'a> {
                         let mut lds_ok = !split || within(&all);
                         // A barrier is passed by every thread of the group, each time: not so
                         // in the test of a loop each lane leaves on its own, which the lanes
-                        // pass a different number of times ([`own_loop_tests`]) â€“ a thread
-                        // that left early would wait at the barrier behind the loop while the
-                        // others wait at this one, and from there on the group's barriers are
-                        // no longer the same ones for all (CS_SortRayTiles, a1bf269d5b19f025:
-                        // its four loops over a thread's share of the tile list, `ds_add_u32`
-                        // and `ds_add_rtn_u32` in them; on an RTX 5090 tiles drop out of the
-                        // list whenever the host waves of the group go around a different
-                        // number of times). For the accesses' barriers such a block counts
-                        // with those only some lanes run: the waves meet before the loop and
-                        // behind it ([`lds_meetings`]), as the console has no barrier in the
-                        // loop either. Where that cannot keep the order (a read and a write
-                        // in the loop) the accesses keep their barriers as before.
                         let tests = own_loop_tests(x.st).unwrap_or_default();
                         let once: Vec<bool> = all
                             .iter()
@@ -3009,9 +2758,6 @@ impl<'a> Lower<'a> {
             });
             // Barriers order the lanes' LDS accesses; the console's
             // allocation request needs them too, but the host does not. One
-            // lane sends that request, and what it dominates (the path for
-            // counts out of range) runs in that lane alone, so its barrier
-            // would hang the host.
             let order = crate::ir::reverse_postorder(&p.blocks);
             let mut index = vec![usize::MAX; p.blocks.len()];
             for (n, &b) in order.iter().enumerate() {
@@ -3102,8 +2848,6 @@ impl<'a> Lower<'a> {
                 let mut m: HashMap<Site, &Interp> = x.io.interps.iter().map(|(s, i)| (*s, i)).collect();
                 // A first half whose result is also read as data (an f16 second half keeps
                 // the other half of its dst, PS_DeferredTextured): evaluated as the pair it
-                // starts. Approximate for those other bits (P0 + i P10 on the console); a
-                // first half only the second half reads is gone before lowering.
                 for (_, i) in &x.io.interps {
                     if let Interp::Interpolated { first, .. } = i {
                         for s in first {
@@ -3214,8 +2958,6 @@ impl<'a> Lower<'a> {
 
     /// The dword of the program's code at byte `byte` (a constant table
     /// the compiler appends to the code), as an internal constant array.
-    // shortcut: an index outside the table reads its last dword (the
-    // console would read whatever memory follows the code).
     fn code_dword(&mut self, byte: V) -> Result<V, Why> {
         let (g, base, len) = match self.code_table {
             Some(t) => t,
@@ -3238,12 +2980,6 @@ impl<'a> Lower<'a> {
                     .ok_or("a code table")?;
                 // The table is what the compiler appends after the last
                 // instruction. An address whose constant part lies lower
-                // (the `s_getpc_b64` base with the table's offset in its
-                // computed term) took the instructions in as well: 4432
-                // and 4592 dwords for 77a7af30c430cd16 and d9978c76c746d809,
-                // that now keep 165 and 158. The host keeps the array per
-                // thread in local memory (NVIDIA: 17744 and 18384 bytes), and
-                // that times the card's resident threads passes 2^32 bytes.
                 let code_end = self
                     .x
                     .p
@@ -3450,12 +3186,6 @@ impl<'a> Lower<'a> {
 
     /// A value a whole-wave section leaves, as DXIL wave operations over the
     /// host's active lanes: the console's result with console lanes; on
-    /// another wave size, what the HLSL wave operation the console compiler
-    /// expanded gives on that wave.
-    ///
-    /// `own`: a wave OR that only steers a loop over each lane's own bits
-    /// ([`super::own_bits`]); where two host waves cannot exchange their halves' ORs it is
-    /// this host wave's.
     fn shape(&mut self, shape: super::wave::Shape, own: bool) -> Result<V, Why> {
         use super::wave::{Op, Shape};
         let (op, src, mask, ident, prefix) = match shape {
@@ -3484,9 +3214,6 @@ impl<'a> Lower<'a> {
         };
         // Mesh: no host wave size can be declared, so a reduction is over this host wave
         // only. A minimum or maximum is taken that way: the compiler's "next distinct
-        // value" loop (the wave's minimum, then the lanes that hold it) serves every
-        // lane however the lanes are divided into waves. A sum, a bit reduction or a
-        // prefix would be of part of a console wave: still refused.
         if self.mask_data == MaskData::None
             && (prefix.is_some()
                 || !matches!(
@@ -3716,18 +3443,6 @@ impl<'a> Lower<'a> {
 
     /// `WaveActiveSum` of 16-bit floats (`x`: each lane's term in its low half, +0 in the
     /// lanes outside the mask), bit for bit as the console adds it: every addition rounds to
-    /// 16 bits, so the order counts, and the compiler's is the balanced tree over the lanes
-    /// in their order (lanes 2k and 2k+1, then pairs, ... then the wave's two halves;
-    /// [`super::wave::buddies`]). Each lane adds its partner's partial sum, read from the
-    /// lane whose number differs in one bit, step by step; two host waves of 32 then exchange
-    /// their halves' sums for the last addition. The high half of the result is lane 0's,
-    /// which no `v_add_f16` writes.
-    /// On a host wave of 64 lanes where not every lane runs, the lanes that are elsewhere
-    /// count as the console's do (it masks them to +0): a partner's partial sum is read from
-    /// the first lane there is of the partner's run of lanes, and is +0 without one. Two host
-    /// waves of 32 can only exchange where every lane runs: refused elsewhere, in a thread
-    /// group that does not fill its waves, and for each half-wave on its own (half a sum is
-    /// no sum).
     fn half_sum(&mut self, x: V) -> Result<V, Why> {
         const WHERE: Why = "a wave sum of 16-bit floats where not every lane runs";
         let threads = self.s.threads.ok_or("a wave sum of 16-bit floats outside compute")?;
@@ -4009,9 +3724,6 @@ impl<'a> Lower<'a> {
                     Some(&input) => self.input(input),
                     // Above the SGPRs the hardware initializes, a register
                     // holds what the last wave left, so no program depends
-                    // on it: a read the paths only seem to allow (a branch
-                    // past the write, taken only with one past the read)
-                    // reads zero, as VGPRs do.
                     None if n <= 105 && self.x.io.initialized_sgprs.is_some_and(|k| n >= k) => {
                         Val::I32(self.s.m.i32(0))
                     }
@@ -4125,9 +3837,6 @@ impl<'a> Lower<'a> {
     }
 
     /// A component of a compute thread or group id, read in the entry block.
-    /// Whether the program is a compute program that reads its group's
-    /// number in x alone, with room for a dword of the host's among its user data
-    /// (the host's root signature holds 64 dwords, views included).
     fn one_dimensional(&self) -> bool {
         const MOST: u32 = 20;
         let reads = |c| self.x.io.inputs.iter().any(|i| i.1 == Input::GroupId(c));
@@ -4256,14 +3965,6 @@ impl<'a> Lower<'a> {
 
     /// Barycentric `index` (0 i, 1 j) of `kind` as a value: a channel of
     /// `SV_Barycentrics` declared with the same interpolation mode.
-    ///
-    /// GFX10 interpolates P0 + i (P1 - P0) + j (P2 - P0), so i and j are
-    /// the weights of vertices 1 and 2. The host's weights (x, y, z) are
-    /// those of vertices 0, 1 and 2, vertex 0 being the provoking vertex,
-    /// which is the console's P0 (`v_interp_mov` P0 is lowered to a flat
-    /// input): i is y and j is z.
-    /// shortcut: triangles only; on lines and points the console's i and j
-    /// are not checked against the host's weights.
     fn barycentric(&mut self, kind: Barycentric, index: u8) -> Val {
         let Some(mode) = interp_mode(kind) else {
             return Val::Missing("pull-model barycentrics");
@@ -4344,10 +4045,6 @@ impl<'a> Lower<'a> {
 
     /// The user-data index that is dword 0 of the host's user data: 0, or
     /// 16 for a program with a spilled user-data table, whose parameters
-    /// all sit at 16 and above. (The host's root signature has 64 dwords:
-    /// a builder stage with constants up to index 45, eight root views,
-    /// their biases and the memory directory would not fit with 16 dwords
-    /// nothing reads in front.)
     fn user_first(&self) -> u32 {
         if crate::spill::is_spilled(self.x.native) {
             16
@@ -4436,9 +4133,6 @@ impl<'a> Lower<'a> {
 
     /// Whether some instruction computes with `v` (scalar or vector
     /// arithmetic), rather than only naming it in a descriptor operand,
-    /// moving it (at most `depth` moves are followed) or comparing it: a
-    /// waterfall loop keeps a descriptor's dwords per lane, reads the first
-    /// lane's back and compares the lanes' with them.
     fn computed_with(&self, v: Value, depth: u32) -> bool {
         self.x.p.blocks.iter().flat_map(|b| &b.insts).any(|i| {
             if !i.reads.iter().any(|r| r.1 == v) {
@@ -4469,10 +4163,6 @@ impl<'a> Lower<'a> {
 
     /// The title address (low dword, bits from 32 up) of the buffer view
     /// whose descriptor the scalar load at `site` reads from the start of
-    /// a table entry, as the host tells it when it binds (`shader.rs`
-    /// `USER_VIEW_ADDRESS`); none for anything else. (The console's
-    /// descriptor holds more in the second dword, the stride from bit 16
-    /// up; code that takes the address masks those away.)
     fn view_address(&mut self, site: Site) -> Option<(V, V)> {
         use super::shader::USER_VIEW_ADDRESS;
         let a = self.scalar.get(&site).copied()?;
@@ -4547,10 +4237,6 @@ impl<'a> Lower<'a> {
 
     /// Title memory at the 40-bit address `lo`, `hi` (`shader.rs`
     /// `SLOT_MEMORY`): the handle of the raw view of the host copy holding
-    /// it and the byte in that view. A page without a copy reads zeros
-    /// (and drops writes) through the null view at the first slot, and its
-    /// number is left for the host, for lanes that run (`guard`). Ends in a
-    /// block of its own (`self.cur`), after the note.
     fn memory(&mut self, lo: V, hi: V, guard: Option<V>) -> (V, V) {
         use super::shader::{MEMORY_FAULTS, MEMORY_PAGES, SLOT_FAULTS, SLOT_MEMORY, USER_MEMORY_BASE};
         let c = self.cur;
@@ -4583,9 +4269,6 @@ impl<'a> Lower<'a> {
         let (copy, start) = (self.as_int(copy), self.as_int(start));
         // A page without a copy: its number, at a place by the number, for
         // lanes that run. Only those store: the faults are in the PC's
-        // memory, and a store by every access (to the sink, dword 0, which
-        // the host never reads) was a write over the bus for each node a
-        // walk read. What the host reads (dwords 1 on) is the same.
         let zero = k(self, 0);
         let mut missing = self.s.m.cmp(c, pred::EQ, copy, zero);
         if let Some(g) = guard {
@@ -4839,9 +4522,6 @@ impl<'a> Lower<'a> {
             None => {
                 // A float minimum or maximum has no atomic operation on
                 // the host: the dword is exchanged for the smaller (larger)
-                // of itself and the value until no other thread got in
-                // between. Each failed pass means another one's succeeded;
-                // the limit only keeps a broken card from hanging.
                 let head = self.cur;
                 let mask = self.s.m.i8(1);
                 let first = self.s.op(
@@ -5029,8 +4709,6 @@ impl<'a> Lower<'a> {
 
     /// An operand read as f16 data: GFX10 puts an inline f16 constant in
     /// the low half of the operand (upstream PR #637, checked there against
-    /// the instruction encodings; the half-and-half reading taken from PR
-    /// #458 gave the high half the constant too).
     fn f16_operand(&mut self, inst: &Inst, op: &Operand) -> Result<V, Why> {
         match *op {
             Operand::Const(c @ 240..=248) => Ok(self.s.m.i32(inline_f16(c))),
@@ -5240,13 +4918,6 @@ impl<'a> Lower<'a> {
 
     /// Whether a rounding to a whole number ([`RCP_QUANTIZERS`]) reads the reciprocal `inst`
     /// writes after at most [`RCP_QUANT_DEPTH`] float multiplies or adds ([`RCP_CARRIERS`]);
-    /// moves, selects and phis count none. Only there is a quotient one ULP off a whole step
-    /// off (the title's `ceil(w * rcp(w / 2))`); elsewhere it stays one ULP, which is not worth
-    /// [`Self::rcp_rounded`]'s cost in every shader.
-    // shortcut: not followed, so left one ULP off where the host is: float compares
-    // (`x * rcp(y) >= k` steps as `ceil` does), two carriers or more before the rounding, a
-    // clamp (`v_med3_f32`) before it, the reciprocal as `v_mac`/`v_fmac`'s accumulator, and a
-    // select with a modifier on either input.
     fn rcp_quantized(&self, inst: &Inst) -> bool {
         let p = self.x.p;
         let r = &self.readers;
@@ -5295,16 +4966,6 @@ impl<'a> Lower<'a> {
 
     /// `r`, the host's quotient `1 / a` (within a few ULP), moved to the reciprocal rounded
     /// to nearest. With `a = ma * 2^i` and `r = mr * 2^j` (24-bit mantissas, the hidden bit
-    /// set), `ma * mr` is near 2^46 or 2^47, both multiples of 2^32, so its low 32 bits
-    /// taken as signed are `d`, the product's distance from that power of two, exactly. One
-    /// ULP of `r` moves `d` by `ma`, so `d / ma` (taken as `d` times `r` scaled to `1 / ma`,
-    /// powers of two only) estimates how many ULPs `r` is off; `r` steps back by that, rounded,
-    /// and one check then takes the last step: `r` is the rounded reciprocal where
-    /// `|2d| < ma` (never equal: `1 / a` is not a midpoint). The estimate is within a ULP even
-    /// when `r` sits across a power of two from the answer. `a` outside exponents 1..=251
-    /// (zero, denormals, infinities, NaN, and those whose reciprocal is near or below the
-    /// smallest normal, where the host may flush it) keeps the quotient as it is
-    /// ([`rcp_rounded_bits`] is the same on the CPU).
     fn rcp_rounded(&mut self, a: V, r: V) -> V {
         let c = self.cur;
         let k = |l: &mut Self, v: u32| l.s.m.i32(v);
@@ -5353,13 +5014,6 @@ impl<'a> Lower<'a> {
 
     /// `f` narrowed to an f16 in the low bits as the console's 16-bit float results are:
     /// rounded as MODE's field for them says at this point ([`round16`]), toward zero
-    /// where the program set that (the title does around its 16-bit interpolation), else
-    /// to nearest even ([`Self::f16_bits`]). (`f` is an f32 result of halves here;
-    /// rounding it again to 16 bits gives the rounding of the exact result, 24 bits being
-    /// more than twice 11 and two.)
-    // shortcut: rounding toward +-infinity, or a mode not known at this point (paths that
-    // set it differently join, or a write of a register), rounds to nearest even; the
-    // title has neither.
     fn f16_narrow(&mut self, f: V) -> V {
         let rtz = self.mode16 == Some(3);
         self.f16_bits(f, rtz)
@@ -5367,9 +5021,6 @@ impl<'a> Lower<'a> {
 
     /// `f` as an f16 in the low bits, rounded toward zero (`rtz`) or to nearest even, on
     /// the bits: the host's own conversion rounds as it likes (D3D lets `f32tof16` round
-    /// toward zero; NVIDIA's, AMD's and WARP's do). f32 denormals read as zero (they round
-    /// to a zero either way); an overflow is infinity to nearest, the largest half toward
-    /// zero; a NaN keeps the top of its payload, quieted (as RDNA2 converts).
     fn f16_bits(&mut self, f: V, rtz: bool) -> V {
         let c = self.cur;
         let x = self.as_int(f);
@@ -5444,8 +5095,6 @@ impl<'a> Lower<'a> {
 
     /// `(a >> off[4:0]) & ((1 << width) - 1)`, sign-extended from the field's
     /// top bit when `signed`; widths from 32 on take every bit. A signed
-    /// field that runs past bit 31 extends from bit 31, as the hardware
-    /// does: the shift is arithmetic then.
     fn bfe(&mut self, a: V, off: V, width: V, signed: bool) -> V {
         let c = self.cur;
         let (k31, k32, zero, one, ones) = (
@@ -5508,10 +5157,6 @@ impl<'a> Lower<'a> {
 
     /// `a - floor(a)`, which on the hardware never reaches 1.0: where it
     /// would round to it (a tiny negative `a`), the result is `below_one`,
-    /// the largest value under 1.0 in the operation's width. Hosts differ
-    /// here (some give 1.0). Comparing against a `threshold` distinct from
-    /// `below_one` prevents drivers (observed on NVIDIA) from folding
-    /// `r > k ? k : r` into `minNum` (`FMNMX`) and swallowing NaN.
     fn fract(&mut self, a: V, threshold: f32, below_one: f32) -> V {
         let c = self.cur;
         let r = self.unary(22, a);
@@ -5523,13 +5168,6 @@ impl<'a> Lower<'a> {
 
     /// Sine, or cosine, of an angle in turns, as the hardware takes it. The
     /// whole turns are taken off first (`x - round_even(x)`, exact, within
-    /// half a turn), so a large angle keeps its fraction; scaling to radians
-    /// first rounds it away. A zero passes unreduced (the sine of -0 is -0).
-    /// The sine of a half turn and the cosine of a quarter turn are exactly
-    /// +0 on the hardware, where the host's function of the rounded angle
-    /// gives about 1e-7. Infinities and NaN give NaN.
-    /// shortcut: below 2^-12 turns the hardware scales by a slightly
-    /// different constant than 2د€ (a last-place difference).
     fn trig_turns(&mut self, x: V, cosine: bool) -> V {
         let c = self.cur;
         let zero = self.s.m.f32(0);
@@ -5563,12 +5201,6 @@ impl<'a> Lower<'a> {
 
     /// `0 أ— anything = 0`, as in D3D9: the product of sources 0 and 1 of `inst`, `a`
     /// and `b` as [`Self::fsrc`] reads them.
-    ///
-    /// A source multiplied by itself is the plain product, which gives the same bits for
-    /// every value: the legacy rule gives +0 where `x == 0` holds (آ±0, and a denormal
-    /// where the host's compare flushes it), and there `x أ— x` is +0 too (a denormal's
-    /// square is below half the least denormal, so +0 to nearest whether the host
-    /// flushes or not); everywhere else the legacy product is the plain one.
     fn legacy_mul(&mut self, inst: &Inst, a: V, b: V) -> V {
         let c = self.cur;
         if self.same_fsrc(inst, 0, 1) {
@@ -5695,9 +5327,6 @@ impl<'a> Lower<'a> {
 
     /// A console wave64 program in host waves of 32: the first console thread of this host wave
     /// (0, 32, 64, ...). A GPU need not give a host wave consecutive thread indices (NVIDIA's
-    /// 8 x 8 groups), so each wave takes the next 32 from an LDS counter instead: every thread
-    /// zeroes it, the group meets, each wave's first lane adds 32 and the wave takes what it
-    /// found. Branch-free, in the entry block, which every thread runs.
     fn wave_base(&mut self) -> Option<V> {
         let slot = self.halves?;
         if let Some(v) = self.wave_base {
@@ -5837,15 +5466,6 @@ impl<'a> Lower<'a> {
 
     /// The console's decision of the branch closing IR block `b`, which the wave takes
     /// together ([`Structured::wide`]): `when` is the lane's own bit, and the branch is taken
-    /// when some lane's `when` holds (`execnz`, `vccnz`, SCC of a mask operation set) or
-    /// when every lane's does (`execz`, `vccz`, that SCC clear), [`Structured::wave_any`].
-    /// Each host wave asks its lanes and the halves exchange the answers, so both go the
-    /// same way and can meet again inside the branch.
-    /// SCC of a mask operation as data ([`Structured::scc_some`]): whether some lane of the
-    /// console wave has its bit of the result, asked where the operation stands. The lanes
-    /// that are elsewhere have no bit (the result is ANDed with EXEC or is EXEC), so with
-    /// the console's waves the host wave's answer is the console's; two host waves of 32
-    /// exchange theirs, which needs every lane there.
     fn scc_some(&mut self, scc: Value) -> Result<V, Why> {
         let &m = self.x.st.scc_some.get(&scc).ok_or(LANE_MASK)?;
         // (not for a console wave cut into host waves that do not exchange)
@@ -5967,9 +5587,6 @@ impl<'a> Lower<'a> {
         };
         // Behind a branch a stripped form left out, a lane that was not in EXEC there
         // writes and stores nothing, whatever the guard says: no instruction of the region
-        // runs such a lane on the console (`settle_left`), and here it may have come by a
-        // way (`ir::ways`, the scalars of a wave that skipped its loads) that the guard's
-        // path conditions do not describe.
         let Some(Gone { stays, .. }) = self.gone(b)? else {
             return Ok(g);
         };
@@ -5984,38 +5601,6 @@ impl<'a> Lower<'a> {
 
     /// Whether this thread's wave is gone in IR block `b`, and its lane ([`Gone`]): `None`
     /// where no branch left out by a stripped form lies before `b` ([`crate::ir::left`]).
-    ///
-    /// The console's wave takes such a branch when none of its lanes is left in EXEC and
-    /// then runs nothing of the region behind it. Here every lane goes on, so that the
-    /// group's barriers in the region are reached by all of its threads; and what the
-    /// console does not run must not happen. At an early-out a gone wave ends where every
-    /// lane of its host wave stands at the branch together ([`Gone::ended`]). Else it walks
-    /// the region inert: its memory loads are skipped ([`Span`]), its writes and stores
-    /// are held off lane by lane ([`Self::guard`]), and its loops are left at their next
-    /// test ([`Self::exit`]). The wave's scalars are then not the console's (the loads give
-    /// zero), which nothing sees: no instruction of the region runs a lane that was not in
-    /// EXEC at the branch, and none after it reads a scalar the region wrote
-    /// ([`Self::settle_left`], `ir::without_skips`).
-    ///
-    /// Who answers "no lane is left":
-    /// - the host wave, by a ballot of its lanes, where the region holds no meeting of the
-    ///   group. Nothing the wave does or leaves undone there reaches another wave, and its
-    ///   own lanes are all masked, so it may go its own way through the region whether or
-    ///   not the other half of its console wave has lanes.
-    /// - where the region holds a meeting (an exchange between the halves of a console
-    ///   wave, a barrier before an LDS access, the title's own barrier), each host wave puts
-    ///   its ballot in its dword of group memory, the group meets, and every thread reads
-    ///   back; the group meets again before the dwords are written anew. In a group of one
-    ///   console wave that answer is the console's own test. In a group of several, each
-    ///   console wave reads its own two dwords where it ends at the branch (the threads that
-    ///   have not ended meet without it, as on the console) or where every meeting of the
-    ///   region lies on every way through it and in none of its loops (an inert wave meets
-    ///   as often as a live one); elsewhere every thread reads all of them, and a console
-    ///   wave with no lane left walks the region as before while another wave of its group
-    ///   has one: that case is not exact.
-    ///
-    /// A branch nested in the region of another is gone where its own answer says so or
-    /// the outer one's did.
     fn gone(&mut self, b: usize) -> Result<Option<Gone>, Why> {
         let Some(k) = self.inner.get(b).copied().flatten() else {
             return Ok(None);
@@ -6043,8 +5628,6 @@ impl<'a> Lower<'a> {
         self.s.flags |= flags::WAVE_OPS;
         // At an early-out a gone wave ends, as the console's does, and walks nothing of the
         // region. Every lane of the host wave must be at the branch together for its answer
-        // to speak for all of them. (A branch whose block closes a loop keeps its iteration
-        // test: no end there.)
         let whole = self.every.as_ref().is_some_and(|e| e[site]);
         let ends = self.left[k].ends
             && whole
@@ -6060,8 +5643,6 @@ impl<'a> Lower<'a> {
             let group = self.s.threads.map_or(0, |t| t.iter().product::<u32>());
             // Each console wave answers for itself (its two host waves' dwords) where its
             // going differs from the group's in nothing another wave meets: it ends there,
-            // or the region's meetings are on every way through it ([`Self::settle_left`]).
-            // Else every host wave of the group answers together.
             let console = group > 64 && group.is_multiple_of(64) && (ends || self.wavewise.contains(&site));
             let own = match self.gone_own {
                 Some(v) => v,
@@ -6119,8 +5700,6 @@ impl<'a> Lower<'a> {
         let live = self.s.m.bin(at, Bin::Xor, gone, t);
         // The end: it misses no meeting where the host wave answered (its region holds
         // none, and an early-out's region runs to the end of the program), where the group
-        // did (every thread of the group ends) or where a console wave did (the threads of
-        // the group that have not ended meet without it, as on the console).
         if ends && let Some(Term::Br(next)) = self.s.m.term(at) {
             let end = self.s.m.new_block();
             self.s.m.terminate(end, Term::Ret);
@@ -6216,8 +5795,6 @@ impl<'a> Lower<'a> {
 
     /// After lowering: the branches left out by a stripped form whose answer the lowering
     /// used and took from the host wave alone, though the region behind them holds a
-    /// meeting of the group ([`Self::gone`]). They are lowered again with the group's
-    /// answer; a branch whose region the argument of `gone` does not cover stops the form.
     fn settle_left(&mut self) -> Result<(), Stop> {
         if self.left.is_empty() {
             return Ok(());
@@ -6264,8 +5841,6 @@ impl<'a> Lower<'a> {
         }
         // Branches that ask the group where each console wave may answer for itself: every
         // meeting of the region (its own included) lies on every way through it and in
-        // none of its loops, so a console wave gone there, walking the region inert by the
-        // ways of its own registers, meets the group as often as one that is not.
         let group = self.s.threads.map_or(0, |t| t.iter().product::<u32>());
         let own: Vec<usize> = (0..self.left.len())
             .filter(|&k| {
@@ -6284,9 +5859,6 @@ impl<'a> Lower<'a> {
 
     /// Whether a lane that was out of EXEC at branch `k` of `left` takes the ways out of
     /// the region's loops on its own ([`Self::exit`]), rather than with its wave when the
-    /// wave is gone: where the program has no cross-lane code (no ballot or lane read
-    /// could count the lane in by a mask evaluated on the way it took) and every meeting
-    /// in the region is passed exactly once whatever the way ([`Self::steady`]).
     fn alone(&self, k: usize) -> bool {
         !self.console_lanes && !self.together.contains(&self.left[k].block)
     }
@@ -6456,9 +6028,6 @@ impl<'a> Lower<'a> {
             }
             // Under a guard, the pick between the result and the old value is made on
             // floats, and the next float read takes it without a cast back. The bits are
-            // the same as those of a pick between i32s: a bitcast is one-to-one on 32
-            // bits and a select moves bits without looking at them. Its i32 form goes
-            // when nothing reads it (`opt::DEAD`).
             (Some(g), None, Some(new)) => {
                 // (the register's old value is the register's, not what the scalars made)
                 let free = std::mem::replace(&mut self.free_on, false);
@@ -6546,9 +6115,6 @@ impl<'a> Lower<'a> {
 
     /// Component `c` of the thread id in the group. With console lanes, the
     /// thread is relabelled so that its host lane is its console lane: the
-    /// flat id is the wave's first lane's, rounded down to the wave size,
-    /// plus the lane index. (A bijection while each host wave holds a
-    /// wave-aligned run of flat ids, as the console's waves do.)
     fn thread_id(&mut self, c: u8) -> Val {
         if !self.console_lanes && !self.s.flat_group() {
             return self.compute_id("threadIdInGroup.i32", 95, c);
@@ -6618,12 +6184,6 @@ impl<'a> Lower<'a> {
 
     /// Mesh: the counts and the primitives no lane exports. The console's
     /// counts come from one lane's allocation request, which DXIL cannot
-    /// express (one call, dominating every output write).
-    // shortcut: the counts are the declared maxima and each lane first culls
-    // its primitive (all indices 0, zero area), so primitives past the
-    // program's count are culled and vertices past it unused; this costs
-    // the host the unused vertex and primitive slots. Pass the program's own
-    // counts if that shows in frame time.
     fn mesh_prologue(&mut self, mut mesh: super::shader::Mesh) -> Result<(), Why> {
         let threads = self.s.threads.expect("mesh")[0];
         if mesh.topology != 2 {
@@ -6634,8 +6194,6 @@ impl<'a> Lower<'a> {
         }
         // D3D12 caps the outputs of the declared maxima at 32 KiB. Lane n
         // writes only vertex n and primitive n, so maxima past the lanes are
-        // never reached: they come down to the lane count when the outputs
-        // do not fit.
         use super::container::{MESH_OUTPUT_LIMIT, mesh_output_bytes};
         let (outputs, prims) = (&self.s.outputs, &self.s.prims);
         let fits = |m: super::shader::Mesh| {
@@ -6661,9 +6219,6 @@ impl<'a> Lower<'a> {
         let z = self.s.m.i32(0);
         // Every primitive of the declared count starts culled, also those
         // past the lanes (a count of 256 with 128 lanes): lane n culls
-        // primitives n, n + lanes, ... The host draws all it was promised,
-        // and one never written has whatever indices its memory held: long
-        // triangles over the whole target, each pixel of them shaded.
         let passes = mesh.max_primitives.div_ceil(threads.max(1));
         for pass in 0..passes {
             let index = if pass == 0 {
@@ -6756,12 +6311,6 @@ impl<'a> Lower<'a> {
 
     /// A pixel program's read of `x` across its quad: the lane at quad position `p` takes `x`
     /// of quad position `pick[p]`, the same pattern in every quad. On the console a cross-lane
-    /// read takes its source lane's value whether or not that lane is a helper lane; the
-    /// host's quad operations read helper lanes as any other, where a wave read of a helper
-    /// lane (`WaveReadLaneAt`) has no defined value. A pattern that is one lane for the
-    /// whole quad is a quad read of that lane; one that is a fixed exchange (across x,
-    /// across y, the diagonal) is that quad operation; any other takes, by this lane's
-    /// position, its own value or that of one such exchange.
     fn quad_read(&mut self, x: V, pick: [u32; 4]) -> V {
         self.s.flags |= flags::WAVE_OPS;
         let c = self.cur;
@@ -6799,16 +6348,6 @@ impl<'a> Lower<'a> {
 
     /// `x`, the value of the VGPR value `v`, in lanes 0, 1 and 2 of this lane's quad (lanes
     /// 4k..4k+3: a program with such samples keeps the console's lanes, [`implicit_derivatives`]),
-    /// for a compute program's sample with derivatives.
-    ///
-    /// The console's sampler takes them from the registers of the quad's lanes, those outside
-    /// EXEC there included, which hold what they last wrote; a host lane that is not at the
-    /// read has no value to give. So the lanes are read where every lane of the host wave is:
-    /// here if every lane runs this block, else where `v` was made if every lane runs that
-    /// block (a lane outside EXEC here holds `v` from there, as on the console, unless what it
-    /// ran since wrote that register).
-    /// shortcut: where neither holds they are read here, a lane that is not here as the host
-    /// gives it.
     fn quad_lanes(&mut self, v: Value, x: V) -> [V; 3] {
         self.s.flags |= flags::WAVE_OPS;
         let every = self.quad_every.get_or_insert_with(|| all_lane_blocks(self.x.st)).clone();
@@ -6876,20 +6415,6 @@ impl<'a> Lower<'a> {
 
     /// [`Atom::QuadLive`] of the live mask `v`: whether some lane of this lane's quad is
     /// live, the lane's condition for going on past the kill that wrote `v`.
-    ///
-    /// Taken at the kill's branch, in the block that writes `v`, where the lanes of a quad
-    /// are there together ([`quad_blocks`]): this lane's live bit, asked of the four lanes
-    /// of the quad. A host helper lane counts as not live (the console's live mask starts
-    /// as EXEC before whole-quad mode, without its helpers). The lanes of a quad with a
-    /// live lane go on, as in the console's whole-quad mode; those of the other quads leave
-    /// there, as they are out of the console's EXEC from there on.
-    ///
-    /// Everywhere else it is true: a lane past the kill's branch has gone on there, so it
-    /// holds, and other lanes do not ask (it stands in what the lanes past it know). Where
-    /// a quad's lanes may be apart at the kill (in a per-lane branch), a lane cannot ask
-    /// the others: there every lane goes on, the killed ones until the export, which
-    /// discards them (approximate: the lanes of a quad without a live lane run on where the
-    /// console's are out of EXEC).
     fn quad_live(&mut self, v: Value) -> Result<V, Why> {
         if let Some(&q) = self.quad_live.get(&v) {
             return Ok(q);
@@ -6929,14 +6454,6 @@ impl<'a> Lower<'a> {
 
     /// [from larp/main 9d5ce7a8] `v_readfirstlane_b32`'s result `first` of `own` in a pixel
     /// shader: a helper lane takes its own value instead.
-    ///
-    /// On the console, whole-quad mode puts helper lanes in EXEC, so a waterfall loop (read the
-    /// first lane's value, run the lanes with that value, take them out of EXEC) serves helper
-    /// lanes too. On the host, wave operations leave helper lanes out: once only helper lanes
-    /// are left in such a loop, `WaveReadLaneFirst` reads no lane, no lane matches, and the loop
-    /// runs to [`LOOP_LIMIT`] in every such lane: draws of 0.3 to 1.3 s each, then DEVICE_HUNG.
-    /// With its own value a helper lane matches in the first pass and leaves; what a helper lane
-    /// computes only feeds derivatives, and its stores are dropped.
     fn helper_reads_own(&mut self, own: V, first: V) -> V {
         if !self.s.pixel {
             return first;
@@ -6991,11 +6508,6 @@ impl<'a> Lower<'a> {
 
     /// `by_hash::BATCHED_LANE_READS`: the lane read `inst` (`x` of console lane `lane`) of a console
     /// wave run as two host waves, in a block every lane runs. As one read alone: the lane
-    /// that holds the value stores it to LDS, the group meets, every lane loads it, and the
-    /// group meets again before the dword is written anew. The reads that follow it in the
-    /// block, of the same lane and of values that already stand (SSA: the same then as where
-    /// the read is), are fetched with it, each through a dword of its own, between the same
-    /// two barriers; they take their value from here when their turn comes.
     fn lane_reads(&mut self, inst: &Inst, x: V, lane: V) -> V {
         let b = self.cur_ir;
         if let Some(&r) = self.lane_batch.get(&(b, inst.machine.offset)) {
@@ -7084,8 +6596,6 @@ impl<'a> Lower<'a> {
 
     /// Port of Darner `first_thread_init` (`water_shading:CS_TransmissionVolumetrics_Tiled`,
     /// Issue #24): ensures thread (0,0) of a compute group always initializes constant LDS
-    /// setup writes even when its own pixel left early (e.g. next to boat hulls / horizon),
-    /// preventing uninitialized PC shared memory from creating dark mosaic slabs on water.
     fn first_thread_init(
         &mut self,
         b: usize,
@@ -7268,14 +6778,6 @@ impl<'a> Lower<'a> {
         if name == "ds_bpermute_b32" {
             // Backward permute: no LDS is touched. Each lane takes the data
             // register of the lane its address names, (address + offset) / 4
-            // within its 32-lane half (a wave of 64 permutes as two waves of
-            // 32: lane (own lane & 32) | (index & 31)); a source lane outside
-            // EXEC gives 0. (the title's checkerboard shadow-mask generators
-            // read their neighbours' samples with it; without them every
-            // shadowed light was multiplied by an empty mask.)
-            // shortcut: a source lane that is not at this instruction on the
-            // host (it left through a branch, not a guard) is read as the
-            // host gives it; the console reads 0.
             self.cross_lane(false)?;
             let at = self.vgprs(inst, addr.as_ref().ok_or("a permute address")?, 1)?[0];
             let x = self.vgprs(inst, data.first().ok_or("a permute source")?, 1)?[0];
@@ -7311,10 +6813,6 @@ impl<'a> Lower<'a> {
         let a = self.vgprs(inst, addr.as_ref().ok_or("an LDS address")?, 1)?[0];
         // A read is a load every lane that gets here makes, whose result a lane outside EXEC
         // drops (`write`): such a lane's address register holds whatever it last got (a
-        // texel's float bits in CS_ScanMip0 at 0x424), and the load would follow it out of
-        // the group's memory. A console wave run as two host waves has its skips left out so
-        // that every lane walks to the barriers, which puts many lanes there outside EXEC:
-        // for the programs named ([`with_idle_lds_reads`]) they read dword 0 instead.
         let idle = match guard {
             Some(g) if IDLE_LDS_READS.get() && name.starts_with("ds_read") => Some(g),
             _ => None,
@@ -7352,8 +6850,6 @@ impl<'a> Lower<'a> {
         };
         // Bytes and halves: the dword holding them, and their bit position
         // in it (naturally aligned, so they never straddle dwords).
-        // `_d16` reads fill a register's low half (`_d16_hi` its high half)
-        // and keep the other; `_d16_hi` writes take the data's high half.
         let base = name.trim_end_matches("_hi").trim_end_matches("_d16");
         let sub = match base {
             "ds_read_u8" | "ds_read_i8" | "ds_write_b8" => Some(8u32),
@@ -7542,9 +7038,6 @@ impl<'a> Lower<'a> {
 
     /// `ds_add_u32` on the LDS dword at `p` with `data`, as a compare-exchange
     /// loop (`by_hash::EXCHANGED_ADDS`): the dword's value is read, and the sum
-    /// is stored if the dword still holds it, else the loop goes round with
-    /// what it holds. The value the sum was made from returns, as an atomic
-    /// add's old value does.
     fn lds_exchanged_add(&mut self, p: V, data: V) -> V {
         let pre = self.cur;
         let init = self.s.m.load(pre, p);
@@ -7563,15 +7056,6 @@ impl<'a> Lower<'a> {
 
     /// `ds_max_f32` (`max`) or `ds_min_f32` on the LDS dword at `p` with
     /// the float bits `data`; the old bits return.
-    ///
-    /// DXIL has no float atomics on group-shared memory, so this is a
-    /// compare-exchange loop around [`Lower::lds_float_pick`], which gives
-    /// what RDNA2 writes (measured on gfx1036, reported on the pull
-    /// request): an sNaN, data first, then memory, is written quieted;
-    /// otherwise a NaN loses to a number (two quiet NaNs give the data);
-    /// numbers compare as floats with -0 below +0.
-    // shortcut: f32 denormals compare as kept; with the console's MODE
-    // flushing them they would order as آ±0 first (MODE is not modelled).
     fn lds_float_min_max(&mut self, p: V, data: V, max: bool) -> V {
         let pre = self.cur;
         let init = self.s.m.load(pre, p);
@@ -7748,12 +7232,6 @@ impl<'a> Lower<'a> {
             Fields::Sopp { .. } if name == "s_barrier" => {
                 // Thread-group sync with a shared-memory fence, and a UAV
                 // fence when the program writes UAVs (the waits before an
-                // s_barrier make those writes visible on the console).
-                // Every one waits for the group (bit 0). A wait that some
-                // thread of the group never reaches is undefined on the
-                // host, and NVIDIA's waits for every thread; the console's
-                // barrier is the wave's, and a wave that ended is not
-                // waited for.
                 let mode = if self.writes_uavs { 1 | 2 | 8 } else { 1 | 8 };
                 self.meets.push(b);
                 let mode = self.s.m.i32(mode);
@@ -7769,8 +7247,6 @@ impl<'a> Lower<'a> {
             Fields::Vintrp { .. } => self.interp(inst, (b, i)),
             // The ray and node test. A failure is a refusal at once: an
             // instruction without a side effect otherwise only stops the
-            // program where its results are needed, and two trace programs
-            // came out without their test that way.
             Fields::Image { .. } if name.starts_with("image_bvh") => {
                 return self
                     .bvh(inst, b, i)
@@ -7798,8 +7274,6 @@ impl<'a> Lower<'a> {
 
     /// An instruction that makes a value of scalars ([`scalar_made`]): evaluated in every
     /// lane, whatever EXEC, on the numbers its VGPR operands were made as. The result is the
-    /// same in every lane of the console wave (`made`); the register takes it in the lanes in
-    /// EXEC, which hold exactly those operands, and keeps its value in the others.
     fn make(&mut self, inst: &'a Inst, b: usize, i: usize) -> Result<(), Why> {
         let guard = self.guard(b, i)?;
         let operands: Vec<u8> = match &inst.fields {
@@ -7885,10 +7359,6 @@ impl<'a> Lower<'a> {
 
     /// Whether `v` is a register no program reads as a number: a descriptor dword without
     /// a host value ([`Self::stale`]), a lane mask's dword (outside compute, where a ballot
-    /// gives the mask as data), or a join of only such values. Compiled code joins numbers
-    /// with numbers: where one of these meets numbers at a join, the register is dead on
-    /// that path (a variable set in one arm of a branch, its use behind a flag kept in a
-    /// VGPR).
     fn dead(&self, v: Value, seen: &mut Vec<Value>) -> bool {
         if self.stale.contains(&v) {
             return true;
@@ -7914,9 +7384,6 @@ impl<'a> Lower<'a> {
 
     /// `s_bcnt1_i32_b*` of the lanes that differ from the first lane's value:
     /// `v_readfirstlane_b32 s, v`, `v_cmp_eq_u32 m, s, v`, `s_xor_b* d, m, exec`. The
-    /// compiler tests a value for being the same in the whole wave this way, to take a
-    /// scalar path; both paths give each lane the same result, so the lanes of a host
-    /// wave may ask it of their own first lane, whatever the wave's size.
     fn uniform_test(&self, inst: &Inst) -> bool {
         let p = self.x.p;
         let writer = |v: Value| -> Option<&'a Inst> {
@@ -8003,9 +7470,6 @@ impl<'a> Lower<'a> {
         if name == "s_getpc_b64" {
             // The address of the next instruction is no number the host has: tables in
             // the code are read by their tracked address. As a number the counter is
-            // that instruction's offset in the code, so an address paths join before
-            // one load is the byte in the code, whichever table each path took
-            // (resource tracking gives such a join as the computed term, with no base).
             let z = self.s.m.i32(0);
             let at = self.s.m.i32(inst.machine.offset as u32 + 4);
             let hi = dst_code.and_then(|c| inst.write(Reg::S(c + 1)));
@@ -8563,17 +8027,6 @@ impl<'a> Lower<'a> {
         }
         // A buffer the program picks from the view heap by an index it
         // computes (`ResourceHeap`) has no used-resource entry, and the
-        // heap holds a buffer view there, not a constant buffer: read as
-        // raw bytes, as a table's SRV is below. Read as a constant buffer
-        // (the host's validation: "Descriptor Type in Heap: SRV, Register
-        // Type: CBV", heap index 17) the loads gave nothing:
-        // the title's meshlet culling (BatchCullMeshlets,
-        // BatchCullPreSkinnedMeshlets, BatchCullBatchCSMeshlets) reads its
-        // batch records, mesh headers and instance transforms this way, so
-        // it passed no meshlet and every indirect mesh draw ran empty.
-        // The host's table of strides by heap slot tells a buffer view
-        // (not 0) from anything else, which is still read as a constant
-        // buffer; only the load that fits the slot runs.
         let picked = match kind {
             None => self.slot_stride(src)?,
             Some(_) => None,
@@ -8728,16 +8181,6 @@ impl<'a> Lower<'a> {
 
     /// A descriptor load (`s_load_dword*` from a table or heap) whose dwords
     /// the code also reads as numbers: the console compiler computes sizes
-    /// from descriptor bits (an image's width, height, depth, levels; a
-    /// buffer's record count) instead of querying them. Those fields are
-    /// rebuilt from the host view's dimensions in the GFX10 layout (image
-    /// dword 1 bits 30-31 and dword 2 bits 0-13 width - 1, dword 2 bits
-    /// 14-29 height - 1, dword 3 identity swizzle, last level at 16, type at
-    /// 28, dword 4 depth or layers - 1; buffer dword 2 the record count).
-    // shortcut: the base level reads 0 (the host view starts at its own
-    // level 0, so sizes the code shifts by it come out right) and the other
-    // dwords (addresses, formats, tiling) have no host value: reading them
-    // stops the program.
     fn descriptor_data(&mut self, inst: &Inst, site: Site) -> Result<(), Why> {
         const OTHER: Why = "a descriptor's address or format read as data";
         let Fields::Smem {
@@ -8776,11 +8219,6 @@ impl<'a> Lower<'a> {
         let use_of = |of: Site| uses(of).find(|u| !by_scalar_load(u)).or_else(|| uses(of).next());
         // The console compiler loads a descriptor again wherever it needs it, and for a
         // size it reads the dwords of a load that nothing uses as a descriptor (a texture
-        // picked from the heap by an index held per lane: one load for its width, one for
-        // its base level, one for each read of the image). Another load of as many dwords
-        // from the same address reads the same descriptor, so what uses that one tells
-        // this one's kind. The handle is still made from this load's own operands, which
-        // hold here.
         let address = self.scalar.get(&site).copied();
         let twin = || {
             let a = address?;
@@ -8859,8 +8297,6 @@ impl<'a> Lower<'a> {
         } else {
             // A descriptor kept per lane in VGPRs (`Resources::lane_copied`): the code only
             // copies its dwords and compares them, lane against first lane, and every load
-            // that reaches those lanes reads one address. Each dword stands in as its place
-            // in the table, so the lanes compare equal as they do on the console.
             if self.x.res.lane_copied.contains(&site)
                 && let Some(a) = self.scalar.get(&site).copied()
             {
@@ -8906,8 +8342,6 @@ impl<'a> Lower<'a> {
             }
             // An image the program only measures (it reads the size bits of a descriptor
             // nothing samples): eight dwords are an image descriptor, taken here as 2D. Only
-            // for programs refused otherwise ([`with_measured_descriptors`]).
-            // shortcut: a 3D or array image would report depth or layers 1.
             let src = Source::Loaded {
                 load: site,
                 first: 0,
@@ -8921,8 +8355,6 @@ impl<'a> Lower<'a> {
         };
         // Every descriptor load comes through here, and most only hand the
         // descriptor to the instructions that read through it. Nothing is
-        // asked of the view then: no handle of it, no measure, and its
-        // entry stays what those instructions make of it.
         if !self.read_as_numbers(site, inst) {
             for w in &inst.writes {
                 self.vals.insert(w.1, Val::Missing(OTHER));
@@ -9104,11 +8536,6 @@ impl<'a> Lower<'a> {
 
     /// `channels` channels of the element at byte `off` of raw buffer `h`,
     /// converted from the GFX10 buffer format `format` as the hardware's
-    /// typed loads do (channels past the format's read 0, 0, 0, 1).
-    // shortcut: the descriptor's channel swizzle is taken as the identity
-    // (it is for raw views and the descriptors code builds), elements of 4
-    // bytes or more as dword-aligned. Normalized codes of up to 16 bits give
-    // the nearest float ([`Self::norm_quotient`]), not the host's quotient.
     fn format_load(&mut self, h: V, off: V, format: u8, channels: u32) -> Result<Vec<V>, Why> {
         let (bits, numeric) = buffer_format(format).ok_or("a buffer format")?;
         let c = self.cur;
@@ -9168,10 +8595,6 @@ impl<'a> Lower<'a> {
             let f32t = self.s.t.f32;
             // A normalized format's ends are exactly 1.0 and -1.0, and every
             // code between gives the float nearest its quotient, as the
-            // console's buffer unit converts it: the host's division is not
-            // exact (AMD gave some codes one ulp off), and titles truncate
-            // `x * (2^n - 1)` back to the code (a material index in a vertex
-            // colour's alpha). (VIctory da82e444, by cool_fox 9a6c829d6.)
             let x = match numeric {
                 Numeric::Unorm => {
                     let top = (1u64 << w) - 1;
@@ -9258,23 +8681,6 @@ impl<'a> Lower<'a> {
 
     /// The bits of the float nearest to `a / d`, `d = 2^w - 1`, for codes
     /// `0 <= a < d` and `w <= 16`: what the console's buffer unit gives for
-    /// a normalized code. The host's division is not exact (the RX 6700 XT
-    /// returns 8-bit codes one ulp high and some 16-bit codes one ulp low),
-    /// and titles truncate `x * d` back to the code (a material index in a
-    /// vertex colour's alpha), which a quotient one ulp low turns into the
-    /// code below. (VIctory da82e444, by cool_fox 9a6c829d6.)
-    ///
-    /// `Q = floor(a * 2^32 / d) = a * K + floor(a * r / d)` with `K =
-    /// floor(2^32 / d)` and `r = 2^32 mod d` (no division when `r` is 1:
-    /// widths dividing 32). `a / d` is never exact for `0 < a < d` (`d`
-    /// odd, `r` coprime to it), so `Q` rounds to 24 bits up exactly when
-    /// its highest dropped bit is set, and the result is that integer (at
-    /// most 2^24, so its conversion is exact on any host) scaled by a power
-    /// of two; `Q` itself when it fits, the quotient's further bits then
-    /// lying below half an ulp. That holds for every code of every width but
-    /// 11 and 12 (checked for all codes of widths 2 to 16, `buffer_tests`),
-    /// which take [`Self::exact_norm`]. The host's conversion of a larger
-    /// integer is not relied on: WARP rounds those above 2^31 otherwise.
     fn norm_quotient(&mut self, a: V, w: u32) -> V {
         if matches!(w, 11 | 12) {
             return self.exact_norm(a, w);
@@ -9323,8 +8729,6 @@ impl<'a> Lower<'a> {
 
     /// [`Self::norm_quotient`] in integers only, for any width up to 16: `Q`
     /// as there, 8 more bits when that leaves fewer than 25 (codes of wide
-    /// formats near 0), then rounded to 24 bits to nearest even with the
-    /// remainder as sticky bit, and assembled as float bits.
     fn exact_norm(&mut self, a: V, w: u32) -> V {
         let c = self.cur;
         let d = (1u64 << w) - 1;
@@ -9417,9 +8821,6 @@ impl<'a> Lower<'a> {
 
     /// For a root view the host binds as a raw view that may begin before
     /// the title's address (`shader.rs` `USER_VIEW_BIAS`): the bytes to add
-    /// to offsets through it. Every root UAV, and the root SRVs of programs
-    /// with a spilled user-data table (the others keep the views they
-    /// have).
     fn root_bias(&mut self, param: usize) -> Option<V> {
         use super::shader::USER_VIEW_BIAS;
         let rp = *self.x.native.layout.get(param)?;
@@ -9483,8 +8884,6 @@ impl<'a> Lower<'a> {
 
     /// AMD `amdxc64` (RX 9060 XT / 9070 / 9070 XT) crash fix (port of DexNom/VIctory PR 62 / Darner amd.rs):
     /// `amdxc64` dereferences a null pointer (`0xC0000005` / `exit -1073741819`) during shader
-    /// compilation when a buffer's `getDimensions` size query shares a uniform heap handle with
-    /// the buffer's loads. Giving the size query its own non-uniform handle prevents merging.
     fn size_view_handle(
         &mut self,
         site: Site,
@@ -9578,8 +8977,6 @@ impl<'a> Lower<'a> {
                     }
                     // A root UAV: a raw buffer whether the access reads
                     // (11) or writes (11 with the UAV bit). Indexed
-                    // accesses reach here as raw ones at index times the
-                    // entry's stride (`buffer`).
                     (RootType::Descriptor, Some(ResourceType::Uav), 11 | 0x100b) => {
                         Ok(self.s.root_uav_handle(rp.slot))
                     }
@@ -9613,12 +9010,6 @@ impl<'a> Lower<'a> {
 
     /// The heap slot of the view handle with `props` that `index`, the
     /// word of `src`, makes, in the current block. A raw handle of a shader
-    /// view read through a table's list takes the word either way
-    /// ([`Self::in_heap`]): the heap view's slot where the word names bytes
-    /// in it, and the view's shift ([`Self::view_shift`]) is then their
-    /// offset. Every other handle takes the word as a slot, and what `src`
-    /// may name of a table is noted for the host
-    /// ([`super::HostShader::slot_views`]).
     fn listed(&mut self, src: &Source, index: V, sampler: bool, props: (u32, u32)) -> V {
         if sampler {
             return index;
@@ -9632,9 +9023,6 @@ impl<'a> Lower<'a> {
 
     /// Whether the dwords the descriptor load `inst` at `site` writes are
     /// read as numbers: as an operand of an instruction that does not take
-    /// them as its descriptor (the uses of [`crate::resource::Descriptor`]),
-    /// directly or through phis. A copy or a spill of them counts: what
-    /// reads the copy is not followed.
     fn read_as_numbers(&self, site: Site, inst: &Inst) -> bool {
         let p = self.x.p;
         let r = &self.readers;
@@ -9662,9 +9050,6 @@ impl<'a> Lower<'a> {
 
     /// The word of what `src` names is taken as a view's slot alone (a
     /// handle that is no raw shader view's, a measure of the view). For
-    /// [`super::HostShader::slot_views`]: the table entry the code loads
-    /// from a fixed place; every entry of the table where the place is not
-    /// fixed (an offset the code computes, a lane's own entry).
     fn note_slot(&mut self, src: &Source) {
         for leaf in src.leaves() {
             let (Source::Loaded { load, first } | Source::Fetched { load, first }) = leaf else {
@@ -9689,11 +9074,6 @@ impl<'a> Lower<'a> {
 
     /// A table list's word `entry` read either way, in the current block:
     /// whether its top bit says the bytes lie in the heap view
-    /// ([`super::shader::CONSTANTS_IN_HEAP`],
-    /// [`super::shader::BYTES_IN_HEAP`]); the heap slot of the raw view to
-    /// read them through, the heap view's then and else the word; and the
-    /// byte at which they begin in the heap view (the low 28 bits, in units
-    /// of 16 bytes), which means nothing otherwise.
     fn in_heap(&mut self, entry: V) -> (V, V, V) {
         let c = self.cur;
         let zero = self.s.m.i32(0);
@@ -9739,20 +9119,6 @@ impl<'a> Lower<'a> {
 
     /// The constants of the constant view `src` names in a descriptor
     /// table, in the current block: the handle of a raw buffer view that
-    /// holds them and the byte in it at which they begin (a multiple of
-    /// 16). None for a constant view that is not a table's (a root view, a
-    /// descriptor the program picks from the view heap by an index it
-    /// computes): those are constant buffer views of the host.
-    ///
-    /// The console code reads constants with scalar loads from the address
-    /// in the view's descriptor; here the dword the stage's lists hold for
-    /// a table's constant view ([`super::shader::SLOT_TABLES`]) says where
-    /// its bytes lie. With the top bit set
-    /// ([`super::shader::CONSTANTS_IN_HEAP`]) they are in title memory the
-    /// card reads in place: the low 28 bits are their offset, in units of 16
-    /// bytes, in the raw view of that memory at view-heap slot
-    /// [`super::shader::heap_view_slot`]. Otherwise the dword is the heap
-    /// slot of a raw view that begins at the constants.
     fn table_constants(&mut self, src: &Source) -> Result<Option<(V, V)>, Why> {
         if !self.through_tables(src, false) {
             return Ok(None);
@@ -9834,8 +9200,6 @@ impl<'a> Lower<'a> {
 
     /// A read of the table's constant view `src` names, for
     /// [`super::HostShader::constant_reads`]: of its bytes up to `end`, or
-    /// (`None`) at an offset the code computes. A view the code does not
-    /// load from a fixed place in its table is not noted.
     fn note_constants(&mut self, src: &Source, end: Option<u32>) {
         let Some(place) = self.table_place(src) else {
             return;
@@ -9868,9 +9232,6 @@ impl<'a> Lower<'a> {
 
     /// The heap index a descriptor phi picks. Each predecessor computes its
     /// heap index at its end and the join picks one with a phi; a
-    /// predecessor whose descriptor is itself chosen by control flow (a
-    /// phi of an earlier join, which dominates it) gives that join's phi,
-    /// at most `depth` joins deep.
     fn descriptor_phi(
         &mut self,
         block: usize,
@@ -9909,9 +9270,6 @@ impl<'a> Lower<'a> {
 
     /// By hash ([`super::by_hash::CHOSEN_SAMPLERS`]): for a sampler `src` that control flow picks
     /// from immediate samplers (a phi whose every edge gives one), a handle for each sampler it
-    /// can be, in the current block, and the number among them of the one the lanes came by: a
-    /// phi at the join of each edge's number, its incoming values placed as in
-    /// [`Self::descriptor_phi`]. `None` for any other sampler, or with the list off.
     fn chosen_samplers(
         &mut self,
         site: Site,
@@ -9958,9 +9316,6 @@ impl<'a> Lower<'a> {
 
     /// The bytes per element of the buffer view `src` names, if the program
     /// picks it from the view heap at an index it computes (root type
-    /// `ResourceHeap`): read from the host's table by heap slot in the
-    /// current block, without the bits that say more of the view
-    /// ([`super::shader::VIEW_STRIDE_BITS`]).
     fn slot_stride(&mut self, src: &Source) -> Result<Option<V>, Why> {
         let word = self.slot_word(src)?;
         Ok(word.map(|word| {
@@ -9971,8 +9326,6 @@ impl<'a> Lower<'a> {
 
     /// Whether the typed buffer view `src` names is one of an integer format,
     /// and whether a signed one ([`super::shader::VIEW_INTEGER`]), as
-    /// [`Self::slot_stride`] reads the host's table (`None`: a view the
-    /// program does not pick from the heap).
     fn integer_view(&mut self, src: &Source) -> Result<Option<(V, V)>, Why> {
         let Some(word) = self.slot_word(src)? else {
             return Ok(None);
@@ -10035,10 +9388,6 @@ impl<'a> Lower<'a> {
 
     /// The bytes by which the raw view of the buffer descriptor `src` begins
     /// before the console's view (`shader.rs` `SLOT_SHIFTS`), for a
-    /// descriptor from a table or the view heap: read from the host's table
-    /// by the heap slot the handle is made from, in the current block. None
-    /// for root views (their bias is [`Self::root_bias`]) and constant
-    /// descriptors.
     fn view_shift(&mut self, src: &Source) -> Result<Option<V>, Why> {
         let index = match src {
             Source::Built { .. } | Source::Constant(_) => return Ok(None),
@@ -10063,8 +9412,6 @@ impl<'a> Lower<'a> {
 
     /// [`Self::view_shift`] of `index`, the word of `src`: of a view read
     /// through a table's list, the offset of its bytes in the heap view
-    /// where the word names them there ([`Self::in_heap`]), as the raw
-    /// handle of [`Self::listed`] is then the heap view's.
     fn listed_shift(&mut self, src: &Source, index: V) -> V {
         if !self.through_tables(src, false) {
             return self.shift_at(index);
@@ -10103,9 +9450,6 @@ impl<'a> Lower<'a> {
 
     /// The byte offset `off` through a raw view that begins `shift` bytes
     /// early, in the current block: `off + shift`, or `off` itself where the
-    /// sum passes 2^32. An offset of 2^32 - 4, say (an element below index
-    /// 0), lies outside the console's view and outside the host's, and must
-    /// not wrap onto the bytes the host's view has before the console's.
     fn shifted(&mut self, off: V, shift: V) -> V {
         let c = self.cur;
         let biased = self.s.m.bin(c, Bin::Add, off, shift);
@@ -10145,8 +9489,6 @@ impl<'a> Lower<'a> {
             Source::LanePhi { block, args } => {
                 // Each predecessor computes its heap index at its end (what
                 // it reads is there: the dwords are, on that edge); the join
-                // picks the one of the edge the lane came by. An edge no
-                // lane reading it takes gives index 0.
                 let join =
                     self.block[*block].ok_or("a per-lane descriptor chosen by control flow")?;
                 let mut incoming = Vec::new();
@@ -10258,11 +9600,6 @@ impl<'a> Lower<'a> {
 
     /// The heap index of the descriptor at byte `addr` of what a root
     /// parameter of type `root` points at, in the current block: `addr`
-    /// over the descriptor size. A view table's descriptor is the slot in
-    /// dword `addr / 32` of the stage's lists
-    /// ([`super::shader::SLOT_TABLES`]), and an index the program computes
-    /// into the view heap stops at the end of the title's slots
-    /// ([`super::shader::view_title_limit`], a null slot).
     fn heap_slot(&mut self, root: RootType, addr: V, sampler: bool) -> V {
         let c = self.cur;
         let shift = self.s.m.i32(if sampler { 4 } else { 5 });
@@ -10868,9 +10205,6 @@ impl<'a> Lower<'a> {
                 let d_qnan = self.s.m.bin(c, Bin::Or, di, kqnan_bit);
                 // Priority (highest to lowest): n_nan, d_nan, invalid (0/0 or
                 // Inf/Inf), make_inf (n_inf or d_zero), make_zero (d_inf or
-                // n_zero), q_nan (overflowed quotient -> signed Inf), signed_q.
-                // `q_nan` must stay below `make_zero` because `v_div_scale_f32`
-                // and `v_fma_f32(-Inf, 0, 1)` produce qNaN on `0 / x` and `x / Inf`.
                 let r = self.s.m.select(c, q_nan, signed_inf, signed_q);
                 let r = self.s.m.select(c, make_zero, sign, r);
                 let r = self.s.m.select(c, make_inf, signed_inf, r);
@@ -10934,13 +10268,6 @@ impl<'a> Lower<'a> {
             "v_rcp_f32" | "v_rcp_iflag_f32" => {
                 // The host's f32 divide is not exact (D3D allows 2.5 ULP; NVIDIA's `1/x` is
                 // off by one ULP for some x). Where a rounding to a whole number reads the
-                // reciprocal soon after ([`Self::rcp_quantized`]) that ULP can be a
-                // whole step: the title takes `ceil(w * rcp(w / 2))` for a scale of 2, which
-                // one ULP high makes 3 (1/984 at a 1968 wide render). There the quotient is
-                // corrected to the rounded reciprocal ([`Self::rcp_rounded`]); about 1 in 90
-                // of the title's reciprocals. `v_rcp_iflag_f32` is left as it is: its common use
-                // is the unsigned divide's estimate, which the divide corrects itself (its
-                // `rcp -> mul -> cvt_u32` would match the walk and pay for nothing).
                 let a = f(self, 0)?;
                 let one = self.s.m.f32(1.0f32.to_bits());
                 let r = self.s.m.bin(c, Bin::SDiv, one, a);
@@ -11006,13 +10333,6 @@ impl<'a> Lower<'a> {
             "v_permlane16_b32" | "v_permlanex16_b32" => {
                 // Each lane reads src0 of a lane of its own 32-lane half,
                 // picked by nibble (lane & 15) of {src2, src1}: within its
-                // own row of 16 (`v_permlane16`) or the other row of its
-                // half (`v_permlanex16`). The pick stays inside a half, so a
-                // console wave of 64 run as two host waves of 32 needs no
-                // exchange.
-                // shortcut: a source lane with EXEC clear is read as the host
-                // gives it (the console keeps vdst unless op_sel's fetch
-                // inactive bit is set).
                 self.cross_lane(false)?;
                 let x = s(self, 0)?;
                 let (s1, s2) = (s(self, 1)?, s(self, 2)?);
@@ -11196,8 +10516,6 @@ impl<'a> Lower<'a> {
                     Some(m) => self.boolean(m, c)?,
                     // A mask the code holds as a number (a constant bit
                     // pattern: every other lane, every other pair...):
-                    // this lane's bit of it. Exact where host lanes are
-                    // the console's.
                     None if self.mask_data == MaskData::Console => {
                         // Each host wave taken as a wave of its own has no
                         // console lane numbers to pick the bits by.
@@ -11398,17 +10716,12 @@ impl<'a> Lower<'a> {
                     if !self.all_lanes(self.cur_ir) {
                         // shortcut: this takes the host wave's own first lane, exact when
                         // the value is the same in every lane of the console wave (the
-                        // ray-tracing builder's scans read a sum of scalars this way, inside
-                        // a loop whose exit is per console wave).
                         return int(self, mine);
                     }
                     let c = self.cur;
                     if guard.is_none() && super::shader_opt() & super::bitcode::opt::FIRST != 0 {
                         // Every lane is in EXEC: the console's first lane is
                         // lane 0, which the lower half of every console wave
-                        // has. No half needs to ask the other whether it has
-                        // a lane (an exchange of the constant 1: two group
-                        // barriers), and the lower half's value is the answer.
                         let (lo, _) = self.exchange_halves(c, mine);
                         lo
                     } else {
@@ -11941,9 +11254,6 @@ impl<'a> Lower<'a> {
             }
             // Toward zero, saturating at the 16-bit range (infinities
             // included); NaN gives 0. Clamped in f32 first, where every
-            // f16 is exact, so the conversion never leaves i32's range
-            // (upstream PR #384's arithmetic; the source's abs and neg
-            // modifiers are applied by `half_fsrc`, as before).
             let a = self.half_fsrc(inst, 0)?;
             let (lo, hi) = if name == "v_cvt_u16_f16" {
                 (0.0f32, 65535.0f32)
@@ -12019,10 +11329,6 @@ impl<'a> Lower<'a> {
 
     /// `v_cvt_norm_i16_f16` / `v_cvt_norm_u16_f16`: the f16 source (with its
     /// abs/neg modifiers) clamped to [-1, 1] or [0, 1], times 32767 or 65535,
-    /// rounded to nearest even once from the exact product; NaN gives 0.
-    /// Worked on the f16's bits in integers, because in f32 the product
-    /// (up to 26 significant bits) would round before the rounding to an
-    /// integer.
     fn cvt_norm16(&mut self, inst: &Inst, signed: bool) -> Result<V, Why> {
         let Fields::Valu(v) = &inst.fields else {
             unreachable!()
@@ -12091,8 +11397,6 @@ impl<'a> Lower<'a> {
 
     /// Half `high` of source `k` of a packed (VOP3P) operation, in the low
     /// 16 bits: op_sel picks the half the low result reads, op_sel_hi the
-    /// half the high result reads. Packed integer instructions see the f32
-    /// bits of an inline float constant.
     fn packed_src(&mut self, inst: &Inst, k: usize, high: bool, float: bool) -> Result<V, Why> {
         let Fields::Valu(v) = &inst.fields else {
             unreachable!()
@@ -12428,8 +11732,6 @@ impl<'a> Lower<'a> {
             "v_perm_b32" => {
                 // Byte i of the result is byte S of {src0, src1} (src1 the
                 // low dword) for selector byte S below 8; 8-11 repeat the
-                // sign of bytes 1 and 3 of src1, then of src0; 12 is 0x00,
-                // higher 0xFF.
                 let Fields::Valu(v) = &inst.fields else {
                     unreachable!()
                 };
@@ -12687,9 +11989,6 @@ impl<'a> Lower<'a> {
                 };
                 if op == "lg" {
                     // Ordered and not equal, false for a NaN, as `olt | ogt`.
-                    // `fcmp one` means the same, but the AMD D3D12 driver
-                    // runs it as unordered (true for a NaN) where NVIDIA
-                    // and WARP do not; olt and ogt agree on all three.
                     let lt = self.s.m.cmp(c, pred::OLT, a, b);
                     let gt = self.s.m.cmp(c, pred::OGT, a, b);
                     self.s.m.bin(c, Bin::Or, lt, gt)
@@ -13445,9 +12744,6 @@ impl<'a> Lower<'a> {
             }
             // The coordinates the host's sampler takes, of the coordinate VGPRs' values `raw`
             // (from `coord_base`): the f16 halves under a16, a cube's direction, texel
-            // coordinates divided by the size of level 0.
-            // A level query (`image_get_lod`, op 81) takes only spatial
-            // coordinates — no array slice VGPR is passed by the shader.
             let read_coords = if op == 81 { spatial } else { coords };
             let make_coords = |l: &mut Self, raw: &[V]| -> Vec<V> {
                 let mut cs = vec![fu; 4];
@@ -13530,9 +12826,6 @@ impl<'a> Lower<'a> {
             if offset_word && offsets > 0 {
                 // The offset word is always 32-bit (6-bit signed X/Y/Z in bits
                 // 0..5, 8..13, 16..21), even under `a16`. DXIL `sample*` ops
-                // require immediate constant offsets in -8..=7; fold constant
-                // words in range directly, and keep dynamic extraction for
-                // programmable gathers / out-of-range offsets.
                 let w = addr_u32(self, 0)?;
                 let folded = self.s.m.int_value(w).and_then(|w| {
                     let w = w as u32;
@@ -13583,13 +12876,6 @@ impl<'a> Lower<'a> {
             let call: Option<(&'static str, u32)> = match op {
                 // A compute program: the console runs it in whole-quad mode and its sampler takes
                 // the derivatives from the lanes of each quad (lanes 4k..4k+3, in the order top
-                // left, top right, bottom left, bottom right). The host's compute programs have
-                // no screen derivatives (the validator refuses `sample` there), so the sample is
-                // made by gradients: across x lane 1's coordinates less lane 0's, across y lane
-                // 2's less lane 0's, the same for the four lanes of the quad ([`Self::quad_lanes`]),
-                // of the coordinates the host's sampler takes (a cube's direction, not the array
-                // layer). A bias scales both gradients by 2^bias: the level they select is the
-                // one the bias moves to, and their ratio (anisotropy) is kept.
                 60 | 61 if self.s.threads.is_some() && self.s.mesh.is_none() => {
                     self.cross_lane(false)?;
                     let bias = if op == 61 { Some(read_bias(self)?) } else { None };
@@ -13647,11 +12933,6 @@ impl<'a> Lower<'a> {
                 63 if kind == 5 => {
                     // A cube with explicit gradients: the host wants them
                     // as changes of the direction, the console gives the
-                    // changes of the face coordinates (the face is one
-                    // unit wide). The level they select is taken from the
-                    // longer of the two, in texels, and sampled directly.
-                    // shortcut: no anisotropic filtering for these samples
-                    // (the longer axis alone decides the level).
                     let mut len = [fu; 2];
                     for (axis, slot) in len.iter_mut().enumerate() {
                         let mut sum = self.s.m.f32(0);
@@ -13731,21 +13012,6 @@ impl<'a> Lower<'a> {
                     {
                         // The host's gather has no level: it read level 0
                         // where the title names one (the depth pyramid its
-                        // occlusion tests read: most of the world was
-                        // culled against the wrong depths). The four texels
-                        // are read at the level instead, in the gather's
-                        // order: (u0,v1) (u1,v1) (u1,v0) (u0,v0).
-                        // With an offset too (`image_gather4_l_o`): the
-                        // offset is in texels of that level.
-                        // The title's meshlet culling takes a 4x4 block of
-                        // the pyramid as one gather and three offset ones
-                        // ((2,0), (0,2), (2,2)); the three read level 0,
-                        // two texels beside the first one's place, so a
-                        // meshlet three or four texels wide was tested
-                        // against a quarter of what it covers.
-                        // shortcut: the level is rounded to a whole one and
-                        // coordinates past the edge are clamped, whatever
-                        // the sampler says.
                         let lod = addr_packed(self, coord_base, coords)?;
                         let lod = to_float(self, lod);
                         let (i32t, f32t) = (self.s.t.i32, self.s.t.f32);
@@ -13902,15 +13168,6 @@ impl<'a> Lower<'a> {
 
     /// Whether `inst` is an `image_load`/`image_load_mip` (non-d16) whose
     /// loaded channels are consumed exclusively as integer values.
-    ///
-    /// Declaring integer textures (`R32_UINT`, `R16_UINT`, `R8_UINT`, ...) with
-    /// `ElementType::F32` (`0x409`) and `textureLoad.f32` compiles under Vulkan
-    /// (`vkd3d-proton`) to `OpTypeImage %float` + `OpImageFetch %v4float` against
-    /// a `VK_FORMAT_*_UINT` view (`VUID-vkCmdDraw-None-08611`), corrupting
-    /// integer texel reads such as local-light shadow masks and tiled light
-    /// grids. When every use of the loaded value(s) is integer-only (after
-    /// following type-neutral moves/selects/bitwise ops), lower the load with
-    /// `ElementType::U32` (`0x405`) and `textureLoad.i32` instead.
     fn image_load_read_as_int(&self, inst: &Inst) -> bool {
         let Fields::Image {
             data: Operand::Vector { reg, .. },
@@ -13981,10 +13238,6 @@ impl<'a> Lower<'a> {
 
     /// The direction a cube sample's face coordinates stand for: the
     /// console takes s and t in [1, 2] (`v_cubesc`/`v_cubetc` over
-    /// `|v_cubema|`, plus 1.5) and the face id (`v_cubeid`), which the
-    /// host's cube sampling turns back into the same texel.
-    // shortcut: the view is taken as a cube, not a cube array (whose face
-    // operand adds 8 أ— the slice).
     fn cube_direction(&mut self, s: V, t: V, face: V) -> [V; 3] {
         let c = self.cur;
         let k = |l: &mut Self, v: f32| l.s.m.f32(v.to_bits());
@@ -14119,10 +13372,6 @@ impl<'a> Lower<'a> {
         let used = self.used_kind(src);
         // Sixteen bits a channel through a view loaded from a fixed place of
         // a table, where every access through that place moves halves: the
-        // bits go as they are, as unsigned integers through an unsigned
-        // handle, and the host is told the place, where it shows a 16-bit
-        // float or signed view as its unsigned twin
-        // ([`super::HostShader::half_views`]).
         let half = if typed { self.half_place(src, inst) } else { None };
         let halves = half.is_some();
         let (base, extra) = self.built_offset(src)?;
@@ -14135,9 +13384,6 @@ impl<'a> Lower<'a> {
         }
         // A buffer the program picks from the view heap by an index it
         // computes: no used-resource entry gives its stride, the host's
-        // table by heap slot does; the access becomes a raw one at the
-        // element's byte. (Also tells the host this shader reads such
-        // buffers.)
         let mut index = index;
         if let Some(stride) = self.slot_stride(src)?
             && let Some(element) = index
@@ -14150,8 +13396,6 @@ impl<'a> Lower<'a> {
         }
         // A structured buffer by its used-resource entry's stride: raw
         // bytes too. The host makes its buffer views raw (a raw read
-        // through a structured view gives zeros on NVIDIA), and one kind
-        // of view can then serve every shader that reads the buffer.
         if let (Some(element), Some(u)) = (index, used)
             && !typed
             && u.kind != ResourceType::Cbv
@@ -14212,10 +13456,6 @@ impl<'a> Lower<'a> {
         }
         // Every access through a raw handle (all but typed ones through a
         // format view) reads and writes at its byte plus the bytes the
-        // host's raw view begins before the console's view
-        // (`shader.rs` `SLOT_SHIFTS`). One kind of view, raw, then serves
-        // every access to an untyped buffer. (An access still by index has
-        // no stride the code or the host knows, and stops below.)
         if (!typed || format.is_some())
             && index.is_none()
             && let Some(shift) = self.view_shift(src)?
@@ -14225,10 +13465,6 @@ impl<'a> Lower<'a> {
         if let Some((bits, signed)) = narrow {
             // Below a dword: raw buffers are read and written in dwords on
             // 4 bytes, so the dword that holds the value is read and
-            // shifted, or changed with two atomic operations that touch
-            // only the value's own bits (other lanes may write the rest of
-            // the dword at the same time). A 16-bit value at a dword's
-            // last byte continues in the next dword.
             let byte = match index {
                 None => off,
                 Some(_) => return Err("a byte or 16-bit buffer access by index"),
@@ -14357,17 +13593,6 @@ impl<'a> Lower<'a> {
                 self.vgprs(inst, data.as_ref().ok_or("buffer store data")?, regs as u8)?;
             if d16 {
                 // Moving halves (`halves`), each 16 bits as they are.
-                // Otherwise d16 data is taken as f16, widened for the 32-bit
-                // float store; through a view of an integer format the
-                // program picks from the heap, as the host's table of
-                // strides marks it ([`Self::integer_view`]), it is a 16-bit
-                // integer, zero- or sign-extended (VIctory 4243a96a, by
-                // cool_fox 9a6c829d6: the face network keeps its tensors in
-                // UINT views). The handle stays a float one, whose bits the
-                // drivers pass.
-                // shortcut: a view a table holds at a place not every access
-                // through which moves halves, or that the program picks from
-                // a table at run time, is still taken as one of floats.
                 let integer = if typed && !halves { self.integer_view(src)? } else { None };
                 let mut wide = Vec::new();
                 for k in 0..count {
@@ -14507,8 +13732,6 @@ impl<'a> Lower<'a> {
         if d16 {
             // Two f16 channels per VGPR (an odd last high half 0); moving
             // halves (`halves`), the 16 bits of each as they are, and so
-            // the low 16 bits of each through an integer view the program
-            // picks from the heap (see the stores above).
             let integer = if typed && !halves { self.integer_view(src)? } else { None };
             let k16 = self.s.m.i32(16);
             for k in 0..count.div_ceil(2) {
@@ -14568,8 +13791,6 @@ impl<'a> Lower<'a> {
         {
             // Also a pixel's export before its last one under the EXEC of the last one: the
             // lanes outside that EXEC are discarded, which the last one does as well (killed
-            // lanes that went on with their quad, [`crate::structure::live_quad_sources`],
-            // get to them).
             let before_done = || {
                 (i + 1..self.x.p.blocks[b].insts.len()).any(|k| {
                     self.exports.get(&(b, k)).is_some_and(|d| d.done)
@@ -14928,10 +14149,6 @@ impl<'a> Lower<'a> {
                 };
                 // Behind a branch a stripped form left out, a wave with no lane left takes
                 // the way out of the loop (`ir::ways`), whatever the branch tests. Only in
-                // the loops of the region: one around the branch itself goes on.
-                // (The branch whose region holds the loop, the innermost such around `b`: a
-                // branch nested in the loop's body may hold the loop's test but not its
-                // header, and a wave gone at the outer one is gone there too.)
                 let way = self.ways.get(b).copied().flatten();
                 let site = way.and_then(|w| {
                     (0..self.left.len())
@@ -14949,8 +14166,6 @@ impl<'a> Lower<'a> {
                     (Some(way), Some(k), Some(g)) => {
                         // Each lane that was out of EXEC at the branch goes that way on
                         // its own where no one can tell (`alone`): a loop kept going by a
-                        // mask ("no lane has found its end yet") has no end for a lane in
-                        // no mask. Else the wave goes when it is gone.
                         let alone = self.alone(k);
                         // A way against the lane's own mask bit takes it into code whose
                         // masks count it in from then on: only where nothing reads masks
@@ -15074,15 +14289,6 @@ impl<'a> Lower<'a> {
         let next = self.s.m.bin(c, Bin::Add, phi, one);
         // Per stage unless the switch names one: a loop that never meets its
         // exit (a count read from a buffer the host has not got yet, say)
-        // runs to the limit in every lane. A million iterations a pixel
-        // hung the GPU for seconds a draw until Windows reset it
-        // (PS_Textured_Eight).
-        // shortcut: a pixel loop past 128 iterations, a vertex or mesh loop
-        // past 256 or a compute loop past 4,096 is cut short. (They were
-        // 1,024, 4,096 and 65,536: the opening cutscene then lost the card
-        // 14-25 frames in, in a minimap or shadow mesh draw; with every
-        // loop cut at 64 it ran 90 frames. Raise them again once shaders
-        // stop reading data that is not there yet.)
         let limit = self.limit();
         let limit = self.s.m.i32(limit);
         let over = self.s.m.cmp(c, p, next, limit);
@@ -15116,11 +14322,6 @@ impl<'a> Lower<'a> {
 
     /// Loops closed by a jump (`s_branch` back to the header) are tested against the limit
     /// at a way out of their own ([`Self::folded`]) instead of at the jump: a block of the loop
-    /// that every pass goes through (it dominates each jump back) and whose branch leaves the
-    /// loop on one side. The jump then only counts. A second way out of every such loop, to
-    /// the program's end, made the host's compiler keep the whole program's values live in
-    /// each loop: 192 VGPRs for the light gather (`Gather_Classified`) where 144 do, so fewer
-    /// waves and 20 ms passes on AMD. A loop with no such block keeps the jump's test.
     fn fold_limits(&mut self) {
         if !super::loop_fold() {
             return;
@@ -15217,18 +14418,6 @@ impl<'a> Lower<'a> {
 
     /// The incoming edges (phi, predecessor index) over which a join's value can reach a
     /// read. A join that only another read join consumes is read too (else a value with no
-    /// DXIL form reaching a read through two joins would become zero), but only over edges
-    /// a lane can take on its way there: each step back adds the branch a lane took on that
-    /// edge, and a contradiction (a lane that skipped an arm is not one that ran it) leaves
-    /// the edge dead. A back edge forgets the branches (the loop redefines their
-    /// conditions); so does a loop's exit, taken at the iteration limit too. A branch the
-    /// whole wave takes together (`wide`), and the way out a wave with no lane left takes
-    /// behind a branch a stripped form left out ([`Self::exit`]), say nothing of the lane's
-    /// own condition. Fewer conditions are weaker, so keeping only the last few stays sound.
-    /// (Between a join and the edge into the join that reads it, a lane crosses no back edge
-    /// of a loop holding the first join, whose value dominates that edge, so a condition
-    /// names the same values on both edges; the control flow is reducible.) An edge the
-    /// program's own rules name for the join's register (`by_hash::Unread`) is dead.
     fn live_edges(&self) -> HashSet<(Value, usize)> {
         const MAX_KNOWN: usize = 4;
         let (p, st) = (self.x.p, self.x.st);
@@ -15350,8 +14539,6 @@ impl<'a> Lower<'a> {
                 let mut x = self.boolean(args[n], qb).map_err(|w| unsupported(offset, w))?;
                 // EXEC as a region hands it on behind a branch a stripped form left out:
                 // without the lanes that were out of EXEC at the branch (it holds none of
-                // them on the console, `settle_left`; here such a lane may have come by a
-                // way the mask's path conditions do not describe).
                 if matches!(phi.reg, Reg::S(c) if c == EXEC || c == EXEC + 1)
                     && let Some(k) = self.inner[q]
                     && !self.left[k].region[b]
@@ -15433,11 +14620,6 @@ impl<'a> Lower<'a> {
                     }
                     // SCC of a mask operation ("some lane is left") joined with a scalar test:
                     // the compiler branches around code that sets SCC and tests SCC after it,
-                    // the skip bringing "no lane" along. As data it is "some lane of the wave
-                    // has the bit" - right only if the wave took that skip together, as the
-                    // console does: a lane that skipped alone would bring "some lane" where the
-                    // console has the skipped code's SCC. So the branch must be one the wave
-                    // takes together; else its region is named for `emit`'s retry to widen it.
                     (Some(Val::Missing(_)) | None, true)
                         if read
                             && self.mask_data == MaskData::Console
@@ -16317,9 +15499,6 @@ pub(in crate::emit) mod int_image_load_tests {
     fn each_user_data_row_adds_the_host_zero() {
         // The rows themselves, not only the zero dword being asked for: with the zero wanted,
         // every user-data read of the lowered IR loads at `row + USER_ZERO`, and none does
-        // without it. Without the `add` the reads would stay at the constant rows the driver
-        // can see (#433). (The IR is checked before its clean-up, which folds `0 + zero` and
-        // merges equal loads, so the emitted DXIL no longer shows one `add` per read.)
         let load = |wanted| {
             super::TEST_USER_ZERO.set(Some(wanted));
             let lowered = lower_image_load_cs_with(image_load_2d(5, 1, 16, 1), &[vop1(0x006, 0, 256 + 5)]);

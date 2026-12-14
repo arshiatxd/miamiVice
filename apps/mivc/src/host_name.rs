@@ -1,16 +1,5 @@
 //! `MIVC_HOST_NAME=<file name>`: the name the process' main module goes by
 //! while mods load.
-//!
-//! Some proxy DLLs and mods only start in a host program they know: in
-//! `DllMain` they read their host's file name (`GetModuleFileNameW(NULL)`)
-//! and stay inactive in any other process. Windows takes that name from the
-//! loader's entry for the main module (`PEB.Ldr`, the entry whose base is
-//! `PEB.ImageBaseAddress`). While `mods::load_all` loads `winmm.dll` (a
-//! proxy beside `MiamiViceRuntime.exe`), MFG Unlocker and `mods\`, that entry's
-//! `FullDllName` and `BaseDllName` carry the configured file name, in the
-//! same folder; afterwards they are put back, so `MiamiViceRuntime.exe`'s own later
-//! uses of its path (`std::env::current_exe`, a relaunch) see the real one.
-//! Unset (the default), nothing changes.
 
 /// The configured file name, if it is a usable one.
 pub fn configured() -> Option<String> {
@@ -80,11 +69,6 @@ impl Guard {
 }
 
 /// Shows the main module as `MIVC_HOST_NAME` when that is set and usable.
-///
-/// Call this before anything that can load a mod: a library loaded early (the
-/// NVIDIA API in `advisor::check`, for one) can pull in a `winmm.dll` proxy
-/// beside `MiamiViceRuntime.exe` as its own dependency, and the proxy reads the host's
-/// name once, when it loads.
 pub fn apply() -> Guard {
     let Some(name) = configured() else {
         return Guard {

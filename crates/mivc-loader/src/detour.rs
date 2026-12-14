@@ -1,29 +1,4 @@
 //! Detours: our code in place of a title function, which stays callable.
-//!
-//! ```text
-//! function:  jmp relay              ; E9 rel32, over its first instructions
-//! relay:     jmp [rip+0]; <hook>    ; FF 25 00000000, imm64
-//! original:  <the instructions the jump displaced>
-//!            jmp [rip+0]; <function + their length>
-//! ```
-//!
-//! The relay and the copy lie in a page of ours within reach of a 32-bit
-//! jump of the function (as the TLS thunks do, `crate::tls`); the hook may
-//! lie anywhere. Calling `original` runs the function as it was: no
-//! register is touched on either way, and from the end of the displaced
-//! instructions on the function's frame and unwind data are its own (a
-//! stack walk from inside it passes through the hook's frame to the
-//! title's caller). The copy itself has no unwind data: a walk of a thread
-//! caught in those few instructions reads it as a leaf.
-//!
-//! shortcut: there is no instruction decoder here. The caller names the
-//! displaced bytes (whole instructions, five bytes or more, from the
-//! disassembly of the one build the hook is for), and they are compared
-//! with the image before anything is written, so another build is refused
-//! and not broken. A moved instruction needs one thing changed, a
-//! RIP-relative displacement, and the caller says where those lie.
-//! Relative branches and calls cannot be displaced, nor can instructions
-//! another branch of the function jumps to.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -43,8 +18,6 @@ const SLOT: usize = (JUMP_LEN + MAX_DISPLACED + JUMP_LEN).next_multiple_of(16);
 const PAGE: usize = 0x1000;
 /// How far from a function a page of an earlier detour may lie to serve it
 /// too. A new page lies within 1 GiB (`crate::tls::near`), and a 32-bit
-/// displacement reaches 2 GiB: the rest is for what the displaced
-/// instructions address, elsewhere in the function's image.
 const REACH: usize = 0x6000_0000;
 
 /// Our pages and how much of each is used.
@@ -68,17 +41,6 @@ pub enum DetourError {
 
 /// Puts `hook` in place of the function at `target`, whose first bytes are
 /// `displaced`, and stores in `original` what to call for the function as
-/// it was (same signature), before the first call can reach the hook.
-/// `rip_relative` holds the offsets in `displaced` of the 32-bit
-/// displacements of RIP-relative operands. On an error the function is as
-/// it was.
-///
-/// # Safety
-/// `target` is the start of a function in mapped code whose first
-/// `displaced.len()` bytes are whole instructions that no branch targets and
-/// that hold no relative branch; `hook` has the function's signature and
-/// lives as long as the process; no thread is executing those bytes (the
-/// write over them is not atomic: detours go in before the title runs).
 pub unsafe fn detour(
     target: usize,
     displaced: &[u8],
@@ -220,25 +182,6 @@ fn reach(target: usize, hook: usize) -> Result<i32, DetourError> {
 
 /// Puts `hook` in place of the function at `target` for good: the
 /// function's entry jumps to the hook (directly, or through a relay in a
-/// page of ours when the hook is out of a 32-bit jump's reach) and nothing
-/// that can run the function as it was is kept. `entry` names the
-/// function's first bytes, compared with the image before anything is
-/// written, so another build is refused and not broken. On an error the
-/// function is as it was.
-///
-/// The bytes the jump covers are never run again, so unlike [`detour`]'s
-/// they may hold a relative call or branch, or a RIP-relative operand. What
-/// is still required: `entry` is whole instructions of five bytes or more
-/// (the jump's five, with traps over the rest of the last), no thread is
-/// inside them while they are written, and the function is at least as long
-/// as the jump.
-///
-/// # Safety
-/// `target` is the start of a function in mapped code, at least five bytes
-/// long, whose first bytes are `entry`; `hook` has the function's signature
-/// and does all the function did that its callers rely on, and lives as long
-/// as the process; no thread is executing those bytes (replacements go in
-/// before the title runs).
 pub unsafe fn replace(target: usize, entry: &[u8], hook: usize) -> Result<(), DetourError> {
     let len = entry.len();
     if !(5..=MAX_DISPLACED).contains(&len) {
@@ -273,14 +216,6 @@ pub unsafe fn replace(target: usize, entry: &[u8], hook: usize) -> Result<(), De
 
 /// Makes the call at `target` (the five bytes `old`: `E8` and a 32-bit
 /// displacement) call `hook` in place of the function it named; the
-/// arguments and the return are the instruction's own, so `hook` has the
-/// signature of the function it stands in for at this one site. On an error
-/// the code is as it was.
-///
-/// # Safety
-/// `target` is a direct call in mapped code whose bytes are `old`; `hook`
-/// may be called there and lives as long as the process; no thread is
-/// executing those bytes (they go in before the title runs).
 pub unsafe fn call_site(target: usize, old: &[u8; 5], hook: usize) -> Result<(), DetourError> {
     if old[0] != 0xE8 {
         return Err(DetourError::OtherCode(target));
@@ -298,19 +233,12 @@ pub unsafe fn call_site(target: usize, old: &[u8; 5], hook: usize) -> Result<(),
 
 /// `len` zeroed, writable bytes of ours that a 32-bit displacement in code
 /// near `target` reaches, for a table of the title's moved out of its
-/// image ([`patch`] then aims the instructions that address it). Never
-/// freed.
 pub fn near_data(target: usize, len: usize) -> Result<usize, DetourError> {
     crate::tls::near_block(target, 0, len).map(|p| p as usize).map_err(|_| DetourError::NoRoom(target))
 }
 
 /// Writes `new` over the bytes `old` of title code at `target` (whole
 /// instructions of the same length). On an error the code is as it was.
-///
-/// # Safety
-/// `target` is mapped code whose bytes `old` are whole instructions, and
-/// `new` is code that may stand there; no thread is executing those bytes
-/// (patches go in before the title runs).
 pub unsafe fn patch(target: usize, old: &[u8], new: &[u8]) -> Result<(), DetourError> {
     let len = old.len();
     if len == 0 || new.len() != len {
@@ -335,15 +263,6 @@ pub unsafe fn patch(target: usize, old: &[u8], new: &[u8]) -> Result<(), DetourE
 
 /// Puts `stub` (position-independent code that ends in `ret` and leaves
 /// every register the title's code at `target` still needs) in a page of
-/// ours near `target` and writes a call to it over the instructions `old`
-/// there (whole instructions, five bytes or more; what is left of them
-/// becomes no-ops). The stub does what `old` did, and more. On an error the
-/// code is as it was.
-///
-/// # Safety
-/// `target` is mapped code whose bytes `old` are whole instructions that no
-/// branch enters but at their first; `stub` may run in their place; no
-/// thread is executing those bytes (stubs go in before the title runs).
 pub unsafe fn call_stub(target: usize, old: &[u8], stub: &[u8]) -> Result<(), DetourError> {
     if !(5..=MAX_DISPLACED).contains(&old.len()) {
         return Err(DetourError::Length(old.len()));
@@ -475,10 +394,7 @@ mod tests {
         }
 
         // Code layout in a freshly allocated executable page:
-        //   0x00: 8b 05 0a 00 00 00   mov eax, dword ptr [rip + 10]  (targets 0x10)
-        //   0x06: 01 c8               add eax, ecx
-        //   0x08: c3                  ret
-        //   0x10: 2a 00 00 00         u32 = 42
+        // 0x00: 8b 05 0a 00 00 00   mov eax, dword ptr [rip + 10]  (targets 0x10)
         let displaced = [0x8b, 0x05, 0x0a, 0x00, 0x00, 0x00];
         let mut page_bytes = [0u8; 20];
         page_bytes[0..6].copy_from_slice(&displaced);

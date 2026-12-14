@@ -1,30 +1,5 @@
 //! Lane pairs: a module written for waves of 64 lanes, rewritten so that every thread carries
 //! two of those lanes, for a host whose waves have 32.
-//!
-//! A console wave of 64 lanes then is one host wave: host lane `n` holds console lanes `n`
-//! (the thread's first lane, "A") and `n + 32` (its second, "B"). Nothing has to cross from
-//! one host wave to another, so the form needs no group barrier and no group memory for the
-//! wave-wide values (a ballot is the first lanes' ballot with the second lanes' above it, a
-//! reduction is the two reductions combined, a lane read picks the half). A thread group of
-//! `g` console threads is declared with `g / 2` host threads.
-//!
-//! What the module must be: the program as the console runs it, every branch on a lane mask
-//! taken by the whole wave ([`crate::structure::structure_wide`] with every such branch), so
-//! that the only branches a single lane takes are the ones around a guarded instruction (a
-//! store under EXEC). The rewrite then is mechanical:
-//! - A value is *uniform* when every lane of the wave computes the same: constants, what is
-//!   computed from uniform values alone, and the results of the wave's reductions. Everything
-//!   else is *varying* and is computed twice, once per lane of the thread, as is every
-//!   instruction with an effect (each lane stores for itself).
-//! - A branch on a uniform condition stays: all 64 lanes go the same way. A branch on a
-//!   varying condition must close a region with one way in and one join (the guarded
-//!   instruction's `if`); the region is run twice in a row, once under each lane's condition,
-//!   and the values joined after it are joined once per lane.
-//! - The wave operations are the 64-lane wave's: see [`Pairing::wave_op`].
-//!
-//! Anything else (a wave operation inside a per-lane region, a lane ending the program inside
-//! one, group memory, a barrier) is refused with its reason, and the program keeps its other
-//! forms.
 
 use std::collections::{HashMap, HashSet};
 
@@ -169,13 +144,6 @@ impl Module {
 
     /// Rewrites the module (one written for waves of 64 lanes, see the module notes) for
     /// host waves of 32 whose threads each run console lanes `n` and `n + 32`.
-    ///
-    /// `counter`: a dword of group memory (the array and the index) from which the host waves
-    /// of a group take their console wave's number, with the mode of the group barrier that
-    /// orders it; none for a group of one console wave. A GPU need not give a host wave
-    /// consecutive thread indices, so the waves count themselves: every thread zeroes the
-    /// dword, the group meets, each wave's first lane adds 64 and the wave takes what it
-    /// found. In the entry block, which every thread runs.
     pub fn pair_lanes(&mut self, counter: Option<(V, u32, u32)>) -> Result<(), Why> {
         // (no group memory but the counter's)
         let own = counter.map(|c| c.0);
@@ -476,8 +444,6 @@ impl Module {
 
     /// Whether every value read is defined where it is read (in a block dominating the
     /// reader, or its predecessor for a phi), every phi names each predecessor once, and every
-    /// instruction stands in one block. The rewrite's own check: a module that fails it is
-    /// not written.
     fn well_formed(&self) -> Result<(), Why> {
         let (rpo, preds, idom) = self.analyze();
         let mut place: Vec<Option<(usize, usize)>> = vec![None; self.insts.len()];
@@ -714,13 +680,6 @@ impl Pairing<'_> {
 
     /// A wave operation of the 64-lane wave, where all its lanes are (so all 32 host lanes
     /// are, each with both its lanes):
-    /// - a ballot: the first lanes' ballot (dword 0) and the second lanes' (dword 1);
-    /// - "some lane" / "every lane": of the thread's two lanes joined;
-    /// - the first lane's value: host lane 0's first lane's;
-    /// - the value at a lane: read in the half that holds the lane;
-    /// - a reduction: the first lanes' and the second lanes' combined by its operation;
-    /// - a prefix sum: the first lanes' prefix; for a second lane, all the first lanes'
-    ///   total and the second lanes' prefix.
     fn wave_op(&mut self, i: u32, code: i64, f: u32, args: &[V], ty: Ty, out: &mut Vec<u32>) -> Result<(), Why> {
         let x = args.get(1).copied().ok_or(NOT_KNOWN)?;
         let (xa, xb) = (self.at(x, 0), self.at(x, 1));

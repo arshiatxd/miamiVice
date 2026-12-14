@@ -1,7 +1,4 @@
 //! Shared alpha-safe GDI + SDF rasterizer for in-game overlays.
-//!
-//! Renders anti-aliased shapes with straight-alpha Porter-Duff blending and
-//! preserves translucent card backgrounds cleanly beneath Win32 GDI text.
 
 use std::collections::HashMap;
 use std::ffi::c_void;

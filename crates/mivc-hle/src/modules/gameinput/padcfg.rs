@@ -1,9 +1,5 @@
 //! F10 > Controls (`crate::settings::menu`): the pad's buttons as the player binds them, its vibration strength and a
 //! stick dead zone, kept in pad.ini beside the settings file; and what the pad is and how full its battery is, for
-//! the menu and the F3 panel (`mivc_gpu::overlay::perf::set_pad`).
-//!
-//! The binds are a permutation of the pad's fourteen buttons (a bind swaps two): no button is ever lost, and the
-//! layer's own menu keeps reading the buttons as they are on the pad (only what the title gets is bound).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};

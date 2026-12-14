@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! ScriptHook VI (modpapi/scripthook-vi, GPL-3.0-or-later) started by the
-//! runtime once the title is mapped and bound, before it runs
-//! (`MIVC_SCRIPTHOOK=1`). Its files are in `<runtime>\scripthook\shvi`
-//! (`MIVC_SCRIPTHOOK_DIR` names another folder), which must be outside the
-//! game folder. Ported from bymsec/victory-rx580 (from Keel62155/VIctoryTrainer).
 
 use std::path::{Path, PathBuf};
 

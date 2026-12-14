@@ -1,14 +1,4 @@
 //! The HDD optimized layout (`MiamiViceRuntime hdd-layout`).
-//!
-//! The ranges the title read from disk before the world's first frame, as
-//! the last run in HDD mode recorded them (`<cache>/load-prefetch.bin`),
-//! copied one after another into `<cache>/hdd-layout/layout.bin`. A load then
-//! reads one file front to back instead of seeking between the archives.
-//!
-//! The game's files are never written: undo deletes the folder. Each range
-//! keeps a BLAKE3 hash for the check, each source file its size and write
-//! time; the ranges of a source that changed are read from the archive
-//! again. A build that stops resumes from its last checkpoint (every 64 MB).
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};

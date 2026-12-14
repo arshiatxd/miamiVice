@@ -1,69 +1,5 @@
 //! The textures the card writes and the title's CPU reads: a readback
 //! buffer of the layer's per texture, which the title's readers read
-//! directly.
-//!
-//! **By address**: the water's CPU reads go through the texture's memory on
-//! the console: the ocean region maps (`tex_rtgt_cpu_view_init_q`, the
-//! query setup's fallbacks), the water query targets
-//! (`tex_water_query_readback_step_q`, state 3) and the water sets A and B
-//! (`tex_water_uav_target_create_cpu_view_q`). Every one of them is one
-//! level in the console's plain layout, whose rows are aligned to 256 bytes
-//! as a copy's rows into a buffer are, so the title's readers find each
-//! texel in a copy of the level into a buffer where they looked for it in
-//! the texture's memory. The front end replaces those functions whole and
-//! retargets the query step's one call; each asks here for the texture's
-//! buffer by its resource object ([`texture_buffer`]).
-//!
-//! **By a read Map** ([`Case::ReadMap`], `super::mapped`): the textures the
-//! title Maps with a read lock and reads on the CPU (the exposure value
-//! targets, the trail map's two byte grids, the 1k block).
-//! The Map is answered with
-//! the texture's buffer in place of its memory. `tex_lock` adds its
-//! layout's offset of the subresource to that answer (0 for these: one
-//! level, one slice) and its readers read rows in order at a 256-byte
-//! pitch, the console's plain layout, as for the reads by address. They
-//! read between Map and Unmap, except the trail map's readers, which keep
-//! the pointer past the Unmap until the same target is locked again two
-//! calls later: the buffer is the texture's for its life, so the Unmap
-//! does nothing to it.
-//!
-//! **The buffer** ([`Kept`]): one per texture, in the readback heap,
-//! mapped for its life and zeros until its first copy; its rows whole (a
-//! reader of the last row at the row pitch stays inside it). It is filled
-//! behind each submission whose lists moved the texture into a write state,
-//! and once behind the next submission for a texture whose host copy
-//! existed before its buffer was asked for (`super::behind` records the
-//! copies in its list behind the runs). Nothing is done when the copy has
-//! run: no landing, no tiling, no write of title memory. A read never
-//! waits: what keeps a reader off a buffer whose copy has not run is the
-//! title's own rule (a ring slot is read two update ticks after its write
-//! was recorded, a query target two calls of its step after its dispatch,
-//! a Mapped target a frame or more after its write with no fence, as on the
-//! console), and the layer lets the title see that its submissions ran
-//! only once the whole submission has run, the copies behind it included
-//! (`crate::host`: the relay lands a flight at the fence signalled behind
-//! its last list, then hands the title its bottom-of-pipe values and fence
-//! signals).
-//!
-//! **An item's block** ([`item_block`]): the readback items the title makes
-//! over a texture the card writes (the RGBA8 capture target, the studio
-//! shot's target, any other) read the texture in place, two or three
-//! frames after their request, through the item's source (+0x18) and
-//! getter (+0x38). Such an item gets a buffer of the item's size, rows in
-//! order at the item's row pitch (+0x58), as its copy destination (+0x50)
-//! and source; its copy of the item's level is recorded in the title's
-//! list at the title's `gctx_copy_from_texture_memory_q` ([`item_copy`],
-//! `crate::list::copy_into_block`), the texture's content at that place in
-//! the list, where the console's read in place found its content at the
-//! read.
-//!
-//! **Released** with its texture (the title's release of the resource
-//! object, [`forget`]) or with its item (the title's
-//! `tex_readback_item_free_copy_dest_q`, [`item_free`]), once no submission
-//! in flight copies into it ([`release`]). Nothing is kept mapped for a
-//! pointer the title may have kept: the approach keeps no mapping for old
-//! code, and a reader of a released texture's address faults where it
-//! reads, which names it.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -120,9 +56,6 @@ struct Block {
 impl Block {
     /// A buffer of `size` bytes in the readback heap, mapped, zeroed. A
     /// committed buffer of its own, not a piece of a heap of ours
-    /// (`crate::host` `read_back_buffer`): a piece's memory outlives the
-    /// piece and is handed out again, where a reader of a released buffer
-    /// must find no memory ([`release`]).
     fn make(size: u64) -> Option<Block> {
         let host = crate::host::host()?;
         let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
@@ -171,8 +104,6 @@ impl Block {
 
 /// The one place a buffer goes: released once no submission in flight
 /// copies into it (`crate::host::retire`). Its address is no longer
-/// memory from then on: a buffer of its own, its mapping goes with it (see
-/// the module's comment).
 fn release(block: Block) {
     add(RELEASED, 1);
     add(RELEASED_BYTES, block.size);
@@ -245,9 +176,6 @@ const RELEASED_BYTES: usize = MADE + 3;
 const REFUSED: usize = MADE + 4;
 /// Premises, by case: the console's layout of a texture is plain with
 /// level 0's rows at the buffer's pitch (the readers find texels at the
-/// console's); the host texture is one subresource (only the first is
-/// copied). And an item's row pitch below what the host's copy needs (the
-/// block's rows are then at the host's pitch).
 const PITCH_DIFFERS: usize = MADE + 5; // + Case
 const MORE_PARTS: usize = PITCH_DIFFERS + CASES; // + Case
 const ITEM_PITCH: usize = MORE_PARTS + CASES;
@@ -288,9 +216,6 @@ fn add(i: usize, n: u64) {
 
 /// The texture `resource` (its `ID3D12Resource`, ours) is read by the
 /// title's CPU for `case`: the address of its buffer, made at the first
-/// ask (the row pitch and rows of the host texture's one level in a copy).
-/// `Err` says why there is none: the texture is no resource of ours,
-/// depth or multisampled, at a handle, or has no host copy or buffer.
 pub fn texture_buffer(resource: usize, case: Case) -> Result<usize, &'static str> {
     add(ASKED + case as usize, 1);
     if let Some(k) = kept().by_resource.get(&resource) {
@@ -529,11 +454,6 @@ pub(super) fn ran(k: &Kept, frame: u64) {
 
 /// Whether texture `resource` is one the card writes, as an item's block
 /// needs it: a resource object of ours with console memory (not at a
-/// handle), neither depth nor multisampled, that the host renders to or
-/// writes (a target or unordered access flag), or wrote by a copy or
-/// resolve, and has a host copy. Any other (the title's loaded and mip
-/// textures, at handles, which the layer's replacements of rows 32 and 35
-/// give their images; the title's own fallback textures) is the title's.
 pub fn card_written(resource: usize) -> bool {
     let this = resource as crate::object::This;
     if !crate::resource::is_resource(this) {
@@ -551,8 +471,6 @@ pub fn card_written(resource: usize) -> bool {
 
 /// A block for an item over card-written texture `resource`
 /// ([`card_written`]) of the title's level `level` and slice `slice`,
-/// rows at the item's pitch `pitch`, at least `size` bytes: its address.
-/// `Err` says why there is none.
 pub fn item_block(resource: usize, level: u32, slice: u32, pitch: u32, size: u32) -> Result<usize, &'static str> {
     let this = resource as crate::object::This;
     let copy = crate::resource::host_copy(this).ok_or("no host copy of the texture")?;
@@ -591,8 +509,6 @@ pub fn item_block(resource: usize, level: u32, slice: u32, pitch: u32, size: u32
 
 /// The title records its copy of an item's level at the item's
 /// destination `block`, in title list `list`: the copy of the texture's
-/// level into the block, recorded there (`crate::list::copy_into_block`).
-/// False if `block` is no block of ours.
 pub fn item_copy(list: usize, block: usize) -> bool {
     let found =
         kept().items.get(&block).map(|b| (b.block.buffer.clone(), b.resource, b.subresource, b.footprint, b.rows));
@@ -625,8 +541,6 @@ pub fn item_free(block: usize) -> bool {
 
 /// The title reads the buffer at `address` (a reader's pointer: a
 /// buffer's start): judged once a frame per buffer, as read before any
-/// copy into it had run, or with a copy sent two frames ago or more not
-/// yet run (the title's rules read two frames or more after the write).
 #[cfg(feature = "diagnostics")]
 pub(super) fn judge_read(address: usize) {
     if address == 0 {

@@ -1,18 +1,5 @@
 //! RTX 20/30 DLSS through sdli1995's dlssg_sm86
 //! (<https://github.com/sdli1995/dlssg_for_sm86>, MIT; its NVIDIA files keep
-//! NVIDIA's terms, see `THIRD_PARTY_NOTICES.txt` in the folder), the way
-//! ShyVortex's dlss-unlocked bundles it: DLSS frame generation, and an
-//! optional speed-up of the DLSS upscaler (INT8 kernels).
-//!
-//! Nothing of it is in this repository. On request the launcher downloads
-//! the release from GitHub, checks it against the SHA-256 GitHub publishes
-//! for it, and unpacks what it uses into `mfg\dlssg_sm86` beside the
-//! runtime: the proxy `version.dll`, its ini, the backend, the kernel pack,
-//! the DLSS-G runtime, the upscaler speed-up files, the license and the
-//! notices (about 129 MB of the 247 MB package; ray reconstruction, which
-//! the game does not use, and XeSS-FG are left out). The runtime loads the
-//! proxy before NGX on RTX 20/30 cards when `MIVC_DLSSG_SM86` names the
-//! folder; the launcher writes the ini first.
 
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};

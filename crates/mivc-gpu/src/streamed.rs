@@ -1,52 +1,5 @@
 //! Streamed resources' physical chunks: written once by the loader, final
 //! from their placement to their release. The mechanism is
-//! `crate::finals` (class [`Class::Streamed`]); this module holds what the
-//! pager says.
-//!
-//! **What the title says.** Every streamed resource is placed by its
-//! store's place function on the streaming thread, and every place
-//! function ends with `xmem_pager_writeback_ranges_if_unaliased_q(map)`
-//! (0x1450F75C0, its 31 callers): the walk of the map's physical chunks
-//! that writes their cache lines back on the console when the pager's two
-//! windows are one. No place function writes a physical chunk, and no code
-//! of the title's was found that writes one afterwards. A chunk goes back
-//! to the pager through `xmem_stream_free_single_chunk_q(address, size,
-//! is_physical)` (0x144F8EB60), or, below 0x801 bytes (a chunk of the tiny
-//! slab, whose 4 KiB block goes back through that function only when it
-//! empties) and for a map with a page count, through
-//! `xmem_resource_map_release_q` (0x144F8EA40), which walks the map's
-//! chunks. A freed range can be handed out again at once, also to owners
-//! that write it and are never placed (external allocations of the request
-//! pool, whose tiny chunks come from the same slab).
-//!
-//! **What is done with it.** The front end detours the three functions
-//! (`mivc_game::hooks`, per build) and tells this module of each placed
-//! physical chunk ([`placed`]) and each released one ([`released`]). A
-//! placed chunk's range is final with a new generation; a placement over a
-//! final range replaces it (the tiny slab handing a range to another
-//! resource), a release ends it, and so does a write of the layer's own
-//! (a buffer placed in a chunk keeps its file's bind flags, so the GPU may
-//! write one). The pages of a placed chunk that hold only loaded textures'
-//! bytes, which are on the card under their handles from the place on,
-//! have their content given up ([`placed`]). The pieces of the buffers whose memory lies
-//! in a chunk are released by the allocator, when the memory comes back to
-//! it (`crate::pager`, `crate::pieces`).
-//!
-//! **Where the GPU reads a chunk.** A buffer placed in a chunk is read at
-//! its piece's address (`crate::pieces`), not in the chunk. The map names a
-//! chunk by its address in the pager's CPU window (window A); the title's
-//! remaining conversions move an address `x` with `A <= x < A + size` to
-//! `x - A + B` in the GPU window (window B), reading
-//! `xmem_pager_cpu_window_A` (0x149E1DAC0), `xmem_pager_window_size`
-//! (0x149E1DAC8) and `xmem_pager_gpu_window_B` (0x149E1DAD0); the arena is
-//! published as both windows (`crate::pager`). The registry holds ranges at
-//! the addresses the GPU is given ([`Windows::bound`]), for an arena
-//! address that reaches the card with no piece; host copies are keyed by
-//! the address bound.
-//!
-//! Diagnostics builds count it in the frame lines ([`report`]);
-//! `MIVC_STREAMED_FINAL_CHECK=1` checks the title's statement
-//! (`crate::finals`).
 
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -109,24 +62,6 @@ static TOLD: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::Ato
 
 /// The title placed a resource whose physical chunks are `chunks`
 /// (address in window A as its map names it, bytes): each is final from
-/// now on, with a new generation, in place of any final range it overlaps.
-/// Called by the front end's detour of
-/// `xmem_pager_writeback_ranges_if_unaliased_q`, on the thread whose place
-/// constructors ran.
-///
-/// **The loaded textures' pages.** The place's loaded textures were handed
-/// out with their bytes, detiled into upload memory then
-/// (`crate::mips::hand_out_loaded`), and noted for this thread. Here the
-/// 4 KiB pages that lie wholly inside those of this place's chunks
-/// (`crate::mips::placed_pages`) have their content given up to the system
-/// with the range left committed ([`give_up`]). Nothing reads such a page
-/// after the place: its bytes are textures', whose views and objects are
-/// the handles' (a view or an object in a resource's chunk is counted,
-/// `crate::mips`); the write watch counts only writes; a final range is
-/// read only by a host copy that passes over it (and by the check, at such
-/// a copy); a piece's system copy (`crate::pieces`) is a buffer's, and the
-/// page holds no buffer's byte. A later hand-out of the range writes it as
-/// ever.
 pub fn placed(windows: Windows, chunks: &[(usize, usize)]) {
     let _zone = mivc_tracy::zone_fine!("streamed: chunks placed");
     note_windows(windows);
@@ -146,11 +81,6 @@ pub fn placed(windows: Windows, chunks: &[(usize, usize)]) {
 
 /// The content of `pages` (title memory, committed; sorted, apart) goes back
 /// to the system, the range left committed: `DiscardVirtualMemory`, which
-/// on Windows takes the pages out of the process's working set at once;
-/// where it refuses, `VirtualAlloc` with `MEM_RESET` (under Wine both come
-/// to `madvise(MADV_DONTNEED)` on the range: the memory goes back at once
-/// and a later read finds zeros). What each did is counted
-/// (`crate::mips::given_up`).
 fn give_up(pages: &[(usize, usize)]) {
     use windows_sys::Win32::System::Memory::{DiscardVirtualMemory, MEM_RESET, PAGE_NOACCESS, VirtualAlloc};
     if pages.is_empty() {
@@ -181,9 +111,6 @@ fn give_up(pages: &[(usize, usize)]) {
 
 /// The title finished writing the vertices of a vertex-buffer editor copy
 /// whose vertex buffer is `len` bytes at `memory` (0 if the owner has no
-/// copy): its bytes go up into the buffer's piece (`crate::pieces`). Called
-/// by the front end's detours of the three fill functions, after each
-/// returns.
 pub fn filled(windows: Windows, memory: usize, len: usize) {
     let _zone = mivc_tracy::zone_fine!("streamed: filled");
     if memory == 0 || len == 0 {

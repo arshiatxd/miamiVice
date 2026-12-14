@@ -1,21 +1,5 @@
 //! Diagnostics: the view slots a material's texture-index table names, by
 //! what the title's record of each slot names when the title hands the
-//! table to the card.
-//!
-//! A program that takes a texture's slot number from data samples whatever
-//! that slot shows: neither the console's code nor its translation tests
-//! the slot (the resolve programs read the hit geometry's material table).
-//! The title's one pool
-//! serves texture, buffer and constant views, so a table that names a slot
-//! after its view was freed names, once the pool has handed the slot out
-//! again, a view of any kind.
-//!
-//! The title names a table for the card at two places: a draw's bind
-//! (`gbuf_material_bind_instances_q`) and a ray-tracing hit record
-//! (`sub_144EE0570`, the record's +64). At each, every slot of the table is
-//! counted by what its record names then ([`table`]), and a table entry
-//! whose slot names no texture is said once, then kept with the frames it
-//! was seen in ([`line`]).
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};

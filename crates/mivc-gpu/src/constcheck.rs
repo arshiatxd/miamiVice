@@ -1,28 +1,5 @@
 //! Diagnostics: whether the constants a list reads in the heap view hold
 //! from its submission until the card has run it.
-//!
-//! A table's constant view in the title's graphics heap is read by the card
-//! in the heap view, the fed heap's card buffer (`crate::draw`'s
-//! `table_constants`, `HostHeap::heap_view`, `crate::heapfeed`), when the
-//! card runs the draw. A fill of the list's scratch memory reads the same
-//! bytes from title memory on the CPU when the list is submitted. What the
-//! title writes reaches the card buffer by the feed's copies, which the
-//! copy queue runs without waiting for lists sent before them. The two give
-//! a draw the same constants only if nothing writes the bytes in between.
-//!
-//! Each range a list names so is kept once. Its bytes are copied when the
-//! list is submitted, where a fill reads them, and compared with the
-//! title's memory when the list has run, before the title is told so (the
-//! fence signals and bottom-of-pipe writes behind it follow). A range that
-//! differs then was written, by the title or by a shader, while a list that
-//! reads it was not yet reported run: the card may have read the bytes of
-//! the submission, the later ones, or some of each.
-//!
-//! And whether a stage reads such a view past its size
-//! ([`read_past`]): the console's view carries its size, and the host's
-//! constant buffer view that read it before had room up to the next 256
-//! bytes; the heap view has no size, and a read past it gets the title's
-//! bytes that follow.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -31,9 +8,6 @@ use crate::host::{FastSet, Reuse};
 
 /// Since the last report: ranges compared; ranges whose span of title
 /// memory could not be read in place (not compared); ranges that differ in
-/// the transient pool and elsewhere, of all of them those off 256 bytes,
-/// and their bytes that differ; lists with a range that differs; frames in
-/// which such a list was found.
 static COUNTS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 
 mod at {
@@ -49,8 +23,6 @@ mod at {
 
 /// Since the last report, of a bind's constant views in the heap view
 /// that its stage reads ([`read_past`]): views; those read at fixed
-/// offsets past their size, and of them past their room on 256 bytes;
-/// those read at offsets the code computes.
 static PAST: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 /// The (stage, root parameter, dword) of the views said by [`read_past`]:
@@ -99,9 +71,6 @@ fn readable(from: u64, to: u64) -> Option<crate::watch::Reading> {
 }
 
 /// Appends the `len` bytes of title memory at `address` to `to`.
-///
-/// # Safety
-/// The bytes are mapped and stay so for the call ([`readable`]).
 unsafe fn append(to: &mut Vec<u8>, address: u64, len: usize) {
     to.reserve(len);
     // SAFETY: `len` bytes of room were reserved; the source is the
@@ -197,8 +166,6 @@ impl Held {
 
 /// The `size` bytes of constants at `address`, named by a bind of
 /// `pipeline`, held `then` at their list's submission (in `frame`, at
-/// `when`) and hold `now`, which differs: counted, and said for the first
-/// of each size.
 fn differs(address: u64, size: u32, pipeline: usize, then: &[u8], now: &[u8], frame: u64, when: std::time::Instant) {
     let differ = then.iter().zip(now).filter(|(a, b)| a != b).count();
     let first = then.iter().zip(now).position(|(a, b)| a != b).unwrap_or(0) & !3;
@@ -251,10 +218,6 @@ fn said(size: u32, transient: bool) -> bool {
 
 /// A bind's constant view in the heap view (`size` bytes at `address`)
 /// that its stage reads (`place`: the stage, the table's root parameter,
-/// the view's dword in the table) up to byte `end` at offsets fixed in its
-/// code and `computed` times at offsets the code computes
-/// (`mivc_shader::emit::HostShader::constant_reads`): counted, and said
-/// once per place if a read can pass the size. `program` names the stage.
 pub(crate) fn read_past(
     place: (usize, u8, u32),
     address: u64,

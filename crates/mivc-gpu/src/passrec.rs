@@ -1,28 +1,5 @@
 //! Diagnostics: the pass recorder. For chosen
 //! programs (`MIVC_RECORD`), everything an execution reads and writes, on
-//! the card: its textures copied before and after it, its tables' constants
-//! as the title had them at the bind and at the submission and as the card
-//! reads them, and where it stands among the run's submissions. The title's
-//! clears are lines among them ([`clear`]).
-//!
-//! Two ways to keep it:
-//! - The ring: the copies go into one buffer on the card, the records of the
-//!   last [`RING_FRAMES`] frames are kept, and nothing is read back
-//!   until a trigger fires (a flash in the presented picture,
-//!   `MIVC_RECORD_FLASH=1`). Then the ring is read back and saved as
-//!   `record-<frame>-<n>/`.
-//! - The toggle (F8): every
-//!   frame's copies go straight into read-back buffers of a pool, and a
-//!   writer thread saves each once the card has run its list, into
-//!   `record-toggle-<first frame>/`.
-//!
-//! A copy goes into a buffer with the texture's placed footprint (the bytes
-//! a texture of the same format holds, row by row), as `PRB1` files hold
-//! them. The toggle's copies are not files of their own: a read-back chunk
-//! is one file and a frame's constants are one, and `packs.txt` says where
-//! each name lies in them ([`write_chunks`]). Nothing here changes a texture's layout for the title: a copy takes its
-//! texture from the layout the list's last use of it needs to the copy
-//! source layout and back (`crate::barriers::read_first`).
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -67,8 +44,6 @@ const MOST_SAVES: u32 = 6;
 const REARM: u64 = 120;
 /// The flash detector: rows and columns of blocks sampled in the presented
 /// picture (rows a multiple of 4), the jump from both neighbours that is a
-/// flash where the neighbours agree within `AGREE`, and the blocks that must
-/// show it.
 const FLASH_ROWS: u32 = 36;
 const FLASH_COLUMNS: u32 = 32;
 const JUMP: f32 = 0.06;
@@ -608,8 +583,6 @@ fn host_texture(resource: usize, uav: bool) -> Option<Arc<crate::resource::HostT
 
 /// Before an execution of `p` on `list` (`what`: the command and its
 /// counts as recorded), with the views its tables name (`views`), its
-/// render targets and its depth target (and whether it writes it). Records
-/// what it reads; [`after`] what it wrote.
 pub(crate) fn before(
     list: &HostList,
     p: &HostPipeline,
@@ -721,9 +694,6 @@ pub(crate) fn before(
 
 /// The title's clear of `resource` on `list` (`what`: its value and
 /// rectangles), a line among the list's recorded executions with no copy
-/// and no constants. A texture a watched execution reads may have been
-/// written by none of them: a clear between two of them is the write the
-/// copies cannot show, and its line places it.
 pub(crate) fn clear(list: &HostList, resource: usize, what: impl FnOnce() -> String) {
     if config().is_none() {
         return;
@@ -1326,12 +1296,6 @@ fn write_loop(receive: &std::sync::mpsc::Receiver<Job>) {
 
 /// The toggle's chunks whose copies have all run on the card (or whose
 /// lists were never submitted): written out and given back to the pool.
-/// A chunk is written as one file, `pack-<n>.bin`, and each copy in it is a
-/// line of the folder's `packs.txt`: the copy's name as the index has it,
-/// the pack, the copy's first byte and length in it, and for a texture the
-/// five words a `PRB1` header holds. A file for each copy is some two
-/// hundred files a frame, and under Proton the writer makes a few hundred a
-/// second: the pool then stood full and ten frames in eleven were dropped.
 fn write_chunks() {
     use std::fmt::Write;
     static PACKS: AtomicU64 = AtomicU64::new(0);
@@ -1545,9 +1509,6 @@ fn read_back(ring: &ID3D12Resource, reads: &[(u64, u64, PathBuf, Option<[u32; 5]
 }
 
 /// The constants' title bytes of frame `f`'s executions, as raw files.
-/// A frame's constants as the title had them at the bind and at the
-/// submission: one file, `f<frame>-consts.bin`, each range a line of
-/// `packs.txt` as a chunk's copies are ([`write_chunks`]).
 fn constant_files(folder: &Path, f: &Frame) {
     use std::fmt::Write;
     let pack = format!("f{}-consts.bin", f.frame);

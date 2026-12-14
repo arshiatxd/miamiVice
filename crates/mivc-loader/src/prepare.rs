@@ -32,15 +32,7 @@ impl PreparedImage {
 }
 
 /// Produces the patched copy. The changes are:
-///
 /// * `IMAGE_FILE_DLL` set, entry point cleared: the OS maps it like a DLL
-///   and calls nothing;
-/// * import directory points to its empty terminator and the bound-import
-///   directory is cleared: we bind the original slots using `info.imports`;
-/// * TLS callback pointer cleared: the OS still allocates static TLS for
-///   the image, but callbacks only run when we call them (after binding);
-///   its base relocation is made a no-op so the 0 survives a rebase;
-/// * `FORCE_INTEGRITY` cleared, checksum zeroed: the copy is unsigned.
 pub fn prepare(original: &[u8]) -> Result<PreparedImage, PrepareError> {
     let info = ImageInfo::parse(original)?;
     let mut bytes = original.to_vec();
@@ -96,8 +88,6 @@ pub fn prepare(original: &[u8]) -> Result<PreparedImage, PrepareError> {
         )?;
         // The field's base relocation would turn the 0 into `delta` whenever
         // the loader maps the copy away from its preferred base (Wine always
-        // does for DYNAMIC_BASE images), and the loader then reads callbacks
-        // from there. Make that entry a no-op.
         let field_rva = tls.directory_rva + layout::TLS64_ADDRESS_OF_CALLBACKS as u32;
         for (entry, target) in dir64_relocations(&bytes, &info) {
             if target == field_rva {

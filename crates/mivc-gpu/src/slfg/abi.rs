@@ -1,11 +1,5 @@
 //! The part of NVIDIA Streamline's C ABI this crate calls (SDK 2.14, the
 //! `sl_*.h` headers of the SDK's `include` folder), written down by hand from
-//! those headers: structures that begin with a chained header (next, type id,
-//! version), the features, buffer types and options used here, and the
-//! signatures of the exported and per-feature functions. No NVIDIA header or
-//! binary is part of this repository; the library is loaded at run time
-//! (`super::load`). The offsets the SDK asserts in `sl.api/sl.cpp` are asserted
-//! again in the tests below.
 #![allow(dead_code)]
 
 use std::ffi::{c_char, c_void};

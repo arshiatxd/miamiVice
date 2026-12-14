@@ -1,31 +1,5 @@
 //! The decoded-result store: the bytes a BCPack request with a file source
 //! decoded to, kept across runs so that the same request again is a read
-//! of the store and a copy, with no inflate and no BCPack decode.
-//!
-//! An entry is keyed by what decides its bytes: the file as the title
-//! opened it (its path, size and modification time), the source offset and
-//! size, the size between the zlib and BCPack stages (with zlib), the
-//! options' decoding bits and the destination size. A request from a
-//! memory source is never served, and a decode that failed is never
-//! stored.
-//!
-//! Two files in `dstorage` of the cache: `data.bin`, records appended one
-//! after another (magic, path length, key, path, decoded bytes), and
-//! `index.bin`, one fixed record per entry (key, where its data record
-//! starts, its lengths, the decoded bytes' CRC-32, the record's own CRC-32),
-//! written after the data record. Both start with the store's identity: a
-//! magic and the BLAKE3 of the store's format, the BCPack decoder's source
-//! and tables, and this module's sources; another identity empties both.
-//! At the start the index is read whole: a record whose CRC fails or that
-//! points past the data is ignored, a torn record at the end and data no
-//! record names (a run killed while writing) are cut off. A hit reads the
-//! record and checks its magic, key, path and CRC before it is served; one
-//! that fails is dropped from the index and decoded again.
-//!
-//! Entries are written by one thread from a queue of at most 256 MiB of
-//! decoded bytes; a result that does not fit is not stored (counted). The
-//! store stops taking entries at `MIVC_DSTORAGE_CACHE_GB` of data
-//! (256 by default).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};

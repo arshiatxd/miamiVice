@@ -1,38 +1,5 @@
 //! AMD FSR frame generation: the second of [`crate::dlssfg`]'s two
 //! generators, through AMD's runtime ([`crate::ffx`]), which runs the newest
-//! version the card has (FSR 4's frame generation on the cards that have
-//! it, else FSR 3.1's frame interpolation). It generates one frame to each
-//! of the title's.
-//!
-//! It is driven by hand (`frame-interpolation-api.md`, "Dispatch frame
-//! generation"): AMD's replacement swap chain is not made, since
-//! [`crate::dlssfg`] shows and paces the pictures itself. The configuration
-//! and the preparation name `FFX_FRAMEGENERATION_FLAG_NO_SWAPCHAIN_CONTEXT_NOTIFY`
-//! (the generation has no flags), which keeps the
-//! context off the swap chain, as AMD's sample does where it has no
-//! replacement swap chain (`fsrapirendermodule.cpp`).
-//!
-//! A frame of the title's is given to it by three calls, in the order FSR 4
-//! requires (`frame-interpolation-ml.md`, "Call order"), all recorded at the
-//! title's present on [`crate::dlssfg`]'s list, on the graphics queue
-//! (no asynchronous work): the configuration; the preparation, with the
-//! frame's depth, motion vectors, jitter and camera, as the title gives
-//! them to its own FidelityFX upscaler; and the generation, with the
-//! title's picture in and the frame before it out. The three name one
-//! frame number, one more than the last frame's: any other step, or a
-//! reset, starts the generation anew.
-//!
-//! The context is not thread-safe (`frame-interpolation-api.md`, "Thread
-//! safety"): it is made, used and destroyed under [`crate::dlssfg`]'s lock
-//! of its presenting side.
-//!
-//! DittoSR's frame generation is the same three calls on its runtime
-//! ([`ffx::Library::Ditto`]), which makes a context of its own (no
-//! swap chain) and answers its preparation and generation with its warp.
-//! It takes FSR 3.1's preparation (`ffxDispatchDescFrameGenerationPrepare`),
-//! not FSR 4's second one: the first's fields are the start of the second's,
-//! so the same description is passed with the first's type, and the camera's
-//! axes after them are not read.
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -230,8 +197,6 @@ fn hdr(picture: DXGI_FORMAT) -> bool {
 
 /// The FSR input size and the scene's rectangle in it. Under AMD's swap
 /// chain the input is the composited back buffer (`proxy_display`), which
-/// may be larger than the title's picture and hold bars beside the scene
-/// (`viewport`); a context sized to the picture there showed black frames.
 pub(crate) fn frame_geometry(
     picture: [u32; 2],
     proxy_display: Option<[u32; 2]>,
@@ -289,13 +254,6 @@ pub(crate) fn proxy() -> bool {
 
 /// Hands `swap_chain`, presenting on `queue`, to AMD's frame generation swap
 /// chain when it was asked for and AMD's runtime has one. AMD's runtime does
-/// not wrap: it releases the swap chain it is given and makes a new one for
-/// the same window (`ffxReplaceSwapchainForFrameinterpolationDX12`), which
-/// Windows allows only once no other swap chain of the window lives. So the
-/// layer keeps no reference of its own: `Ok` is AMD's swap chain;
-/// `Err(Some(_))` gives the layer's back untouched (not asked for, no
-/// runtime); `Err(None)`: the runtime took it and failed, and the caller
-/// makes its own again.
 pub(crate) fn wrap(
     swap_chain: windows::Win32::Graphics::Dxgi::IDXGISwapChain3,
     queue: &windows::Win32::Graphics::Direct3D12::ID3D12CommandQueue,
@@ -594,10 +552,6 @@ impl Drop for Context {
     fn drop(&mut self) {
         self.pause_proxy();
         let Some(api) = ffx::api(self.library) else { return };
-        // Every list of ours that named the context has run (as for NGX's
-        // feature, `crate::dlssfg`). The SDK's shutdown configures the
-        // context off first to flush its replacement swap chain's work,
-        // which there is none of here.
         // SAFETY: a context the runtime made.
         let result = unsafe { (api.destroy)(&mut self.handle, std::ptr::null()) };
         if result != OK {

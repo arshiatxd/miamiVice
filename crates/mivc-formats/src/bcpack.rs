@@ -1,16 +1,5 @@
 //! BCPack: lossless packing of BC1-BC7 block streams, as the console's
 //! DirectStorage hardware unpacks them. Decode only; BC2 is left out (no
-//! title data uses it).
-//!
-//! A packed stream has no header. It is 12 or 16 interleaved rANS *lanes*;
-//! each lane is a run of fragments (header byte, length, payload) coded with
-//! one of 128 static models, and a fixed schedule decides which lane takes
-//! the next input byte. The lanes' symbols form one record per block: two
-//! back references (to one of the last 256 blocks, or to a per-format
-//! dictionary that stands in for blocks -1 to -255) and the residuals of the
-//! endpoints and indices against them. The models, the index rank tables,
-//! the BC7 control codes and the dictionaries are constants of the format,
-//! kept in `bcpack-tables.bin` beside this file ([`Tables::builtin`]).
 
 use std::cell::RefCell;
 use std::fmt;
@@ -136,11 +125,6 @@ impl Tables {
 
     /// Reads the table file: 128 x 9 u16 model frequencies (per bucket, the
     /// frequency of each of its symbols), the rank tables (BC1 256 B, BC3
-    /// alpha 64 B and colour 256 B, BC4 64 B, BC5 64 B), 512 u16 BC7 control
-    /// words, then 255 dictionary entries per format in format order: BC1
-    /// 6 + 16 B, BC3 8 + 32 B, BC4 2 + 16 B, BC5 4 + 32 B, BC6H (u8 mode,
-    /// 12 u16, u8 mode, 16 i16), BC7 (u16 control, 24 u16, 2 u8, 32 i16).
-    /// Little-endian, no padding. Every model must tile 65536.
     pub fn parse(bytes: &[u8]) -> Result<Tables, Error> {
         Tables::parse_with(bytes, old_bc7_reading())
     }
@@ -240,11 +224,6 @@ impl Tables {
                 };
                 // The 32 index slots follow the widths. The first word holds
                 // the widths again in all entries but the first, yet the
-                // console's decoder (GDK BCPack.dll, compared byte for byte on
-                // the title's streams) takes it as pixel 0's index: read the
-                // old way, the stored indices land one pixel early and BC7
-                // blocks built from the dictionary come out wrong. The last
-                // word spills into set 1, which no entry uses (0 bits).
                 if old_bc7 {
                     // The reading before the fix: skip the word, 31 indices.
                     r.u16();
@@ -414,8 +393,6 @@ impl Lane {
             let b = bucket_of(t, self.model, slot);
             // Bucket 0 holds symbol 0, which owns slots 1 .. f[0] - 1 (slot 0
             // is never used). Bucket b > 0 holds 2^(b-1) symbols of frequency
-            // f[b] from start[b] on; offset and frequency are below 2^16, where
-            // the reciprocal divides exactly.
             let (sym, f, rem) = if b == 0 {
                 (0, freq[0] - 1, slot.wrapping_sub(1))
             } else {
@@ -456,11 +433,6 @@ fn bucket_of(t: &Tables, model: u8, slot: u32) -> usize {
 
 /// Decodes `per` symbols per block on every lane into `records` (one record
 /// of `widths.len() * per` symbols per block), taking input from `fetch`
-/// (given the lane that takes the byte) in the order of the schedule: each
-/// round the lanes step in order and take at most 8 bytes between them.
-// shortcut: one lane step at a time (BC1 roughly 30-60 MB/s, BC7 15-20 MB/s
-// on one core); if texture streaming needs more, run the schedule only to
-// split the input per lane and decode the lanes apart.
 fn lanes(
     t: &Tables,
     widths: &[u8],
@@ -1222,8 +1194,6 @@ mod tests {
 
     /// The BC7 dictionary as the console's decoder reads it: the word after
     /// the widths is pixel 0's index (the widths again in all entries but the
-    /// first), so set 1 holds only the spilled 32nd word. The old reading
-    /// (`MIVC_BCPACK_OLD_BC7=1`) is the same words one pixel earlier.
     #[test]
     fn bc7_dictionary_indices_line_up() {
         let (new, old) = (

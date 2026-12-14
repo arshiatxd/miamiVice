@@ -1,20 +1,4 @@
 //! The spilled user-data table of a compute program.
-//!
-//! A compute program has as many user SGPRs as `COMPUTE_PGM_RSRC2` says. A
-//! root signature that needs more dwords than that keeps none of its
-//! parameters in registers: user-data dwords 0 and 1 then hold the 40-bit
-//! address of a table in memory (`s0`, and `s1 & 0xff` as bits 32-39), and
-//! the parameter the layout declares at user-data index N (16 or above) is
-//! at byte `4 * (N - 16)` of that table. The code reads it with
-//! `s_load_dword*` through that pointer. (Every compute program of the
-//! console's ray-tracing structure builder, `XboxBvhBuilder.dll`, is of this
-//! kind; measured there: 118 of 118 such loads land on a declared parameter.)
-//!
-//! [`user_data`] rewrites those loads away: each dword they read becomes the
-//! entry value of the SGPR its user-data index names, as if the parameter
-//! had arrived in a register. Resource tracking and lowering then treat a
-//! spilled parameter like any other (the host binds user data by root slot
-//! and dword, not by register).
 
 use crate::ShaderError;
 use crate::gfx10::{Fields, NULL, Operand};
@@ -35,8 +19,6 @@ pub fn build(native: &NativeProgram) -> Result<Program, ShaderError> {
 
 /// Whether `native` is a compute program that keeps its root parameters in
 /// a spilled user-data table (see the module): the entries no register
-/// holds, as (first user-data index, dwords), if the table starts at index
-/// 16 and the program has the two registers of its address.
 fn spilled(native: &NativeProgram) -> Option<Vec<(u32, u32)>> {
     let StageIo::Cs(cs) = &native.io else {
         return None;
@@ -64,10 +46,6 @@ pub fn is_spilled(native: &NativeProgram) -> bool {
 
 /// Rewrites the loads of `native`'s spilled user-data table in `p`; returns
 /// how many loads it replaced. Nothing changes unless the program is a
-/// compute program whose layout has entries past its user SGPRs, the first
-/// at index 16. A load is left alone (and resource tracking then refuses it
-/// as before) when its offset is not a constant on a dword, or when a dword
-/// it reads and the program uses is in no layout entry.
 pub fn user_data(p: &mut Program, native: &NativeProgram) -> usize {
     let Some(spilled) = spilled(native) else {
         return 0;

@@ -1,72 +1,4 @@
 //! Native GFX10 programs that the console compiler stores in a `DXIL` part.
-//!
-//! An `XDAT` index after the program header lists blobs stored around the
-//! bitcode; one or more of them hold native programs, zlib-packed (a vertex
-//! shader can carry two: compiled for use with and without a geometry
-//! shader). Layout as observed in shipped titles (index offsets are relative
-//! to the part data):
-//!
-//! ```text
-//! +0x18 "XDAT"  u32 entry count, u32 (0x24 seen), then per entry:
-//!               u32 kind, u32 offset, u32 size
-//! kind 0x0d     "XBCH" u32 version (3), u64 packed size, u64 unpacked size,
-//!               zlib stream
-//! unpacked      "FSSM" u32 version (0x101), u64 payload size, payload
-//! payload +0x00 u64 graphics slot count (6)
-//!         +0x08 u64 record offsets: LS HS ES GS VS PS (0x08..0x30),
-//!               mesh 0x48, compute 0x60; unused ones are 0xDEADBEEF_DEADBEEF
-//! record  +0x00 u64 code offset, +0x08 u64 code size (payload-relative),
-//!         +0x14 u32 flags: bit 5 wave32 (else wave64)
-//!         +0x28 u64 root layout table, +0x30 u64 used-resource table
-//!               (payload-relative), +0x38 u32 and +0x3c u32 their counts
-//!         +0x50 u32 bits 0-9 VGPRs used, bits 20-27 SGPRs used
-//! layout  20 B: u32 root type, u32 table offset (dwords), u32 user SGPRs,
-//!               u32 base register, u8 first user-data dword, u8 root slot,
-//!               u16 0
-//! used    20 B: u8 resource type, u8 root type, u16 0, u32 table offset
-//!               (dwords), u32 lower bound, u32 stride, u8 descriptor
-//!               dwords, u8 first user-data dword, u8 root slot, u8 0
-//! ```
-//!
-//! Stage data follows the record; offsets from its end (E = record + 0x54):
-//!
-//! ```text
-//! PS  E+0x24  32 inputs of 8 B: u8 usage, u8 signature row, u8 channel
-//!             mask, u8 attribute (v_interp `attr`), u8 default, u8 second
-//!             row (of a packed pair), u8 parameter slot, u8 flags (bit 0
-//!             flat, 1 linear, 3 fp16, 4 fp16 packed); E+0x124 u32 count
-//!     E+0x134 u32 SPI_PS_INPUT_ADDR, E+0x138 u32 DB_SHADER_CONTROL
-//!     E+0x148 u32 export patch size (dwords), E+0x14c 8 patches, one per
-//!             MRT: u32 code offset (dwords, -1 none), then the export code
-//!             for each color format in 10 slots of 10 dwords (ZERO, 32_R,
-//!             32_GR, 32_AR, FP16, UNORM16, SNORM16, UINT16, SINT16, 32_ABGR)
-//! VS  E+0x24  32 inputs of 5 B: u8 usage, u8 row, u8 channel mask, u8 VGPR
-//!             of channel 0 (channel k in VGPR + k), u8 highest channel;
-//!             E+0xc4 u32 count
-//!     E+0xc8  32 outputs of 6 B: u8 usage, u8 row, u8 parameter (`exp
-//!             param<n>`), u8 row again, u8 slot, u8 flags (bit 0 fp16,
-//!             bit 1 two fp16 values per dword); E+0x188 u32 count
-//! CS  E+0x24  u32 COMPUTE_PGM_RSRC2, E+0x28 u32 x3 thread-group size
-//! MS  E+0xc8  outputs as VS, E+0x188 count; the param byte's bit 7 marks a
-//!             per-primitive output (`PSG1` row); the 3 bytes more are the
-//!             second row of a packed pair, a slot, flags (bit 0 fp16, bit 1
-//!             two fp16 elements packed)
-//!     E+0x18c u32 SPI_VS_OUT_CONFIG, SPI_SHADER_POS_FORMAT,
-//!             PA_CL_VS_OUT_CNTL, VGT_STRMOUT_CONFIG, SPI_SHADER_PGM_RSRC2_GS,
-//!             VGT_GS_OUT_PRIM_TYPE, VGT_GS_INSTANCE_CNT, SPI_SHADER_IDX_FORMAT
-//!     E+0x448 u16 thread-group size in lanes, u16 maximum vertices,
-//!             u16 maximum primitives, u8 user SGPRs, u8 output topology
-//!             (2 triangles); code follows at E+0x45c
-//! record +0x4c u32 LDS bytes (`lds_byte_size`; mesh programs read it here)
-//! ```
-//!
-//! Rows are registers of the container's signature parts (`ISG1`, `OSG1`).
-//! Merged stages keep their stage data in another layout (not read).
-//!
-//! Other kinds seen: 0x07 program header + bitcode (or a stub when stripped),
-//! 0x0a `xbop` (compiler options), 0x0e a table not decoded yet, 0x10 and
-//! 0x12 16-byte blobs (0x10 is the shader hash).
-//! Unknown versions are rejected so a format change shows up as an error.
 
 use crate::ShaderError::{self, Malformed};
 use crate::dxbc::{u32_at, u64_at};
@@ -167,9 +99,6 @@ pub struct NativeProgram {
 impl NativeProgram {
     /// The code with each render target's export patched for its full
     /// 32-bit format, so exports carry the shader's values unconverted (as
-    /// the console does at pipeline creation for that format). A program
-    /// with a rule of its own that replaces code gets that code here too,
-    /// on the hosts the rule is for ([`crate::emit::by_hash`]).
     pub fn patched_code(&self) -> Vec<u8> {
         let mut code = self.code.clone();
         crate::emit::by_hash::replace_code(&mut code);
@@ -237,8 +166,6 @@ pub struct VsOutput {
     pub param: u8,
     /// 16-bit values, one per dword (low half) unless `pack2`: then two per
     /// dword, channel c of this row in dword c / 2 (odd channels in the
-    /// high half), then a second 16-bit row from the next whole dword (the
-    /// next 16-bit row of the signature no entry names).
     pub fp16: bool,
     pub pack2: bool,
 }

@@ -1,61 +1,4 @@
 //! Host ray queries in place of the console compiler's inlined structure walks.
-//!
-//! The title's trace programs are D3D12 inline ray tracing compiled for the console: each
-//! query is a walk of the console's own structure format, inlined into the program. The
-//! programs listed here by hash have such a walk replaced, at decode time, by synthetic instructions that the lowering turns into a host ray query on a host
-//! structure the layer builds (`mivc-gpu` `rt`). Everything else of the program is
-//! translated as before; a program not listed, or one whose code does not pass every check
-//! below, is translated with its walks.
-//!
-//! A site, in the program's console code (byte offsets):
-//! - **E**, the block the walk's loop is entered at from outside it, and **X**, the block
-//!   the walk leaves to; **W**, the blocks reachable from E without passing X, is the walk.
-//! - the node test in W the walk starts at (`image_bvh64_intersect_ray`, or in the 32-bit
-//!   form `image_bvh_intersect_ray` on the top level, with a second one on the bottom level),
-//!   whose operands name the ray's registers: t max, origin, direction (the walk changes
-//!   them inside W; at E they hold the ray the query was given);
-//! - the scalar load of the structure view (an SRV of a ray-tracing structure in a
-//!   descriptor table) the walk starts from, and the loads outside W of the structure's
-//!   root pointer (header +48), which become the constant 1: a non-empty root, whose
-//!   emptiness the host query decides instead;
-//! - the query's flags, instance mask and t min (a constant, or a register the walk's
-//!   triangle test reads), read from the walk's code;
-//! - the registers the code after X reads of what W wrote, each with its meaning;
-//! - the loads after X of fields of the committed hit's instance and triangle,
-//!   through the node pointers the walk leaves, each with its field;
-//! - where the walk runs title code for each non-opaque candidate (a candidate body):
-//!   the body's first instruction C and the instruction J where the walk takes over
-//!   again, the register whose value decides a commit and the value (or the value it must
-//!   not have) that commits, the candidate registers the body reads with their meanings, and
-//!   the body's loads of the candidate's fields;
-//! - the other site of a pair: two sites whose committed hits one block after both reads.
-//!
-//! Checked against the code before anything is replaced ([`plan`]), each by name in the
-//! reason a program is left as it was: one entry and one exit; the node tests in W are
-//! exactly the listed ones, the first names the listed ray registers and takes its nodes'
-//! addresses from the listed view; W stores nothing and exports nothing (LDS writes aside:
-//! the walk's stack) and holds no LDS atomic but the exchange that pops that stack; EXEC at
-//! X is EXEC at E; every value W defines that is read after it is in a listed register, and
-//! a node pointer it leaves is read only by the committed-status test and as the address of
-//! listed loads; every memory access outside W whose address comes from a structure view or
-//! a node pointer is a listed load, and a field load's bits the query does not give are
-//! dropped by each use. A body is entered only at C and left only to J, holds no node test,
-//! LDS access, scalar load or cross-lane operation, writes no output, and reads of what the
-//! walk defines only the candidate registers; the walk after J takes the candidate's node
-//! pointer exactly where the decision register holds the listed commit value.
-//!
-//! A site without a body becomes one query at E. A site with a body
-//! becomes a per-lane `Proceed` loop around the body, which stays as it is: E traces the
-//! ray, the loop head steps the query, the edge into C gives the candidate registers and
-//! fields, J commits where the decision says so, and the edge out to X gives the committed
-//! hit's outputs and fields; each listed field load becomes a copy of its field's register.
-//!
-//! Diagnostics builds substitute as release builds do; a site with a body there also counts
-//! its lanes, candidates, commits and hits into the counters the host reads back
-//! ([`SLOT_RT_COUNTS`]), and keeps samples of the hits.
-//!
-//! The table holds offsets in the program's code and small constants read from it, as
-//! [`crate::emit`]'s rules by hash do; the comments say in words what the code does.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -83,16 +26,11 @@ const CULL_FRONT_FACING_TRIANGLES: u32 = 0x20;
 pub(crate) enum Meaning {
     /// The walk's committed node pointer, 0 when it enters the walk and a triangle's pointer
     /// after a commit (never 0, its type bit 2 clear): the query gives 1 on a hit, 0 on a
-    /// miss. Read only by the committed-status test ([`status_test`]), which gives the same
-    /// for both, and, where the site lists field loads, as an operand of address arithmetic
-    /// that ends in listed loads ([`memory_check`]). A candidate's triangle pointer: 1.
     Hit,
     /// The instance's pointer: as [`Meaning::Hit`].
     Instance,
     /// The walk's iteration count, 0 when it enters the walk: 0 (the query has no cap). A
     /// candidate's: the instance's front-counter-clockwise bit, which a body XORs into a
-    /// hit kind it is given before that bit ([`Meaning::HitKind`]): 0, since the query's
-    /// front face already holds the instance's winding.
     Zero,
     /// The walk's t max, which each commit shortens to the committed t: the committed t on
     /// a hit, else the register's value at E.
@@ -101,9 +39,6 @@ pub(crate) enum Meaning {
     T,
     /// D3D12's hit kind, 0xFE for a front face and 0xFF for a back face (the console computes
     /// it from the denominator's sign and the instance's counter-clockwise flag, which the
-    /// host's front face holds). Committed: the register's value at E on a miss. A
-    /// candidate's may be the kind from the denominator's sign alone, where the body XORs
-    /// the instance's flag in itself from a register that then has [`Meaning::Zero`].
     HitKind,
     /// The barycentrics, the console's I and J over the denominator: bary.x, bary.y.
     /// Committed: the register's value at E on a miss.
@@ -310,14 +245,9 @@ pub const PROGRAMS: usize = TABLE.len();
 pub const RTAS_VIEWS: u8 = 4;
 /// The root SRV `t<SLOT_RTAS + k>` in `ROOT_CBV_SPACE`: the host top-level structure for the
 /// structure view `k` of the program (`k` the place of a site's view load among the
-/// distinct view loads of the program's sites, [`view_slot`]: sites that trace one view
-/// share its slot), the one whose table slot and dword the user-data dword of kind
-/// [`USER_RTAS`]` + k` names (the shader does not read the dword).
 pub const SLOT_RTAS: u8 = 248;
 /// The root UAV `u<SLOT_RT_COUNTS>`: four dwords per site at the site's ordinal in the table
 /// times 4 ([`counter_site`]), where a site with a candidate body (diagnostics builds)
-/// counts the lanes that traced, the candidates, the commits and the lanes that left with a
-/// hit ([`has_body`]). A site without one counts nothing.
 pub const SLOT_RT_COUNTS: u8 = 252;
 /// Dwords of the [`SLOT_RT_COUNTS`] buffer.
 pub const RT_COUNTS: u32 = 4 * 64;
@@ -325,12 +255,6 @@ pub const RT_COUNTS: u32 = 4 * 64;
 pub(crate) const SPARES: u8 = 16;
 /// The samples of the committed hits, in the [`SLOT_RT_COUNTS`] buffer from this dword
 /// (after the counters and the instance pass's misses): for each of the first
-/// [`SAMPLE_SITES`] sites by ordinal, [`SITE_SAMPLES`] dwords: the count of lanes that left
-/// a site with a candidate body with a hit, then up to [`SAMPLES_KEPT`] records of
-/// [`SAMPLE_DWORDS`], the first such lanes since the host last read and cleared the count. A
-/// record: origin x y z, direction x y z, t min, t max, then of the committed hit t,
-/// instance index, instance ID, geometry index, primitive index, front face (1 or 0), then
-/// two dwords 0 (a record is stored in fours).
 pub const SAMPLES_AT: u32 = RT_COUNTS + 4;
 pub const SAMPLE_SITES: u32 = 16;
 pub const SAMPLE_DWORDS: u32 = 16;
@@ -426,9 +350,6 @@ fn first_ordinal(hash: u64) -> u32 {
 
 /// Of [`crate::emit::rules_for`]: the sites of the program with this hash as [`plan`] finds
 /// them, every field, and in diagnostics builds the ordinal of its first site, which places
-/// its counters and samples in the translation ([`SLOT_RT_COUNTS`]) and follows from the
-/// entries before it (a release build reads an ordinal only to find the site again). Whether the
-/// program is listed.
 pub(super) fn feed(hash: u64, f: &mut super::by_hash::Feed) -> bool {
     let Some(Entry { hash: _, sites }) = TABLE.iter().find(|e| e.hash == hash) else {
         return false;
@@ -876,11 +797,6 @@ fn lane_checks(
 ) -> Result<(), String> {
     // 4. What a walk defines (in a site with a body: its part outside the body) and a lane
     // may read after its X, with every walk a query: only its listed outputs; and what such
-    // a walk defines and its body reads: only the candidate registers.
-    // EXEC at X is the query's (checked above).
-    // The code kept outside the walks runs on the substituted program, where the walks'
-    // conditions no longer exist: its guards must not name them ([`Lanes::set_walks`] takes
-    // them out of its reach).
     for b in 0..p.blocks.len() {
         if lanes.walk_of[b].is_some() || lanes.index[b] == usize::MAX {
             continue;
@@ -964,12 +880,6 @@ fn lane_checks(
 
 /// The meanings a site may give: a site without a body only the hit, zero and the
 /// committed t, and no field loads (its query gives no more); a body's candidate registers
-/// no committed t, and exactly one candidate node pointer to the triangle. Each register
-/// has one meaning: no output twice, no candidate register twice, none both (an output
-/// takes its value at E where the query misses, and the edge into the body writes the
-/// candidate registers), and the decision register is no output (the body writes it). It
-/// may be a candidate register: the body computes the decision from its candidates, and J
-/// reads the value the body leaves at J ([`commit_check`]), whatever the register held at C.
 fn meanings_check(site: &Site) -> Result<(), String> {
     use Meaning::*;
     let bad = match &site.body {
@@ -1123,10 +1033,6 @@ fn across_lanes(inst: &Inst) -> bool {
 
 /// J: the walk after J takes the candidate's triangle pointer (its candidate
 /// register of meaning [`Meaning::Hit`]) by a select whose lane mask is a compare of the
-/// decision register's value at J with a constant, under J's EXEC; which side of the select
-/// the candidate is on and the compare's kind give the values that commit, which must be the
-/// table's. The candidate's pointer is the one the edge into the body gives: neither the body
-/// nor the walk from J to the select writes it.
 fn commit_check(body: &Body, p: &Program, range: &Range) -> Result<(), String> {
     let Some(&(cand, _)) = body.candidates.iter().find(|c| c.1 == Meaning::Hit) else {
         return Err("commit: no candidate triangle pointer".into());
@@ -1218,9 +1124,6 @@ fn range_insts<'a>(p: &'a Program, range: &'a Range) -> impl Iterator<Item = &'a
 
 /// The registers a walk's blocks `w` define (phis and instruction writes). Where the site has
 /// a body: those its part outside the body writes, and VCC, which the substituted loop's test
-/// writes, unless the substitution keeps VCC around the loop (`vcc_kept`, [`vcc_keeper`]); not
-/// the phis, which join what the body left with what came into E (a
-/// register only the body writes holds what the body left).
 fn walk_defs(p: &Program, w: &[bool], body: Option<&Range>, vcc_kept: bool) -> HashSet<Reg> {
     let mut defined = HashSet::new();
     for (b, block) in p.blocks.iter().enumerate().filter(|(b, _)| w[*b]) {
@@ -1241,12 +1144,6 @@ fn walk_defs(p: &Program, w: &[bool], body: Option<&Range>, vcc_kept: bool) -> H
 
 /// For a site with a body whose walk, body included, never writes VCC: the scalar register K
 /// that keeps VCC from E to X' around the substituted loop, whose test writes VCC
-/// ([`body_loop`]); `None` where the walk writes VCC itself, and the loop's write is one more
-/// write of a register the walk defines. K is the lowest SGPR (for wave64 the lowest even
-/// pair) that the walk outside the body writes and the body neither reads nor writes.
-/// This is sound: on the console VCC at X is VCC at E, and with the moves it is again; K is
-/// a register the walk defines, so the live-out check already refuses any read of it after
-/// X, and the body, which neither reads nor writes it, does not see or change it.
 fn vcc_keeper(p: &Program, w: &[bool], range: &Range) -> Result<Option<u8>, String> {
     let n = 1 + u8::from(p.wave64);
     let vcc: Vec<Reg> = (0..n).map(|i| Reg::S(crate::ir::VCC + i)).collect();
@@ -1311,8 +1208,6 @@ fn regs_of(op: &Operand) -> Vec<Reg> {
 
 /// The VGPRs whose old value `inst` reads in the lanes it writes, as the lowering reads it:
 /// an accumulator (`v_fmac_f32`, `v_mac_*`, `v_dot*c`), `v_writelane_b32` (the other lanes
-/// keep theirs), and a write of part of a register (a 16-bit result, an SDWA destination
-/// that keeps the other bits, a `_d16` load). [`crate::ir::operand_reads`] leaves them out.
 fn old_reads(inst: &Inst) -> Vec<Reg> {
     let name = inst.name();
     let keeps = match &inst.fields {
@@ -1454,9 +1349,6 @@ fn check_site(site: &Site, p: &Program) -> Result<Vec<bool>, String> {
 
 /// Whether EXEC at X is EXEC at E, as the query leaves it: X's first instruction sets EXEC
 /// from a register without reading it (check 4 then covers that register), or every edge
-/// from the walk into X carries EXEC as it was at E. The latter by a must-analysis over W of
-/// the registers that hold E's EXEC: a copy carries it, a save of EXEC carries its old value,
-/// an AND or OR of two such registers is it again; any other write ends it.
 fn exec_kept(p: &Program, w: &[bool], e: usize, x: usize) -> bool {
     let exec = Reg::S(EXEC);
     if let Some(first) = p.blocks[x].insts.first()
@@ -1534,8 +1426,6 @@ fn exec_kept(p: &Program, w: &[bool], e: usize, x: usize) -> bool {
 
 /// Whether `inst` reads `r` only as the committed-status test reads a node pointer: a
 /// compare of it with 0 for equality, or its bit 2 (`r & 4`), which is 0 for a committed
-/// pointer (a triangle's) and for the query's 1 alike. Either gives the same for the walk's
-/// pointer and the query's value.
 fn status_test(inst: &Inst, r: Reg) -> bool {
     let Reg::V(reg) = r else { return false };
     let Fields::Valu(v) = &inst.fields else { return false };
@@ -1572,15 +1462,6 @@ type Live = BTreeMap<Reg, Reads>;
 
 /// The program's lane conditions as the lowering emits it, on a copy of
 /// the structuriser's booleans in which the checks build their own.
-///
-/// A condition names lanes by the structuriser's atoms, each a lane's bit of a mask that is a
-/// function of one SSA value. Outside loops an atom has one value per lane, so conditions
-/// about one lane at different places can be met together. A value defined in a loop has one
-/// value per pass: a condition carried from one pass to another (over a back edge), or
-/// between a pass and code outside the loop that does not see that pass (backwards to the
-/// code before the loop, forwards to the code after it), forgets its atoms born in the loop.
-/// It then holds for any value of them, so it takes in every lane it took in before: that
-/// errs toward "live" and "derived", never away from them.
 struct Lanes<'a> {
     p: &'a Program,
     b: Bools,
@@ -1613,8 +1494,6 @@ struct Lanes<'a> {
 impl<'a> Lanes<'a> {
     /// The conditions of `st`, the structurised `p`, with the compares of the per-lane
     /// resource loops that resource tracking proved (`res`) true in every lane: so
-    /// `lower.rs` `valu` emits them, and each lane that enters such a loop runs its body once
-    /// and leaves (its retry mask is empty).
     fn new(p: &'a Program, st: &Structured, res: Option<&crate::resource::Resources>) -> Result<Self, String> {
         let mut b = st.bools.clone();
         let mut proven = Vec::new();
@@ -1897,9 +1776,6 @@ impl<'a> Lanes<'a> {
 
     /// The lanes in which what `inst` writes to `r` (block `blk`, index `i`) carries what
     /// `of` follows, where its new value carries it in `new`: a vector write under a guard is
-    /// a choice per lane, the new value in the guard's lanes and the old one in the others;
-    /// a write that keeps part of the old value or adds into it ([`old_reads`]) carries the
-    /// old value in every lane. Only lanes that reach the block hold what it writes.
     fn written(&mut self, of: &HashMap<Value, Bool>, inst: &Inst, blk: usize, i: usize, r: Reg, new: Bool) -> Bool {
         let old = |s: &mut Self| match inst.read(r).and_then(|v| of.get(&v).map(|&c| (v, c))) {
             Some((v, c)) => s.at_use(c, v, blk),
@@ -1939,8 +1815,6 @@ impl<'a> Lanes<'a> {
 
     /// The registers among `operands` through which `inst` (in block `blk`) reads a value
     /// `of` gives, each with the lanes in which it does: the lanes `of` gives where `inst`
-    /// reads its own lane's register, every lane where it reads other lanes' (a read
-    /// across lanes is a read in any lane).
     fn used(&mut self, of: &HashMap<Value, Bool>, inst: &Inst, blk: usize, operands: &[Reg]) -> Vec<(Reg, Bool)> {
         let anywhere = other_lanes(inst, &self.own);
         let mut out = Vec::new();
@@ -2008,16 +1882,6 @@ fn add_read(lanes: &mut Lanes, live: &mut Live, r: Reg, at: usize, c: Bool) {
 
 /// Registers live into each block as one lane runs the program with each walk (`walks`, with
 /// its E, X, site and body in `ends`) a query: E reads the query's inputs and EXEC and goes to
-/// the loop head P; P goes to X', which writes the outputs and goes to X, and where the site
-/// has a body, to P', which writes the candidate registers and goes to the body's first
-/// instruction C; the body's instruction before J goes back to P, and J reads the decision
-/// register. Each read that keeps a register live carries the lanes in
-/// which it still sees the value (at first the read's guard); a vector write under a guard
-/// takes the guard's lanes out of them, and the read goes when none is left; any other write
-/// ends it. Carried backwards over an edge, a read keeps the lanes that take the edge
-/// ([`Lanes::carry_back`]). A read for which `skip` holds does not count. Each live register
-/// comes with its reads ([`may_read`] judges them). Also, per site, what is live at its
-/// body's C.
 fn lane_live_in(
     p: &Program,
     lanes: &mut Lanes,
@@ -2321,11 +2185,6 @@ impl Kept<'_> {
 
     /// The values a walk, taken as its query, passes on: each value entering E (from outside
     /// the walk) in a register the query does not write reaches every write of that register
-    /// in the walk, and so does, where the site has a body, the value the body leaves in it at
-    /// J (the query's loop takes it round to the next pass and to X). A candidate register is
-    /// not passed on: the query writes it before each pass of the body, which reads the
-    /// candidate there, and check 4 finds that nothing reads it after X. With each value, the
-    /// lanes in which a value it passes on carries what `of` follows.
     fn through(&self, lanes: &mut Lanes, of: &HashMap<Value, Bool>) -> Vec<(Value, Bool)> {
         let mut out = Vec::new();
         for (k, (site, w)) in self.sites.iter().zip(self.walks).enumerate() {
@@ -2369,10 +2228,6 @@ impl Kept<'_> {
 
     /// The lanes in which each value of the kept code derives from `seeds`,
     /// followed forward until nothing changes: through phis (over each edge, the lanes
-    /// that take it), the data operands of ALU instructions ([`data_sources`]), the old value
-    /// of a vector register written under a guard (in the lanes outside the guard,
-    /// [`Lanes::written`]) and the walks ([`Self::through`]). Each condition errs toward
-    /// "derived": it is the union of what every way to the value gives.
     fn derive(&self, lanes: &mut Lanes, seeds: &HashSet<Value>) -> HashMap<Value, Bool> {
         let mut of: HashMap<Value, Bool> = seeds.iter().map(|&v| (v, Bool::TRUE)).collect();
         let mut changed = true;
@@ -2408,8 +2263,6 @@ impl Kept<'_> {
 
     /// Whether `inst` (block `b`, index `i`) reads as an operand a value `of` gives (a
     /// load's old destination value is not its address; its address register may be its
-    /// destination), where some lane can run it so: in the lanes `of` gives, or in any lane
-    /// for an instruction that reads other lanes' registers.
     fn reads(&self, lanes: &mut Lanes, of: &HashMap<Value, Bool>, b: usize, i: usize) -> bool {
         let inst = &self.p.blocks[b].insts[i];
         let operands = crate::ir::operand_reads(self.p, inst);
@@ -2464,26 +2317,6 @@ fn reads_any(p: &Program, inst: &Inst, values: &HashSet<Value>) -> bool {
 
 /// The checks of the structure's memory:
 /// - each site's walk starts from its listed view: in the 64-bit form the node test's node
-///   address, in the 32-bit form its descriptor's base, derives from the view load's words;
-/// - every memory access in the code kept (outside the walks, and the bodies) whose
-///   address derives from a structure view, a node pointer a walk leaves, a candidate's node
-///   pointer or a loaded base is a listed load: a root load, a `global_load_dword` or
-///   `s_load_dword` outside the walks whose address comes from its own site's view; a
-///   committed field load, a `global_load_dword` outside the walks whose address comes from
-///   the committed pointers of its site or pair; a candidate field load, a
-///   `global_load_dword` in its site's body whose address comes from the candidate's
-///   pointers;
-/// - a node pointer's value is read only by the committed-status test (the pointer itself,
-///   not a value made from it), by address arithmetic, and by compares whose results only
-///   choose between values (the condition of a select): what derives from it ends in
-///   listed loads' addresses;
-/// - a field load whose value has bits the query does not give ([`Field::unknown`]) is used
-///   only by an AND with a constant, a right shift by a constant or a bit-field extract of
-///   constants that drops them.
-///
-/// Derives: through phis and the data operands of ALU instructions (a compare's result and
-/// a select's condition carry nothing), and a walk, taken as its query, passes on what
-/// enters E in a register it does not give as an output.
 fn memory_check(
     entry: &Entry,
     p: &Program,
@@ -2636,8 +2469,6 @@ fn memory_check(
 
 /// The uses of the node pointers' values (committed and candidate) and of the bases loaded
 /// through them ([`memory_check`]). What derives from them is followed by [`Kept::derive`],
-/// each value with the lanes in which it does; a use counts only if
-/// some lane can run it with that condition holding.
 fn pointer_uses(
     p: &Program,
     kept: &Kept,
@@ -2767,12 +2598,6 @@ fn pointer_uses(
 }
 
 /// [`memory_check`]'s last item: no use of a field load keeps bits the query does not give.
-///
-/// The loaded value is followed as it is, with the lanes in which each value holds it (the
-/// load's own value where the load runs): into phis and, in the lanes outside its guard,
-/// through a vector write under a guard (the old value kept), and through the walks
-/// ([`Kept::through`]); not through any instruction that computes from it, each of which is
-/// a use. A use counts where some lane can run it with the value there.
 fn unknown_bits(
     p: &Program,
     kept: &Kept,
@@ -2951,9 +2776,6 @@ fn encoded(words: Vec<u32>, encoding: Encoding, opcode: u16, name: &str, offset:
 
 /// The substitution of a site with a candidate body: E traces the ray and goes to
 /// the loop head P; P steps the query and, where it has a candidate, goes to P' (the
-/// candidate's registers) and the body from C; the body goes from J to the commit and back
-/// to P; where the query is done, P goes to X' (the committed hit's registers) and X. The
-/// listed field loads become copies of the field registers.
 fn body_loop(planned: &Planned, range: &Range, blocks: &mut Vec<Block>, wave64: bool, vgprs: u16) -> Result<(), &'static str> {
     let site = planned.site;
     let body = site.body.as_ref().ok_or("body")?;
@@ -3081,9 +2903,6 @@ pub fn substituted(c: &crate::Container, native: &crate::NativeProgram, p: &Prog
 
 /// Whether every per-lane resource loop whose compare resource tracking proves on `p`, as
 /// [`plan`] took it, is proven on `q`, `p` with its sites substituted,
-/// which is the program the lowering emits. Copies of a block share their instructions'
-/// offsets and need not be proven alike, so every instruction of `q` at the offset of a
-/// compare proven on `p` must be proven on `q`.
 fn loops_kept(native: &crate::NativeProgram, p: &Program, q: &Program) -> bool {
     let proven = |p: &Program| -> Option<BTreeSet<(usize, usize)>> {
         let st = crate::structure::structure(p).ok()?;

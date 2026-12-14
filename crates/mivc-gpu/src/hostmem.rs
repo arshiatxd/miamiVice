@@ -1,47 +1,5 @@
 //! The memory the layer takes on the host device, by pool: what each pool
 //! holds now, in every build, for a log line ([`second`]) and the
-//! performance panel (`crate::overlay::perf`).
-//!
-//! A pool is a purpose, as one tuning memory names it ([`Pool`]); the
-//! maker of a resource names the pool, as a parameter of the function that
-//! makes it (`Host::uav_buffer` and its kin, `crate::heaps::buffer`). Each
-//! count says where the memory lies ([`Place`], from the heap's
-//! properties): the card's own memory (heap types DEFAULT and GPU_UPLOAD,
-//! a custom heap in pool L1) or the PC's (UPLOAD, READBACK, the custom
-//! write-back heap of `Host::shared_buffer`).
-//!
-//! What is counted, and its bytes:
-//! - A committed resource ([`committed`]): a buffer's width on 64 KiB (the
-//!   step D3D12 places a buffer on), a texture's `GetResourceAllocationInfo`
-//!   size.
-//! - A heap used whole by one maker ([`heap`]): its size. A resource placed
-//!   in it takes nothing more (`Host::uav_buffer_from`).
-//! - A piece of a heap of `crate::heaps`' ([`piece`]): the piece's length,
-//!   in the maker's pool; the heaps themselves ([`heap_of_pieces`]) are
-//!   counted apart, and what pieces do not take of them is their free
-//!   space.
-//! - The textures the title places (`crate::texheap`): D3D12 Memory
-//!   Allocator's own counts of its heaps and of the pieces taken, read when
-//!   the account is read; the pieces are [`Pool::Streamed`], the rest of
-//!   those heaps is free space.
-//!
-//! What is done with the account, the card's budget and what each pool
-//! gives up for it, is `crate::cardmem`; its figures end the line.
-//!
-//! So the pools on the card and the free space of the layer's heaps there
-//! are the card's memory the layer took. The system's count of the card's
-//! memory in use (`Host::video_memory_groups`) less that is memory nothing
-//! here names: the runtime's and the driver's own, DLSS's, the swap chain,
-//! pipelines, descriptor and query heaps (not counted: small, and their
-//! memory is the host's to lay out).
-//!
-//! A count ends when the host destroys the object: a private-data object of
-//! the resource's or the heap's ([`Tag`]), which the host releases then, as
-//! `crate::host`'s `Gone` and `crate::heaps`' pieces are; no release path
-//! has to know of the account. A piece of `crate::heaps` is taken out by
-//! that module's own private data, so a piece costs two atomic adds and
-//! nothing else. The counts are atomics, read without a lock of the
-//! layer's by the panel four times a second ([`now`]).
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -61,8 +19,6 @@ pub(crate) enum Pool {
     Streamed = 0,
     /// The title's texture objects (its render targets and the other
     /// textures it makes as objects, `crate::resource` `host_texture`),
-    /// their depth twins and the buffers copies between twins and aliased
-    /// textures go through.
     Textures,
     /// Host copies of title memory (`crate::shadow`): buffers on the card,
     /// windows mapped on the card or in the PC's memory, buffer objects'
@@ -78,8 +34,6 @@ pub(crate) enum Pool {
     RayTracing,
     /// What binding takes: the lists' scratch chunks and constants on the
     /// card, indirect work's budget and arguments, the shift table
-    /// (`crate::descriptor::host`), the walks' directory and tables
-    /// (`crate::memory`), buffers a list's copy goes through.
     Bind,
     /// Frame generation's own textures (`crate::dlssfg`).
     FrameGen,
@@ -326,8 +280,6 @@ impl Account {
 
 /// Reads the account: atomics, and D3D12 Memory Allocator's own counts
 /// (`crate::texheap::bytes`, under the allocator's budget lock, which it
-/// writes only when it asks the system for the budget; no lock of the
-/// layer's).
 pub(crate) fn now() -> Account {
     let mut pools = [[0u64; 2]; N];
     for (p, bytes) in pools.iter_mut().zip(&BYTES) {
@@ -348,8 +300,6 @@ static TITLE_WC_HEAP: AtomicU64 = AtomicU64::new(0);
 
 /// Names the title's write-combined heap's allocator (the object's address;
 /// `mivc_game::hooks::Capacities::wc_heap_allocator`), for the line's
-/// reading of how full that heap is: the title stops at a break when an
-/// allocation finds no room in it.
 pub fn title_wc_heap(allocator: usize) {
     TITLE_WC_HEAP.store(allocator as u64, Ordering::Relaxed);
 }

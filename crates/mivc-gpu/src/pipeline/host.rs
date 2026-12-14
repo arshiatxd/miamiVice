@@ -1,9 +1,5 @@
 //! Host pipelines for title pipelines (decision 0007, step 3): the
 //! title's graphics state with the translated shaders, under a root
-//! signature of our own that the translated shaders' bindings define
-//! (`mivc_shader::emit`): per stage one block of root constants for the
-//! user data, root views for the title's root views, static samplers for
-//! the immediate samplers, and directly indexed heaps.
 
 use std::ffi::{CStr, CString};
 use std::sync::Arc;
@@ -127,11 +123,6 @@ fn integer_format(f: DXGI_FORMAT) -> bool {
 
 /// The title's blend state as the host takes it: blending off on integer
 /// render targets. The console ignores blending there, and titles leave it
-/// on (the world sets it on an `R8_UINT` target), but D3D12 does not allow
-/// it: vkd3d-proton refuses such a pipeline with `E_INVALIDARG` ("using
-/// integer format is not supported"), and its draws are lost. With one
-/// description for every target, each target gets its own copy so the
-/// others keep theirs.
 fn host_blend(blend: &D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARRAY) -> D3D12_BLEND_DESC {
     let count = (targets.NumRenderTargets as usize).min(8);
     let per_target = blend.IndependentBlendEnable.as_bool();
@@ -159,9 +150,6 @@ fn host_blend(blend: &D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARRAY) -> D3D1
 impl GraphicsState {
     /// Takes in one subobject of a stream: its type, then its data at +4
     /// (+8 for those holding pointers). Whether it took anything from it.
-    ///
-    /// # Safety
-    /// `at` points at a whole subobject of type `kind`.
     pub(crate) unsafe fn read(&mut self, kind: u32, at: *const u8) -> bool {
         // SAFETY: the caller passes a whole subobject.
         unsafe {
@@ -426,8 +414,6 @@ pub(crate) struct TablePlan {
     pub(crate) half_dwords: Vec<u32>,
     /// The entries whose dword the shader takes as a view's slot alone
     /// (`slot_views`), as bits (entry k is bit k % 64 of word k / 64);
-    /// `every_slot`: every entry of the table. At the others a buffer
-    /// view's bytes may be named by their place.
     pub(crate) slot_bits: Vec<u64>,
     pub(crate) every_slot: bool,
     /// The constant views in the table the shader reads (`constant_reads`):
@@ -706,13 +692,6 @@ impl HostPipeline {
                     let uav = kind == D3D12_ROOT_PARAMETER_TYPE_UAV;
                     // A one-view table: the title's root UAVs, a view of
                     // the buffer's host copy whose size bounds the shader's
-                    // writes, and our table lists (`SLOT_TABLES`), which the
-                    // view of the scratch chunk bounds. Everything else is a
-                    // root descriptor: the title's root SRVs and constant
-                    // views, at their bytes in the host copy
-                    // (`crate::draw`), and ours (the tables of strides and
-                    // of raw view shifts, the directory of title memory by
-                    // address and its fault notes, ray tracing's).
                     let tabled = if uav {
                         !(slot == mivc_shader::emit::SLOT_FAULTS
                             || slot == mivc_shader::emit::sites::SLOT_RT_COUNTS
@@ -918,8 +897,6 @@ impl HostPipeline {
 
         // A pipeline the title makes for rectangles gets a geometry stage
         // that completes each one from the three vertices the vertex
-        // shader made. Without it (refused here or by the host) the draws
-        // fall back on what `draw` does for rectangles.
         let mut rect_gs = None;
         if g.topology.0 == RECTANGLES {
             let ps = stages.get(1).and_then(|&(s, _, quad)| translation(s, quad));
@@ -1208,11 +1185,6 @@ fn graphics_depth_bounds_pipeline(
 
 /// A mesh pipeline from the title's graphics state: the pipeline-state
 /// stream form (no input layout).
-///
-/// The stream names a triangle topology, which D3D12 does not need for a
-/// mesh shader but the debug layer wants to agree with the shader (1323).
-/// The translation makes triangle mesh shaders only (`mesh_prologue`
-/// refuses others).
 fn mesh_pipeline(
     device: &ID3D12Device,
     root: &ID3D12RootSignature,
@@ -1338,8 +1310,6 @@ fn deny_unused_stages(is_amd: bool) -> bool {
 
 /// Root dwords one AMD graphics stage can take before the driver spills the
 /// rest of its root arguments to memory: an estimate of the user-data SGPRs
-/// left after the ones the driver keeps for itself, not a documented limit.
-/// It only drives the debug note in `note_root_cost`.
 const ROOT_DWORD_BUDGET: u32 = 13;
 
 /// `(total_dwords, max_stage_dwords)` across `params` by D3D12 root cost
@@ -1396,8 +1366,6 @@ fn note_root_cost(params: &[D3D12_ROOT_PARAMETER1]) {
 
 /// The stages a graphics root signature denies root access to: hull, domain
 /// and amplification (no translated pipeline runs them), plus any of vertex,
-/// mesh and pixel absent from `visible`. Geometry is kept: `rect_list_gs` may
-/// be attached after the root signature is made.
 pub(crate) fn denied_stages(visible: &[D3D12_SHADER_VISIBILITY]) -> D3D12_ROOT_SIGNATURE_FLAGS {
     let mut deny = D3D12_ROOT_SIGNATURE_FLAG_DENY_HULL_SHADER_ROOT_ACCESS
         | D3D12_ROOT_SIGNATURE_FLAG_DENY_DOMAIN_SHADER_ROOT_ACCESS

@@ -1,31 +1,5 @@
 //! Diagnostics: who in the title writes the GPU memory we track, and who
 //! binds root views, by call chain, to find the engine code that knows what
-//! it writes and how big its buffers are (hooks there could replace finding
-//! out after the fact: guards, write watching, snapshots and compares).
-//!
-//! A guard fault (`crate::watch`) is the first write to a guarded block of
-//! view memory since it was copied: its chain is unwound from the faulting
-//! context. Memory the kernel write-watches takes no fault, so its writers
-//! are unknown; with `MIVC_WRITERS=1` ([`observing`]) its blocks are made
-//! read-only too after each refresh, only to take that fault and name the
-//! writer (`crate::watch::observe`). Chains are kept per reservation
-//! (`crate::regions`), and each is logged at least once. A fault names the
-//! byte written exactly (the fault's address), so each chain's faults are
-//! counted by the creation holding that byte (`crate::bufobj::seen`, either
-//! heap), with the buffer object there and what the title's events say of
-//! the byte at the fault (inside an open write lock, final, ended by a
-//! write of ours, outside any lock, or memory whose locks are not
-//! followed); and, since only a block's first write faults, how many
-//! faults fell in blocks other creations meet too (their later writers go
-//! unseen until a refresh marks the block again). A chain whose nearest
-//! frame in the title's image or the layer's module is the layer's is
-//! marked: a write of the layer's that tells the write watch nothing.
-//! A root view is bound by the title calling the command list
-//! (`crate::list`): its chain is the title's frames above our method, taken
-//! with `MIVC_WRITERS=1` only (a stack walk at each of some thousands of
-//! binds a frame, on the recording threads).
-//! Addresses are raw; the log's "image mapped base=..." lines turn them into
-//! offsets in the title's image.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -110,11 +84,6 @@ static SHOWN: Mutex<Option<std::collections::HashSet<([u64; DEPTH], usize)>>> = 
 
 /// `MIVC_WRITERS=1`: the first write to each 64 KiB block of
 /// write-watched title memory after a refresh took it is named too, as the
-/// writes to view memory are. The kernel's write watch stays what the
-/// copies go by; the read-only blocks only tell who writes. Each such write
-/// costs a fault and each refresh a protection change per block opened
-/// since, so a run with it says nothing about frame time. The binders of
-/// root views are named with it too ([`view`]).
 pub(crate) fn observing() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| mivc_core::env_os("MIVC_WRITERS").is_some_and(|v| v == "1"))
@@ -153,8 +122,6 @@ pub(crate) fn fault(context: *const CONTEXT, at: usize) {
     }
     // What the written byte is in now: the creation holding it, the buffer
     // object there, whether a write lock is open over it. Each lock is
-    // taken alone (the guards' is not held: `crate::watch`'s handler lets
-    // it go first), as the hooks take them.
     let desc = crate::bufobj::seen::holding(at);
     let object = crate::bufobj::holding(at);
     // An object in the class counts its own write locks; one that left it
@@ -194,8 +161,6 @@ pub(crate) fn fault(context: *const CONTEXT, at: usize) {
 
 /// The layer's frame that made a write, if the chain's nearest frame in
 /// the title's image or the layer's module is the layer's (frames in
-/// other modules, such as the runtime's copy routines, are passed over):
-/// its offset in the layer's module.
 fn layers_frame(chain: &[u64; DEPTH]) -> Option<u64> {
     let ours = ours() as u64;
     for &f in chain.iter().take_while(|&&f| f != 0) {
@@ -227,9 +192,6 @@ fn object_words(object: Option<Option<&'static str>>) -> String {
 
 /// The title bound a root view at `address` (`compute`, root `slot`): the
 /// title's frames above ours. `sizeless`: the hooks in the engine's setters
-/// are in and none of them stored a size for this address, so the chain
-/// leads to a setter not hooked yet. With [`observing`] only: the walk
-/// up the stack is made at every bind.
 pub(crate) fn view(compute: bool, slot: u32, address: u64, sizeless: bool) {
     if !observing() {
         return;

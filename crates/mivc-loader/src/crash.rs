@@ -1,14 +1,4 @@
 //! Names the faulting code when title code crashes.
-//!
-//! A vectored handler sees every exception first, so it only prints the
-//! kinds that end a process (access violations and the like, and
-//! breakpoints: titles assert with `int3`, fatal without a debugger) as
-//! first-chance, since a handler may still take them (ntdll's loader does
-//! with its own probes). What nobody handles, of any kind (an uncaught C++
-//! exception too), is reported from the unhandled-exception filter
-//! (`report_unhandled`, which the runtime calls ahead of the title's own)
-//! and appended to the crash log, with the title's last debug output, which
-//! often states the reason. Panics of ours go to the crash log too.
 
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{
@@ -126,8 +116,6 @@ const FATAL: [i32; 6] = [
 
 /// Console CPUs are Zen 2: titles use AMD-only instructions Intel CPUs
 /// lack. Does their job instead: `clzero` (`0f 01 fc`) zeroes the 64-byte
-/// line at `rax`; `monitorx`/`mwaitx` (`0f 01 fa`/`fb`) are wait hints, so
-/// a spin loop around them works with mwaitx as a yield.
 unsafe fn emulate_amd_only(info: *mut EXCEPTION_POINTERS) -> bool {
     // SAFETY: the system passes valid exception pointers; the faulting
     // instruction's bytes are readable, as the CPU just fetched them.
@@ -211,17 +199,6 @@ fn clwb_len(code: [u8; 15]) -> Option<usize> {
 
 /// A `clwb` write-back loop as the title's compilers build it, one cache line a
 /// pass (`base` and `limit` any registers):
-///
-/// ```text
-/// top: clwb [base]
-///      add  base, 0x40
-///      cmp  base, limit
-///      jbe  top
-/// ```
-///
-/// An exception costs about a microsecond and the title writes back whole
-/// buffers this way while it loads, so the loop is done in one: `clwb` has
-/// nothing to do on the PC, `base` ends past `limit` as the last pass leaves it.
 struct ClwbLoop {
     base: u8,
     limit: u8,
@@ -393,9 +370,6 @@ fn stacks_at_kill() -> bool {
 
 /// For an unhandled-exception filter: reports the exception that is about
 /// to end the process, and appends it to the crash log.
-///
-/// # Safety
-/// `info` comes from the system, for an exception being dispatched.
 pub unsafe fn report_unhandled(info: *const EXCEPTION_POINTERS) {
     // SAFETY: forwarded from the caller.
     unsafe { report("unhandled exception", info, true) };
@@ -403,11 +377,6 @@ pub unsafe fn report_unhandled(info: *const EXCEPTION_POINTERS) {
 
 /// The bytes at `at` as hex, as many as the longest x86 instruction (15),
 /// but none past the end of `at`'s page: the next page may not be mapped.
-/// For an instruction the CPU refused, they name it (`0f 01 fd` is
-/// `rdpru`), which the address alone does not.
-///
-/// # Safety
-/// `at`'s page is readable.
 unsafe fn instruction_bytes(at: usize) -> String {
     let n = (0x1000 - (at & 0xfff)).min(15);
     // SAFETY: `n` bytes from `at` stay inside its page, which the caller
@@ -423,10 +392,6 @@ const CPP_MAGIC: usize = 0x1993_0520;
 
 /// What a C++ throw threw: the decorated name of its type, then its value
 /// where that names the cause (an integer, e.g. an HRESULT; a standard
-/// exception's message).
-///
-/// # Safety
-/// `p` are the parameters of a live MSVC throw (`p[0]` the magic).
 unsafe fn thrown(p: &[usize]) -> String {
     // SAFETY: the throw's ThrowInfo, its RVAs relative to `p[3]`: catchable
     // type array at +12 (count, then type RVAs), each type's descriptor at
@@ -524,8 +489,6 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
     }
     // A breakpoint is a title assertion. One of them fires on a pointer
     // read from the thread's static block (the texture-request job's lists
-    // at +0x188 to +0x1C8): the words
-    // there say how wide the write that spoiled it was.
     if code as u32 == 0x8000_0003 {
         if let Some(index) = crate::tls::title_tls_index() {
             let array: usize;
@@ -554,8 +517,6 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
 
 /// Return addresses of the faulting thread's frames, from the faulting
 /// instruction up, by the unwind data of each image (the Windows loader
-/// registered it for title images too). Code without unwind data (our
-/// thunks, leaf functions) is taken to have its return address at `rsp`.
 pub(crate) fn unwind(context: CONTEXT) -> Vec<u64> {
     let (mut low, mut high) = (0, 0);
     // SAFETY: writes the current thread's stack bounds.
@@ -593,14 +554,7 @@ pub(crate) fn unwind_into(context: CONTEXT, low: usize, high: usize, frames: &mu
             context.Rip = unsafe { (rsp as *const u64).read() };
             context.Rsp += 8;
         } else {
-            // A function that keeps a frame register is unwound through it:
-            // RtlVirtualUnwind reads the stack at that register. Walking a
-            // thread that was stopped anywhere (`stacks::dump_stacks`), the
-            // register can hold anything, and the read faulted inside ntdll.
-            // Stop where it does not point into this thread's stack.
             // SAFETY: `entry` is the table entry the lookup gave for `image`;
-            // its unwind information lies in that image, the frame register
-            // in the low four bits of its fourth byte.
             let frame_register = unsafe {
                 let info = image as usize + (*entry).Anonymous.UnwindInfoAddress as usize;
                 (info as *const u8).add(3).read() & 0x0F
@@ -657,11 +611,6 @@ fn register(context: &CONTEXT, n: u8) -> u64 {
 
 /// [`unwind_into`] over a copy of a thread's stack: `copy` holds the bytes
 /// from `context.Rsp` up (`len` of them, then zeros), taken while the
-/// thread was suspended. Every address the unwind data makes it read is
-/// then in the copy, never in a live stack the thread may have grown or
-/// left (walking live threads read reserved stack pages and faulted).
-/// Registers that point into the copied range are moved into the copy; a
-/// frame register that points elsewhere ends the walk.
 pub(crate) fn unwind_copy(context: CONTEXT, copy: &[u8], len: usize, frames: &mut Vec<u64>) {
     let mut aligned = Aligned16(context);
     let context = &mut aligned.0;
@@ -777,9 +726,6 @@ fn module_of(address: usize) -> Option<String> {
 
 /// What is at `address`, for an access violation there: nothing, memory
 /// reserved but never committed, a guard page, or the protection the access
-/// broke (with the module, for an image's pages). Each points at a different
-/// cause: a wild pointer, an allocation whose commit failed, a stack
-/// overrun, a write to code or constants.
 fn memory_at(address: usize) -> String {
     use windows_sys::Win32::System::Memory::{
         MEM_FREE, MEM_IMAGE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE,

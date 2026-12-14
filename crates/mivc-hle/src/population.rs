@@ -1,10 +1,5 @@
 //! Live crowd and traffic population scaling (`mivc_game::hooks::Population`)
 //! for reducing dense-scene CPU and draw-call overhead.
-//!
-//! Population density getters in the title return an `f32` multiplier in `xmm0`.
-//! Multiplying those return values live scales ambient pedestrian counts,
-//! scenario peds, active traffic vehicles, and parked vehicles without waiting
-//! for a restart or modifying assets.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};

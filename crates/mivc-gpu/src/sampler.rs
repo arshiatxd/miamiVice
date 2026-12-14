@@ -1,7 +1,5 @@
 //! Samplers as the host describes them, from the console's sampler
 //! description (`CreateSamplerX`), which names the hardware's sampler
-//! fields. (Immediate samplers in shader code come decoded with the
-//! translation.)
 
 use windows::Win32::Graphics::Direct3D12::*;
 
@@ -32,8 +30,6 @@ impl Fields {
         let aniso = self.mag >= 2 || self.min >= 2;
         // The console compares when the instruction says so, with the
         // sampler's function; the host needs a comparison sampler for that.
-        // A sampler given a real test (less ... greater-or-equal) is one;
-        // never, always and none are plain samplers.
         const LESS: u32 = 2;
         const GREATER_EQUAL: u32 = 7;
         let compares = (LESS..=GREATER_EQUAL).contains(&self.compare);
@@ -73,8 +69,6 @@ impl Fields {
 
 /// The console's sampler description (27 words): flags, magnification,
 /// minification, mip and depth filters, filter mode, three address modes,
-/// minimum and maximum LOD, LOD bias, secondary bias, anisotropy, its bias
-/// and threshold, comparison, border color, then tuning words.
 pub(crate) fn console(words: &[u32; 27]) -> D3D12_SAMPLER_DESC {
     let f = |i: usize| f32::from_bits(words[i]);
     Fields {

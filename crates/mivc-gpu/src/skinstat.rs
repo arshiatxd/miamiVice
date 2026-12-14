@@ -1,15 +1,4 @@
 //! Diagnostics: the peds' sun-tan textures as a run shows them.
-//!
-//! The title keeps a pool of two 256x256 R10G10B10A2 textures with
-//! unordered access, created with no contents.
-//! A ped that takes one has it cleared by one compute pass
-//! (later passes update it), and the ped's skin draws read it; a ped with
-//! none reads a fallback texture. A texture read before any pass wrote it
-//! shows whatever the host made it with.
-//!
-//! Counted here per such texture: draws that read it and commands that
-//! write it through unordered access, per frame; when each began (by
-//! frame, to set beside saved frames); reads before any write.
 
 use std::collections::HashMap;
 use std::sync::Mutex;

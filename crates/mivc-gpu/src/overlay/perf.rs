@@ -1,10 +1,5 @@
 //! The corner performance HUD ([`super::show_in_corner_painted`]):
 //! a rounded translucent MangoHud-style card in the top-left corner with
-//! GPU/CPU/VRAM/RAM/FPS telemetry and a green frametime line graph.
-//!
-//! Cycled `Hidden -> Compact -> Detailed -> Hidden` via F3/F9 (or selectable
-//! from the settings HUD tab) and initialized from `MIVC_PERF_OVERLAY`.
-//! Hidden, a present reads one relaxed/acquire atomic and returns at once.
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -822,7 +817,7 @@ pub(super) fn paint_perf(snap: &PerfSnapshot, out_w: u32, out_h: u32) -> Option<
     {
         let mid = y + row_h * 0.5;
         c.text(x_left, mid, "MIVC", metric_font, palette::CORAL);
-        c.text(x_left, mid + 17.5 * s, "1.1.6", sub_font, palette::TEXT_MUTED);
+        c.text(x_left, mid + 17.5 * s, "1.1.7", sub_font, palette::TEXT_MUTED);
         let fps_str = match (snap.fps, snap.shown_fps) {
             (Some(fps), Some(shown)) => format!("{fps:.0} ({shown:.0})"),
             (Some(fps), None) => format!("{fps:.0}"),

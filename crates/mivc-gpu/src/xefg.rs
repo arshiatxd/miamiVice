@@ -1,17 +1,5 @@
 //! Intel XeSS frame generation (`MIVC_XESS_FG=<2..4>`, the multiplier: 2x to 4x, within what the card offers) from
 //! Intel's `libxess_fg.dll` and `libxell.dll` in `MIVC_XESS_PATH`. Unlike [`crate::dlssfg`], whose own pacer shows
-//! the frames it generates, XeSS FG is a swap chain: Intel's proxy is made in place of ours ([`swap_chain`]) and
-//! generates and paces the frames itself at each present. It needs Intel's latency library (XeLL) beside it, whose
-//! markers carry each frame's present id.
-//!
-//! Each frame's inputs are the ones the upscaler's dispatch gives frame generation ([`crate::dlssfg::dispatched`]:
-//! our copies of its depth and motion vectors, its jitter and motion-vector scale, the camera), tagged on the list
-//! that copies the frame into the back buffer ([`tag`]), with the picture before the title's interface planes as the
-//! HUD-less picture: the interface is kept out of the generated frames. Works with any upscaler of the layer's (FSR,
-//! XeSS, DLSS), not with the title's own (no dispatch of ours gives the inputs).
-//!
-//! Ported from larp-amd (e1a7de8a, d4dbf229, 4dad2cfa; GPL-3.0), itself from MrEikka/jaxe `crates/jaxe-gpu/src/xefg.rs`. While its swap chain presents,
-//! FSR/DLSS frame generation ([`crate::dlssfg`]) and AMD's swap chain ([`crate::fsrfg`]) stay off: one generator.
 
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr::{null, null_mut};
@@ -423,13 +411,6 @@ const IDENTITY: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1
 
 /// Tags the frame about to be presented, on `list` (the one that copies it into the back buffer): its depth and
 /// motion vectors, `hudless` (the picture before the interface planes, in `hudless_state`, `size`) and constants.
-/// Without inputs (no dispatch of the layer's upscaler this frame) generation pauses.
-///
-/// Returns the depth and motion vector copies tagged: the caller holds them on the list until it has run. Intel's
-/// swap chain records its reads of them into `list` (valid only now), and the copies' other holders (the layer's
-/// slot, the title's list that wrote them) may let go of them before this list runs: a new pair is made when the
-/// title's textures change size, and the title's list is reset once it has landed, while this one may still wait
-/// on the card. Without this hold the card could read freed memory.
 #[must_use]
 pub(crate) fn tag(
     list: &ID3D12GraphicsCommandList,

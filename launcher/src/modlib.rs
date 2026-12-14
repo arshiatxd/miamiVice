@@ -1,12 +1,5 @@
 //! The Mod Manager's library of game mods in `<runtime>\mods` (the `.dll` and
 //! `.asi` files the runtime's mod loader reads), with what the launcher knows
-//! of each in `mods\library.json`: category, version, source, the GitHub
-//! repository its releases come from, its SHA-256 and the Defender result.
-//!
-//! A mod is installed from a file the user picks: hashed, scanned with
-//! Windows Defender (a threat stops the install) and copied in. Uninstall
-//! deletes the file and keeps the entry, so the mod can be installed again.
-//! Update checks ask only api.github.com.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

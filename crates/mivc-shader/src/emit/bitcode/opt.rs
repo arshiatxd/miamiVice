@@ -1,44 +1,5 @@
 //! Clean-up of a finished module before it is written: the lowering emits
 //! one instruction after another as the console code names them, and
-//! nothing stands between it and the driver's compiler. Every pass here is
-//! exact: the module computes the same values and has the same effects for
-//! every input.
-//!
-//! - [`DEAD`]: instructions without an effect whose result nothing reads
-//!   are left out (the lowering computes every dword of every register a
-//!   console instruction writes; a guarded write reads the register's old
-//!   value whether anything reads the new one or not).
-//! - [`FOLD`]: integer arithmetic on constants is done here, and identities
-//!   (`x + 0`, `x & -1`, a select between a value and itself, a cast there
-//!   and back, a join of one value) give their operand. Float arithmetic is
-//!   left alone: `x + 0.0` and `x * 1.0` are not `x` for every `x`.
-//! - [`REUSE`]: an instruction without an effect whose operands are those
-//!   of an earlier one that every path to it has run gives that one's
-//!   result (a descriptor handle made again in each block, an index clamped
-//!   again, a register read as a float again).
-//! - [`FACTS`]: in the blocks only one side of a branch leads to, the
-//!   branch's condition is that side's constant, and so is what the
-//!   condition was made of (both terms of an `and` that held, the opposite
-//!   comparison). The lowering branches on a lane's condition and then
-//!   guards each instruction behind the branch with the same condition.
-//! - [`LOADS`]: within a block, a read of the same place as an earlier read
-//!   gives that one's result while no store, atomic, barrier or other call
-//!   with an effect stands between them (another thread's unsynchronised
-//!   store may fall between any two reads or before both: the title's code
-//!   cannot tell which).
-//! - [`FIXED`]: a read of a buffer the program cannot change gives the
-//!   result of the same read in a block above it (one every path to it has
-//!   run), as a value without an effect does: in a program that stores to
-//!   no buffer, every buffer read; in any program, the reads of the host's
-//!   own tables (the lists of view slots, the views' shifts and strides).
-//!   The handles and bounds made from a slot so read are then one value
-//!   for [`REUSE`]. A read whose first place is inside a branch or a loop
-//!   stays there. Not by the view's kind alone: a program can hold a
-//!   writable view of memory its read-only views lie in (one of the whole
-//!   graphics heap, where its constants are).
-//!
-//! Which passes run is `emit::shader_opt()` (`MIVC_SHADER_OPT`), part of
-//! the translation and so of the shader cache's key.
 
 use std::collections::HashMap;
 
@@ -63,8 +24,6 @@ pub const LOADS: u32 = 16;
 pub const FIXED: u32 = 64;
 /// Not a pass over the module: the lowering of a first-lane read in a
 /// wave64 program run as two host waves skips the exchange that asks which
-/// half has a lane where every lane is in EXEC (`lower.rs`,
-/// `v_readfirstlane_b32`).
 pub const FIRST: u32 = 32;
 /// The passes over the module.
 pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | FIXED;
@@ -662,8 +621,6 @@ impl Module {
 
     /// [`FIXED`]: whether `i` reads a buffer the program cannot change:
     /// any buffer read where the program stores to none (`every`), else a
-    /// read of one of the host's own tables, which no view of the title's
-    /// lies in.
     fn fixed_read(&self, i: u32, every: bool) -> bool {
         let call = |v: V, name: &str| -> Option<&[V]> {
             let V::Inst(a) = v else { return None };
@@ -940,8 +897,6 @@ impl Module {
 
     /// [`FOLD`]: a branch on a constant goes one way. The side not taken
     /// loses the branching block's values at its joins, and so do the joins
-    /// of blocks that nothing reaches any more. Returns whether a branch
-    /// changed.
     fn prune(&mut self) -> bool {
         let mut changed = false;
         for b in 0..self.blocks.len() {

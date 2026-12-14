@@ -1,18 +1,5 @@
 //! Panels of text the layer draws over the frame it presents: the settings
 //! menu (`mivc_hle::settings`) in the middle, the performance panel
-//! ([`perf`]) in the top left corner, and the pipelines' progress
-//! (`crate::pipeline`) in the middle of the top, each shown and hidden on
-//! its own.
-//! Drawn on the host side, at the output size, after the title's frame is
-//! copied into the swap chain's buffer.
-//!
-//! A panel is opaque. It is drawn into pixels on the processor once per
-//! change of its content, into an upload buffer of its own, and each
-//! present while it shows copies that buffer into the back buffer
-//! (`CopyTextureRegion`), on either path a picture reaches the swap chain
-//! by (`Host::present`, and frame generation's own presents). With none
-//! shown, the present reads one flag and nothing else is done; nothing runs
-//! on the recording threads.
 
 pub mod canvas;
 mod font;
@@ -68,10 +55,6 @@ pub enum Band {
     Head,
     /// A thin bar across the row, `thick` pixels high before scaling, a
     /// pixel below the row's top: a dim track, the parts laid on it from
-    /// the left (each's length in 65,535ths of the track, and its colour),
-    /// and a light mark across the row's height at `mark` (the same
-    /// scale). The row is three pixels higher than the bar. Its spans are
-    /// not drawn.
     Meter { parts: Vec<(u16, [u8; 3])>, mark: Option<u16>, thick: u8 },
 }
 
@@ -104,12 +87,6 @@ const FIT_GAP: u16 = 2;
 impl Panel {
     /// Widens the panel to what its rows need, at least `least` columns, and
     /// moves every span held against the right edge (its last column the
-    /// edge's) out with it. A row needs a span that ends past the edge, and
-    /// a value at the edge [`FIT_GAP`] columns clear of the text before it.
-    /// The panels lay their values against a width their English labels fit
-    /// in; translated labels run longer ("não nomeada por nenhum pool" is 27
-    /// columns of a 30-column panel), and a fixed width drew them under their
-    /// values. A head row's first span takes two columns a character.
     pub fn fit(mut self, least: u16) -> Self {
         let edge = self.columns;
         let width = |row: &Row, i: usize| {
@@ -421,9 +398,6 @@ pub(crate) struct Picture {
 
 /// Draws `panel` as `look` has it. An edge is its place before scaling
 /// times the look's scale, rounded to a pixel. A glyph's pixels are laid
-/// over the picture by how much of each of the picture's they cover, so
-/// text keeps its shape at a scale that is not whole; at a whole scale
-/// every pixel is covered wholly or not at all.
 fn raster(panel: &Panel, look: Look) -> Picture {
     let (w, h) = size(panel, &look);
     let px = |v: u32| look.px(v);
@@ -623,13 +597,6 @@ fn half(v: f32) -> u16 {
 }
 
 /// Writes `picture` into `to`, rows `pitch` bytes apart, as `texel`s.
-/// The colours are display values: stored as they are in the eight- and
-/// ten-bit formats (which the title's frame fills with display values),
-/// made linear for the float one.
-///
-/// # Safety
-/// `to` must be writable for `pitch * picture.height` bytes, and `pitch`
-/// at least `picture.width * texel.bytes()`.
 pub(crate) unsafe fn encode(picture: &Picture, texel: Texel, to: *mut u8, pitch: usize) {
     let linear = |v: u8| {
         let c = f32::from(v) / 255.0;
@@ -672,8 +639,6 @@ pub(crate) unsafe fn encode(picture: &Picture, texel: Texel, to: *mut u8, pitch:
 
 /// The panel to draw at `place`: its number, its picture and the look it
 /// was drawn with (`look_of` gives it, or none if the panel does not fit),
-/// unless it is the one numbered `drawn`. Drawn outside the place's lock,
-/// which [`show`] takes.
 fn picture(
     place: Place,
     drawn: u64,
@@ -708,8 +673,6 @@ fn picture(
 
 /// `picture` made `fx` as wide and `fy` as high, each pixel the mean of what it covers:
 /// the window stretches the swap chain's buffer to another shape (a monitor wider than
-/// 16:9), and the title's picture is drawn narrower to make up for it
-/// (`planes::aspect_viewport`); so is a panel, or the window would stretch it.
 fn squeeze(picture: Picture, fx: f32, fy: f32) -> Picture {
     let (w, h) = (picture.width as usize, picture.height as usize);
     let nw = ((w as f32 * fx).round() as usize).clamp(1, w.max(1));
@@ -983,8 +946,6 @@ mod copy {
 
     /// A place's drawn panel: an upload buffer laid out as a texture of the
     /// back buffer's format, for one output, and the number of the panel in
-    /// it. A changed panel is drawn into a new buffer; the one before lives
-    /// on with the lists that copy from it.
     struct Drawn {
         output: (u32, u32, i32, (u32, u32)),
         buffer: Option<(ID3D12Resource, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>,
@@ -1001,10 +962,6 @@ mod copy {
 
     /// The scale the corner's panel is drawn at: the monitor's scale for
     /// text (its DPI over 96) times how much the picture is stretched into
-    /// the window, so that the panel is as large on the screen as the
-    /// system's setting asks of text. At 96 DPI it is 3/4: the font's lines
-    /// are 18 pixels, a little above the system's own text. In eighths, so
-    /// that the panel's edges fall the same from one drawing to the next.
     fn corner_scale(back_height: u32) -> f32 {
         const AT_96_DPI: f32 = 0.75;
         let (dpi, client_height) = crate::host::shown_dpi().unwrap_or((96, back_height));
@@ -1026,9 +983,6 @@ mod copy {
 
     /// Records into `list` the copies of the panels shown into `back` (in
     /// the copy-destination state, `width` x `height` of `format`), drawing
-    /// a panel first if it changed. Returns the buffers copied from, which
-    /// the caller keeps until the list has run; `None` if nothing was
-    /// recorded.
     pub(crate) fn record(
         host: &crate::host::Host,
         list: &ID3D12GraphicsCommandList,

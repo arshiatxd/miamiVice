@@ -1,9 +1,5 @@
 //! The settings menu over the game: toggled with F10, driven by a pad's
 //! d-pad or left stick, A and B and the shoulders, or by the keyboard's
-//! arrows, Enter, Escape, Tab and the page keys (`crate::modules::gameinput`
-//! gives the buttons held at each of its polls). While it is open, and
-//! until everything is let go after it closes, the title is given no pad
-//! or keyboard input. Drawn by `mivc_gpu::overlay`.
 
 use std::time::{Duration, Instant};
 
@@ -44,14 +40,10 @@ const REPEAT_AFTER: Duration = Duration::from_millis(350);
 const REPEAT_EVERY: Duration = Duration::from_millis(90);
 /// Upper bound on post-close / post-rebind input swallowing: long enough for
 /// a slow controller close chord (e.g. holding View+Menu for ~1 s so View does
-/// not leak into the title and open the map), yet short enough that a genuinely
-/// stuck key or button cannot permanently lock out input devices (#1254).
 pub(crate) const SWALLOW_MAX: Duration = Duration::from_secs(2);
 
 /// Tracks every digital input held when closing the F10 menu (or finishing a
 /// key rebind) so held keys/buttons are swallowed until released or
-/// [`SWALLOW_MAX`] elapses. Analog stick/trigger drift or unrelated inputs
-/// pressed after close cannot hold input blocked (#1254).
 #[derive(Clone, Debug)]
 pub(crate) struct Swallow {
     actions: u32,
@@ -360,8 +352,6 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
 
 /// The menu's share of a poll of the input: `held` menu actions, `pad_buttons`
 /// (OR of digital button bitmasks across connected pads, excluding analog
-/// stick/trigger drift), and `raw_vks` (currently held keyboard virtual keys).
-/// Returns true if the title is to get no input from this poll.
 pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     let mut guard = state();
     let Some(s) = guard.as_mut() else {

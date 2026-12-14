@@ -1,14 +1,5 @@
 //! Xbox cloud saves through LotteWS's Xbox-Save-Transfer (GPL-3.0,
 //! <https://github.com/LotteWS/Xbox-Save-Transfer>), as Save Garage uses it.
-//! The tool signs in through the Xbox app on this PC and reads or writes
-//! only GTA VI's cloud storage; no password or token reaches the launcher.
-//!
-//! The launcher downloads the pinned release (SHA-256 checked, Defender
-//! scan) into `tools\Xbox-Save-Transfer`, starts it with its data in
-//! `tools\xst-data`, and moves saves between the tool's newest download and
-//! the runtime's save folder. Both keep a slot as a container (`SARC0000`,
-//! `Player`, ...) of named blobs ("Save Game Data", "Save Game Header") in
-//! the Xbox format, so they are copied as they are.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

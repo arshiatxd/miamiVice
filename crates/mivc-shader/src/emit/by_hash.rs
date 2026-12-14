@@ -1,34 +1,5 @@
 //! Rules for single programs, keyed by hash: what the general forms cannot give a program, and
 //! what in its console code justifies the exception. The title is never updated, so a program's
-//! code never changes and a rule here is for good. A rule belongs here when only that program
-//! needs it; what many programs need is a rule of the translation itself.
-//!
-//! Three kinds of rule, each with the key available where it is consulted:
-//!
-//! - Replaced code ([`CODE`]): a stretch of the program's GFX10 code is swapped for other
-//!   GFX10 code before the program is decoded (a program may have several such stretches),
-//!   on a host of 32-lane waves or on every host as the rule says ([`replace_code`],
-//!   consulted from [`crate::native::NativeProgram::patched_code`], which every translation
-//!   path builds its IR from). What follows – IR, structurisation, lowering – then treats the
-//!   program like any other. The key is the length and FNV-1a of the code, the only bytes
-//!   that path holds.
-//! - Lowering rules ([`Rules`], [`TABLE`]): what the lowering does differently for the
-//!   program ([`rules`], entered in `emit` for every form tried). The key is the first 8
-//!   bytes of the BLAKE3 hash of the container's `DXIL` part (the console code and its stage
-//!   data): the 16 hex digits whose first 8 the `translate` tool prints as `~code` beside a
-//!   container's `#hash`.
-//!
-//! - Rules by the program's own hash ([`Rule`], [`WHOLE`], [`IDLE_LDS_READS`], and the
-//!   lowering lists [`ALIKE`], [`HALF_WAVE_LDS`], [`BATCHED_LANE_READS`], [`COUNTED_VIEWS`],
-//!   [`CHOSEN_SAMPLERS`], [`OWN_BARRIERS`], [`ORDERED_VIEWS`], [`EXCHANGED_ADDS`],
-//!   [`STRIPPED_GONE`]): a
-//!   form chosen for the program in `emit`, or a lowering detail ([`rule`], [`idle_lds_reads`],
-//!   [`lowering`], [`stripped_gone`]: the lists' analyses are general, the lists say for which
-//!   programs they are on). The key is the hash a program is known by ([`hash`]): the first 16 hex digits of the BLAKE3 of
-//!   its container, which the saved shaders, the logs and the crash reports name it with.
-//!
-//! Containers that differ only around the code share either of the first two keys, so such a
-//! rule holds for each of them; a rule of the third kind is for the one container.
 
 use crate::dxbc::{Container, FourCC};
 use crate::ir::Reg;
@@ -92,13 +63,9 @@ pub fn code_key(bytes: &[u8]) -> u64 {
 pub(super) struct Rules {
     /// `ds_swizzle_b32` gives 0 for a source lane outside EXEC, as the ISA has it (the
     /// instruction reads `thread_valid[j] ? data[j] : 0`), where every lane of the wave walks
-    /// the code and EXEC is each lane's guard. Without the rule a swizzle reads whatever the
-    /// source lane's register holds.
     pub swizzle_exec: bool,
     /// Registers whose values coming into a join over one of its edges the console never
     /// reads ([`Unread`]): the lowering takes those edges for dead (`Lower::live_edges`), so a
-    /// value without a host form there stops nothing. The entry's comment says why no lane
-    /// that comes that way reads them.
     pub unread: &'static [Unread],
 }
 
@@ -189,54 +156,18 @@ pub(super) fn current_hash() -> u64 {
 pub(super) enum Rule {
     /// A console wave64 compute program whose thread group is one console wave, on a host of
     /// 32-lane waves: the program as it is, with the per-lane branches around its cross-lane
-    /// code taken by the whole console wave (`widen` in the parent module) and the two host
-    /// waves exchanging through group memory – before the forms that leave skips out and
-    /// before any approximate form. For a program whose wave is its unit of work (a tile, a probe):
-    /// each half-wave on its own would compute half-tile results.
     WaveWide,
     /// A console wave64 compute program on a host of 32-lane waves: before any other form
     /// for such a host, the program as the console runs it with every thread carrying two
-    /// console lanes (`lane_pairs` in the parent module). A host wave then is a whole console
-    /// wave and gives the wave-wide values itself: no group barrier, no group memory but the
-    /// dword the host waves count themselves with. The entry's comment names the wave-wide
-    /// values and why each half-wave's own would be wrong.
     LanePairs,
     /// A console wave64 compute program whose thread group is one console wave, on a host of
     /// 32-lane waves: before any approximate form, the program as the console runs it. The
-    /// per-lane branches around its wave-wide values are taken by the whole console wave
-    /// (`widen` in the parent module, on the program with every skip left in), and the two
-    /// host waves exchange those values through group memory. The entry's comment names the
-    /// wave-wide values and why each half-wave's own would be wrong.
-    ///
-    /// Unlike [`Rule::WaveWide`] it is tried after the exact forms, with the resources
-    /// (waterfall proofs) tracked on the per-lane form of the program and with the lowering's
-    /// rules for console branches (`lower::with_console_branches`: lane loops kept whole in
-    /// their regions, values made of scalars read without an exchange).
     ConsoleBranches,
     /// A console wave64 compute program whose thread group is one console wave, on a host of
     /// 32-lane waves: the program as it is, with the per-lane branches around its cross-lane
-    /// code taken by the whole console wave (`widen` in the parent module) and the two host
-    /// waves exchanging through group memory – before the forms that leave skips out and
-    /// before any approximate form – and its first-lane reads of values made of scalars alone
-    /// given as what each thread's scalars make (`lower::with_made`, `made`), with no
-    /// exchange. For a program whose wave is its unit of work: each half-wave on its own would
-    /// compute half-wave results.
-    ///
-    /// Not `emit`'s own wave-wide form, which starts from the program with its skips left
-    /// out: there a wave with no lane in EXEC walks into loops the console never enters with
-    /// EXEC empty, and a loop left by a VCC test (`s_cbranch_vccz` back while no lane's compare
-    /// holds) never ends, since no lane's compare can hold. It runs to the iteration limit
-    /// with every group barrier inside it, which is what stood on the card in four runs
-    /// (`ptfx_CS_lightAtlas_Sprite`, 0x3898..0x612c, entered with the skip at 0x377c gone).
     WaveWideMade,
     /// A console wave64 compute program on a host of 32-lane waves whose only wave-wide values
     /// are the allocation idiom's (`lower::wave_local` proves it, or the rule does nothing):
-    /// before any other form, each host wave as a wave of its own (`lower::with_local_waves`).
-    /// Each host wave counts its own lanes and reserves its own slots with its own atomic add:
-    /// no group barrier and no group memory but the dword the host waves count themselves with.
-    /// For a program whose first form translates, with the two host waves exchanging lane masks
-    /// and the reservation's base through group memory, and loses one host wave's slots on a
-    /// host: the entry's comment says what was seen.
     LocalWaves,
 }
 
@@ -244,12 +175,6 @@ const WHOLE: &[(u64, Rule)] = include!("by_hash/whole.rs");
 
 /// Programs whose LDS reads stay inside the group's memory in the lanes outside EXEC
 /// (`lower::with_idle_lds_reads`). Each of them runs on a host of 32-lane waves in a form that
-/// leaves skips or early-outs out, so that every lane walks to the group barriers its LDS
-/// accesses need; the lanes the console keeps out of a region then stand at its `ds_read`s
-/// with whatever their address registers last held (the places of each program with its
-/// entries).
-// The same holds for every program that reads LDS under a guard; the rule is by hash only so
-// that the other programs' translations stay as they are.
 const IDLE_LDS_READS: &[u64] = include!("by_hash/idle_lds_reads.rs");
 
 /// Whether the program in `c` is one of [`IDLE_LDS_READS`].
@@ -263,10 +188,6 @@ fn idle_lds_reads_of(h: u64) -> bool {
 
 /// Programs that are one console wave per group and keep wave-uniform data in VGPRs: the
 /// lowering asks [`super::alike`] what every lane of the console wave holds alike and which
-/// blocks the wave reaches together, instead of the plainer `lower::lane_uniform` and
-/// `lower::all_lane_blocks`. A first-lane read of a value alike in every lane is then the
-/// lane's own value (no exchange), and a branch on such values is one the wave takes
-/// together (the two host waves can meet behind it).
 const ALIKE: &[u64] = include!("by_hash/alike.rs");
 
 /// Programs whose LDS is read and written in one lane-branch region that only lanes of one
@@ -281,47 +202,22 @@ const BATCHED_LANE_READS: &[u64] = include!("by_hash/batched_lane_reads.rs");
 
 /// Programs that load a 4-dword buffer view from their table only to read its record count
 /// (dword 2) as a number, and use the view for nothing else (`Lower::descriptor_data`): the
-/// count is the host view's size over the stride of the program's used-resource entry, as for
-/// a view an instruction uses.
 const COUNTED_VIEWS: &[u64] = include!("by_hash/counted_views.rs");
 
 /// Programs whose immediate sampler is one of two constants by the branch the wave took
 /// (`Lower::chosen_samplers`): each constant gets a static sampler of its own, the sample is made
-/// with each at the same place and coordinates, and each channel is taken from the sample of the
-/// edge the wave came into the join by. The host has no sampler handle that control flow picks
-/// (neither a phi nor a select of handles), so the program does not translate otherwise. What
-/// the console code does, and the places of each program: with the entries.
 const CHOSEN_SAMPLERS: &[u64] = include!("by_hash/chosen_samplers.rs");
 
 /// Programs of several console waves per group, on a host of 32-lane waves, whose LDS needs no
 /// barrier beyond the console's own when each host wave runs as a wave of its own (local waves,
-/// `lower::with_local_waves`): between two of the console's `s_barrier`s, every LDS dword that
-/// one lane writes and another lane reads is touched only by atomics, or by one lane alone. The
-/// two host waves of a console wave then keep every order the program relies on without the
-/// group barriers a console wave split in two otherwise gets before its LDS accesses
-/// (`lower::lds_meetings`), and the wave-wide values are the allocation idiom's, whose
-/// reservation may be an atomic add on a counter in LDS (`lower::wave_local`), shared by the
-/// whole group as a buffer counter is by every group. These programs' local waves reserve no
-/// exchange dwords. (The host waves' own count, `wave_base`, keeps its barrier in the prologue.)
-///
-/// The number is the LDS the program's own arrays take, in dwords (the console allocates in
-/// 512-byte steps): the dword the host waves count themselves with (`wave_base`) goes after it,
-/// inside the 32 KiB a host group may have. Every form of the program gets its LDS cut to that
-/// number, so the program must not reach past it: say in the entry what bounds its addresses.
 const OWN_BARRIERS: &[(u64, u32)] = include!("by_hash/own_barriers.rs");
 
 /// Pixel programs whose unordered views are all rasterizer ordered on the console (its
 /// primitive-ordered section, which waits for the earlier overlapping waves before it reads
-/// and writes them): every UAV handle of the program is declared rasterizer ordered
-/// (`Shader::heap_handle`). What in the console code shows which views the section orders:
-/// with the entries.
 const ORDERED_VIEWS: &[u64] = include!("by_hash/ordered_views.rs");
 
 /// Compute programs whose LDS atomic adds (`ds_add_u32`, `ds_add_rtn_u32`) are emitted as a
 /// compare-exchange loop on the dword (`lower::Lower::lds_exchanged_add`) instead of an
-/// `atomicrmw add`: the same value stored, the same old value returned, for a host driver that
-/// refuses the pipeline of the program with the atomic add. What the program adds and what
-/// the driver refuses: with the entries.
 const EXCHANGED_ADDS: &[u64] = include!("by_hash/exchanged_adds.rs");
 
 /// The lowering details switched on for one program. The default switches nothing on.
@@ -401,13 +297,6 @@ pub(super) fn current_lowering() -> Lowering {
 
 /// Programs whose stripped forms (`ir::without_early_outs`, `ir::without_skips`, alone or under
 /// the wave-wide branches) keep each `s_cbranch_execz` they leave out as a mark, and keep a wave
-/// that has no lane left there from what the console does not run behind it (`ir::gone_on`,
-/// `lower::Lower::gone`): at an early-out it ends; behind a skip it loads and stores nothing and
-/// leaves every loop at its next test. What in the console code asks for it: with the entries.
-///
-/// Keyed by hash so that no other program reaches the code: CS_ClusterLightsWorldSpace
-/// (d3e5b737ea7cc150), whose APPROXIMATE local-waves form also leaves early-outs out, chose
-/// another form with it and stays as it was.
 pub(super) const STRIPPED_GONE: &[u64] = include!("by_hash/stripped_gone.rs");
 
 /// Whether the program in `c` is one of [`STRIPPED_GONE`].
@@ -439,13 +328,6 @@ pub const NO_RULES: [u8; 32] = [0; 32];
 
 /// The rules by hash that apply to the program in `container`, as one digest of their values
 /// (not of their source text, so that a comment or the order of a table's entries changes
-/// nothing): what each lookup above gives for it, the same lookups [`super::translate`]
-/// consults, and the [`super::sites`] entry ([`super::sites::feed`]), each in a canonical
-/// encoding behind a tag of its own; [`NO_RULES`] when none applies. The shader cache keys
-/// each translation on it (`mivc-gpu` `shader_cache`), and the tables' data files
-/// (`by_hash/`, `sites/`) are not among the translator's sources ([`crate::sources`]): an
-/// entry edited, added or removed changes the key of the programs it applies to and of no
-/// other. What an entry's fields mean is this file's and the lowering's code, which are.
 pub fn rules_for(container: &[u8]) -> [u8; 32] {
     let Ok(c) = Container::parse(container) else {
         return NO_RULES;

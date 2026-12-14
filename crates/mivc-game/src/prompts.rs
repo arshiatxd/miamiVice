@@ -66,8 +66,6 @@ pub struct HookOffsets {
 
 // --- Icon & Key-Cap Constants ---
 /// The icon numbers and the gamepad controls each one pictures: the
-/// numbers in the class names of the icon movie's sprites (Series 1.0.2.1),
-/// matched to the pictures the title's own icons show.
 const ICONS: &[(u32, &[PadControl])] = {
     use PadControl as C;
     const LEFT: &[PadControl] = &[
@@ -161,9 +159,6 @@ pub(crate) struct Glyph {
 
 // --- Key Labels & Bound Keys ---
 /// What a key cap shows for a virtual key; `None` for a key without one.
-/// Mouse buttons (virtual keys 1, 2, 4, 5 and 6) and the modifiers are there
-/// for the mouse and keyboard bindings ([`use_bound_keys`]); the stand-in
-/// pad binds none of them.
 fn key_label(virtual_key: u8) -> Option<&'static str> {
     const LETTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
     const DIGITS: &str = "0123456789";
@@ -248,9 +243,6 @@ static BOUND_KEYS: OnceLock<Vec<(PadControl, Vec<u8>)>> = OnceLock::new();
 
 /// Has the prompts show `keys` (each control's keys, first choice first)
 /// instead of the stand-in pad's. Called before the hook is placed; `false`
-/// when keys were given already. A control that none of its keys can name
-/// (bound to the mouse wheel, or not at all: the right stick is the mouse)
-/// keeps its gamepad picture.
 pub fn use_bound_keys(keys: Vec<(PadControl, Vec<u8>)>) -> bool {
     BOUND_KEYS.set(keys).is_ok()
 }
@@ -449,8 +441,6 @@ pub(crate) enum Refusal {
 
 /// The icon movie, read: the movie, and each icon that may be drawn anew,
 /// as its number and its shapes back to front. An icon is left out when a
-/// shape of it is drawn elsewhere too, or is not one shape this module
-/// writes.
 struct Icons<'a> {
     movie: Movie<'a>,
     icons: Vec<(u32, Vec<u16>)>,

@@ -1,16 +1,4 @@
 //! Full Mouse & Keyboard support for `MiamiVice` (`MIVC_CONTROLS=auto|mnk|pad`).
-//!
-//! - Raw Input (`WM_INPUT`) mouse look mapped smoothly to the right analog stick
-//! - Mouse buttons: LMB = Right Trigger (Shoot/Gas), RMB = Left Trigger (Aim/Brake),
-//!   MMB = Right Stick Click, XButton1 = LB, XButton2 = RB
-//! - Scroll wheel (`WM_MOUSEWHEEL`) for weapon/radio cycling (`MIVC_WHEEL_SENS`, `MIVC_WHEEL_SCROLL_INVERT`)
-//! - Natural PC action-game keybinds + customizable `controls.ini` beside `MiamiVice`
-//! - Auto cursor capture on window click (when in `mnk` mode or no controller used),
-//!   auto release on focus loss, `F10` menu open, or `Alt+Tab`
-//! - While captured, the OS cursor is centre-locked (`ClipCursor` 1×1) so relative
-//!   Raw Input look does not stall at the window edges (#1063)
-//! - On the world map the mouse is let go and drives the map (`crate::mapmouse`:
-//!   click = waypoint, drag = pan, wheel = zoom); it is taken back when the map closes
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -616,8 +604,6 @@ fn normalize_rebind_vk(vk: u8) -> u8 {
 
 // --- INI Section Parser ---
 /// Parses `controls.ini`, letting canonical `[Controls]` or sectionless entries
-/// override descriptive subsections (`[OnFoot]`, `[InVehicle]`, etc.) while skipping
-/// `[ControllerRemap]`.
 fn parse_ini_text(text: &str) -> HashMap<String, String> {
     let mut custom = HashMap::new();
     let mut section = String::new();
@@ -650,8 +636,6 @@ fn parse_ini_text(text: &str) -> HashMap<String, String> {
 
 /// The text of the `controls.ini` at `path`, or none when it cannot be read:
 /// UTF-16 by its byte order mark (LE or BE), else UTF-8 with any byte that
-/// is not (a code page's accented letter in a comment) replaced. The keys
-/// and values are ASCII, so no binding is lost to the encoding.
 fn read_controls(path: &Path) -> Option<String> {
     std::fs::read(path)
         .ok()
@@ -1377,10 +1361,6 @@ pub(crate) fn clear_control(control_key: &str) -> Result<PathBuf, String> {
 }
 
 /// A set of key & mouse bindings the F10 Controls tab can switch between.
-///
-/// `Modern` is the built-in layout (a file without binding keys); `Classic` is the
-/// classic PC action-game layout (`CLASSIC_PRESET`); `Custom` is whatever the file
-/// says, and is what any single rebind, clear or hand-edit turns the profile into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Profile {
     Modern,
@@ -1427,11 +1407,6 @@ impl Profile {
 }
 
 /// The Classic PC layout, mapped onto the title's Default pad scheme.
-///
-/// `controls.ini` names follow the pad buttons (`sprint` is Xbox A, ...).
-/// Under the title's Default pad scheme those buttons perform different actions
-/// (A jumps, L3 sprints, B crouches, X is melee, Y interacts). This table binds
-/// traditional PC keys to the ini names that emit the matching pad button.
 const CLASSIC_PRESET: &[(&str, &str)] = &[
     ("move_up", "W"),
     ("move_down", "S"),
@@ -1526,8 +1501,6 @@ fn remove_ini_keys(text: &str, names: &[&str]) -> String {
 
 /// The profile a file's entries stand for. `profile = ...` is believed only
 /// while the bindings still match it; a file without the key (every file
-/// from before profiles) is the Modern PC default when it binds nothing,
-/// Classic PC when it holds exactly that layout, and Custom otherwise.
 fn infer_profile(entries: &HashMap<String, String>) -> Profile {
     let effective = build_bindings(entries);
     let matches = |p: Profile| {
@@ -1647,8 +1620,6 @@ pub(crate) fn reset_standard_fps() -> Result<PathBuf, String> {
 
 /// The keys mouse & keyboard binds to each gamepad control (`controls.ini`,
 /// or the defaults), first choice first: what the key-cap prompts show
-/// (`mivc_game::prompts::use_bound_keys`). Includes Right Stick keyboard keys
-/// (`I/K/J/L` by default) so minigame stick prompts show matching KB+M key-caps.
 pub fn bound_keys() -> Vec<(mivc_core::pad::PadControl, Vec<u8>)> {
     let cfg = load_config();
     bound_keys_of(&cfg)
@@ -1798,8 +1769,6 @@ pub fn weapon_read_wanted() -> bool {
 
 /// On foot and unarmed, LMB presses B (unarmed melee punch) rather than X (jump)
 /// when `lmb_melee` is on. Suppressed during radial wheels, shop menus, and
-/// active minigame / precision mode so LMB stays pure RT. Unknown weapon state:
-/// nothing, so hip fire never reloads.
 fn apply_lmb_melee(
     on_foot: bool,
     suppress_menu_or_minigame: bool,
@@ -1814,13 +1783,6 @@ fn apply_lmb_melee(
 }
 
 /// The left stick shortened to `scale` (its direction kept) while walking.
-/// The weapon wheel's tab keys, and the shop / garage keys.
-///
-/// While the weapon wheel is open, a `wheel_tab` key (R, Mouse3) presses RB
-/// with the held LB, which switches the wheel's tab, in place of its own
-/// action (reload, look behind). In a shop or garage menu, `shop_prev` (Q)
-/// and `shop_next` (E) press LB / RB to page the tabs, and `shop_exit` (Esc)
-/// presses B in place of the pause menu.
 fn apply_menu_keys(cfg: &Bindings, keys: &[KeyState], mb: u32, wheel_open: bool, shop_open: bool, buttons: &mut u32) {
     let held = |vks: &[u8]| any_bound_vk_held(keys, mb, vks);
     let own = |vks: &[u8]| -> u32 {
@@ -2243,8 +2205,6 @@ static LOOK_FILTER: Mutex<LookFilter> = Mutex::new(LookFilter {
 
 /// Converts raw mouse counts into a responsive right-stick vector using Darner's
 /// velocity-filtered radial deadzone-clear curve (`0.24 + 0.76 * len.min(1.0)`).
-/// Clearing the game's ~0.24 right-stick deadzone radially preserves exact aim
-/// direction while keeping slow and fast mouse sweeps responsive (Issues #11, #30).
 fn smooth_mouse_stick(dx: f32, dy: f32, sens: f32, invert_y: bool) -> (f32, f32) {
     let now = Instant::now();
     let (vx, vy) = {
@@ -2473,8 +2433,6 @@ fn eval_buttons_full(
     let radio_to_left = driving && radio_active;
     // At the wheel Shift / Ctrl lean, and the configurable handbrake key (default
     // Space) acts as Xbox A handbrake instead of its on-foot binding — yielding
-    // back to its on-foot binding (Xbox X) in Cinematic Camera so holding Space
-    // enables/disables Auto Drive as prompted on screen.
     let lean_key = |vk: u8| matches!(vk, 0x10 | 0x11 | 0xA0..=0xA3);
     let handbrake_active = driving && !cinematic && cfg.handbrake_vk != 0;
     // European AltGr layouts synthesize VK_LCONTROL (0xA2) alongside VK_RMENU (0xA5).
@@ -2564,8 +2522,6 @@ fn apply_driving_overrides(
     };
     // Move up / down are gas / brake, Shift / Ctrl lean, and the handbrake key
     // sends A (in `eval_buttons`). In normal driving, LMB fires RB without RMB
-    // strobing the LB wheel; in Cinematic Camera, RMB / LMB stay LT / RT so
-    // `SPEED 1 / 2 / 3 [RMB] [LMB]` prompts work directly alongside W / S.
     if cinematic {
         *left_trigger = (*left_trigger).max(on(cfg.move_down));
         *right_trigger = (*right_trigger).max(on(cfg.move_up));
@@ -2687,8 +2643,6 @@ fn mnk_pad_with_vehicle(
 
     // Triggers: a mouse-button bind (e.g. `rt = Mouse4`) is read from the
     // mouse buttons; the hard LMB/RMB claims only stand while that trigger
-    // is not itself bound to a mouse button, so rebinding a trigger frees
-    // the mouse button it used to own.
     let bound_trigger = |vk: u8, hard_bit: u32| -> f32 {
         if bound_vk_held(keys, mb, vk) {
             1.0

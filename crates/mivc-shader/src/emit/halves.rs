@@ -1,17 +1,4 @@
 //! Typed buffer accesses that move 16-bit halves.
-//!
-//! On the console a typed buffer access converts by its view's format, and
-//! `_d16` only packs two 16-bit results a register: through a 16-bit
-//! integer view (the title keeps the face network's tensors in
-//! `R16G16B16A16_UINT` and `R16_UINT` buffers) each channel's 16 bits move
-//! as they are, and the code reads them as halves. A format load of whole
-//! dwords whose result the code reads only as one half float likewise
-//! reads a 16-bit integer view (the head program's reads of the network's
-//! output): through a float view it would get a converted float, which the
-//! code does not take apart. Such accesses are lowered as unsigned integer
-//! accesses through an unsigned handle, and the place their descriptor is
-//! loaded from is named for the host ([`super::super::HostShader::half_views`]),
-//! which shows a 16-bit float or signed view there as its unsigned twin.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -21,10 +8,6 @@ use crate::ir::Value;
 impl<'a> Lower<'a> {
     /// The table descriptor `src` is, as (root parameter, dword in the
     /// table), when the code loads it from a fixed place in a table: the
-    /// load's own place (the traced offset plus the first dword read), not
-    /// the start of the range its used-resource entry describes. `None` for
-    /// a descriptor picked at run time, built in the code, or chosen by
-    /// control flow.
     pub(super) fn table_place(&self, src: &Source) -> Option<(u8, u32)> {
         let Source::Loaded { load, first } = src else {
             return None;
@@ -37,11 +20,6 @@ impl<'a> Lower<'a> {
 
     /// Whether every use of `value`, a typed buffer load's result, reads
     /// one 16-bit half of it as a half float: a `v_cvt_f32_f16` source, or
-    /// a `v_fma_mix*` source whose `op_sel_hi` bit is set. A use is a read
-    /// as an operand ([`crate::ir::operand_reads`]: a later write of the
-    /// register under EXEC reads the old value only to keep it in the lanes
-    /// it leaves alone); a phi carries the value on, and its own uses
-    /// count. False without a use.
     pub(super) fn read_only_as_halves(&self, value: Value) -> bool {
         let p = self.x.p;
         let mut used = false;
@@ -93,9 +71,6 @@ impl<'a> Lower<'a> {
 
     /// Whether `inst` is a format load of whole dwords (not d16) whose
     /// every channel is read only as halves ([`Self::read_only_as_halves`]).
-    /// Not a `tbuffer` load: its format is the instruction's, not the
-    /// view's, and it is lowered as a raw read with that format's
-    /// conversion.
     pub(super) fn format_load_read_as_halves(&self, inst: &Inst) -> bool {
         let Fields::Buffer {
             data: Some(Operand::Vector { reg, .. }),
@@ -127,10 +102,6 @@ impl<'a> Lower<'a> {
 
     /// The table places ([`Self::table_place`]) every access through which
     /// moves halves ([`Self::moves_halves`]). A place the program reaches
-    /// otherwise too is left out (a format load of numbers beside one of
-    /// halves, a raw or scalar load, a descriptor chosen by control flow),
-    /// and so is every place of a table the program also picks from at run
-    /// time: what the program makes of such a view is not halves alone.
     pub(super) fn places_read_as_halves(&self) -> BTreeSet<(u8, u32)> {
         let mut halves = BTreeSet::new();
         let mut other = BTreeSet::new();

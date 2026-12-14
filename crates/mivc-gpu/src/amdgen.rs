@@ -1,12 +1,4 @@
 //! The generation of an AMD card, by its PCI device id rather than by what its driver offers.
-//!
-//! The RX 6000 workarounds (`MIVC_HEAP_FIRST_LANE`, `MIVC_HEAP_NONUNIFORM`) used to follow a
-//! driver property alone: an AMD card whose driver offers no byte offset views
-//! (`D3D12_OPTIONS22`) was taken for an RX 6000 card. An RX 9070 XT with the March 2026 driver
-//! (Adrenalin 26.3.1, 32.0.23033.1002) offers none either, so it got the RX 6000 workarounds
-//! (issue #80 of larp-amd). The card's device id says the generation whatever the driver: the id ranges
-//! below are AMD's discrete Navi chips. An id outside them (an integrated GPU, a card this table
-//! does not know) keeps the driver rule.
 
 /// An AMD card generation the device id names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

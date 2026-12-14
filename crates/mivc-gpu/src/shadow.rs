@@ -1,47 +1,5 @@
 //! Host copies of title buffers (decision 0007, step 3 and "Copies of title
 //! memory"). Title buffers are title memory, which the host GPU cannot
-//! read, so a buffer a draw uses gets a persistent host buffer of its size
-//! on first use (system memory shaders may also write), and the ranges each
-//! submission reads (vertex, index and constant data, buffer views) are
-//! brought up to date from title memory before it runs: the 64 KiB pages
-//! the title wrote since they were last copied ([`crate::watch`]: write
-//! watching, or read-only guards on physical-page views), all of it where
-//! neither works. A title GPU address inside the buffer is the same offset
-//! in its copy. Ranges shaders write go back to title memory after the
-//! submission ([`Shadow::gpu_writes`]).
-//!
-//! Root views of the engine's size are taken exactly that far, whole
-//! (`crate::rootsize`, `Shadow::take_exact`).
-//! The rules about ranges shaders write are the same there.
-//!
-//! The copy-back of what shaders wrote runs on a thread of its own (the
-//! relay), beside the submitting thread and outside the submission lock;
-//! `crate::host::late` says what it does (it is off in the timing run;
-//! what follows is not). So a copy keeps:
-//!
-//! - the ranges shaders may be writing are counted per submission
-//!   ([`Flights`]): a range two flights declared stays closed to refreshes
-//!   until both have been copied back;
-//! - the merge of what the card wrote never stores into memory the card
-//!   may be writing ([`merge_piece`]): what it learns goes into title
-//!   memory and into the copy's reference (the snapshot, or the CPU's side
-//!   of a copy in the card's memory), under that reference's lock. Into
-//!   title memory it stores only the bytes the card changed: the title's
-//!   threads may be writing the bytes between them ([`store_runs`]);
-//! - what goes up to a copy in the card's memory is numbered
-//!   ([`card_dirty`]), so that a merge can tell the title's bytes the card
-//!   had not received from bytes the card wrote.
-//!
-//! The table of title buffers' lock, and the lock of the uploads waiting
-//! ([`first_sends`]), protect what they hold; a host call that makes memory
-//! is made with no such lock held, since the frame's threads wait for
-//! them, and its result is stored under the lock with the entry looked up
-//! again ([`lookup`], [`owned_upload`], `crate::staging`).
-//!
-//! shortcut: only the ranges draws are known to read are brought up to
-//! date (vertex and index buffer views, constant buffers in tables, root
-//! descriptors, buffer views in tables); buffers read through directly
-//! indexed heaps keep what their first use copied.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
@@ -77,8 +35,6 @@ pub(crate) struct Shadow {
     flights: Mutex<Flights>,
     /// The copy's bytes before the submission ran, for the ranges its
     /// shaders write (`pending`), each at its offset in the copy: what the
-    /// GPU wrote differs. Room for the whole copy; only those ranges' bytes
-    /// are set (and read).
     before: Mutex<Option<Vec<u8>>>,
     /// When the copy was last asked for (`crate::host::moment`): a window
     /// outside buffers nothing asked for in a while, and nothing holds, is
@@ -117,17 +73,12 @@ pub(crate) struct Shadow {
     pieces: bool,
     /// Of such a copy: the title's graphics heap fed in the card's memory
     /// (`crate::heapfeed`, [`Shadow::fed_copy`]). Shaped as the copy of
-    /// memory the GPU owns, but its truth is title memory, whose bytes go
-    /// up to it at its making and at each range the title announces
-    /// written; what shaders write stays in it.
     fed: bool,
     /// Of the fed heap: the host heap `buffer` is placed over, for buffers
     /// of the same bytes on another element grid ([`Shadow::on_element`]).
     lines: Option<Lines>,
     /// Of such a copy: a buffer object the CPU writes and the GPU only
     /// reads (`crate::bufobj`). Shaped as the copy of memory the GPU owns,
-    /// but its truth is title memory, whose bytes go up to it at its first
-    /// use and at each close of a write lock on it.
     uploaded: Option<Arc<crate::bufobj::Object>>,
     /// Of a taken buffer's copy: a readback object (`crate::copyback`),
     /// whose ranges the lists declare written are copied back into title
@@ -156,16 +107,10 @@ struct Lines {
 
 /// Bytes of a fed heap's host heap below its copy's buffer: two 64 KiB
 /// lines, from which buffers start before the copy, for typed views in
-/// its first lines off the copy's element grid (12-byte elements move
-/// 4 bytes a line, so two lines below reach every dword) ([`grid_start`]).
 const LEAD: u64 = 2 << 16;
 
 /// For a view `offset` bytes into a copy placed `lead` bytes into its host
 /// heap, with elements of `element` bytes: the heap byte, on a 64 KiB line
-/// and not the copy's own first byte, from which a buffer has the view's
-/// first byte a whole number of elements in. Lines above the copy's start
-/// are tried before those below it, nearest first. `None` if no line up to
-/// the view's byte has it, or `element` is 0.
 fn grid_start(offset: u64, element: u64, lead: u64) -> Option<u64> {
     const LINE: u64 = 1 << 16;
     if element == 0 {
@@ -187,8 +132,6 @@ struct Card {
     staging: ID3D12Resource,
     /// The card side's bytes as they were when the submission's shaders
     /// started, in the card's memory too: made when shader writes are
-    /// first declared for the copy, and compared with the card's side, on
-    /// the card, after each submission that declares some.
     before: Mutex<Option<ID3D12Resource>>,
     /// Offsets of the copy whose bytes changed on the CPU's side and have
     /// not gone to the card's side yet.
@@ -203,52 +146,14 @@ struct Card {
 
 /// Small title buffers' copies (under [`CARD_LEAST`]), alive
 /// (they stay in the PC's memory). Then per frame line (taken): 1/2 copies
-/// asked for (bound, or brought up to date) in the card's memory and in
-/// the PC's only.
 pub(crate) static SMALL: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
 /// Since the last frame line, why `Shadow::merge_under_writes` asked for
 /// a settle: the copy not write-watched, the journal could not say what
-/// the title wrote, no snapshot, more changed runs than a submission
-/// takes for copies in the card's memory.
 pub(crate) static MERGE_SETTLES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 /// The host copies of big title buffers are in the card's own memory
 /// (since one run showed it holds: the BVH skinning list went from 50.5 to
-/// 4.5 ms on the card).
-///
-/// Every host copy was a buffer in the PC's memory that the card reads
-/// and writes over the bus, so that our code can fill it and compare it.
-/// The title's shaders read almost all their buffer data from a few big
-/// title buffers (in the gameplay frame of one run, 190-330 MB of distinct
-/// ranges of the 174 MB heap per list against 0-13 MB elsewhere), and a
-/// skinning dispatch of ONE group of 32 threads took 1.8 ms on the card:
-/// the time of some 170 loads one after the other, not of the
-/// arithmetic.
-///
-/// A title buffer of [`CARD_LEAST`] bytes or more has two
-/// sides. Shaders see `Shadow::buffer`, in the card's memory. The CPU's
-/// side (`Card::staging`, what `Shadow::data` maps) takes title memory as
-/// before, and the ranges that changed in it are copied to the card's side
-/// before each submission (`Host::card_before`). What shaders wrote is
-/// found on the card: after the submission's lists a compute pass of ours
-/// compares each declared range, by 64 KiB piece, with the card side's
-/// bytes from before (`Card::before`), and only the pieces that differ are
-/// fetched and merged into title memory, byte by byte as
-/// [`Shadow::copy_back_with`] does (`Host::card_back`, [`Shadow::card_merge`]).
-/// No snapshot is taken and nothing is compared on the CPU for such a copy.
-///
-/// What it assumes: shaders write a copy only in
-/// ranges declared as written. A write outside them is seen by later
-/// shaders, as before, and goes back to the title the next time a declared
-/// range holds its piece (before: never).
-///
-/// The smallest title buffer whose copy goes to the card's memory, in
-/// bytes. One run's gameplay has ten title buffers of 16 MiB or more, 494
-/// MB, and 1,650 MB of the card's budget free. From 1 MiB up and 1,024 MB
-/// in all ([`CARD_MOST`]; it was 16 and 512): the shader writes of the
-/// smaller buffers are then found by the card's hashes too, and with that
-/// the first room's walls were drawn in every run.
 const CARD_LEAST: u64 = 1 << 20;
 /// The most bytes of copies in the card's memory (their "before" twins not
 /// counted: a copy shaders write takes its size twice).
@@ -287,8 +192,6 @@ pub(crate) fn card_hash_bytes(size: u64) -> u64 {
 
 /// A buffer of `size` bytes in the card's memory for a title buffer's
 /// copy, if the copy is to be there: the size is at least [`CARD_LEAST`]
-/// and below 1 GiB (the compare counts in 32 bits), and the
-/// host has what it takes (`Host::card_ready`).
 fn card_for(size: u64) -> Option<ID3D12Resource> {
     let (least, most) = (CARD_LEAST, CARD_MOST);
     if size < least || size >= 1 << 30 {
@@ -322,26 +225,6 @@ fn card_for(size: u64) -> Option<ID3D12Resource> {
 
 /// The most bytes of windows outside buffers whose copies are buffers in
 /// the card's memory that the CPU maps (a GPU upload heap: write-combined
-/// over the large BAR): 4,096 MB.
-///
-/// Windows hold what draws and dispatches read from the title's own
-/// allocator (root views, vertices, indices, views of memory): one run had
-/// 1,452 of them alive, 5,976 MB, every one in the PC's memory, so every
-/// such read crossed the bus (the walks' page directory, in that memory,
-/// cost the walks 71 ms a frame against 12 in the card's). A mapped window
-/// is one buffer: the refresh copies title memory into it as before, the
-/// stores going over the bus as the card's copies do now ("sent up"), and
-/// shaders read it in the card's memory. Nothing is staged, hashed or sent.
-///
-/// What it needs is that the CPU never reads the copy: the refresh writes
-/// it, and the paths that read a copy are those for shader writes (the
-/// snapshot before a submission, the compare and copy-back after), which
-/// windows do not take (that run: "0.0 MB compared in 0 ranges of windows outside
-/// buffers"; counted on the memory line if one does: it works, slowly),
-/// and diagnostics.
-///
-/// A window is mapped while the bytes are under this number and the card
-/// has room by the layer's budget, as for title buffers (`card_for`).
 const WINDOW_MAPPED_MOST: u64 = 4096 << 20;
 
 /// Mapped windows ([`WINDOW_MAPPED_MOST`]): bytes alive, windows made,
@@ -351,10 +234,6 @@ pub(crate) static MAPPED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 /// Bytes the CPU read from copies mapped in the card's memory (`data` of a
 /// copy with `mapped`, write-combined over the bus) since the last
-/// frame-rate line, by caller: a snapshot of a declared range (0), the
-/// compare of the relay's landing and of a waited-for submission (1,
-/// `find_all`), unused (2), the relay's merge (3), diagnostics (4:
-/// `cpu_side`).
 pub(crate) static MAPPED_READ: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 
 /// Counts `bytes` read by the CPU from a mapped copy, for `caller` of
@@ -365,30 +244,6 @@ fn mapped_read(caller: usize, bytes: usize) {
 
 /// What can lose or spoil bytes shaders wrote between their submission
 /// and its landing, counted since the last frame-rate line (each also said
-/// in a warning, the first few times):
-///
-/// 0. a declared range released (no longer closed to refreshes, its
-///    snapshot free to be given back or taken again) by a landing flight
-///    while another flight still in the air declared it too
-///    (`crate::host`'s landing);
-/// 1. a range a landing flight would have released twice, once as a range
-///    its shaders write and once as a range its card copies write (it is
-///    released once);
-/// 2. a snapshot given back with parts still noted for
-///    [`take_snapshots`] (they would be copied into memory handed to
-///    another copy, and the range compared with nothing);
-/// 3. unused;
-/// 4. a landing's compare or merge of a declared range of a copy in the
-///    PC's memory that found no snapshot: what shaders wrote there is not
-///    put back;
-/// 5. pieces a landing's merge left because title memory was not there
-///    (for a copy in the card's memory: its CPU side took the card's bytes
-///    and title memory did not);
-/// 6. snapshot parts taken by [`take_snapshots`] (for scale);
-/// 7. 4 KiB pieces of our writes into title memory
-///    (`crate::host::write_mapped`) that failed: a page not there, or one
-///    guarded again between its opening and the write
-///    (`crate::watch::our_write`).
 pub(crate) static RACE: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 
 /// Counts one of [`RACE`]'s kinds and, the first eight times of each,
@@ -424,15 +279,6 @@ fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
 
 /// The copies in the card's memory whose CPU side changed since they were
 /// last asked: each with the changed offsets, in order and joined where
-/// they touch. The ranges are taken: the caller copies them to the card's
-/// side (`Host::card_before`).
-///
-/// `sent_as` is the number of the send that takes them
-/// (`crate::host`'s order of the queue): each range is noted with it, in
-/// the same lock that took it, so that a merge of pieces fetched before
-/// that send knows the card did not hold these bytes yet
-/// ([`Shadow::card_merge_relay`]). Notes of sends that every fetch still to
-/// be merged came after are dropped.
 pub(crate) fn card_dirty(sent_as: u64) -> Vec<(Arc<Shadow>, Vec<(usize, usize)>)> {
     let mut out = Vec::new();
     let mut carded = CARDED.lock().unwrap_or_else(|e| e.into_inner());
@@ -476,8 +322,6 @@ pub(crate) fn joined(mut ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
 
 /// A declared range of a copy in the card's memory, as the compare on the
 /// card takes it: its offsets in the copy, its first 64 KiB piece (pieces
-/// are cut at multiples of 64 KiB of title memory; piece 0 holds offset
-/// 0), how many pieces hold it, and where the copy starts in piece 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CardSpan {
     pub(crate) from: u32,
@@ -531,23 +375,6 @@ pub(crate) fn relay_fetched(number: u64) {
 
 /// How many submissions that are not copied back yet declared each range shaders may be writing (range, count, the last
 /// submission that declared it).
-///
-/// Without it a range declared by two flights was one entry, and the end
-/// of the first flight's copy-back removed it while the second was still
-/// writing: the next refresh would have put title bytes over what the
-/// second flight's shaders were writing.
-///
-/// A map by range (one run: a list searched from the start at each of the
-/// 6,900 declarations a frame, with every flight in the air holding its
-/// ranges once the settles were gone).
-/// A copy's ranges shaders may be writing ([`Shadow::writing`]), in the
-/// order declared, with a set of them: whether a range is there already is
-/// asked at every declaration (6,900 a frame in that run), and a list of the
-/// ranges of every flight in the air was searched from the start each
-/// time.
-///
-/// `closed` holds the ranges declared only by [`Shadow::closing`]: closed
-/// to refreshes and with no snapshot (nothing of them is put back).
 #[derive(Default)]
 struct Pending {
     list: Vec<(usize, usize)>,
@@ -628,24 +455,6 @@ impl Flights {
 
 /// The merge of what the card wrote in a stretch of a copy. `now` is what
 /// the card's memory holds there, read once; `was` is the copy's reference
-/// for the stretch (its snapshot, or the CPU's side of a copy in the card's
-/// memory): what the card's memory held when it was last looked at;
-/// `title` is title memory as just read. Every byte the card changed
-/// (`now` differs from `was`) goes into `title`; every other byte of
-/// `title` keeps what was read, so a byte the title wrote and the card did
-/// not keeps the title's value. The runs of changed bytes that title memory
-/// did not already hold are added to `runs`, as (offset in the stretch plus
-/// `at`, bytes): those, and only those, are stored into title memory
-/// ([`store_runs`]). A byte between them is not stored, not even with the
-/// value just read: a title thread may write it between the read and the
-/// store, and nothing excludes it (title writes to write-watched memory
-/// fault nowhere), so the store would undo the title's write.
-///
-/// Nothing is stored into `now`'s source here, and the relay's callers
-/// store nothing there: the card may be writing it for a later flight at
-/// this moment, and a store there, even of the value just read, could undo
-/// that write. Each caller sets the reference itself. (The merge of a
-/// waited-for submission stores the merged stretch back into the copy.)
 fn merge_piece(now: &[u8], was: &[u8], title: &mut [u8], at: usize, runs: &mut Vec<(usize, usize)>) {
     for (a, n) in changed_runs(now, was) {
         let (card, title) = (&now[a..a + n], &mut title[a..a + n]);
@@ -658,22 +467,6 @@ fn merge_piece(now: &[u8], was: &[u8], title: &mut [u8], at: usize, runs: &mut V
 
 /// Stores the runs of a merge ([`merge_piece`]) into title memory: `runs`
 /// are (offset, bytes) in `bytes`, whose offset 0 is title address `start`,
-/// in order. One [`crate::watch::our_write`] over the runs' cover, from the
-/// first run's first byte to the last run's last: the notices of a layer
-/// write (final ranges, buffer objects, the title's textures, the fed heap)
-/// and the opening of the guarded blocks are made once for the cover, under
-/// one hold of the guards' lock, and the runs are written one by one
-/// inside it. The notices over the cover are more than was stored, never
-/// less: each only makes its consumer take title memory again. The bytes
-/// between runs are not written, so the kernel's write watch marks only
-/// the pages of runs; a title write between them marks its own.
-///
-/// What it costs: one kernel write (`crate::host::write_mapped`) per run,
-/// all of them inside the one hold of the guards' lock, which a title
-/// write to a guarded block anywhere waits for. A stretch of values the
-/// card changed in some bytes and not others (floats whose high byte
-/// stays) is a run every few bytes ([`STORED`] counts them). The bytes
-/// stored.
 fn store_runs(start: usize, bytes: &[u8], runs: &[(usize, usize)]) -> usize {
     let (Some(&(first, _)), Some(&(last, n))) = (runs.first(), runs.last()) else {
         return 0;
@@ -725,8 +518,6 @@ static POOL: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
 
 /// An empty buffer with room for `n` bytes, from the pool if it has one
 /// of about that size: a small copy's snapshot took the 174 MB buffer kept
-/// for the big heap's, which then got another, until eight of them were
-/// reserved (1.4 GB in one run).
 fn pooled(n: usize) -> Vec<u8> {
     let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
     let most = n.saturating_mul(4).max(1 << 20);
@@ -749,8 +540,6 @@ const SNAPSHOT_POOL_KEPT: usize = 64 << 20;
 
 /// Returns a snapshot buffer to the pool: refuses zero-capacity buffers and
 /// single buffers larger than [`SNAPSHOT_POOL_KEPT`], keeps at most 8 buffers
-/// totaling at most [`SNAPSHOT_POOL_KEPT`] bytes, and drops evictions outside
-/// [`POOL`]'s lock.
 fn give_back(v: Vec<u8>) {
     if v.capacity() == 0 || v.capacity() > SNAPSHOT_POOL_KEPT {
         return;
@@ -819,24 +608,6 @@ const PIECE: usize = 64 << 10;
 
 // The snapshots of a submission's shader-written ranges, and the compare
 // that finds what the shaders wrote, run on several threads across ranges.
-//
-// Both ran range by range on the submitting thread, a range on several
-// threads only if it was 16 MiB or more. The ranges left on the CPU's side
-// since the big buffers went to the card are small and many: in one run,
-// 7,024 declared ranges a frame, 375 MB of them compared after the card
-// ran in 563 pieces of work, none of 16 MiB: 51 ms a frame of snapshots
-// and 35 ms of comparing, one thread, bound by one core's memory speed.
-//
-// So a submission's snapshots are noted as it is prepared
-// and taken together when its refreshes are done, just before it goes to
-// the card ([`take_snapshots`]), and the compares of everything declared
-// run together after the card ([`find_all`]), both cut into pieces of
-// work of about 1 MiB for a few threads that are kept ([`wide`]). The
-// bytes taken and the bytes compared are the same ones: a range's bytes
-// cannot change between the moment it is declared and the end of the
-// preparing (a declared range is left alone by every refresh, the title's
-// own copies write title memory and not the copy, and the card runs the
-// lists only afterwards).
 
 type Job = Box<dyn FnOnce() + Send>;
 
@@ -867,9 +638,6 @@ pub(crate) fn wide_behind() {
 
 /// Since the last frame-rate line, of [`wide`] calls of more than one job:
 /// calls of the submitting side and their wall time (microseconds), the
-/// time those callers waited for the kept threads after their own jobs;
-/// the same for calls from behind ([`wide_behind`]); jobs of another call
-/// run by a caller.
 static WIDE_POOL: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 
 /// [`WIDE_POOL`], taken.
@@ -1040,12 +808,6 @@ pub(crate) fn gaps_stats() -> [u64; 2] {
 
 /// Diagnostics, since the last frame-rate line, of [`Shadow::writing`]:
 /// calls (0), declared ranges they found in the copy (1), microseconds
-/// waiting for the lock of `pending` (2), of the flights' counts (3), of
-/// `before` (4), (5 unused); snapshot buffers made (6) and
-/// the microseconds that took (7); [`take_snapshots`] calls (8) and their
-/// microseconds (9); bytes noted for snapshots (10); flights' counted
-/// ranges the calls found (11); calls that found the snapshot's memory
-/// without `before`'s lock (12).
 #[cfg(feature = "diagnostics")]
 static SNAP_STATS: [AtomicU64; 13] = [const { AtomicU64::new(0) }; 13];
 
@@ -1123,8 +885,6 @@ fn copy_jobs(copies: Vec<(usize, usize, usize)>) -> Vec<Job> {
 
 /// For each of `work` (a copy not in the card's memory
 /// and a range `[address, end)` its shaders may have written, declared and
-/// not yet done), the 64 KiB pieces that differ from the snapshot, as
-/// [`Shadow::copy_back_with`] takes them; found on several threads.
 pub(crate) fn find_all(work: &[(Arc<Shadow>, usize, usize)]) -> Vec<Vec<(usize, usize)>> {
     let _zone = mivc_tracy::zone!("what shaders wrote: find changed pieces");
     let scans = work
@@ -1153,10 +913,6 @@ pub(crate) fn find_all(work: &[(Arc<Shadow>, usize, usize)]) -> Vec<Vec<(usize, 
 
 /// For each of `scans` (where a copy's bytes are, where its snapshot's
 /// are, the title address the copy starts at, offsets from and to): the
-/// 64 KiB pieces (cut at multiples of 64 KiB of title memory, as
-/// [`Shadow::differing`] cuts them) of `[from, to)` whose bytes differ, as
-/// (offset, bytes) in order. On several threads ([`wide`]), in pieces of
-/// work of about [`WIDE_JOB`] bytes that hold whole pieces.
 fn find_pieces(scans: Vec<(usize, usize, usize, usize, usize)>) -> Vec<Vec<(usize, usize)>> {
     // What a job finds: (which scan, its place among that scan's jobs, the
     // pieces).
@@ -1181,9 +937,6 @@ fn find_pieces(scans: Vec<(usize, usize, usize, usize, usize)>) -> Vec<Vec<(usiz
                 while at < to {
                     let n = (PIECE - (start + at) % PIECE).min(to - at);
                     // SAFETY: inside the copy's mapping and its snapshot
-                    // (which holds the copy's bytes at the copy's offsets);
-                    // nothing writes either while a submission's results
-                    // are compared.
                     let (now, old) = unsafe {
                         (
                             std::slice::from_raw_parts((data + at) as *const u8, n),
@@ -1236,15 +989,10 @@ fn find_pieces(scans: Vec<(usize, usize, usize, usize, usize)>) -> Vec<Vec<(usiz
 
 /// Since the last frame-rate line, of the shader-written ranges looked for
 /// on the CPU (copies not in the card's memory): bytes snapshotted in
-/// windows outside buffers and in title buffers' copies; bytes compared in
-/// windows, in buffers' copies, and of those in copies of 1 MiB or more;
-/// ranges compared in windows and in buffers' copies.
 static BACK_CLASS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 
 /// For the frame-rate line: where the CPU's search for shader writes goes
 /// (per frame). A copy of a title buffer can go to the card's memory,
-/// where the card does the search ([`CARD_LEAST`]); a
-/// window outside buffers cannot as the code stands.
 pub(crate) fn back_line(frames: f64) {
     #[cfg(feature = "diagnostics")]
     {
@@ -1281,13 +1029,6 @@ pub(crate) fn back_line(frames: f64) {
 
 /// What [`Shadow::copy_back_with`] does with a piece that differs from the
 /// snapshot: `host` is the copy's bytes there, `old` the snapshot's. From
-/// the first byte that differs to the last, title memory is read into
-/// `title` (scratch, sized to that stretch) by `read` (the stretch's offset
-/// in the piece, where to), the GPU's bytes are put in ([`merge_piece`])
-/// and `host` takes the result. The stretch's offset in the piece, with
-/// `runs` (scratch) holding the runs to store, as offsets in the stretch
-/// (the bytes are `title`'s); none if nothing differs or title memory is
-/// not there.
 fn back_piece(
     host: &mut [u8],
     old: &[u8],
@@ -1440,8 +1181,6 @@ pub(crate) fn owned_copies() -> [u64; 3] {
 
 /// For the alias pool's line (`crate::regions::log_pool`): the copies of
 /// memory the GPU owns that start in `[from, to)` and are not taken
-/// buffers' ([`Shadow::owned`]), each once: its title memory (start,
-/// length) and whether it is a window outside buffers. Read only.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn owned_in(from: u64, to: u64) -> Vec<(u64, u64, bool)> {
     let mut seen = std::collections::HashSet::new();
@@ -1565,11 +1304,6 @@ pub(crate) fn windows() -> [u64; 3] {
 
 /// For the memory line, of the windows alive: the bytes of their pages
 /// ever copied from title memory (the rest of each window is memory the
-/// host zeroed and nothing read: what a window made no bigger than what is
-/// read would not hold); the windows a descriptor slot shows and their
-/// bytes (they stay until the title writes the slot again); the windows a
-/// list or a pass over the heap holds and their bytes; and the windows
-/// asked for without a length (root views) and their bytes.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn window_use() -> [u64; 7] {
     let mut out = [0u64; 7];
@@ -1594,21 +1328,8 @@ pub(crate) fn window_use() -> [u64; 7] {
     out
 }
 
-/// Lets go of the copies of windows outside buffers that nothing names any
-/// more. They were never freed, and the world's streaming keeps asking for
-/// new ones: 648 windows (2.8 GB) when the cutscene began, 974 (4.3 GB)
-/// eight minutes later. A window goes when
-/// - only the table of windows holds its copy: no list not yet reset reads
-///   or writes it, no pass over the heap keeps its range, no submission is
-///   comparing it;
-/// - only the copy holds its host buffer: no descriptor slot views it (a
-///   slot keeps the buffer it views, `HostHeap::kept`), so no draw can read
-///   it through a slot made earlier;
-/// - nothing asked for it for `IDLE_MS` and `IDLE_FRAMES` frames.
-///
-/// The next read of that memory makes a new copy and copies the window
-/// again. Called before a submission starts, by the thread that submits.
 // --- Batched Idle Shadow Releases ---
+/// Lets go of the copies of windows outside buffers that nothing names any
 
 pub(crate) fn let_go_idle() {
     let_go_idle_from(&LOOSE, &CARDED, idle_window_test, retire_idle);
@@ -1689,11 +1410,6 @@ fn batch_shadow_chunks<T>(items: Vec<T>, len_of: impl Fn(&T) -> u64, mut emit: i
 
 /// Of windows outside buffers, each given as its copy (the `Arc`'s
 /// address), its bytes, the holders of the `Arc` and the references on its
-/// host buffer, each copy once: how many there are and their bytes; those
-/// something holds beside their table (a list not yet reset, a pass over
-/// the heap, a numbering of `crate::memory`) and their bytes; those a view
-/// slot shows (a slot keeps the buffer it views) and their bytes. The last
-/// two are what [`let_go_idle`] leaves however long nothing asked for them.
 fn windows_held(windows: impl Iterator<Item = (usize, u64, usize, u32)>) -> [u64; 6] {
     let mut seen = std::collections::HashSet::new();
     let mut out = [0u64; 6];
@@ -1717,8 +1433,6 @@ fn windows_held(windows: impl Iterator<Item = (usize, u64, usize, u32)>) -> [u64
 
 /// Every build's memory line, once a minute and at the first report: the
 /// process's memory beside what of the layer's grows with the time played
-/// and what keeps it (a run whose memory grows for hours says here which of
-/// these grew with it).
 pub(crate) fn memory_line() {
     const EVERY_MS: u64 = 60_000;
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -1845,8 +1559,6 @@ impl Shadow {
 
     /// Bytes from a title address to the end of the host buffer: a copy in
     /// the card's memory is made on 64 KiB ([`Shadow::owned_copy`],
-    /// [`Shadow::uploaded_copy`]), so a view the host wants on 256 bytes
-    /// has room past the title's last byte.
     pub(crate) fn room(&self, address: u64) -> u64 {
         let width = if self.owned { self.len.next_multiple_of(1 << 16) } else { self.len };
         (self.start + width).saturating_sub(address)
@@ -1881,11 +1593,6 @@ impl Shadow {
 
     /// A use by `list` of `len` bytes at `address` of a copy it asked for
     /// already ([`Shadow::refresh`]) with nothing emptied since
-    /// (`HostList::refresh_key`): the list holds the copy and brings it up
-    /// to date, so what is left of the ask is the window's use noted
-    /// ([`Shadow::used_again`]) and, for a buffer object's copy, the list's
-    /// use of it while a write lock on it is open (a lock may open between
-    /// two uses).
     pub(crate) fn used_by(self: &Arc<Self>, list: &HostList, address: u64, len: u64, ask: crate::askwhy::Ask) {
         self.used_again();
         if let Some(object) = &self.uploaded
@@ -1926,8 +1633,6 @@ impl Shadow {
 
     /// Diagnostics (the bind path's repeat check, `crate::draw`): whether
     /// [`Shadow::refresh`] of `len` bytes at `address` in `list` would push
-    /// nothing now: the list asked it since its refreshes were last emptied,
-    /// or holds this copy whose card buffer is the layer's.
     #[cfg(feature = "diagnostics")]
     pub(crate) fn refresh_asked(self: &Arc<Self>, list: &HostList, address: u64, len: u64) -> bool {
         if self.owned {
@@ -1939,28 +1644,17 @@ impl Shadow {
 
     /// Whether the copy's card buffer is the layer's own (memory the GPU
     /// owns, a buffer of pieces, and unlike [`Shadow::owned`] also a buffer
-    /// object's copy and the fed heap): what a list needs of it is only
-    /// that the list holds it ([`Shadow::owned_use`]).
     pub(crate) fn only_held(&self) -> bool {
         self.owned
     }
 
     /// An ask of `list` for `asked` bytes at `address` (by `ask`) of a copy
     /// whose card buffer is the layer's ([`Shadow::only_held`]): nothing to
-    /// bring up to date; the copy, and with it its buffer, lives until the
-    /// list is reset, and the submission's plan counts it as read by the
-    /// list (`HostList::hold_copy`, once per list). Whether this was the
-    /// list's first hold of it. A buffer object's copy also notes the use
-    /// if a write lock on the object is open now: a list's read of it under
-    /// an open lock is asked here, or follows an ask in the same list made
-    /// while that lock was open (`crate::bufobj::opened`).
     pub(crate) fn owned_use(self: &Arc<Self>, list: &HostList, address: u64, asked: u64, ask: crate::askwhy::Ask) -> bool {
         let len = asked.min(self.start + self.len - address);
         let first = list.hold_copy(self);
         // A buffer object's copy: its truth is title memory, which is not
         // the GPU's. A list that uses it while a write lock on it is open is
-        // noted (the open-lock count), and the first use of each list said
-        // to the open-lock diagnostic of the two watched rings.
         if let Some(object) = &self.uploaded {
             if object.lock_open() && list.note_open_use(object) {
                 #[cfg(feature = "diagnostics")]
@@ -1988,9 +1682,6 @@ impl Shadow {
 
     /// Brings exactly `len` bytes at `address` up to date when `list` is
     /// submitted, copied whole from title memory with nothing asked of the
-    /// guards or the write watch ([`Shadow::take_exact`]): a root view read
-    /// by the engine's size (`crate::rootsize`). Keeps the copy alive until
-    /// the list is reset.
     pub(crate) fn refresh_exact(self: &Arc<Self>, list: &HostList, address: u64, len: u64, ask: crate::askwhy::Ask) {
         let _zone = mivc_tracy::zone_fine!("mirror: exact refresh asked");
         if self.owned {
@@ -2054,9 +1745,6 @@ impl Shadow {
 
     /// The host copy object of a buffer of pieces (`crate::pieces`):
     /// `buffer` holds the pieces at addresses `[start, start + len)` (`start`
-    /// on 64 KiB), and the copy is memory the GPU owns, as
-    /// [`Shadow::owned_copy`]'s, with no page of it noted and not counted
-    /// with the copies.
     pub(crate) fn pieces(buffer: ID3D12Resource, start: u64, len: u64) -> Shadow {
         // SAFETY: a live buffer.
         let gpu = unsafe { buffer.GetGPUVirtualAddress() };
@@ -2076,17 +1764,6 @@ impl Shadow {
 
     /// The host copy of `[start, start + len)`, memory the GPU owns
     /// (`crate::regions::owned`): a buffer in the card's memory of the
-    /// copy's size on 64 KiB, made zeroed, that no CPU maps. Shaped as a
-    /// copy so that everything that binds, views or keeps one works on it
-    /// unchanged; what copies does nothing ([`Shadow::refresh`],
-    /// [`Shadow::gpu_writes`], [`Shadow::update`]).
-    ///
-    /// A buffer of the title's alias pool is placed in the pool's heap
-    /// where its host copies share memory (`crate::poolheap`): its bytes
-    /// are then another resource's outside its own passes, as on the
-    /// console, and it is not zeroed. Another copy of 1 MiB or less is
-    /// placed in a heap shared with other such copies, in a range never
-    /// placed before (`crate::ownedslab`), so it is still zeroed.
     fn owned_copy(start: u64, len: u64, window: bool) -> Option<Shadow> {
         let size = len.next_multiple_of(1 << 16);
         let pooled = if window { None } else { crate::poolheap::buffer(start as usize, size) }.and_then(|(heap, offset)| {
@@ -2142,22 +1819,12 @@ impl Shadow {
 
     /// Whether the memory is the GPU's (`crate::regions::owned`): the
     /// copy is the only holder of its bytes, in the card's memory. Not a
-    /// buffer object's copy ([`Shadow::uploaded_copy`]) nor the fed heap
-    /// ([`Shadow::fed_copy`]): they have that shape, but title memory holds
-    /// their bytes too, and the layer's readers read them there.
     pub(crate) fn owned(&self) -> bool {
         self.owned && self.uploaded.is_none() && !self.fed
     }
 
     /// The title's graphics heap fed (`crate::heapfeed`): a buffer in the
     /// card's memory of the heap's title buffer's size on 64 KiB, made
-    /// zeroed, that no CPU maps, placed over a host heap of its own
-    /// ([`Shadow::on_element`] places more in it). Shaped as [`Shadow::owned_copy`]'s, so that
-    /// everything that binds, views or keeps a copy works on it unchanged:
-    /// nothing refreshes it, guards it, compares it or copies it back
-    /// ([`Shadow::refresh`], [`Shadow::gpu_writes`], [`Shadow::update`]);
-    /// its bytes go up from title memory through the feed. Not counted with
-    /// the copies of memory the GPU owns.
     fn fed_copy(start: u64, len: u64) -> Option<Shadow> {
         let size = len.next_multiple_of(1 << 16);
         let (buffer, heap) = host()?.uav_buffer_in_heap(crate::hostmem::Pool::FedHeap, size, LEAD)?;
@@ -2180,36 +1847,6 @@ impl Shadow {
 
     /// A host buffer showing the copy's bytes in which title address
     /// `address` lies a whole number of `element`s from the buffer's first
-    /// byte: the buffer, the offset of `address` in it, and its bytes.
-    /// `None` if the copy has no such buffer.
-    ///
-    /// A host typed buffer view begins a whole number of elements into its
-    /// buffer (`FirstElement`); the console's begins at any address on 4
-    /// bytes. The title's views of 12-byte elements (R32G32B32: the entity
-    /// boxes `CS_ShadowTileClassify` reads, which the title puts on a
-    /// transient page on 16 bytes each frame) are so on an element of the
-    /// copy's buffer one time in three, and the other two the view read
-    /// nothing. A buffer placed in the same host heap 64 KiB further moves
-    /// the grid by 65,536 mod 12 = 4 bytes, so a buffer from the heap's 0th,
-    /// 1st or 2nd line has such a view on an element.
-    ///
-    /// The fed heap's copy is placed in a heap of the layer's for this
-    /// ([`Shadow::fed_copy`]), [`LEAD`] bytes up: the buffers from its other
-    /// lines take no memory and show the copy's bytes, which
-    /// reach the card through the copy's own buffer alone (the feed's
-    /// copies, in submissions of their own ahead of the lists'; shaders'
-    /// writes). No aliasing barrier is recorded between a list's write
-    /// through the copy's buffer and its read of the same bytes through
-    /// one of these, which D3D12 asks for of overlapping placed resources
-    /// within one submission: the host is taken to read a buffer's bytes
-    /// where they lie.
-    ///
-    /// A view in the copy's first lines has no line above the copy's start
-    /// below it: its buffer starts in the [`LEAD`] lines below the copy,
-    /// whose bytes no view reads (a view begins in the copy). Every other
-    /// copy is a buffer of its own with no heap to place in: its views off
-    /// its elements are left null. Unordered views off an element are not
-    /// made here at all (`crate::descriptor::host` `buffer_uav`).
     pub(crate) fn on_element(&self, address: u64, element: u64) -> Option<(ID3D12Resource, u64, u64)> {
         let lines = self.lines.as_ref()?;
         let offset = address.checked_sub(self.start)?;
@@ -2270,8 +1907,6 @@ impl Shadow {
 
     /// The copy of the buffer object `object` (`crate::bufobj`): as
     /// [`Shadow::owned_copy`]'s, a buffer in the card's memory of the
-    /// object's size on 64 KiB, made zeroed, that no CPU maps; counted
-    /// apart from the copies of memory the GPU owns.
     fn uploaded_copy(object: Arc<crate::bufobj::Object>) -> Option<Shadow> {
         let (start, len) = (object.start as u64, object.len as u64);
         let size = len.next_multiple_of(1 << 16);
@@ -2299,13 +1934,6 @@ impl Shadow {
 
     /// Shaders of `list` may write `[address, address + len)` of the copy
     /// (unordered access): after the list's submission has run, the range
-    /// is copied back into title memory, where the title reads it; until
-    /// then no refresh copies title memory over it. Call after the
-    /// [`Shadow::refresh`] that gives the shaders the title's data.
-    ///
-    /// shortcut: what shaders wrote is found by keeping the range's bytes
-    /// before the submission (a copy per declared range and submission);
-    /// a GPU-side dirty mask would save that if big ranges make it slow.
     #[track_caller]
     pub(crate) fn gpu_writes(self: &Arc<Self>, list: &HostList, address: u64, len: u64) {
         let _zone = mivc_tracy::zone_fine!("mirror: shader writes declared");
@@ -2344,19 +1972,6 @@ impl Shadow {
 
     /// At submission: a card copy of a flight writes `[address, address +
     /// len)` of this copy from another copy's bytes (`crate::host`'s
-    /// refreshes done on the card, its `Closed` ranges). As [`Shadow::writing`]
-    /// for refreshes (they leave the range alone until the flight lands)
-    /// and for the flights' counts, but with no snapshot: nothing of such a
-    /// range is put back into title memory, and the title's bytes are not
-    /// put in beside it either ([`Shadow::merge_under_writes`]: the card
-    /// copy would write over them).
-    ///
-    /// Five runs: these ranges were declared with `writing`, and in
-    /// windows mapped in the card's memory ([`WINDOW_MAPPED_MOST`]) its
-    /// snapshot read them over the bus, write-combined:
-    /// under 1 MB a frame took the snapshots from 2.3 ms (a run that had no
-    /// such ranges) to 26-120 ms, 62% of the submitting thread (a run's
-    /// profile: `copy_jobs` in `take_snapshots`, the loads of the copy).
     pub(crate) fn closing(&self, address: usize, len: usize) {
         if self.owned {
             return;
@@ -2373,12 +1988,6 @@ impl Shadow {
 
     /// At submission, after the range's refresh: a submitted list's shaders
     /// write this range. Its bytes are kept to tell later what the GPU wrote:
-    /// one snapshot per copy and submission, each byte taken once, when the
-    /// first range holding it is declared (the world declares overlapping
-    /// views of its 174 MB heap dozens of times, from different offsets: a
-    /// snapshot grown to cover each was copied whole every time), in reused
-    /// memory (fresh snapshots cost ~2.3 million page faults per world
-    /// frame).
     pub(crate) fn writing(&self, address: usize, len: usize) {
         if self.owned {
             return;
@@ -2463,9 +2072,6 @@ impl Shadow {
         let at = snapshot.as_mut_ptr() as usize;
         // Noted, and taken with the submission's other snapshots when its
         // refreshes are done (`take_snapshots`): the range is declared from
-        // here on, so nothing changes its bytes before then. The snapshot's
-        // memory stays where it is until the range is done with
-        // (`copy_back_done`).
         #[cfg(feature = "diagnostics")]
         SNAP_STATS[10].fetch_add(taken as u64, Ordering::Relaxed);
         let mut snaps = SNAPS.lock().unwrap_or_else(|e| e.into_inner());
@@ -2475,18 +2081,6 @@ impl Shadow {
 
     /// After the submission ran: copies the bytes its shaders wrote back
     /// into title memory (unmapped pages left alone), and only those: the
-    /// title's threads write the same buffers while the GPU runs (its
-    /// command memory shares the big GPU heap with what shaders write), and
-    /// putting back the copy's older bytes there broke the title's own
-    /// records (a fence list read as -1, title+0x4e9b54a). So not the
-    /// title's bytes either, as they were read a moment before: only the
-    /// runs of bytes the GPU changed are stored ([`merge_piece`],
-    /// [`store_runs`]). Returns the bytes
-    /// written. The range must lie in ranges declared with
-    /// [`Shadow::writing`] and not yet done: `Host::execute` passes the
-    /// union of a submission's ranges, each byte once, then calls
-    /// [`Shadow::copy_back_done`]. `found` is the pieces of the range that
-    /// differ from the snapshot, found beforehand ([`find_all`]).
     pub(crate) fn copy_back_with(&self, address: usize, len: usize, found: Vec<(usize, usize)>) -> usize {
         let _zone = mivc_tracy::zone!("what shaders wrote: copy back");
         // (Memory the GPU owns has no declared ranges to put back.)
@@ -2532,9 +2126,6 @@ impl Shadow {
             }
             // Our write shows as a title write at the copy's next refresh,
             // which copies those pages once more (some dozens of MB a
-            // frame). Asking about the whole range here, to note them
-            // current, cost more: 19-31 askings a frame over 110-174 MB of
-            // view memory, each a walk of its guards.
             #[cfg(feature = "diagnostics")]
             crate::copystat::add(crate::copystat::C::BackSyncUs, syncing.elapsed().as_micros() as u64);
         }
@@ -2556,8 +2147,6 @@ impl Shadow {
 
     /// The relay: the declared range `[address, address + len)` of a copy
     /// in the PC's memory is about to be looked through
-    /// (`crate::shadow::find_all`) by the thread that settles: counted as
-    /// [`Shadow::copy_back_with`] counts it.
     pub(crate) fn relay_compared(&self, address: usize, len: usize) {
         let (from, to) = self.inside(address, len);
         self.compared(from, to);
@@ -2565,17 +2154,6 @@ impl Shadow {
 
     /// The relay, for a copy in the PC's memory: offsets `[at, at + n)`
     /// are a 64 KiB piece of a declared range that differed from the
-    /// snapshot when it was looked through. What the card wrote there
-    /// since the snapshot was last brought up goes into title memory, those
-    /// bytes only ([`merge_piece`]), and the stretch from the first to the
-    /// last of them into the snapshot, so that the next flight's merge
-    /// finds only what the card writes from now on.
-    /// The copy is read once and never written: a later flight's shaders
-    /// may be writing it at this moment. Under the snapshot's lock, which
-    /// [`Shadow::merge_under_writes`] holds while it reads title memory
-    /// and puts the title's bytes into the copy and the snapshot: the two
-    /// never see each other half done. `now` and `title` are scratch
-    /// memory. Returns the bytes written to title memory.
     pub(crate) fn relay_merge(&self, at: usize, n: usize, now: &mut Vec<u8>, title: &mut Vec<u8>) -> usize {
         let start = self.start as usize;
         if self.card.is_some() || self.owned || n == 0 || at + n > self.len as usize {
@@ -2600,9 +2178,6 @@ impl Shadow {
             now.set_len(n);
         }
         // SAFETY: the snapshot's allocation holds the copy's length
-        // (`writing`), and these offsets are in a range declared and not
-        // done with, whose bytes it holds; nothing else touches them
-        // without the lock held here.
         let held = unsafe { std::slice::from_raw_parts_mut(before.as_mut_ptr().add(at), n) };
         let Some(first) = first_difference(now, held) else {
             return 0;
@@ -2627,12 +2202,6 @@ impl Shadow {
 
     /// After [`Shadow::copy_back_with`] of a submission's ranges: every submitted
     /// step that declared one of `ranges` (`(address, end)`, as declared) is
-    /// done with it (one submission runs at a time), and the snapshot with
-    /// the last range.
-    ///
-    /// Several submissions may hold a range: `ranges` are
-    /// those of one of them (each once), and a range is done with when the
-    /// last submission that declared it is ([`Flights`]).
     pub(crate) fn copy_back_done(&self, ranges: &[(usize, usize)]) {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         let free = self.flights.lock().unwrap_or_else(|e| e.into_inner()).done(ranges);
@@ -2681,16 +2250,6 @@ impl Shadow {
 
     /// Whether [`Shadow::update`] of `[address, address + len)` would leave
     /// title bytes behind, and why: a range shaders may be writing holds a
-    /// page the title wrote since the copy last took it. The answer comes
-    /// from the write-watch journal alone, as the submission's one asking
-    /// left it (`crate::watch::asked`); where the journal cannot say it is
-    /// yes. A page the copy never took whole counts as written if the title
-    /// ever wrote it. Why: 0 the memory
-    /// is not write-watched, 1 the submission's asking did not cover the
-    /// range (view memory that is guarded and not write-watched), 2 the
-    /// journal has a page there that the title wrote since the copy took
-    /// it (whole 64 KiB pages: the title may have written other bytes of
-    /// the page than the declared ones).
     pub(crate) fn stale_why(&self, address: usize, len: usize) -> Option<usize> {
         let (start, end) = (self.start as usize, (self.start + self.len) as usize);
         let (from, to) = (address.max(start), (address + len).min(end));
@@ -2724,20 +2283,6 @@ impl Shadow {
 
     /// Where [`Shadow::stale_why`] says yes: puts the bytes the
     /// title changed into the copy, in the ranges shaders may be writing,
-    /// and only those bytes, so that what the shaders write beside them
-    /// stays (`crate::host::late`). For each page of such a range
-    /// that the title wrote since the copy last took it, title memory as
-    /// it is now is compared with what the copy held when the range was
-    /// given to the shaders: the copy's CPU side for a copy in the card's
-    /// memory (the changed runs go up before the next submission, each a
-    /// copy of its own bytes, `runs_left` of them at most), the snapshot
-    /// for the others (the changed bytes go into the copy and into the
-    /// snapshot, so the compare after the card ran takes them for the
-    /// title's and not the shaders').
-    ///
-    /// Whether the caller must still settle the flights: the journal
-    /// cannot say what was written, a snapshot is missing, or `runs_left`
-    /// ran out. Pages done before that stay done.
     pub(crate) fn merge_under_writes(&self, address: usize, len: usize, runs_left: &mut usize) -> bool {
         let (start, end) = (self.start as usize, (self.start + self.len) as usize);
         let (from, to) = (address.max(start), (address + len).min(end));
@@ -2768,10 +2313,6 @@ impl Shadow {
         for (a, e) in busy {
             // As the refresh itself asks (`update_free`): the journal if
             // the submission's asking covered the range, else the kernel,
-            // else the guards. The journal alone said nothing for copies
-            // of view memory, which is guarded and not write-watched, and
-            // those were all of one run's cases: the flights were settled
-            // 4-5 times a frame for "0 pages looked at".
             let Some((now, written)) = crate::watch::writes(a, e) else {
                 MERGE_SETTLES[1].fetch_add(1, Ordering::Relaxed);
                 return true;
@@ -2793,12 +2334,6 @@ impl Shadow {
                 let title = &mut title[..n];
                 // The lock of the copy's reference (the snapshot, or the
                 // CPU's side of a copy in the card's memory), from before
-                // title memory is read until the title's bytes are in: with
-                // the copy-back on its own thread (the module's notes) that thread
-                // puts what the card wrote into title memory and into the
-                // reference under the same lock, and a page read before
-                // such a merge and compared after it would take the card's
-                // bytes for the title's.
                 let mut before = self.before.lock().unwrap_or_else(|e| e.into_inner());
                 // A page that is not there is left as it is, and looked at
                 // again next time.
@@ -2927,11 +2462,6 @@ impl Shadow {
 
     /// [`Shadow::update`] of `gaps` (in order, apart; where no shader
     /// writes) when final ranges lie there (`crate::finals::refresh`):
-    /// their parts the copy does not hold at their generation are copied,
-    /// the others left alone with nothing asked, and the rest of each gap
-    /// is brought up to date as
-    /// [`Shadow::update_free`] does ([`Shadow::update_pieces`]). `None`
-    /// (nothing done) if no final range meets a gap.
     fn update_final(&self, gaps: &[(usize, usize)]) -> Option<usize> {
         let mut any = false;
         let mut bytes = 0;
@@ -2966,12 +2496,6 @@ impl Shadow {
 
     /// Brings `pieces` (in order, apart; each with the gap of
     /// [`Shadow::update`] it lies in) up to date as [`Shadow::update_free`]
-    /// does, where the rest of their gaps is final ranges just brought up
-    /// to date. The pieces of a gap whose pages meet are one asking of the
-    /// write watch or the guards; a final range that covers a whole page
-    /// between two pieces splits them, and its pages are not asked about. A
-    /// page is noted copied if its gap holds all of it that is in the copy:
-    /// the bytes of it outside the pieces are final and in the copy.
     fn update_pieces(&self, pieces: &[(usize, usize, (usize, usize))]) -> usize {
         let mut bytes = 0;
         let mut i = 0;
@@ -3017,9 +2541,6 @@ impl Shadow {
 
     /// [`Shadow::copy_stale`] of the pieces of one asking (in order, apart,
     /// in the gap `span`): which pages are stale is decided for all of
-    /// them before any page is noted, so a page two pieces share is copied
-    /// in both; a page is noted copied at `now` if `span` holds all of it
-    /// that is in the copy.
     fn copy_stale_pieces(&self, pieces: &[(usize, usize)], span: (usize, usize), now: u64, written: &[(usize, u64)]) -> usize {
         let base = self.start as usize / PAGE;
         let (start, end) = (self.start as usize, (self.start + self.len) as usize);
@@ -3169,12 +2690,6 @@ impl Shadow {
 
     /// At submission, the ranges of title memory a submission's lists read
     /// through views of the engine's size (`crate::rootsize`), in any
-    /// order: each is copied whole ([`Shadow::take_exact`]) but where
-    /// shaders of a submission not yet copied back may be writing (those
-    /// parts are left as [`Shadow::update`] leaves them), and where final
-    /// ranges the copy holds lie (`crate::finals`).
-    /// Returns the ranges after joining, the bytes copied and the bytes
-    /// left alone under shader writes.
     pub(crate) fn take_exact(&self, ranges: &[(usize, usize)]) -> (usize, usize, usize) {
         if self.owned {
             return (0, 0, 0);
@@ -3262,9 +2777,6 @@ impl Shadow {
 
     /// Shader writes are declared for a copy in the card's memory: makes
     /// its "before" twin with `make` (bytes to buffer) if it has none.
-    /// Whether one was made now: the caller fills it, whole, from the
-    /// card's side before the submission's lists run. Without one (no
-    /// memory) every piece of a declared range is fetched.
     pub(crate) fn card_make_before(&self, make: impl FnOnce(u64) -> Option<ID3D12Resource>) -> bool {
         let Some(card) = &self.card else {
             return false;
@@ -3309,14 +2821,6 @@ impl Shadow {
 
     /// After a submission, for a copy in the card's memory: `gpu` is what
     /// the card's side holds at offset `at` on, in a piece the compare
-    /// found differing. The bytes shaders wrote (those that differ from the
-    /// CPU's side, which is what the card's side held when they started)
-    /// go into title memory, those bytes only, as
-    /// [`Shadow::copy_back_with`] puts them; the CPU's side takes the
-    /// stretch from the first to the last of them merged (the title's
-    /// bytes as read between them) and sends it up before the next
-    /// submission. `title` is scratch memory.
-    /// Returns the bytes written to title memory.
     pub(crate) fn card_merge(&self, at: usize, gpu: &[u8], title: &mut Vec<u8>) -> usize {
         let start = self.start as usize;
         if self.card.is_none() || at + gpu.len() > self.len as usize {
@@ -3354,22 +2858,6 @@ impl Shadow {
 
     /// The relay, for a copy in the card's memory: `gpu` is what the
     /// card's side held at offset `at` on when a fetch sent after send
-    /// `fetched_after` (`crate::host`'s order of the queue) ran, in a piece
-    /// the compare found differing. The bytes that differ from the CPU's
-    /// side are what shaders wrote; they go into title memory, those bytes
-    /// only ([`merge_piece`]), and into the CPU's side. Nothing is sent
-    /// up afterwards (the card holds these bytes or newer ones: sending
-    /// them up could undo a later flight's write), and the title's other
-    /// bytes are left to the refresh.
-    ///
-    /// Left out: bytes of the CPU's side that hold title bytes the card
-    /// had not received when the fetch ran, those still to go up and those
-    /// that went up with a later send. There the card's side is the older
-    /// one, and taking it for a shader's write would put it over what the
-    /// title wrote. Under the CPU side's lock (the snapshot's, which such
-    /// a copy has no other use for), as [`Shadow::merge_under_writes`].
-    /// `title` is scratch memory. Returns the bytes written to title
-    /// memory.
     pub(crate) fn card_merge_relay(&self, at: usize, gpu: &[u8], fetched_after: u64, title: &mut Vec<u8>) -> usize {
         let start = self.start as usize;
         let Some(card) = &self.card else {
@@ -3380,9 +2868,6 @@ impl Shadow {
         }
         let _side = self.before.lock().unwrap_or_else(|e| e.into_inner());
         // SAFETY: inside the mapping (checked above). The offsets are in a
-        // range declared and not done with, which no refresh writes; what
-        // does write it (the title's bytes put in under shader writes)
-        // holds the lock held here.
         let held = unsafe { std::slice::from_raw_parts_mut(self.data.add(at), gpu.len()) };
         let Some(first) = first_difference(gpu, held) else {
             return 0;
@@ -3427,9 +2912,6 @@ impl Shadow {
 impl Shadow {
     /// Where shaders find the copy: "card" (a card side), "mapped" (the
     /// card's memory the CPU maps), "fed" (the graphics heap fed in the
-    /// card's memory),
-    /// "pcw" and "pcb" (a window, a title buffer's copy, in the PC's
-    /// memory).
     pub(crate) fn placement(&self) -> &'static str {
         if self.pieces {
             "pieces"
@@ -3467,9 +2949,6 @@ struct Entry {
 }
 
 /// Title buffers by (start address, resource), with their copy once made.
-/// Read by every lookup ([`find`]) of every recording thread; written where
-/// an entry is registered, removed or reclassed, or its copy is made or let
-/// go.
 static BUFFERS: RwLock<BTreeMap<(u64, usize), Entry>> = RwLock::new(BTreeMap::new());
 
 type Buffers = BTreeMap<(u64, usize), Entry>;
@@ -3492,21 +2971,6 @@ static OPENED: AtomicU64 = AtomicU64::new(0);
 
 /// An answer of [`lookup`] a thread keeps: while the table is as it was
 /// (`opened`), every ask `[address, end)` with `from <= address < until` and
-/// `end <= self.end` finds the same buffer, whose copy is `copy`, the fed
-/// heap's.
-///
-/// The answer holds the copy (`copy`, counted on this thread alone): an ask
-/// it answers takes a count of the thread's and writes nothing another
-/// thread reads ([`Found`]). A copy the table has let go stays with the
-/// thread until its next ask no answer meets ([`found`]): at most [`KEPT`]
-/// copies, with a thread that asks no more.
-///
-/// Why the span answers alike ([`holding_span`]): the buffer that holds an
-/// ask is the first, going down from the ask's address among the buffers
-/// that start at or below it, that ends at or past the ask's end. From
-/// `from` to `until` the buffers that start at or below the address are the
-/// same ones in the same order, and those passed over before the holder end
-/// at or below `from`, so they hold no ask that begins there.
 struct Kept {
     opened: u64,
     from: u64,
@@ -3517,10 +2981,6 @@ struct Kept {
 
 /// A copy [`found`] gives. One a thread's kept answer gives ([`Kept`]) is
 /// counted on that thread alone: taking it and letting it go write nothing
-/// the other recording threads read, where a count on the copy itself is
-/// one line of memory all of them write at every view made and every
-/// address looked up. [`Found::shared`] takes the copy's own count, for
-/// what outlives the ask or leaves the thread.
 pub(crate) enum Found {
     Kept(std::rc::Rc<Arc<Shadow>>),
     Shared(Arc<Shadow>),
@@ -3645,14 +3105,6 @@ pub(crate) enum Registered {
 
 /// A title buffer exists at `start` (`len` bytes). Inside the title's
 /// creation of a buffer the write-combined heap gives to the GPU
-/// (`crate::wcheap::registering`), it is taken here, before anything can
-/// ask for its copy: a copy of another title buffer still registered over
-/// its bytes (the buffer that had the address before, kept past its
-/// release) is let go first, and windows outside buffers already over it
-/// are counted (`crate::regions::Refused::WindowBefore`). Inside the
-/// creation of a buffer object of `crate::bufobj` this registration is the
-/// object's, and other title buffers still registered over its bytes are
-/// let go the same way.
 pub(crate) fn register(resource: usize, start: u64, len: u64) {
     let class = crate::wcheap::registering(start as usize, len as usize);
     insert(resource, start, len, class);
@@ -3747,8 +3199,6 @@ fn insert(resource: usize, start: u64, len: u64, class: Registered) {
 
 /// The buffer object `object` (`crate::bufobj`) is released, or another
 /// creation took its memory: its entries go, however they were registered,
-/// with their copies, which the lists and uploads that hold them keep
-/// alive.
 pub(crate) fn let_go_object(object: &Arc<crate::bufobj::Object>) {
     let start = object.start as u64;
     let gone: Vec<Arc<Shadow>> = {
@@ -3773,8 +3223,6 @@ pub(crate) fn let_go_object(object: &Arc<crate::bufobj::Object>) {
 
 /// A write lock on the buffer object `object` (`crate::bufobj`) closed:
 /// the whole object goes up from title memory to its copy, ordered before
-/// the next submission ([`owned_sends`]); before its first use nothing
-/// does (that use reads title memory).
 pub(crate) fn object_written(object: &Arc<crate::bufobj::Object>) -> crate::bufobj::Closed {
     let start = object.start as u64;
     let shadow = {
@@ -3795,9 +3243,6 @@ pub(crate) fn object_written(object: &Arc<crate::bufobj::Object>) -> crate::bufo
 
 /// The taken buffer at `start` (`crate::wcheap`) closed a write lock: the
 /// whole buffer goes up from title memory to its copy, ordered before the
-/// next submission ([`owned_sends`]), or when the copy is made if it is not
-/// yet. Some(true) if it went up now, Some(false) if it waits for the copy,
-/// None if no taken buffer is registered there.
 pub(crate) fn taken_written(start: u64) -> Option<bool> {
     // Its copy made, as at most closes: found with the table left as it is.
     let made = buffers()
@@ -3826,8 +3271,6 @@ pub(crate) fn taken_written(start: u64) -> Option<bool> {
 
 /// The readback object at `start` (`crate::copyback`) holds a CPU write
 /// found at a lock's close: the whole object goes up from title memory to
-/// its copy ahead of the next submission, or when the copy is made if it is
-/// not yet. True if it went up now.
 pub(crate) fn readback_written(start: u64) -> bool {
     let shadow = {
         let mut map = buffers_mut();
@@ -3885,8 +3328,6 @@ pub(crate) enum Upload {
 
 /// An upload of title memory to a copy in the card's memory, waiting for
 /// the next submission ([`owned_sends`]): the caller copies `len` bytes
-/// from `offset` in `upload` to the start of `copy` ahead of the
-/// submission's lists.
 pub(crate) struct OwnedSend {
     pub(crate) copy: Arc<Shadow>,
     pub(crate) upload: ID3D12Resource,
@@ -3934,35 +3375,6 @@ pub(crate) static OWNED_UPLOADS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 
 
 /// [`OWNED_SENDS`] taken for a copy's first upload ([`Upload::First`]) by
 /// [`lookup`], with the piece of upload memory cut for it: under the table's
-/// write lock, before the copy is stored in the table and before that lock
-/// is let go. The caller stores the copy, lets the table go and queues the
-/// upload ([`owned_upload_held`]). Another thread finds the copy only once
-/// the table is let go, so its next submission ([`owned_sends`]) waits for
-/// this lock and takes the upload, and a close's upload of the copy
-/// ([`object_written`], [`taken_written`], [`readback_written`]) queues
-/// behind it, with later bytes. A submission asks first whether any upload
-/// waits ([`owned_sends_waiting`]): told so here, before the table is let
-/// go.
-///
-/// The piece is cut here, before anything is stored: `Err` where upload
-/// memory must be made first. The caller then stores nothing, lets both
-/// locks go, makes it ([`crate::staging::Want::make`]) and tries the store
-/// again with it (`made`), so that the copy is never in the table while its
-/// first upload is not queued and [`OWNED_SENDS`] is free. What of `made`
-/// is not used stays in it, for the caller to drop with no lock held.
-///
-/// The one place the two locks nest, in this order. Nothing done under
-/// [`OWNED_SENDS`] takes the table's lock, waits for a thread that holds
-/// it, or makes memory on the host: the cut from upload memory made
-/// already, the store of the copy with what goes with it (the buffer
-/// object's first use, the readback's note of its copy, the staged views'
-/// change: locks of their own, under which nothing else is taken), the
-/// read of title memory (it does not wait for a change of the mapping,
-/// `crate::safecopy::read`), and the counts' and checks' own locks. Its
-/// cost: the table's write lock, which every recording thread's
-/// find waits for, is held while this waits for an upload under way on
-/// another thread (a cut and a read of title memory), at a copy's first use
-/// only; this copy's own bytes are read with the table let go.
 fn first_sends(
     len: u64,
     made: &mut Option<crate::staging::Made>,
@@ -3975,11 +3387,6 @@ fn first_sends(
 
 /// The bytes of title memory under the copy `shadow` (a taken buffer's, a
 /// buffer object's), now, into upload memory that goes to the copy on the
-/// card ahead of the next submission's lists ([`owned_sends`];
-/// `Host::small_send`). The piece is cut, the bytes read and the upload
-/// queued in one section of [`OWNED_SENDS`]: a later upload holds later
-/// bytes, whichever threads make them. Upload memory is made with the lock
-/// let go (`crate::staging`): the submitting thread waits for this lock.
 fn owned_upload(shadow: &Arc<Shadow>, why: Upload) {
     let mut made: Option<crate::staging::Made> = None;
     loop {
@@ -4091,9 +3498,6 @@ pub(crate) fn owned_sends_waiting() -> bool {
 
 /// The uploads waiting, in the order they were made, taken by submission
 /// `number`: the caller copies each ahead of the submission's lists and
-/// retires the upload buffers of their own once they are on the queue. The
-/// arenas they were cut from are used again once that submission has
-/// finished.
 pub(crate) fn owned_sends(number: u64) -> Vec<OwnedSend> {
     let mut s = OWNED_SENDS.lock().unwrap_or_else(|e| e.into_inner());
     OWNED_WAITING.store(false, Ordering::Release);
@@ -4165,23 +3569,6 @@ pub(crate) fn found(address: u64, len: u64) -> Option<Found> {
 
 /// The first 64 KiB of the address space: never mapped on Windows (nor
 /// under Wine), and no title memory on the console.
-///
-/// An ask for title memory there outside any buffer gets no copy, nor an
-/// ask outside buffers whose window would begin there (`loose`): the caller
-/// then does what it does for memory with no copy (a view is left null, a
-/// vertex buffer unbound, an indexed draw dropped), and a root constant
-/// buffer or shader resource view there is bound to a buffer of zeros
-/// (`crate::draw`, [`zeros`]): what a null view reads. Such an ask would
-/// otherwise make the 4 MiB window at 0, whose bytes are whatever the host
-/// has from 0x10000 on (on Wine a thread's stack, read through its guard
-/// page).
-///
-/// One run: the window at 0 refreshed 0.4-3.1 times a frame, each time all
-/// 4 MiB from 0 (1.6-13 MB a frame, 1-45 ms): only a root shader
-/// resource view brings a copy up to date from its address to the copy's
-/// end (`crate::draw`'s `root_view`), so that is a root view at address 0.
-/// The asks the diagnostics named were at 0 (lengths 0, 1, 32, 80, 96 and
-/// 480), at 2 (480) and at 7 (48).
 const NULL_PAGE: u64 = 0x1_0000;
 
 /// Asks for a copy of memory in the first 64 KiB outside any buffer since
@@ -4213,8 +3600,6 @@ pub(crate) fn zeros() -> Option<u64> {
 
 /// Diagnostics: asks in the first 64 KiB outside any buffer, by where in
 /// our code they were made (`std::panic::Location` of the caller of
-/// `find`; s1's backtraces had no symbols): the first of each
-/// place said with its address and length, then every power of two.
 #[cfg(feature = "diagnostics")]
 fn say_null_ask(address: u64, len: u64, at: &'static std::panic::Location<'static>) {
     static SAID: Mutex<Vec<(&'static std::panic::Location<'static>, u64)>> = Mutex::new(Vec::new());
@@ -4252,9 +3637,6 @@ fn holding(map: &Buffers, address: u64, end: u64) -> Option<(u64, usize)> {
 
 /// The outermost registered title buffer of the graphics heap that holds
 /// the buffer `key`, as `[start, end)`: the heap's own title buffer (the
-/// title's resource over its transient pool, frame heaps and pools), inside
-/// which every other buffer of the heap lies. `None` if `key` is not in the
-/// graphics heap.
 fn heap_buffer(map: &Buffers, key: (u64, usize)) -> Option<(u64, u64)> {
     let end = map.get(&key)?.end;
     if !crate::regions::in_graphics_heap(key.0 as usize, end as usize) {
@@ -4290,21 +3672,6 @@ fn holding_until(map: &Buffers, address: u64) -> u64 {
 
 /// The bytes from `base` a buffer view described as `[base, base + width)`
 /// is found by, the view's elements ending at `read_end`: `width`, or the
-/// size of the buffer registered at `base` where the description pads it.
-///
-/// The title describes the placed views of its vertex and index buffers
-/// with the buffer's count x stride rounded up to 16 B
-/// (`desc_create_buffer_srv_r16_q` 0x1415E6C70, `desc_create_buffer_srv_raw_q`
-/// 0x144EC5A70; `gbuf_create_resource` 0x14006DC20 sizes their API resource
-/// so too), while their memory is count x stride, allocated on 16 B, and
-/// such a buffer with no API resource is registered with count x stride
-/// (`crate::bufobj`). The view's elements end inside count x stride; the 4
-/// to 12 bytes past it are the allocation's alignment. Found by the padded
-/// width, no registered buffer held the view and the lookup made a window
-/// outside buffers over it. So when
-/// no registered buffer holds `[base, base + width)`, `width` is the
-/// longest buffer at `base` rounded up to 16 B and the view's elements end
-/// inside that buffer, the view is that buffer's.
 pub(crate) fn view_extent(base: u64, width: u64, read_end: u64) -> u64 {
     if width == 0 || !width.is_multiple_of(16) {
         return width;
@@ -4348,9 +3715,6 @@ mod padded {
 
     /// Views found by their buffer cut to its size, by the bytes cut
     /// (1 to 15); left to the padded width: not the buffer rounded up to
-    /// 16 B, the view's elements past the buffer's end; cut with another
-    /// buffer registered in the bytes left out; windows outside buffers
-    /// made for asks in the two heaps.
     const CUT: usize = 0;
     const NOT_PADDED: usize = 16;
     const READ_PAST: usize = 17;
@@ -4547,19 +3911,6 @@ impl Seen {
 static LOST: AtomicU64 = AtomicU64::new(0);
 
 /// [`found`] by the table of title buffers.
-///
-/// The table's lock protects the table; the host's calls that make a copy
-/// are made with no lock of the table held, since every recording thread's
-/// find waits for its write lock. So an ask that finds no copy decides what
-/// to make under the read lock ([`Plan`], [`Seen`]), makes it with no lock
-/// held, and stores it under the write lock with the entry looked up again:
-/// if the buffer that holds the ask, its end or its class changed
-/// meanwhile, it starts over; if another thread stored a usable copy
-/// first, that one is the answer. A copy made and not stored is dropped
-/// with the table let go; no submission named it, so it is not retired.
-/// What its making counted (the host's account of its memory, the copies
-/// alive, the bytes of copies in the card's memory, the small copies) its
-/// drop takes back (`impl Drop for Shadow`).
 #[track_caller]
 fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
     // Upload memory made for a copy's first upload ([`first_sends`]),
@@ -4612,16 +3963,10 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
             let plan = match &entry.object {
                 // A buffer object in its class: its copy is made at its first
                 // use, and title memory's bytes go up to it ahead of the next
-                // submission. Once it has left the class: its copy goes (the
-                // lists and views holding it keep it) and another is made as
-                // for any title buffer.
                 Some(object) if object.in_class() => Plan::Uploaded(object.clone()),
                 _ if crate::regions::owned(key.0 as usize, bytes as usize) => Plan::Owned,
                 // The title's graphics heap, whatever the size: fed in the
                 // card's memory, another title buffer inside it sharing its
-                // copy. While the card buffer is not yet made, the heap's own
-                // title buffer is what is fed, whichever buffer of the heap is
-                // asked for first ([`heap_buffer`]).
                 _ if crate::regions::in_graphics_heap(key.0 as usize, (key.0 + bytes) as usize)
                     && crate::heapfeed::feeding(key.0, bytes) =>
                 {
@@ -4671,9 +4016,6 @@ fn lookup(address: u64, len: u64, end: u64) -> Option<Arc<Shadow>> {
             }
             // A taken buffer whose title memory holds bytes the CPU wrote
             // (read here: a close may have said so since the plan) and a
-            // buffer object: their bytes go up once, ahead of the next
-            // submission, queued before another thread can find the copy
-            // ([`first_sends`]).
             let first = copy.uploaded.is_some() || (entry.taken && entry.upload && copy.taken);
             let sends = if first && !no_memory {
                 match first_sends(copy.len, &mut upload) {
@@ -4737,13 +4079,6 @@ fn lost(copy: Arc<Shadow>) {
 
 /// The fed heap's copy for the title buffer `[start, start + len)` of the
 /// graphics heap, made and filled if it is not yet (`crate::heapfeed`
-/// [`fill`](crate::heapfeed::fill)) as the copy of the heap's title buffer
-/// `[from, to)`. `None` where the heap is not fed, or the card buffer is
-/// made and does not hold the buffer: the buffer then has a copy of its own.
-///
-/// Made with no lock of the table held, under a lock of its own: it is made
-/// once a run, and two threads would each make a card buffer of the heap's
-/// size and the upload memory of its first fill.
 fn fed_for(start: u64, len: u64, from: u64, to: u64) -> Option<Arc<Shadow>> {
     static MAKING: Mutex<()> = Mutex::new(());
     let making = MAKING.lock().unwrap_or_else(|e| e.into_inner());
@@ -4775,9 +4110,6 @@ fn fed_for(start: u64, len: u64, from: u64, to: u64) -> Option<Arc<Shadow>> {
 
 /// A mirrored copy of the title buffer `[start, start + len)`: a buffer in
 /// the PC's memory of its size on 64 KiB (views ending in the buffer's last
-/// 256 bytes fit; shaders write some buffers, so not upload memory), and,
-/// for a big one with `cards`, a buffer in the card's memory that shaders
-/// see, the one in the PC's memory then the CPU's side ([`card_for`]).
 fn mirrored(start: u64, len: u64) -> Option<Shadow> {
     let size = len.next_multiple_of(1 << 16);
     let (buffer, data) = host()?.shared_buffer(crate::hostmem::Pool::Copies, size)?;
@@ -4846,19 +4178,6 @@ fn missed<M: std::ops::Deref<Target = Buffers>>(map: M, address: u64, end: u64, 
 
 /// Titles also use memory outside any buffer object as GPU memory (
 /// the title's interface vertices, from its own allocator). Such memory
-/// gets copies of the aligned windows it touches.
-/// A window nothing names any more is let go ([`let_go_idle`]).
-/// shortcut: a window is 4 MiB however little of it is read (the memory
-/// line says how much was ever asked for, and how much was ever copied):
-/// 803 windows held 3.3 GB in one run's gameplay, and all that was ever
-/// asked for in them lay within 1.6 GB; of one run's 3,236 MB of windows,
-/// 1,988 MB were ever copied, and 513 of its 782 windows (2,052 MB) were
-/// asked for without a length, a root view that reads from its address to
-/// the window's end. Cut on a 256 KiB grid, windows of draws that
-/// bound different ranges of the same memory each copied their range: 350
-/// MB copied per frame against 120 MB, 7,087 write-watch askings against
-/// 2,600, and 5,263 windows (4.5 GB) let go in two minutes against 393 in
-/// a whole run.
 const WINDOW: u64 = 4 << 20;
 
 /// The window (start, bytes) of title memory for an ask of `[address,
@@ -4870,8 +4189,6 @@ fn window_of(address: u64, end: u64, grid: u64) -> (u64, u64) {
 
 /// For the memory line: the bytes of title memory the windows alive lie
 /// over (each byte once), beside the windows' own bytes in
-/// [`memory`]: the difference is memory that is in more than one window,
-/// which is copied once for each.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn window_cover() -> u64 {
     let loose = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
@@ -4898,8 +4215,6 @@ static LOOSE: Mutex<BTreeMap<(u64, u64), Arc<Shadow>>> = Mutex::new(BTreeMap::ne
 
 /// The title memory an ask through a window reads, as (address, bytes):
 /// its own range `[address, end)`, or, for an ask without a length (a root
-/// view, which reads on to its copy's end), from its address to the
-/// window's end.
 fn window_reach(address: u64, end: u64, window_end: u64, unsized_ask: bool) -> (u64, u64) {
     let until = if unsized_ask { window_end } else { end };
     (address, until.max(address.saturating_add(1)) - address)
@@ -4911,14 +4226,6 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
     let (start, len) = window_of(address, end, WINDOW);
     // A window that would begin in the first 64 KiB, for an ask above it
     // ([`NULL_PAGE`]): none either. One run refused every ask below
-    // 0x10000 and still had the window at 0 (1.3 refreshes a frame, 5.6 MB,
-    // 4.6 ms): an ask at 0x10000 or a little above, outside every buffer,
-    // makes the 4 MiB window from 0 all the same. Such asks come from the
-    // directory of title memory by address (`crate::memory`), which makes
-    // a copy for a 64 KiB page a shader reached by a raw address (the
-    // structure builder's stages reached page 0x10000) and asks for the page's start
-    // without a length; on Wine 0x10000 holds a thread's stack ("a copy of
-    // title memory spans a guard page ... copy=0x0+0x400000 region=0x11000").
     if start < NULL_PAGE {
         drop(map);
         #[cfg(feature = "diagnostics")]
@@ -4938,8 +4245,6 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
     if let Some(shadow) = map.get(&(start, len)) {
         // Every ask is checked here as when a window is made: a buffer
         // taken since the window was made may lie in its reach (an ask
-        // without a length reads on to the window's end; a sized ask may
-        // start below the buffer and run into it).
         let (at, bytes) = window_reach(address, end, start + len, unsized_ask);
         if crate::regions::touches_taken(at as usize, bytes as usize) {
             crate::regions::ask_reaches_taken(
@@ -4955,8 +4260,6 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
     }
     // Memory the GPU owns: a window of its own in the card's memory, kept
     // for the run. Outside buffers there it shows bytes no buffer's copy
-    // shares (said once: no such ask is expected, the title's pool holds
-    // buffer and texture objects only).
     if crate::regions::owned(start as usize, len as usize) {
         crate::regions::refused(crate::regions::Refused::Window, address as usize, (end - address) as usize);
         let shadow = Arc::new(Shadow::owned_copy(start, len, true)?);
@@ -4967,9 +4270,6 @@ fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
     }
     // Partly over a taken buffer (`crate::wcheap`): mirrored as any window,
     // its bytes there title memory's (counted). That is wrong only for an
-    // ask that reads them: an ask inside a buffer gets the buffer's copy
-    // (`lookup`), and a view through the window reads its own range alone,
-    // so only an ask whose reach meets the taken buffer is said as an error.
     if crate::regions::touches_taken(start as usize, len as usize) {
         crate::regions::window_over_taken(
             address as usize,

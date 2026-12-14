@@ -1,31 +1,5 @@
 //! The geometry shader that completes the console's rectangle lists (list
 //! topology 17, pipeline topology type 19). A rectangle comes as three
-//! vertices, three corners of a screen-aligned rectangle; the hardware
-//! draws the whole rectangle and continues every vertex shader output
-//! linearly into the fourth corner. The host has no such topology: the
-//! draw goes out as a triangle list with this shader behind the translated
-//! vertex shader, so vertex counts, vertex numbers, indices and indirect
-//! arguments stay the title's, and each rectangle arrives here as one
-//! triangle.
-//!
-//! Which vertex is the corner between the other two varies:
-//! the title's full-screen rectangles come as top left, bottom left, bottom
-//! right (the second), its tiled lighting as top left, bottom left, top
-//! right (the first). The corner is the vertex that shares x with one of
-//! the others and y with the other; the fourth vertex lies opposite it,
-//! `a + b - corner` for the position and every float output. That holds
-//! for three vertices with one positive w (then it is the same in clip
-//! space and on the screen, whatever the interpolation mode); three that
-//! differ in w, or are not such corners, stay the triangle they make.
-//!
-//! Flat values are the first vertex's: both triangles start with it (the
-//! halves on either side of the diagonal through it, turning as the three
-//! vertices do), which is the vertex the host takes a flat input from, and
-//! the fourth vertex's integer outputs are the first vertex's.
-//!
-//! shortcut: that the console takes a rectangle's flat values from its
-//! first vertex follows from the hardware's provoking-vertex setting for
-//! triangles; it is not measured on a rectangle.
 
 use super::bitcode::{Attr, Bin, Term, V, pred};
 use super::container::SigElement;
@@ -42,11 +16,6 @@ const MAX_SCALARS: u32 = 1024;
 
 /// The geometry shader (a DXIL container) for rectangle lists drawn with
 /// the translated vertex shader `vs` and, if the pipeline has one, the
-/// translated pixel shader `ps` (both as [`super::HostShader::dxil`]). Its
-/// inputs and outputs are the vertex shader's outputs, register for
-/// register, so it links with both. A pixel shader that declares a
-/// primitive id gets the rectangle's number, which the host leaves to the
-/// geometry stage when there is one.
 pub fn rect_list_gs(vs: &[u8], ps: Option<&[u8]>) -> Result<Vec<u8>, ShaderError> {
     let sig = |dxil: &[u8], fourcc| -> Result<Vec<SigElement>, ShaderError> {
         let c = Container::parse(dxil)?;

@@ -1,15 +1,4 @@
 //! A guard around the host driver's pipeline compiles (`Create*PipelineState`).
-//!
-//! A fault in the driver's shader compiler (access violation, in-page error, illegal
-//! instruction, divide by zero, a C++ exception escaping the driver) while a pipeline is made
-//! is caught: the pipeline is logged with the faulting module and offset, its blob name and
-//! shaders, and refused, instead of ending the process. Seen on an RX 9070 XT
-//! (`amdxc64.dll+0x861b9f`); play went on and thousands of pipelines were made after it.
-//!
-//! `MIVC_COMPILER_GUARD` (or `LARP_COMPILER_GUARD`): `1`/`on` turns it on, `0`/`off` off;
-//! unset, on for AMD cards. `MIVC_LOG_PIPELINE_COMPILE`: `1`/`stderr`, or a file path, writes
-//! each pipeline's name and shaders before its compile, so a crash the guard cannot catch
-//! still leaves its last line.
 
 use std::sync::{Mutex, OnceLock};
 

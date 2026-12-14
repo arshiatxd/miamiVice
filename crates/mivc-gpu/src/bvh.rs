@@ -1,19 +1,5 @@
 //! The console's ray-tracing structure builder (`XboxBvhBuilder.dll`) at its API boundary:
 //! the title's calls into it, hooked at the title's imports (`apps/mivc` places them), and
-//! the two title functions every block of structure memory comes from and goes back through
-//! (`xmem_alloc_wc_256_or_break`, `xmem_free_bvh`), detoured beside them. The DLL's prebuild,
-//! build, rehydrate and copy are not called while the host has ray tracing: the prebuild is
-//! answered with the host device's sizes, so every size the title holds for a structure and
-//! its scratch is the host's, and the other three with host structures alone (`crate::rt`).
-//! The title's structure memory is then the layer's buffers on the card: each block the title
-//! asks for is a host buffer and its card address ([`structure_block`]), and a free of one
-//! releases it ([`structure_freed`]); the title's own allocator over its arena's block runs
-//! unchanged, over a card address. Of the DLL only its constructor, its destructor and
-//! `Set64BitMortonCodes` run. Without host ray tracing the prebuild is the DLL's own and the two
-//! memory functions run as they were: the title then sizes, allocates and calls as on the
-//! console, and the calls make nothing. The imports and the two detours are placed together
-//! or not at all (`apps/mivc` `bvh_builder`); without them nothing builds the title's
-//! structures, and the builder's own programs never run (`crate::pipeline`, `of_builder`).
 
 #[cfg(feature = "diagnostics")]
 use std::sync::Mutex;
@@ -44,14 +30,6 @@ fn read<T: Copy + Default>(at: u64) -> Option<T> {
 
 /// The bytes of an index buffer in the console's packed format (DXGI
 /// format 53 in a geometry description), at `ib`, as the builder's
-/// triangle loaders read it (`ReloadTriangles.ll`, `LoadTriangles.ll`): a
-/// 12-byte header whose first dword's low 17 bits count 16-byte block
-/// records after it, then a dword per triangle (the second header dword
-/// counts them), then 16-bit indices, which a block record places at up
-/// to 2 × 0x1FFFF bytes and a triangle's dword up to 254 bytes further.
-/// The end is taken from the block records (all of them read); 0 if the
-/// header cannot be read. The bytes are read from the system copy of a
-/// piece's address.
 pub(crate) fn packed_indices(ib: u64) -> u64 {
     // A piece's address is not memory: its system copy is read
     // (`crate::pieces`).
@@ -87,10 +65,6 @@ fn packed_indices_len(d0: u32, d1: u32, records: &[u8]) -> u64 {
 
 /// The address a view of a ray-tracing structure names, for a shader that takes it as
 /// numbers (`draw.rs` `host_word`) or for the host structure mapped there (`crate::rt`): a
-/// shader resource view of dimension
-/// `D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE` (11), no resource, its `Location`
-/// in the description's dwords 4 and 5. Only with the builder's calls hooked: without them no
-/// structure is built, and a program is given 0.
 pub(crate) fn structure_view(view: &crate::descriptor::View) -> Option<u64> {
     if !hooked() {
         return None;
@@ -107,8 +81,6 @@ pub(crate) fn structure_view(view: &crate::descriptor::View) -> Option<u64> {
 
 /// In place of `XboxBvhBuilder::GetRaytracingAccelerationStructurePrebuildInfo(inputs,
 /// stream, info)`: `info` (result, scratch and update scratch sizes, 24 bytes) is the host's
-/// answer for the D3D12 inputs at `inputs` (`crate::rt`), or without host ray tracing the
-/// DLL's own.
 pub extern "system" fn prebuild(this: usize, inputs: *const u8, stream: *const u8, info: *mut u8) {
     let _zone = mivc_tracy::zone!("ray tracing: the title asks a structure's sizes");
     match crate::rt::prebuild(inputs as u64, stream as u64) {
@@ -136,8 +108,6 @@ pub extern "system" fn build(_this: usize, list: usize, count: u32, descs: *cons
 
 /// In place of `XboxBvhBuilder::RehydrateRaytracingAccelerationStructureBatched2X(
 /// list, count, descs, cpu addresses of the sources)`: the host structures alone. The DLL's
-/// call is an HRESULT (E_INVALIDARG for a source that is not dehydrated); the host
-/// build does not read the source, and answers S_OK.
 pub extern "system" fn rehydrate(_this: usize, list: usize, count: u32, descs: *const u8, cpu: *const u64) -> i32 {
     let _zone = mivc_tracy::zone!("ray tracing: the title rehydrates structures");
     crate::rt::rehydrated(list, count, descs, cpu);
@@ -161,8 +131,6 @@ pub fn structure_block(size: u64, title: impl FnOnce(u64) -> u64) -> u64 {
 
 /// In place of `xmem_free_bvh(memory)`: the title gives back the structure memory at `at`
 /// (`crate::rt::freed`). True: the title's own function is to run as well (a range its arena
-/// handed out goes back to the arena; memory the layer did not make goes where the title sends
-/// it).
 pub fn structure_freed(at: u64) -> bool {
     crate::rt::freed(at)
 }
@@ -204,8 +172,6 @@ fn arena_entry(slot: u64) -> Option<(u64, u64)> {
 
 /// The size of the range the title's structure arena handed out at `at` (on its 256 bytes), 0
 /// for an address it did not hand out or without an arena. By the allocator's own size entry
-/// (its vtable's +0x48, (this, address)), which takes a lock of the title's: call it with no
-/// lock of the layer held.
 pub(crate) fn handed_out(at: u64) -> u64 {
     let Some((arena, entry)) = arena_entry(0x48) else { return 0 };
     // SAFETY: the title's allocator's size entry, called as the title calls it.

@@ -139,9 +139,6 @@ pub(crate) fn release_boxed<T>(this: This) -> u32 {
 
 /// [`release_boxed`] for an object that others find by its address in a
 /// list of their own: at the last reference, and only then, `hold` is
-/// called before the object is freed and what it returns is dropped after
-/// (the locks under which those others read the object, the object taken
-/// off their list under them).
 pub(crate) fn release_boxed_held<T, G>(this: This, hold: impl FnOnce() -> G) -> u32 {
     // SAFETY: `this` is the header of a boxed `T`.
     let refs = &unsafe { &*this }.refs;

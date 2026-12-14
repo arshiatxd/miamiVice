@@ -3,11 +3,6 @@
 use mivc_pe::ImportSymbol;
 
 /// Which DLLs may be satisfied by the host's own implementation.
-///
-/// Console titles link mostly against Windows API sets that behave the same
-/// on PC. Passing those through lets bring-up focus on what really differs.
-/// Anything whose semantics differ on console (memory, files, threads) is
-/// overridden in `modules`, which always wins over the host.
 #[derive(Debug, Clone)]
 pub struct HostPolicy {
     /// Lower-case patterns; a trailing `*` matches a prefix.

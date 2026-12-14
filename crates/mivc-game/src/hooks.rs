@@ -1,7 +1,5 @@
 //! The hooks we place in the title's own code, by build: where each
 //! function is, what its first instructions are (the signature a detour
-//! checks before it writes, and what it moves), and what the function
-//! means to us. Offsets are for one exact executable.
 
 /// A title function to detour.
 #[derive(Debug, Clone, Copy)]
@@ -18,23 +16,13 @@ pub struct Function {
 
 /// Streamed buffers on the card as pieces of the layer's buffers
 /// (`mivc_gpu` `pieces`, `apps/mivc` `pieces.rs`): the title functions
-/// that give a buffer object its GPU address or read one, replaced whole
-/// (each with its first instructions, compared before the replacement's
-/// jump is written over them), the loads of +0x18 as a GPU address
-/// rewritten to read +0x38, and the title functions, globals and offsets the
-/// replacements use.
 #[derive(Debug, Clone, Copy)]
 pub struct Pieces {
     /// `gbuf_create_resource(buf, init) -> byte`: the buffer's memory (its
     /// own allocation when `init` is null or its +0x10 is 0, with `init`'s
-    /// +0 source of +8 bytes copied in), a resource object at its GPU
-    /// address for a buffer that wants one, +0x18 the memory, +0x38 the GPU
-    /// address or, for bind & 4, a constant-view record made from it.
     pub create: Function,
     /// `tex_lock(lock) -> byte`: points the lock at a texture's or a
     /// buffer's memory (`rage_tex_lock`: +0 the pointer, +8 and +0xC the
-    /// pitches, +0x10 the resource to unmap, +0x18 the size, +0x30 the
-    /// resource, +0x38 the subresource).
     pub lock: Function,
     /// `gctx_set_root_srv(context, address, size) -> size` and
     /// `cctx_set_root_srv`: store a root shader resource view's address and
@@ -54,8 +42,6 @@ pub struct Pieces {
     pub globals: PiecesGlobals,
     /// In the graphics context: the root view's address and size, the
     /// dirty byte (bit 0x10), the transient page whose reference the setter
-    /// lets go. In the compute context: the address, the size, the dirty
-    /// byte.
     pub graphics_address_at: usize,
     pub graphics_size_at: usize,
     pub graphics_dirty_at: usize,
@@ -92,8 +78,6 @@ pub struct PiecesCalls {
     pub transient_page_release: usize,
     /// `tex_get_plane_layout_cached(out, desc, bind, swizzle, plane)`: a
     /// plane's layout (0x6C8 bytes): +0x10 an array slice's bytes; per mip
-    /// from +0x38, 0x70 apart: +0 the size, +8 the offset, +0x10 the dword
-    /// the lock takes at +0xC, +0x1C the one it takes at +8 (the pitches).
     pub plane_layout: usize,
     /// `d3dx_format_bits_per_element_q(format) -> bits`.
     pub bits_per_element: usize,
@@ -137,13 +121,6 @@ pub struct PiecesGlobals {
 pub struct StreamedChunks {
     /// `xmem_pager_writeback_ranges_if_unaliased_q(map)`: every store's
     /// place function ends with it, on the resource's map, once the
-    /// resource is built. It walks the map's physical chunks and on the
-    /// console writes their cache lines back only when the pager's two
-    /// windows are one: the title's own point at which those chunks are
-    /// final. The map: byte +0 the virtual chunks' count, +1 the physical
-    /// chunks', chunks of 24 bytes `{source, destination, size}` from +16,
-    /// the physical ones after the virtual ones; a destination is an
-    /// address in window A.
     pub place: Function,
     /// `xmem_stream_free_single_chunk_q(address, size, is_physical)`:
     /// gives one chunk's range back to the pager (its address space is
@@ -151,9 +128,6 @@ pub struct StreamedChunks {
     pub release: Function,
     /// `xmem_resource_map_release_q(manager, map)`: releases a resource's
     /// chunks, the last first. Chunks under 0x801 bytes go back to the tiny
-    /// slab one by one (`release` sees only a slab block that empties),
-    /// and a map with a page count at +2 goes back whole
-    /// (`xmem_stream_free_resource_map`), neither through `release`.
     pub release_map: Function,
     /// Offsets in the image of the title's globals: window A's base (the
     /// CPU's), the windows' size, window B's base (the GPU's).
@@ -162,31 +136,15 @@ pub struct StreamedChunks {
     pub window_b: usize,
     /// The three functions that write the vertices of a vertex-buffer
     /// editor copy, each `fn(owner, ...)` of at most four integer
-    /// arguments: `gbuf_vertex_copy_fill_q`,
-    /// `gbuf_vertex_copy_fill_from_editor_q`, `gbuf_vertex_copy_fill_b_q`.
-    /// The copy's memory is an allocation in the pager's windows that its
-    /// vertex buffer uses in place (made before any vertex is written); the
-    /// bytes are final when the function returns, with the copy at
-    /// owner +32 and its memory at copy +24.
     pub vertex_copy_fills: [Function; 3],
 }
 
 /// The write-combined heap's write windows: where a buffer there is
 /// written by the CPU and where it stops being written (`mivc_gpu`
-/// `wcheap`). `tex_lock` and `gbuf_create_resource`, whose events it hears
-/// too, are replaced whole with them inside ([`Pieces`]). The lock (`rage_tex_lock`, 64 bytes): +0 the pointer, +0x18
-/// the size (four bytes), +0x30 the resource, +0x3C the mode (a byte: 1
-/// read, 2 write, 3 read-write, 4 discard, 5 no-overwrite). The buffer
-/// (`rage_gpu_buffer`): +8 the count (four bytes), +0xC the stride (low 12
-/// bits of two bytes), +0x10 mem_flags (two bytes: cpu_kind in bits 0-1,
-/// bit 2 memory it owns, & 0x1F80 is 0x980 for a texture), +0x18 the
-/// memory.
 #[derive(Debug, Clone, Copy)]
 pub struct WcHeapWrites {
     /// `gbuf_ring_lock_write(ring, lock) -> bool`: sets the lock's resource
     /// to the ring's member for this frame and mode 2, then jumps to
-    /// `tex_lock`. Detoured in diagnostics builds only, for the watched
-    /// rings below.
     pub ring_lock: Function,
     /// `tex_unlock(lock)`: the end of every write window; called even when
     /// the lock failed (the caller zeroed the lock).
@@ -196,59 +154,15 @@ pub struct WcHeapWrites {
     pub release: Function,
     /// `gbuf_ring_fill(ring, flags, factory) -> bool` (a byte): makes the
     /// ring's two or three members through `factory->make`, synchronously
-    /// on the calling thread; every buffer ring makes its members here,
-    /// whatever their bind: ring members are told apart by it.
     pub ring_fill: Function,
     /// The functions that make rings whose members are the GPU's from their
     /// creation (each at most three arguments): the ring members with a
-    /// GPU-write bind made while one runs on its thread are taken; a write
-    /// lock's close sends the whole member up, and shader writes stay on the
-    /// card. Each makes its rings through `gbuf_ring_create` and so
-    /// `gbuf_ring_fill`, synchronously on its thread:
-    /// - `sub_145D158A0(sim)`, the shallow-water simulation's two rings
-    ///   (`gbuf_ring_create_rw_q`, two members, bind 0x88): no CPU code
-    ///   writes or locks them after their creation; shaders write them and
-    ///   read them;
-    /// - `gbuf_rtobj_create_instance_rings_q(object)`, the ray-tracing
-    ///   scene object's instance rings (+104[i], `gbuf_ring_create_rw_q`):
-    ///   the CPU writes whole instance descriptions under the ring lock in
-    ///   `rt_MakeBvhRecord_Prebuild`, then in the same `rt_scene_fill` the
-    ///   top-level build reads them and `instance_rotation_fixup` rewrites
-    ///   them in place, which the frame's resolve programs read; no CPU code
-    ///   reads them. It also makes each object's u16 index rings (+120[i],
-    ///   bind 8), which are not taken;
-    /// - `gbuf_ring_create_rw_uav3_q(ring, count, stride)`, one ring of three
-    ///   members, bind 0x88, per call; its only callers make ring
-    ///   14AB1A5A8+0x10 (`sub_1415E2A60`, 128 records of 1472 B) and the
-    ///   per-view record writer's ring (`sub_14577D1E0`, writer+40, 6976
-    ///   records of 164 B). The CPU writes each between a lock and its
-    ///   unlock in one render-update run (nodes 44 and 103) or one run of
-    ///   graph b (nodes 228 and 235), before the frame that dispatches the
-    ///   programs reading it is recorded; programs rewrite +180 of each
-    ///   record (`BuildProjDecalTrailProjectionBoxInstances`) or whole
-    ///   records below the count (`FarScatter`); no CPU code reads them.
     pub taken_rings: [Function; 4],
     /// The functions that make rings whose members are buffer objects of
     /// the CPU-written class despite a
-    /// copy-destination bind (each at most three arguments): the ring
-    /// members made while one runs on its thread are in the class, so the
-    /// whole member goes up at each close of a write lock on it and nothing
-    /// asks the write watch for it. Each makes its ring through
-    /// `gbuf_ring_create` and so `gbuf_ring_fill`, synchronously on its
-    /// thread:
-    /// - `gbuf_rec64_ring_create()`, the rec64 ring (`g_gbuf_rec64_ring`,
-    ///   two members of 24,000 x 64 B, bind 0x108, so a resource and a
-    ///   state-track slot) and nothing else that reaches
-    ///   `gbuf_create_resource`; one caller. The CPU writes a member whole
-    ///   from its shadow between `gbuf_ring_lock_write` and `tex_unlock` in
-    ///   `gbuf_rec64_ring_upload_shadow`; the ring's other users bind the
-    ///   current member's SRV, transition it to the SRV state, or release
-    ///   it: no copy or unordered view reaches a member.
     pub object_rings: [Function; 1],
     /// `gbuf_release(buf)`: what a buffer object's destructor calls while
     /// its memory or resource is set; passes `gbuf_release_parts` the
-    /// memory only when the buffer allocated it (mem_flags bit 2), so a
-    /// buffer on borrowed memory is named here only.
     pub buffer_release: Function,
     /// The rings and the thread state of the open-lock diagnostic.
     pub watched_rings: WatchedRings,
@@ -274,8 +188,6 @@ pub struct WatchedRings {
 
 /// The title's viewport records (`g_frame_viewports_q`), from which its
 /// post-processing pass takes the planes and the field of view it gives
-/// its upscaler: the camera of the frame being drawn, for frame generation
-/// (`mivc_gpu::dlssfg`).
 #[derive(Debug, Clone, Copy)]
 pub struct Viewports {
     /// Offset in the image of the records, and the size of one.
@@ -302,12 +214,6 @@ pub struct Viewports {
 pub struct Capacities {
     /// The write-combined heap's size (memtype 2) in the two rows of
     /// `g_mem_memtype_size_table`, Series S then Series X: the u64 and its
-    /// value. `xmem_init_memtype_heaps` commits that much once and gives
-    /// it to the heap's allocator (`xmem_extheap_ctor`), which keeps
-    /// offsets and lengths as u32: under 4 GiB. Every dedicated render
-    /// target, and every buffer and texture made with CPU kind 0 or 1,
-    /// draws on it; `xmem_allocator_alloc_or_break` breaks when no free
-    /// range fits.
     pub wc_heap: [(usize, u64); 2],
     /// `g_mem_wc_heap_allocator`, that heap's allocator object: +48 the
     /// heap's size, +88 the bytes handed out (what its entry +0x60
@@ -315,26 +221,16 @@ pub struct Capacities {
     pub wc_heap_allocator: usize,
     /// `xmem_extheap_alloc_vfn(allocator, size, align) -> address` and
     /// `xmem_extheap_free_vfn(allocator, address)`: the two entries of the
-    /// allocator's class (the heap's object and the ray-tracing structure
-    /// arena's) that every allocation and every free of the heap ends in;
-    /// the alloc returns 0 when no range fits, the free takes no size.
     pub wc_heap_alloc: Function,
     pub wc_heap_free: Function,
     /// The alias pool's count of 64 KiB pages, Series S then Series X: the
     /// instruction that loads it (`mov eax, imm32`, `mov esi, imm32`, in
-    /// the pool's page allocation called from `rdev_graphics_init_q`), its
-    /// opcode byte and the count. The count goes through a 32-bit `shl 16`
-    /// to bytes: under 0x10000. `xmem_aliaspool_place_resources_q` breaks
-    /// when the most bytes of aliased targets and buffers alive at one
-    /// render step pass it.
     pub alias_pages: [(usize, u8, u32); 2],
     /// `g_mem_aliaspool_pages`, the pool's page numbers: a u64 a page, with
     /// room for 0x4000 before the next global.
     pub alias_page_table: usize,
     /// The four instructions that address that table, each `lea reg,
     /// [rip + disp32]` of seven bytes: its offset and its first three
-    /// bytes (three in the placer, one in the page allocation). No other
-    /// code names the table.
     pub alias_page_table_uses: [(usize, [u8; 3]); 4],
 }
 
@@ -353,9 +249,6 @@ pub struct UpscalerMode {
     pub render_size: Function,
     /// `frame_reset_cb_output_render_size()`, the frame reset's callback
     /// that sets the output and the render size from the current settings
-    /// and the upscaler's answer: the first that makes anything again
-    /// (after the one that commits the settings), called only by the
-    /// reset.
     pub reset_sizes: Function,
     /// Offset in the image of `g_frame_reset_request`, the byte the
     /// title's settings set to 1 to have the frame reset run.
@@ -364,11 +257,6 @@ pub struct UpscalerMode {
 
 /// The textures the card writes and the title's CPU reads by address
 /// (`mivc_gpu` `copyback::buffers`): the title functions
-/// `apps/mivc` `copyback.rs` replaces whole (each with its first
-/// instructions, compared before the replacement's jump is written), the
-/// query step's call it retargets, the title functions and globals the
-/// replacements use, and the points where the diagnostics check judges the
-/// water's reads.
 #[derive(Debug, Clone, Copy)]
 pub struct CopyBack {
     /// `tex_rtgt_cpu_view_init_q(view, rtgt, _)`: a region map's CPU view.
@@ -403,10 +291,6 @@ pub struct CopyBack {
     pub region_sample: Function,
     /// The CPU water query's samplers, which the check judges:
     /// `tex_water_set_b_sample_cpu(kind, cells, count, out)` reads set B's
-    /// slot `(slot + 1) % 3` ([`WaterSetB`]); `tex_water_query_sample_set_a_q(entry,
-    /// xy, out, out)` reads set A through the CPU pointers in `entry` at
-    /// `set_a_pointers` (the current and the previous slot of each of its
-    /// three samplers).
     pub set_b_sample: Function,
     pub set_b: WaterSetB,
     pub set_a_sample: Function,
@@ -418,8 +302,6 @@ pub use crate::mips::CallSite;
 
 /// The rain collision volume's height range, read by the height map's
 /// build after the next tick may have rewritten it
-/// (`mivc_hle::rainrange`): where the layer copies it and the two reads
-/// it points at the copy.
 #[derive(Debug, Clone, Copy)]
 pub struct RainHeightRange {
     /// `pass_rain_collision_render_prepare_q(phase) -> byte`, the phase's
@@ -428,9 +310,6 @@ pub struct RainHeightRange {
     pub prepare: Function,
     /// The two calls of `pass_rain_collision_phase_get()` in
     /// `pass_weathering_heightmap_build`, each followed by one load from
-    /// what it returns: the top (`[rax+range_at]`), then the bottom
-    /// (`[rax+range_at+4]`). The function's other reads are of the render
-    /// index's viewport.
     pub reads: [CallSite; 2],
     /// In the phase object: the top, then the bottom (two floats, world
     /// heights), written only by the phase's update
@@ -512,23 +391,13 @@ pub struct WaterSetB {
 
 /// The video player's statement that a decoded frame is complete, which
 /// the texture events (`mivc_gpu` `texevents`) hear for the movie's
-/// planes: the decoder writes them through pointers it keeps, with no
-/// lock.
 #[derive(Debug, Clone, Copy)]
 pub struct VideoPlanes {
     /// `tex_bink_writeback_frame_planes(player)`: called at the end of
     /// `tex_bink_decode_frame` after the decode was waited for; it covers
-    /// every present plane of the set just decoded (CLWB), and does nothing
-    /// unless the player has plane textures of its own and plays. One
-    /// argument in rcx.
     pub writeback: Function,
     /// Offsets in the player: a byte that is 0 when the player has plane
     /// textures of its own (1: none, nothing is decoded), the state byte and
-    /// its value while playing (the only state in which frames are decoded),
-    /// the set just decoded (a dword, Bink's `FrameNum`), and the sets'
-    /// planes: plane `p` of set `i` at `sets_at + set_stride * i +
-    /// plane_stride * p`, its pointer (window A) at +0 and, present when not
-    /// 0, its `Allocate` dword at +8.
     pub no_textures_at: usize,
     pub state_at: usize,
     pub playing: u8,
@@ -548,25 +417,12 @@ pub struct VideoPlanes {
 pub struct MipCounts {
     /// `tex_mip_job_add_entry_q(job, texinfo, target, prio) -> u32`: adds
     /// one entry to the job, cur = the slot's +13 byte, wanted = r8b
-    /// `target` (a level count; more is a load). Returns 0 added, 1 the
-    /// job's page budget (job+36) passed, 2 its ring full. Four register
-    /// arguments, none on the stack; one caller,
-    /// `tex_mip_job_fill_from_requests_q` @0x144F9A598, which sets
-    /// `starved` on a 1.
     pub add_entry: Function,
     /// `tex_mip_request_eligible_q(class, slot, job, target, force) -> u8`:
     /// ecx the class key (low 12 bits the class), dx the slot, r8 the job,
-    /// r9b the target, the fifth (force) on the stack. Unless force, 0
-    /// when `(slot+12 == 0 || n >= target) && job+0x90 >= limits[0]`, or
-    /// `job+0x70 >= limits[1]`, or `job+0x74 > limits[2]`, in that order
-    /// (n = class word +4 bits 24-26); then 0 when the slot's +10 word is
-    /// nonzero and the class has n >= 2 (or n == 1 with more than one
-    /// level entry): one job per texture. One caller, the same @0x144F9A4C8.
     pub eligible: Function,
     /// `tex_stream_budget_lower_caps(&saved, shortfall, lo, hi) -> u32`:
     /// lowers the lowest-priority owners' caps one band until the
-    /// shortfall (rdx, bytes) is covered, adding what it saves to the i64
-    /// at rcx; does nothing for a shortfall of 0. Four register arguments.
     pub lower_caps: Function,
     /// `tex_stream_records_expire_q(map)`: ages every record and releases
     /// the handle of each whose age reached its timeout, through
@@ -585,23 +441,6 @@ pub struct MipCounts {
     pub set_band: Function,
     /// Offsets in the image: `g_tex_mip_slots` (a pointer to the 16-byte
     /// slots: +0 texture, +10 load / +11 drop counters, +12 requested,
-    /// +13 last queued, +14 resident), `g_tex_mip_class_table` (56-byte
-    /// classes), the three job limits (u32 each, 4 apart), and
-    /// `g_mem_stream_starved` (byte, set when a job's page budget refused
-    /// an entry; cleared once a frame by `xmem_stream_pressure_frame_update_q`).
-    /// The texture's `rage_tex_desc` is at +0x38 (u16 width, height, u8
-    /// format at +7, mip levels at +0xA). Then `g_mem_stream_pressure`
-    /// (byte, 1 while frames are starved), `g_mem_stream_pressure_reserve`,
-    /// `g_mem_stream_pool_used`, `g_mem_stream_pool_budget` (u64 bytes
-    /// each), `g_frame_step_ms_q` (u32). Then what scales the stream
-    /// distance and the bands (`tex_stream_frame_tick_q`): `view`, the
-    /// streaming tick's viewport (f32 field of view, f32 aspect, u32
-    /// width); `scales`, four f32 (the projected scale at 3840x2160, the
-    /// current viewport's, s = exp2(-mip bias) and s squared); and
-    /// `mip_bias`, the samplers' global mip bias the upscaler sets (f32).
-    /// `motion`, the streaming motion state: +0x10 the speed (f32), +0x1D
-    /// the byte that lets `tex_stream_band_motion_demote_q` lower a rising
-    /// band, +0x30 `g_tex_stream_speed_threshold_q` (f32).
     pub slots: usize,
     pub classes: usize,
     pub limits: usize,
@@ -619,16 +458,10 @@ pub struct MipCounts {
 
 /// The title's settings manager, through which the layer's settings
 /// (`crate::settings`) reach it: at every apply of a settings block, and
-/// for a change made while the game runs, by the route the title's own
-/// changes take.
 #[derive(Debug, Clone, Copy)]
 pub struct SettingsManager {
     /// `frame_settings_mgr_apply(manager, settings, flag)`: copies a settings
     /// block (0x6F8 bytes) over the manager's current one and applies it. The
-    /// only writer of the current block: the boot preset, the pending and the
-    /// restart-pending blocks all go through it, the boot one before the
-    /// device's frame interval and the game timer's least step are made from
-    /// the frame-rate cap.
     pub apply: Function,
     /// `frame_settings_mgr_update(manager)`, the manager's vt+0x18: commits
     /// the pending block when its flag is set (`frame_settings_mgr_commit_pending`,
@@ -636,38 +469,23 @@ pub struct SettingsManager {
     pub update: Function,
     /// `frame_settings_mgr_needs_update(manager) -> bool`, the manager's
     /// vt+0x20: the condition of the update's node in a job graph the title
-    /// begins every frame. True while the settings file is being read or
-    /// written or a pending block waits; in the world neither holds and
-    /// the update is not entered.
     pub needs_update: Function,
     /// Offsets in the manager: the current block, the pending block's flag
     /// (a byte, 1 while a pending block waits for the update) and the
-    /// restart-pending flag (a byte; while it is 1 the update commits
-    /// nothing).
     pub current_at: usize,
     pub pending_flag_at: usize,
     pub restart_flag_at: usize,
     /// The manager's vtable slot of `frame_settings_mgr_set(manager, settings)
     /// -> bool`: nothing when the block equals the current one; else a copy
-    /// of it becomes the restart-pending block when a field of the title's
-    /// restart list differs (`frame_settings_needs_restart_cmp`), the pending
-    /// block otherwise. The title's menu pages change a setting so: a copy
-    /// of the current block, the field changed, this call.
     pub set_slot: usize,
 }
 
 /// The streaming pager's entry points, which the layer's allocator
 /// (`mivc_gpu::pager`) replaces whole: every call the rest of the title
-/// makes into the pager for memory, and the readback's destination, which
-/// decides between a copy and a read in place by the pager's windows. Each
-/// `entry` is the function's first whole instructions, compared before the
-/// replacement's jump is written over them.
 #[derive(Debug, Clone, Copy)]
 pub struct StreamPager {
     /// `xmem_pager_init(window_size, pool_size) -> bool`: reserves (or takes
     /// the prereserved) windows, the pool's physical pages, its view and the
-    /// pager's copy queue; 0 if window A is already set. Its one caller is
-    /// `xmem_pager_init_from_budget`, at the graphics init, after the device.
     pub init: Function,
     /// `xmem_pager_alloc_resource_map(cmds, map) -> bool` and
     /// `xmem_pager_free_resource_map(cmds, map)`, under `g_xmem_pager_lock`;
@@ -679,8 +497,6 @@ pub struct StreamPager {
     pub span_encode: Function,
     /// `xmem_readback_item_alloc_dest_q(item) -> i64`, and the title
     /// functions it calls: the format substitution, the blocks of a
-    /// dimension, the bits per element, the getter's make and set, whether
-    /// a copy is wanted, `xmem_new16`, the size of a plain texture.
     pub readback_dest: Function,
     pub readback_calls: ReadbackCalls,
     /// Offsets in the image of `g_xmem_pager_lock` and the functions that
@@ -699,11 +515,6 @@ pub struct StreamPager {
     pub categories: usize,
     /// `g_sys_pause_q`: the title's pause reasons, a byte. Under its own
     /// lock `sys_pause_update_q` counts the pause requests held by kind and
-    /// holds bit 0 while one of kind 1 is held, bit 1 while one of kind 2
-    /// is; the one site that makes a request of kind 2 is the wait for the
-    /// streaming around a point, while some of what it counts there is not
-    /// in (`mivc_gpu::pager` `STREAMING_PAUSE`). `xmem_stream_pressure_frame_update_q`
-    /// breaks into the debugger over a starved pool while the byte is over 1.
     pub pause: usize,
     /// `g_mem_pager_window_A_prereserved` and
     /// `g_mem_pager_window_size_prereserved`: the windows the boot reserved
@@ -738,13 +549,6 @@ pub struct ReadbackCalls {
 
 /// The title's shared tables of views, one per global shader block and
 /// frame half (`g_desc_global_tables`): the first bind of a block in a
-/// frame runs the block's setter and rewrites every entry of its table,
-/// then sets the block's byte in `g_desc_global_table_written`; a bind
-/// that finds the byte set binds the table's address alone. Nothing orders
-/// the threads that record: each that binds a block before the first has
-/// set its byte rewrites the same table, while one that has finished may be
-/// recording draws that name it. The console reads the entries when the
-/// card runs the draws; we read them when a draw is recorded.
 #[derive(Debug, Clone, Copy)]
 pub struct GlobalTables {
     /// `desc_global_table_bind_gfx_q(context, block)` and
@@ -759,24 +563,13 @@ pub struct GlobalTables {
 
 /// What describes the title's descriptor tables to the layer
 /// (`mivc_gpu` `tablefill`).
-/// A transient table is filled whole by one of two functions and
-/// bound right after, in the same call on the same thread; the persistent
-/// tables of the global blocks are objects made once at the title's init.
 #[derive(Debug, Clone, Copy)]
 pub struct DescriptorTables {
     /// `descriptor_table_fill(binding block, layout, table)` (graphics, and
     /// dispatches on a graphics context) and
-    /// `cctx_descriptor_table_fill_impl` (async compute), the same
-    /// arguments; neither returns a value. Each is reached only through the
-    /// jump of its thunk, and writes every entry the layout names into the
-    /// table, which nothing writes after.
     pub fills: [Function; 2],
     /// Offset in the image of `g_desc_global_tables`, `count` pointers to
     /// the table objects (null until the title's init makes them, and for
-    /// a block whose hash has no layout); of the byte
-    /// `desc_global_tables_create_q` sets when it has made them all; in an
-    /// object, the layout pointer (its low two bits the root table index)
-    /// and the table's address.
     pub objects: usize,
     pub count: usize,
     pub made: usize,
@@ -791,8 +584,6 @@ pub struct DescriptorTables {
 pub struct RenderPhases {
     /// `frame_render_phase_invoke(phase)`: calls a phase's function with
     /// its arguments, on the thread that records the phase into its
-    /// contexts; the runner of serial phases and the workers' task
-    /// function both go through it, and nothing else does.
     pub invoke: Function,
     /// The offset of the phase's number (32 bits) in the record it is
     /// called with.
@@ -803,36 +594,22 @@ pub struct RenderPhases {
 
 /// The title's statements that a range of its graphics heap (regions R2 to
 /// R4) is written, for the heap as a card buffer (`mivc_gpu` `heapfeed`).
-/// Each function is reached only by direct
-/// calls, a function pointer or a jump to its entry, and none has an
-/// inlined copy, so a detour at the entry sees every call.
 #[derive(Debug, Clone, Copy)]
 pub struct HeapEvents {
     /// `xmem_cache_writeback_range(address, len) -> u64`: the only cache
     /// write-back form for R4; [address, address + len) is final at the
-    /// call (a len of 0 still writes one line back: empty). The frame
-    /// heaps' write-back job calls it with [base, base + bottom cursor) of
-    /// heaps 1 to 3 and the whole gpupool region.
     pub writeback: Function,
     /// `frameheap_flip()`: moves each frame heap to its next buffer (new
     /// base, cursors reset). Runs on the update thread at the sync with the
-    /// render thread idle; at its entry base and cursors of the ending
-    /// frame still stand.
     pub flip: Function,
     /// `frame_gpuqueue_enqueue_lists(batch, ...) -> u64`: the graphics
     /// queue's enqueue. At its entry the pages on the freed chains of the
-    /// batch's entries are final. Also the nested enqueue of `kick` and
-    /// `end_phase_submit`, on their thread, after the list close and the
-    /// trim of the cursor and before anything is posted.
     pub enqueue_lists: Function,
     /// `frame_gpuqueue_enqueue_batch(queue, batch, ...) -> u64`: the compute
     /// queues' enqueue (from the async scheduler); the same chains.
     pub enqueue_batch: Function,
     /// `frame_gpuqueue_discard_batch_items_q(queue, batch) -> u64`: a batch
     /// that is never executed (an async context that recorded nothing): the
-    /// pages on its entries' freed chains go back to the free list through
-    /// `transient_pages_release_marked_q`, the one release besides the
-    /// enqueues'. The same chains as the enqueues; nothing is read there.
     pub discard_batch: Function,
     /// `gctx_kick_q(cmdbuf, &token, ctx) -> u64`: a graphics context's
     /// mid-frame enqueue that keeps its page; closes the list, trims the
@@ -848,33 +625,18 @@ pub struct HeapEvents {
     pub end_phase_submit: Function,
     /// The four writers of material constants in the matcb pool (R3), each
     /// `fn(material, ...)`, whose bytes are final at their return:
-    /// `gbuf_material_cb_instances_create_q(material)` (every block and the
-    /// texture-index table), `gbuf_material_set_cb_param_q(material, u8
-    /// param, source, size)` (one block, copy-on-write when stamped),
-    /// `gbuf_material_set_texture_index_q(material, slot) -> u64` and
-    /// `gbuf_material_rebuild_texture_indices_q(material)` (the table).
     pub material_create: Function,
     pub material_set_param: Function,
     /// `gbuf_material_copy_param_q(material, u8 param, source material, u8
     /// source param)`: a fifth writer. It copies one parameter from another
-    /// material; for a constant parameter it writes the parameter's whole
-    /// block in place into the pool, whatever the instance's stamp (its
-    /// callers write a material they have just made or cloned). The block
-    /// is final at its return. (For a texture parameter it goes on into
-    /// `gbuf_material_set_texture_index_q`.)
     pub material_copy_param: Function,
     pub material_set_texture: Function,
     pub material_rebuild_textures: Function,
     /// `gbuf_material_bind_instances_q(material, ctx, descriptor)`: binds
     /// the table and the blocks the descriptor names and stamps each named
-    /// handle with the frame counter, bound or not; a handle not stamped
-    /// since it was written is bound for the first time. Once per draw.
     pub material_bind: Function,
     /// `sub_144EE0570(geometry, record, ..)` (six arguments): writes one
     /// 116-byte ray-tracing hit record at `record`; `*geometry` is the
-    /// material, and the record's dword at `hit_table_at` is not 0 when it
-    /// names the material's texture-index table (H[n], which it stamps).
-    /// Detoured in diagnostics builds only (`mivc_gpu` `tableslots`).
     pub hit_record: Function,
     pub hit_table_at: usize,
     /// `gpupool_record48_rebuild_q(set) -> u64`: writes one 48-byte record
@@ -883,17 +645,9 @@ pub struct HeapEvents {
     pub record_rebuild: Function,
     /// `drawpacket_build(item, model, u8, u32, u8 on the stack) -> u64`:
     /// writes the 92-byte draw record at item `record_at` (heap 1, top
-    /// down) after its own write-backs, on every path; nothing writes it
-    /// back.
     pub drawpacket_build: Function,
     /// `frameheap_view_finish_fill_items(vis) -> u64`: the first call of a
     /// view's finish job, on a job worker. For the view's entities that are
-    /// not culled on the card it stores their instances into the per-LOD
-    /// lists of their drawpacket items, which lie in frame heap 5 (R3,
-    /// write-combined: no write-back announces them); the view's phases are
-    /// recorded only after the job that follows releases the view's
-    /// waiters, so at the function's return those lists are final. It ends
-    /// in a jump to another function, whose return is its own.
     pub view_finish: Function,
     pub view_items: ViewItems,
     pub frame_heaps: FrameHeapGlobals,
@@ -933,29 +687,18 @@ pub struct ViewItems {
     pub items_most: usize,
     /// The u32 of an item that names its view (the bits from `view_shift`
     /// up) and its sub-item (`sub_mask` at `sub_shift`): the finish job
-    /// takes the view's item with sub-item 0
-    /// (`pass_entity_view_item_find(entity, view, 0)`).
     pub item_key_at: usize,
     pub view_shift: u32,
     pub sub_shift: u32,
     pub sub_mask: u32,
     /// An item's per-LOD lists: `lods` addresses from `lod_lists_at` (0: no
     /// list), each of as many `list_entry`-byte entries as the u32 at
-    /// `record_count_at` of the item's draw record
-    /// (`HeapEvents::draw_record_at`) says.
     pub lod_lists_at: usize,
     pub lods: usize,
     pub list_entry: usize,
     pub record_count_at: usize,
     /// The frame's instance map, which the finish job asks for the slot of
     /// each listed object whose entity has an item, and asks without an end:
-    /// its probe goes on to the next group until it finds the key, so an
-    /// object the map does not hold keeps the job (and with it the frame)
-    /// turning for ever. Offset in the image of the map's u32 count of
-    /// groups (a power of two); its u32 count of entries follows, its
-    /// groups' address at `map + 8`. A group is `map_group` bytes: 16
-    /// control bytes (the hash's low 7 bits, 0x80 empty), then 16 slots of
-    /// 8 bytes whose u32 key comes first.
     pub map: usize,
     pub map_group: usize,
     /// Where an entry holds the object whose key the job asks for (the
@@ -963,12 +706,6 @@ pub struct ViewItems {
     pub entry_object_at: usize,
     /// The object's key: its pool's index is the byte at `pool_at`; the
     /// pools' descriptors are eight bytes apart from `pools` (offset in the
-    /// image), each with the pool's base at 0, its u32 stride at
-    /// `pool_stride_at` and the address of its u32 generations at
-    /// `pool_generations_at`. The key is the object's index in the pool (17
-    /// bits), the pool's index (5 bits) above it and the index's
-    /// generation shifted left by five in the top ten bits; an entry
-    /// without an object has key 0x1FFFF.
     pub pool_at: usize,
     pub pools: usize,
     pub pool_stride_at: usize,
@@ -1011,16 +748,12 @@ pub struct FrameHeapGlobals {
 pub struct TransientPages {
     /// Offsets in the image, written once by `transient_pool_init`:
     /// `g_transient_pool_base` (u64, page 0's address), `g_transient_pool_size`
-    /// (u64 bytes), `g_transient_page_count` and `g_transient_page_size`
-    /// (u32 each). Page i is [base + i * size, + size).
     pub pool_base: usize,
     pub pool_size: usize,
     pub page_count: usize,
     pub page_size: usize,
     /// In a submit batch: its first entry (a pointer). In an entry: the
     /// next entry and the head of its freed page chain (pointers; both
-    /// chains end at 0). In a page record: the next record and the page's
-    /// memory.
     pub batch_entries_at: usize,
     pub entry_next_at: usize,
     pub entry_freed_at: usize,
@@ -1048,8 +781,6 @@ pub struct TransientPages {
 
 /// A material's constant instances in the matcb pool. P = *material,
 /// S = *P; the handles H at `handles_at` in the material (16 bytes each,
-/// `{ptr, stamp}`; 0 none): block i at H[i], the texture-index table at
-/// H[n] when the table has slots.
 #[derive(Debug, Clone, Copy)]
 pub struct MaterialInstances {
     pub handles_at: usize,
@@ -1057,8 +788,6 @@ pub struct MaterialInstances {
     pub stamp_at: usize,
     /// In S: n, the count of constant blocks (a byte); the pointer to their
     /// sizes (u16 each); the pointer to the parameter table, whose entry
-    /// for parameter p (from 1) is at `param_stride * (p - 1)` and holds
-    /// its block's index (u16) at `param_block_at`.
     pub block_count_at: usize,
     pub block_sizes_at: usize,
     pub params_at: usize,
@@ -1076,8 +805,6 @@ pub struct MaterialInstances {
     pub view_index_base: usize,
     /// In the bind descriptor (bytes): the table's root constant
     /// (`no_root_constant`: none) and its view flag (non-zero: bound as a
-    /// view); either names the table. Then the count c of texture indices,
-    /// the c indices, the count m of blocks and the m block indices.
     pub bind_root_at: usize,
     pub bind_view_at: usize,
     pub bind_textures_at: usize,
@@ -1107,9 +834,6 @@ pub struct RecordPool {
 pub struct Speech {
     /// `aud_speech_line_play_q(line, params) -> byte`: `line+48` points at
     /// the line's description (+0 and +8 its two names, +16 its volume
-    /// type), `params+96` the route object's hash, `params+404` the player
-    /// index the route set; after it, `line+24` holds the speech sound
-    /// (state +532, 6 is dead) and that its owner at +456. 0 is failure.
     pub line_play: Function,
     /// `aud_speech_prepare_sound_q(owner, slot, a3)` and its override
     /// `aud_speech_prepare_with_dsp_q`: 0 ready, 1 pending, 2 failed.
@@ -1119,49 +843,6 @@ pub struct Speech {
 
 /// The audio mixer's lock leak, and the title's mode without an audio
 /// output (`apps/mivc` `hooks.rs` `audio_mix_unlock`).
-///
-/// `aud_mix_output_streams_q(manager, params)` (title+0x526_7720) takes
-/// the stream manager's lock (`manager+0`, a recursive lock of the title's)
-/// and, when the manager has no output stream (`manager+0x52C` is 0),
-/// returns at once without giving it back. It is the engine's vtable
-/// +0x80 (`aud_engine_mix_q`, title+0x526_7350), which every engine update
-/// (`aud_engine_update_q`, title+0x6D_8DA0, run on a job worker) calls
-/// last; the output setup also calls it to prefill, once the streams
-/// exist. The manager has no stream when the title's setup of the default
-/// playback device failed (`aud_engine_init_devices_q`, title+0x43A_EA20:
-/// the endpoint enumeration, then `ISpatialAudioClient` and its render
-/// stream, all the host's own COM): the engine then runs in its mode
-/// without an output (`aud_engine_set_no_output_q(engine, on)`,
-/// title+0x5A6_5430, `engine+0x3CDF9`). Its first update leaves the lock
-/// held by the job worker, the audio thread (title+0x1E9_5040) waits for it
-/// forever on its next pass, nothing empties the effect command buffers the
-/// game thread fills each tick, and the title breaks in
-/// `aud_cmdbuf_write_q` (title+0x4DC_BC9D) once one is full, about 15 s in
-/// (frame 82). On the console the setup does not fail, so the path is not
-/// taken. The early return is pointed at the function's own unlocking
-/// exit, which ends the same way otherwise: the title then runs, without
-/// sound, and the layer says so when it enters that mode. Whether sound
-/// comes back is up to the title: its recovery thread (title+0x1DA_8740)
-/// sets the outputs up again on a device change and leaves the mode when
-/// the setup had failed at init; entered from the audio loop (no render
-/// endpoint), nothing seen leaves it until the title restarts. The mode is
-/// also the engine's vtable +0x10, so a virtual call elsewhere would reach
-/// the hook too; none was found.
-///
-/// Seen on one PC on its first runs, with the default playback device's
-/// spatial sound never set; after it was set once (Windows Sonic for
-/// Headphones, then Off again) the setup succeeded every time. On 1.0.2.1,
-/// `aud_engine_init_devices_q` (`title+0x43A_EA20`) delegates device setup to
-/// `SpatialAudioInit::init` (`title+0x1E7_F580`), which runs the COM chain
-/// `IMMDevice::Activate(IID_ISpatialAudioClient)` ->
-/// `GetSupportedAudioObjectFormatEnumerator` -> `GetCount` ->
-/// `IsAudioObjectFormatSupported` -> `ActivateSpatialAudioStream`. Virtual
-/// audio routers such as SteelSeries GG Sonar (#2451) or misconfigured
-/// default endpoints (#3044) fail in this chain and return 0.
-/// [`SpatialAudioInit`] (`mivc_hle::spatial_fallback`) diagnoses the failing
-/// COM call and recovers via stereo retry or active physical endpoint
-/// fallback; `AudioMixUnlock` remains the last-resort deadlock guard if zero
-/// endpoints on the system support spatial audio.
 #[derive(Debug, Clone, Copy)]
 pub struct AudioMixUnlock {
     /// Offset in the image of the early return's `je rel32` (after the
@@ -1170,9 +851,6 @@ pub struct AudioMixUnlock {
     pub bytes: [u8; 6],
     /// Offset in the image of the function's unlocking exit (`mov rcx,
     /// rdi`, the epilogue, `vzeroupper` and a jump to the unlock; `rdi`
-    /// holds the manager from before the lock on), with all its bytes. The
-    /// early return's epilogue is the same but for the unlock, so the frame
-    /// is as the exit expects it.
     pub tail: usize,
     pub tail_bytes: [u8; 30],
     /// `aud_engine_set_no_output_q(engine, on)`: `on` (dl) 1 when the
@@ -1201,20 +879,6 @@ pub struct FenceWait {
 
 /// The title's spatial audio endpoint initializer (`title+0x1E7_F580` on
 /// 1.0.2.1), called from `aud_engine_init_devices_q` (`title+0x43A_EA20`)
-/// with the selected `IMMDevice*`.
-///
-/// Inside `0x1E7_F580`, the title runs:
-/// 1. `IMMDevice::Activate(IID_ISpatialAudioClient)`
-/// 2. `ISpatialAudioClient::GetSupportedAudioObjectFormatEnumerator`
-/// 3. `IAudioFormatEnumerator::GetCount`
-/// 4. `ISpatialAudioClient::IsAudioObjectFormatSupported`
-/// 5. `ISpatialAudioClient::ActivateSpatialAudioStream`
-///
-/// When `*force_stereo` (`title+0x9AE_A534`, `u8`, read at `0x1E7_F739` and
-/// `0x1E7_F760`) is non-zero, the initializer forces stereo format selection.
-/// Detoured by `mivc_hle::spatial_fallback` to diagnose COM failures and fall
-/// back to a working spatial endpoint while [`AudioMixUnlock`] remains the
-/// last-resort deadlock guard if no endpoint supports spatial audio.
 #[derive(Debug, Clone, Copy)]
 pub struct SpatialAudioInit {
     /// `aud_spatial_init_q(this, device, headphones, device_changed, config) -> u32`
@@ -1235,22 +899,12 @@ pub struct Hooks {
     pub render_phases: Option<RenderPhases>,
     /// `frame_render_phases_create()`: builds every render phase once, in
     /// the session start that follows the start press. Its constructors
-    /// create the title's second batch of pipelines, and it ends by
-    /// waiting for all its pipeline jobs (`shd_pso_jobs_wait_all`).
     pub render_phases_create: Option<Function>,
     /// `frame_game_state_ingame_tick_q(state)`: one frame of the game in
     /// play, on the title's update thread, called by its state machine
-    /// with the state object alone. It runs the tick's job graph (the pads
-    /// are read in it, then the game updates), waits for the render thread
-    /// and builds the frame's draws. The loading screen does not come
-    /// through it.
     pub ingame_tick: Option<Function>,
     /// `frame_post_frame_token(token)`: the render thread, at the start of
     /// each of its frames (`frame_new_gpu_frame_q`, its one caller), posts
-    /// the frame's token item to the submit thread. `token` is 0 for a
-    /// frame whose record has none: the submit thread then runs the item as
-    /// `WaitFrameEventX(origin)`. A record that has its token passes it,
-    /// and the item makes no device call.
     pub post_frame_token: Option<Function>,
     pub fence_wait: Option<FenceWait>,
     pub global_tables: Option<GlobalTables>,
@@ -1263,41 +917,21 @@ pub struct Hooks {
     pub viewports: Option<Viewports>,
     /// `xmem_alloc_wc_256_or_break(size) -> address`: a block of ray-tracing structure memory
     /// from the write-combined heap (it calls `xmem_alloc_bvh_q(size, 1)` and breaks on a null
-    /// return). Its callers: the structure arena's block (`xmem_bvh_arena_create_q`), each top
-    /// level's block (`gbuf_rtobj_create_instance_rings_q`), the cube's and the quad's
-    /// (`rt_make_single_geometry_bvh_record_q`). Its entry displaces the frame's allocation and
-    /// `mov dl, 1`; the relative call after them cannot be displaced. Detoured with
-    /// `bvh_free`, or neither is.
     pub bvh_alloc: Option<Function>,
     /// `xmem_free_bvh(memory)`: gives the memory of a ray-tracing structure back (to the
     /// structure arena when the arena's owns entry says it holds it, else to the
-    /// write-combined heap); every caller delays it past the GPU's last use. Its callers are
-    /// reached through a jump to it.
     pub bvh_free: Option<Function>,
     /// Offset in the image of `g_mem_bvh_arena_q`: the ray-tracing structure arena, an
     /// allocator object (null before it is made and after the device's end) whose vtable entry
-    /// +0x48 takes (this, address) and returns, under a lock of the title's, the size of the
-    /// range it handed out there, 0 for an address it did not hand out, and entry +0xC0 (this,
-    /// address) whether the address lies in its block (`mivc_gpu::bvh`).
     pub bvh_arena: Option<usize>,
     /// Offset in the image of `g_mem_bvh_alloc_fail_count_q`: two qwords counting the title's
     /// failed allocations of structure memory (read by diagnostics builds).
     pub bvh_alloc_fail: Option<usize>,
     /// `desc_view_pool_free(slot)`: gives a slot of the view heap's pool of
     /// single views back by storing the free list's link into the first
-    /// dword of the slot's 32-byte record; no device call. The only writer
-    /// of the free list besides the pool's init and its alloc; its callers
-    /// reach it through a jump and a tail call.
     pub view_pool_free: Option<Function>,
     /// `tex_stream_band_from_thresholds(d2, thresholds, n, scale) -> band`
     /// (xmm0, rdx, r8d, xmm3; the band in eax): the first `i` below `n`
-    /// with `thresholds[i] > d2 * scale` (an unordered compare is not
-    /// above), else `n`, through the byte table {3, 2, 1, 0, 0, 0, 0, 0}.
-    /// A leaf, and the one place every streamed texture's band is chosen:
-    /// its five callers are the entity, sized, type-2 and drawable request
-    /// paths, which cap the result by the view afterwards.
-    /// Replaced whole (`apps/mivc` `hooks.rs`
-    /// `stream_band`).
     pub stream_band: Option<Function>,
     pub settings: Option<SettingsManager>,
     pub copy_back: Option<CopyBack>,
@@ -1314,16 +948,6 @@ pub struct Hooks {
     pub weather: Option<Weather>,
     /// Offsets in the image of `mov r8d, 10h` (`41 B8 10 00 00 00`), the
     /// alignment each function that uploads a constant buffer passes to
-    /// the transient pool's allocator for it: the deferred uploads
-    /// (`gctx_upload_cbv_slot_impl`, `cctx_upload_cbv_slot_impl_q`), the
-    /// immediate ones (`gctx_upload_cbv_now_impl`,
-    /// `cctx_upload_cbv_now_impl`) and the ranges the caller fills
-    /// (`gctx_fill_cbv_now_impl`, `cctx_fill_cbv_now_impl`). The
-    /// allocator aligns from the pool's base, top down, and nothing else
-    /// reads the alignment: the view's size is rounded by other code, no
-    /// two allocations are taken to be adjacent, and a page that fills
-    /// earlier is followed by a new one. With 100h the constants lie on
-    /// 256 bytes, which a constant buffer view on the PC must.
     pub constant_alignments: &'static [usize],
 }
 
@@ -1640,8 +1264,6 @@ const HOOKS: &[Hooks] = &[Hooks {
             },
             // `gbuf_ring_1498FB580_create`: ring 1498FB580's three members
             // and nothing else; one caller. Its window opens in the game
-            // tick and closes before the frame that names the member is
-            // recorded.
             Function {
                 rva: 0xCB_C970,
                 // Three pushes and the frame's allocation.
@@ -2104,31 +1726,10 @@ const HOOKS: &[Hooks] = &[Hooks {
 
 /// The title's first-person view, which no control of its reaches
 /// (`mivc_hle::firstperson`). Seen working in this build on foot and in a
-/// car (2026-12-04, under another layer, from the same hook). What did not
-/// work there: asking for the camera's hash at the camera switch
-/// (title+0x1DBBD50) or holding the director's phone flags (+0xBEB to
-/// +0xBEE) leaves the camera at the hips; the class
-/// `camFirstPersonOrFreeCam` (factory title+0x3236360) ships no metadata.
-///
-/// Its field of view stays the title's (issue #490): the hook holds a view
-/// mode and reaches nothing of the camera picked. The one field of view
-/// the layer knows is the drawn frame's in [`Viewports`] (`perspective`),
-/// a copy the title has made by then: nothing is known to make a
-/// projection from it, and a value there other than the upscaler
-/// dispatch's has frame generation leave the frame out
-/// (`mivc_gpu::dlssfg` `View::of`). Not found yet: where the picked camera,
-/// or its metadata, holds the field of view its frame is made from, on the
-/// camera thread; and whether on foot and at the wheel it is the same
-/// field (`mivc_hle::vehicle` `seat` tells the two apart, while one of its
-/// own options is on). Written there, the record and the dispatch follow
-/// by the title's own path.
 #[derive(Debug, Clone, Copy)]
 pub struct FirstPerson {
     /// The camera selector, on the title's camera thread: it picks the
     /// first-person camera (metadata hash 0xE7F48565, the one the phone
-    /// uses in a car) when the title's own test (title+0xB79480) finds the
-    /// view mode 2. Its arguments are not known: the hook keeps every
-    /// register.
     pub select: Function,
     /// Offset in the image of the accessor (no arguments) of the object
     /// that holds the view mode, a u32 at `view_mode_at` in it.
@@ -2143,14 +1744,9 @@ pub struct FirstPerson {
 pub struct Weather {
     /// `weather_update_q()`, per frame from the world update (title+0xB0_C990)
     /// unless the title is paused or loading. It skips everything while
-    /// `skip_at` or `freeze_at` is set, steps the transition, evaluates the
-    /// schedule while no script type is set, and pins both types to the
-    /// persisted type while one is set.
     pub update: Function,
     /// `weather_transition_start_q(from, to, blend, freeze)`, a leaf taking
     /// ecx, edx, xmm2 and r9b: the transition's types, its blend and a 60 s
-    /// duration. At a transition's end the title starts the next one from
-    /// its schedule.
     pub transition: usize,
     /// `weather_script_clear_q()`: the script's type back to none.
     pub clear_script: usize,
@@ -2158,8 +1754,6 @@ pub struct Weather {
     pub release_persist: usize,
     /// The number of types (u32) and the table of types (a pointer to
     /// `entry_size`-byte entries: a name hash first, at `props_at` a pointer
-    /// to the type's properties, with sun, rain and fog floats at `sun_at`,
-    /// `rain_at` and `fog_at`).
     pub count_at: usize,
     pub table_at: usize,
     pub entry_size: usize,

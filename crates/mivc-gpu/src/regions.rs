@@ -1,18 +1,4 @@
 //! The title's reservations of memory, with the labels the title gave them.
-//!
-//! On the console every reservation says who may touch the memory:
-//! `XMemVirtualAlloc`'s flags name the processors that reach it (CPU, GPU or
-//! both) and its protection carries, above the host's bits, the GPU's access
-//! (none, read-only, read-write), write-combining and coherence. The host has
-//! no such bits and `mivc_hle` drops them when it makes the reservation;
-//! this table keeps them, by address.
-//!
-//! In diagnostics builds it also counts, per reservation, what this crate
-//! does with the memory: the refreshes asked of its host copies of buffers,
-//! the bytes read from it into them, the bytes read from it for any purpose
-//! (textures, compares and diagnostics too), and the bytes fetched back and
-//! compared after submissions. That is the title's own classification of memory set against
-//! our copying, logged with the copy statistics.
 
 // Only diagnostics builds count and log.
 #![cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
@@ -105,32 +91,6 @@ static OUTSIDE: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 
 /// The title's alias pool is owned by the GPU: its host copies are the
 /// only holders of its bytes.
-///
-/// The pool is the reservation `xmem_aliaspool_reserve_va` makes for the
-/// render targets and pass-lifetime buffers of the alias groups; the
-/// placer maps the same physical pages under resources whose pass ranges
-/// do not overlap. No CPU write or read of a pool resource's bytes is in
-/// the title's code, and no resource there gets initial data.
-/// Mirrored like other title memory, every
-/// copy-back into one resource's range marked the pages of every resource
-/// sharing them as written, and the next refresh of each read them again
-/// (128 MB a frame, with no write of the title's there).
-///
-/// A host copy of a range wholly in the pool is a buffer in the card's
-/// memory with no CPU side: it is never refreshed from title memory,
-/// shader writes to it are not snapshotted, compared or put back, and the
-/// title's GPU copies to or from it are done on the card between host
-/// copies (`crate::list`). What still reads or writes pool bytes in title
-/// memory is counted per reservation ([`log`]).
-///
-/// How the title reserves its alias pool: `XMemVirtualAlloc(0, size,
-/// MEM_RESERVE | 64 KiB pages, 0x23, 0x2404)` (`xmem_aliaspool_reserve_va`
-/// 0x145EB1FA0, its only call). Of the title's 23 calls of
-/// `XMemVirtualAlloc` no other passes these three: the pager's pool view
-/// reserves with 0x23 and 0x2004 (GPU read-write, not write-combined), the
-/// write-combined heap and the graphics heap's region 3 commit, and the
-/// latter with flags 0x27. Write-combined, GPU read-write memory that only
-/// physical pages ever back.
 const POOL: (u32, u64, u32) = (0x2040_2000, 0x23, 0x2404);
 
 /// Who made a range of [`OWNED`] the GPU's.
@@ -245,13 +205,6 @@ struct OwnedSnapshot {
 }
 
 /// Cache-line-isolated seqlock summary of [`OwnedTable`].
-///
-/// Writers hold `OwnedIndex::table.write()`, so publishers are strictly
-/// serialized. Readers take zero locks and zero atomic RMWs for the common
-/// cases (single alias pool, zero/single taken buffer, or any query outside
-/// the live pool/taken bounding boxes), falling back to `table.read()` only
-/// when an address falls inside a multi-entry range or during a concurrent
-/// update.
 #[repr(align(64))]
 struct OwnedFast {
     seq: AtomicU64,
@@ -460,12 +413,6 @@ impl OwnedIndex {
 
 /// The ranges the GPU owns, by start: (end, who made it the GPU's). They do
 /// not overlap, so the range an address lies in is the last one starting
-/// at or below it: a lookup by address, however many buffers are taken.
-/// The alias pool's reservation alive: the title gives a pool back with
-/// `VirtualFree`, which we do not see; its next pool's reservation, or
-/// another reservation over its addresses, is what says it is gone
-/// ([`reserved`]). Taken buffers come and
-/// go with the title's creation and release ([`take`], [`untake`]).
 static OWNED: OwnedIndex = OwnedIndex::new();
 /// Whether [`OWNED`] holds a taken buffer (mirrors `OWNED`'s taken count;
 /// diagnostics and tests inspect it directly).
@@ -509,23 +456,9 @@ fn meeting(map: &BTreeMap<usize, (usize, Owner)>, at: usize, end: usize) -> impl
 
 /// How the title reserves its write-combined heap: `XMemVirtualAlloc(0,
 /// size, MEM_COMMIT | MEM_RESERVE | 2 MiB pages, 0x283, 0x2404)` (memtype
-/// 2, 0x141E1D4D6, its only call; `xmem_alloc_from_wc_heap` allocates from
-/// it). Of the title's 23 calls of `XMemVirtualAlloc` no other passes these
-/// three: the coherent heaps pass 0x183 and 0x22004, the nocache arena 64
-/// KiB pages and 0x42404, the depth targets' private allocations 0x2004,
-/// the alias pool 64 KiB pages and 0x23. CPU write-combined, GPU
-/// read-write memory that the title's buffers with cpu_kind 0/1 are
-/// allocated from (`crate::wcheap`).
 const WC_HEAP: (u32, u64, u32) = (0x2000_3000, 0x283, 0x2404);
 
 /// Lock-free append-only table of `[base, end)` ranges.
-///
-/// The title reserves only a handful of heaps (one write-combined, a few
-/// coherent and committed) and keeps them for the whole run. Up to `INLINE`
-/// ranges live in atomic `(base, end)` slots published by a single `Release`
-/// store to `count`, so hot queries (`in_wc_heap`, `meets_wc_heap`,
-/// `in_coherent`, `in_committed_heap`) take zero locks and zero atomic RMWs.
-/// Any further ranges spill into `overflow`.
 struct RangeSet<const INLINE: usize> {
     count: AtomicUsize,
     slots: [(AtomicUsize, AtomicUsize); INLINE],
@@ -656,12 +589,6 @@ const HEAP_INLINE: usize = 8;
 
 /// Lock-free seqlock snapshot of up to `INLINE` `[start, end)` ranges,
 /// published under `REGIONS.write()` whenever [`reserved`] mutates the table.
-///
-/// When `count <= INLINE`, hot readers (`in_execute_read`, `in_graphics_heap`,
-/// `graphics_heap`) answer with zero locks, zero atomic RMWs and zero
-/// allocations. Any layout that exceeds `INLINE` (or nests a smaller or
-/// equal-sized reservation inside an execute-read reservation) sets `count` to
-/// `usize::MAX` so readers fall back to `REGIONS.read()`.
 #[repr(align(64))]
 struct RangeSnapshot<const INLINE: usize> {
     seq: AtomicU64,
@@ -809,8 +736,6 @@ fn wc_heap(base: usize, len: usize, kind: u32, flags: u64, protect: u32) {
 
 /// The console's "GPU coherent" label in a reservation's protection. The
 /// title's coherent heaps (memtypes 0, 4 and 5, its general heap) are made
-/// with flags 0x183 and protection 0x22004; buffers with cpu_kind 2 or 3
-/// are allocated from them.
 const GPU_COHERENT: u32 = 0x2_0000;
 
 /// The reservations whose protection carries [`GPU_COHERENT`].
@@ -834,13 +759,6 @@ fn coherent(base: usize, len: usize, protect: u32) {
 
 /// The title's heaps committed at their reservation: the write-combined
 /// heap and the coherent heaps, each made by one call that reserves and
-/// commits it read-write (memtype 2,
-/// and memtypes 0, 4 and 5, "commit 2 MB"). The runtime answers such a call
-/// with plain committed memory and maps no view into it, the title has no
-/// call that changes a protection, and it frees them only as it ends: their
-/// bytes are readable for the run (`crate::safecopy::read`). The
-/// write-combined heap committed as it is used (`crate::wcdemand`) stays
-/// one of them: a read outside a live allocation commits its page.
 static COMMITTED: RangeSet<HEAP_INLINE> = RangeSet::new();
 
 /// Whether all of `[at, at + len)` lies in one of the title's heaps
@@ -879,8 +797,6 @@ pub(crate) fn touches_owned(at: usize, len: usize) -> bool {
 
 /// Whether any of `[at, at + len)` lies in a taken buffer
 /// (`crate::wcheap`): a read of title memory there reads bytes the GPU no
-/// longer keeps in it. Lock-free when no buffer is taken or `[at, at + len)`
-/// lies outside the live taken-buffer span.
 #[inline]
 pub(crate) fn touches_taken(at: usize, len: usize) -> bool {
     OWNED.touches_taken(at, len)
@@ -966,10 +882,6 @@ pub(crate) fn pool_pages(from: usize, to: usize) -> Option<Vec<(usize, [usize; 2
 
 /// What `mivc_hle`, which maps the title's physical pages
 /// (`XMemMapPhysicalPages`), says is mapped in `[from, to)` now: for each
-/// 64 KiB page of title memory there that shows a physical page, its
-/// address and that page as two numbers, the same for one physical page
-/// at every address it is mapped at. `false`, with nothing listed, where
-/// it cannot say now without waiting.
 pub type MappedPages = fn(from: usize, to: usize, out: &mut Vec<(usize, [usize; 2])>) -> bool;
 
 /// [`MappedPages`], once `mivc_hle` gives it ([`mapped_pages_from`]).
@@ -984,20 +896,6 @@ pub fn mapped_pages_from(pages: MappedPages) {
 
 /// Logs what the alias pool's reservation holds on the card and in
 /// physical pages: the host copies of buffers in it (`crate::shadow`), of
-/// textures in it (`textures`: each one's title memory, start and end, and
-/// its host copy's bytes, from `crate::resource::census`), and the
-/// physical pages the title mapped under it ([`MappedPages`]): how many
-/// distinct ones, how many of its addresses show one, and which of them
-/// lie under a host copy. The title maps one physical page under several
-/// resources whose passes do not overlap; a host copy is memory of its own
-/// per resource.
-///
-/// `MIVC_ALIAS_POOL_DUMP=1`: with it, a line for each resource of the
-/// pool the layer knows (`all`: every texture whose object lies in it,
-/// with its host copy's bytes or 0 and its kind; and the buffers' host
-/// copies), with the physical pages under it as numbers of this dump's own
-/// (runs `a-b`): which resources the title has share pages, for working out
-/// offline how the host could share memory between them.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn log_pool(textures: &[(usize, usize, u64)], all: &[(usize, usize, u64, usize)]) {
     const PAGE: usize = 64 << 10;
@@ -1010,8 +908,6 @@ pub(crate) fn log_pool(textures: &[(usize, usize, u64)], all: &[(usize, usize, u
     let reserved: usize = pool.iter().map(|&(s, e)| e - s).sum();
     // The ranges of each kind of host copy, by start, each with the
     // highest end up to it (windows may overlap): an address page lies
-    // under one of them if the highest end among those starting before the
-    // page's end is past the page's start.
     fn under(mut ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
         ranges.sort_unstable();
         let mut high = 0;
@@ -1173,9 +1069,6 @@ pub(crate) fn log_pool(textures: &[(usize, usize, u64)], all: &[(usize, usize, u
 
 /// The owned ranges as they change with a reservation of `[base, base +
 /// len)`: added if it is the pool's, else, where we chose the address (not
-/// a part of a reservation the title placed itself), cut out of the pool's
-/// ranges: the pool that held those addresses was given back. Taken buffers
-/// lie in the write-combined heap, which is never given back.
 fn own(base: usize, len: usize, kind: u32, flags: u64, protect: u32, title_placed: bool) {
     if title_placed && (kind, flags, protect) != POOL {
         return;
@@ -1287,10 +1180,6 @@ fn publish_graphics_heap<const INLINE: usize>(snapshot: &RangeSnapshot<INLINE>, 
 
 /// The title reserved `[base, base + len)` with these arguments of
 /// `XMemVirtualAlloc`. A reservation inside an earlier one (the parts of a
-/// placeholder the title split, each with its own protection) is kept beside
-/// it: an address belongs to the smallest reservation that holds it.
-/// `title_placed`: the title gave the address (a part of a reservation of
-/// its own), we did not choose it.
 pub fn reserved(base: usize, len: usize, kind: u32, flags: u64, protect: u32, title_placed: bool) {
     if len == 0 {
         return;
@@ -1351,9 +1240,6 @@ fn count(from: usize, to: usize, event: Count, bytes: Count) {
 
 /// The console's "GPU execute-read" label in a reservation's protection:
 /// on the graphics heap only the transient pool carries it (R2;
-/// the census line of reservation
-/// 0xce90000+0x1b00000, protection 0x8404). The GPU never writes such
-/// memory.
 const GPU_EXECUTE_READ: u32 = 0x8000;
 
 /// Whether all of `[at, at + len)` lies in one reservation labelled GPU
@@ -1487,9 +1373,6 @@ pub(crate) fn in_graphics_heap(at: usize, end: usize) -> bool {
 
 /// The title's graphics heap as runs of addresses `[start, end)`, in
 /// order, reservations that touch joined: its transient pool and its frame
-/// heaps, with the pools and record regions beside them.
-/// The title hands memory there out anew
-/// every frame; the reservations themselves stand for the run.
 pub(crate) fn graphics_heap() -> Vec<(u64, u64)> {
     if let Some(runs) = GRAPHICS_HEAP_FAST.copy_u64() {
         return runs;
@@ -1611,12 +1494,6 @@ pub(crate) fn refused(kind: Refused, at: usize, len: usize) {
 
 /// A window of title memory outside buffers, `[start, start + bytes)` for
 /// an ask of `[at, at + len)` made at `asker`, lies partly over a taken
-/// buffer: it is mirrored as any window, so on the card it shows title
-/// memory's bytes there and not what the GPU wrote into the buffer.
-/// Counted with [`REFUSED`]. Harmless while no ask reads those bytes (an
-/// ask inside the buffer gets the buffer's copy, and a view through the
-/// window reads only its own range), so said only at the debug level; an
-/// ask that reads them is [`ask_reaches_taken`].
 #[cold]
 pub(crate) fn window_over_taken(at: usize, len: usize, start: usize, bytes: usize, asker: &'static std::panic::Location<'static>) {
     let nth = REFUSED[Refused::WindowPart as usize].fetch_add(1, Relaxed) + 1;
@@ -1637,9 +1514,6 @@ pub(crate) static WINDOW_READS_TAKEN: AtomicU64 = AtomicU64::new(0);
 
 /// An ask of `[at, at + len)` made at `asker`, through the window
 /// `[start, start + bytes)` of title memory outside buffers, reads part of
-/// a taken buffer: on the card it gets title memory's bytes there, not
-/// what the GPU wrote into the buffer. Counted, and said as an error, the
-/// first [`SAID_EACH`] one by one with the buffers met and the frame.
 #[cold]
 pub(crate) fn ask_reaches_taken(at: usize, len: usize, start: usize, bytes: usize, asker: &'static std::panic::Location<'static>) {
     let nth = WINDOW_READS_TAKEN.fetch_add(1, Relaxed) + 1;
@@ -1661,8 +1535,6 @@ pub(crate) fn ask_reaches_taken(at: usize, len: usize, start: usize, bytes: usiz
 
 /// Reads of title memory inside taken buffers by the layer
 /// (`crate::host::copy_mapped`, `read_into`): bytes the GPU no longer keeps
-/// there, read all the same by a reader with no path to the card. Since the
-/// start: reads, bytes; and per frame (taken by the frame lines).
 pub(crate) static STALE: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 /// [`STALE`] by where in the layer the read was made.
@@ -1671,11 +1543,6 @@ static STALE_AT: std::sync::Mutex<Vec<(&'static std::panic::Location<'static>, u
 
 /// A read of title memory `[at, at + len)` made at `from` met a taken
 /// buffer ([`touches_taken`]): counted, and said as an error, a reader's
-/// first [`SAID_EACH`] one by one with the buffers met and the frame: what
-/// was read is not what the GPU holds, and whatever is made of it (a
-/// buffer's copy on the card, a compare) is wrong from there on. (Said
-/// once per reader as a warning, it stood unread at the second of the
-/// upscaler's level change in three runs.)
 #[cold]
 pub(crate) fn stale_read(at: usize, len: usize, from: &'static std::panic::Location<'static>) {
     STALE[0].fetch_add(1, Relaxed);

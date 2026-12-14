@@ -1,7 +1,5 @@
 //! Persistent local storage: a host folder of the title's own
 //! (`runtime::Title::storage`, under the data directory, never the cache)
-//! with the quota its manifest declares, seen by the title as a drive
-//! (`files`).
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::path::Path;
@@ -44,9 +42,6 @@ type This = *const Object;
 
 /// The path titles get: the root of a virtual drive over the folder. On the
 /// console storage is a drive of its own, and titles rely on it: Minecraft
-/// keeps only what precedes the path's last `:\` and mounts that as a
-/// drive, so a host folder such as `C:\Users\..` would make it write to the
-/// root of `C:`. None (the path calls fail) before the title is set.
 fn folder() -> Option<String> {
     let storage = runtime::title().storage;
     if storage.as_os_str().is_empty() {

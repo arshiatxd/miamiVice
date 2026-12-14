@@ -1,18 +1,5 @@
 //! PlayStation prompts in place of the title's Xbox button pictures, drawn
 //! here from lines and arcs into the shapes each icon already has (the hook
-//! can redraw an icon's shapes, not add any).
-//!
-//! A, B, X and Y keep their disc and the colour of their letters, which
-//! become cross, circle, square and triangle outlines about two thirds of
-//! the disc across. The shoulders and triggers become near-square tags in
-//! the frame's colour reading L1, R1, L2 and R2 in the host's font, in the
-//! colour of the title's letters, outlined in that colour where the icon
-//! has a shape to spare for it. The stick clicks read L3 and R3 in a
-//! plain disc. View becomes the touchpad, outlined in the colour of View's
-//! lines, and Menu the Options button, both silhouettes in the frame's
-//! colour with no disc, and the direction pad
-//! four separate arrows, the pressed ones bright and the others dim. The
-//! sticks' directions keep their pictures.
 
 use std::collections::HashMap;
 use std::f64::consts::{FRAC_1_SQRT_2, TAU};
@@ -42,8 +29,6 @@ const CROSS: [f64; 2] = [0.63, 0.12];
 const TRIANGLE_HEIGHT: f64 = 0.9;
 /// How far the triangle's bounds are raised from the frame's middle, as a
 /// share of its height, so that it looks centred: its centroid is a sixth
-/// of its height low in its bounds, and a PlayStation pad's prompts leave it
-/// about 4% of the disc low.
 const TRIANGLE_RAISE: f64 = 0.11;
 /// The room of a stick click's L3 or R3, its width and height as shares of
 /// its plain disc.
@@ -56,15 +41,11 @@ const TOUCHPAD_HEIGHT: f64 = 0.5;
 const TOUCHPAD_BOW: f64 = 0.06;
 /// The Options button, as shares of the frame: a pill (its width and
 /// height) under three short lines (their width, thickness and the gap
-/// between them, and the gap above the pill), all about a capital letter
-/// of the title's text tall.
 const OPTIONS_PILL: [f64; 2] = [0.32, 0.544];
 const OPTIONS_LINES: [f64; 3] = [0.48, 0.096, 0.08];
 const OPTIONS_GAP: f64 = 0.112;
 /// A shoulder's tag: its height as a multiple of the title's lettering's
 /// (the lettering is 56% of the tag), its width as a share of its height,
-/// its corners' radius as a share of its height, and the room of its
-/// lettering as shares of its width and height.
 const TAG_HEIGHT: f64 = 1.0 / 0.56;
 const TAG_WIDTH: f64 = 1.2;
 const TAG_CORNER: f64 = 0.2;
@@ -74,8 +55,6 @@ const TAG_LETTERING: [f64; 2] = [0.76, 0.56];
 const BUMPER_TAG: f64 = 1.5;
 /// The direction pad's arrows, as shares of the icon's cell: how far each
 /// reaches from the middle (each 40% of the cell long), its width, and the
-/// gap from the middle to its point; the pressed arrows' colour and the
-/// others'.
 const DPAD_REACH: f64 = 0.45;
 const DPAD_WIDTH: f64 = 0.28;
 const DPAD_GAP: f64 = 0.05;
@@ -101,14 +80,9 @@ enum Redraw {
     Bumper(&'static str),
     /// The back shape becomes a tag and the two front shapes, the title's
     /// two letters, the two characters on it; the shapes between (the rest
-    /// of the Xbox trigger) go. A hold ring is not one of them: the title
-    /// draws one around some of the prompts that use this icon.
     Trigger(&'static str),
     /// The back shape becomes a plain disc in the frame's colour, as large
     /// as the disc of the sticks' own icons, and the front shape the
-    /// lettering on it; the shapes between (the click's arrow tabs) go. A
-    /// hold ring is not one of them: the title draws one around some of
-    /// the prompts that use this icon and not around others.
     Stick(&'static str),
     /// The back shape becomes the touchpad, in the frame's colour; the
     /// others go.
@@ -355,8 +329,6 @@ fn reversed(contour: &Contour<Twips>) -> Contour<Twips> {
 
 /// A band along the inside of a filled outline: the outline with `shrunk`
 /// (the outline drawn smaller by the band's width) as its hole. Drawn over
-/// the outline's own fill, it is that fill's edge in another colour, and
-/// nothing grows past the outline.
 fn ring(outline: Contour<Twips>, shrunk: &Contour<Twips>) -> Vec<Contour<Twips>> {
     vec![outline, reversed(shrunk)]
 }
@@ -518,8 +490,6 @@ fn rounded(contours: &[Contour<Twips>]) -> Vec<Contour> {
 
 /// A shoulder's tag in the middle of `frame`, for lettering `letters` tall
 /// and no larger than the frame, then `scale` times that; and the room of
-/// the lettering on it; and the tag drawn in by [`TAG_RING`] of its height,
-/// for a band along its edge.
 fn tag(frame: Room, letters: f64, scale: f64) -> (Contour<Twips>, Room, Contour<Twips>) {
     let height = (letters * TAG_HEIGHT).min(frame[3] - frame[1]);
     let width = (height * TAG_WIDTH).min(frame[2] - frame[0]);
@@ -557,8 +527,6 @@ fn to_read_on(letters: [u8; 4], colours: &[[u8; 4]]) -> [u8; 4] {
 
 /// What a tag is filled with under `letters`: one of `colours` they stand
 /// out on, else white under dark letters and black under light ones (no
-/// lettering on a tag of its own colour: the triggers' back shape is the
-/// title's black outline, and their letters are black too).
 fn tag_fill(letters: [u8; 4], colours: &[[u8; 4]]) -> [u8; 4] {
     let fill = to_read_on(letters, colours);
     if (lightness(fill) - lightness(letters)).abs() >= READABLE {
@@ -690,11 +658,6 @@ fn redrawn(
             let [(left, _, left_rgba), (right, _, right_rgba)] = pair;
             // The title's trigger is a black outline (the back shape), a white body (the
             // first shape between) and black letters. The tag is filled with whichever
-            // of those two colours the letters stand out on, inside a band of the other
-            // along its edge: a white tag with a thin black edge, as the other buttons
-            // are white discs. (Filled with the back shape's black, it was a black box
-            // with black letters.) With no shape between, the back shape is the tag,
-            // in a colour the letters stand out on.
             let rest = &shapes[1..shapes.len() - 2];
             let mut bodies = match rest.first() {
                 Some(&body) => {
@@ -910,8 +873,6 @@ mod tests {
 
         // The letter was 640 twips tall, 46% of a 1391-twip disc, around the
         // frame's middle at 640. The cross is 63% of the disc (877), the
-        // square 62% (863); the triangle 75.5% wide (1050), 0.9 of that tall
-        // (945), and raised 11% of its height (104).
         let point = |x, y| Point { x, y };
         for (button, bounds) in [
             (PadControl::A, (point(202, 202), point(1078, 1078))),
@@ -1024,8 +985,6 @@ mod tests {
 
         // The letter was 640 twips tall, so a trigger's tag would be 1143
         // tall and 1280 wide (the frame's width). A bumper's is half as large
-        // again, in the frame's colour, with the lettering inside it in the
-        // letters' colour.
         assert_eq!((tag.low.x, tag.high.x), (-320, 1600));
         assert_eq!((tag.low.y, tag.high.y), (-217, 1497));
         assert_eq!((tag.rgba, label.rgba), (Some(WHITE), Some(LETTERS)));
@@ -1082,8 +1041,6 @@ mod tests {
 
         // The tag is filled with the colour the letters stand out on (the
         // frame's white here), inside a band of the other along its edge:
-        // the piece of the Xbox trigger is the tag's fill, drawn in by the
-        // band, and nothing of the trigger stays.
         let (tag, piece) = (
             look(&redrawn, first).unwrap(),
             look(&redrawn, first + 1).unwrap(),

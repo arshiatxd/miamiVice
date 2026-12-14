@@ -1,21 +1,4 @@
 //! Save Editor edits ported from Save Garage.
-//!
-//! Based on Save Garage by NotHGM (https://github.com/NotHGM/save-garage)
-//!
-//! This is a modified version made for MiamiVice, not the official Save
-//! Garage, and NotHGM does not make, check or support it. Save Garage is under
-//! the GNU GPL v3 with the additional terms in its NOTICE, kept in
-//! `docs/notices/save-garage-NOTICE.txt`. Ported from Save Garage 1.56.0
-//! (1ce831ed): time of day, health and armour (`engine/world.py`), ammo full
-//! loads (`engine/savedit.py`, `engine/ammo.py`), consumable limits
-//! (`engine/consumables.py`) and the cheat unlock lists
-//! (`engine/challenges.py`). The cheat table (`engine/cheatdata.py`) is from
-//! EizoVoid's GTA-VI-61-CheatCodes-Unlocker (GPL-3.0); Super Jump's id is
-//! Save Garage's.
-//!
-//! Every edit replaces the bytes of one value. The rest of each section stays
-//! as the game wrote it (floats as `%.6f`), and an edited section must still
-//! parse as JSON before anything is written.
 
 use std::collections::{HashMap, HashSet};
 

@@ -48,9 +48,6 @@ enum Held {
     Value(crate::list::ValueWait),
     /// A submission: the lists' host sides, taken from the title's lists
     /// (which it may reset meanwhile), and the order they run in; and per
-    /// host queue (`crate::queues`) the fence value from which the card has
-    /// run what came before the bottom-of-pipe write that met a wait before
-    /// it ([`value_met`]; 0: none).
     Run(Vec<crate::list::Detached>, Vec<usize>, [u64; 2]),
     /// A signal of the queue's, due after what it holds before it.
     Signal(crate::fence::FenceRef, u64),
@@ -63,19 +60,6 @@ static WAITING: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new())
 
 /// One pass of [`release_held`] at a time. A queue's own submissions keep
 /// their order without it: a pass holds the queue's `held` lock from
-/// taking a submission off its front until the submission is sent, so a
-/// second pass cannot send the one behind it first. What it orders is the
-/// pass's last word, [`STANDS_AT_VALUE`]: each pass says whether a queue
-/// is left standing at an unmet memory value, and with two passes at once
-/// an older pass's "no" could land after a newer pass's "yes", and the
-/// watcher ([`watch_values`]) would sleep while a queue stands at the gate.
-/// It is held for the whole pass, waits for the card included, and is not
-/// narrowed: every wait for the card inside a pass is also under the host's
-/// submission lock (a submission sent or waited for, a settle for a value
-/// wait), which any caller that could send work needs as well, so a
-/// narrower lock would free no one to send. It also keeps a queue from
-/// being freed while a pass reads it from its copy of [`WAITING`]
-/// ([`release`]).
 static RELEASING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Set when a speculative `release_held(false, _)` sees `RELEASING` busy and
 /// returns without blocking; the current holder re-checks after its pass.
@@ -129,19 +113,6 @@ const VALUE_WATCH: std::time::Duration = std::time::Duration::from_micros(100);
 
 /// The thread that reads the memory value a queue stands at, while one
 /// does, and has the queues looked at once it is met.
-///
-/// A queue's wait for a memory value is the card's on the console: the
-/// card goes on when the value is there, whoever stored it. The title
-/// stores one such value with its CPU, with no call of ours behind the
-/// store: its CPU gate word, by a job that nothing on its CPU waits for.
-/// Everything else that
-/// looks at the queues is a call of the title's or a landing of ours
-/// ([`release_held`]'s callers), and the title need not make one: its
-/// render thread, in a synchronous texture read-back, submits and then
-/// spins on its fence's memory, the signal of which the queue holds behind
-/// the gate's wait. With the store after the last look, no frame followed
-/// (five runs, the first frame of the world at a cap of
-/// 60).
 fn watch_values() {
     crate::host::frame_thread();
     loop {
@@ -201,33 +172,8 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 // Queues wait for fences, and a list is cut into host lists at its waits
 // for memory values (`crate::list::cut`): a queue runs a submission part by
-// part ([`submit_cut`]), standing at each wait until the value is in
-// memory, with everything recorded before the wait run and its
-// bottom-of-pipe writes done, as on the console.
-//
-// Holding a submission whole made the title's queues wait for each other:
-// a graphics submission was held for a value a compute list writes, and
-// that compute list for a value an earlier list of the same graphics
-// submission writes. Nothing moved until the present forced it, and the
-// title reached its present only after waiting about 2.5 s, every frame
-// (four runs: 2.4-2.9 s from the last submission to the present call,
-// 13-32 ms before waits were honoured; the frame's main graphics
-// submissions, 88 lists, ran forced, the compute lists before them).
-// Held list by list a wait still held its whole list: the title's lists
-// are chains of jobs, each behind a wait for a value another queue's list
-// writes in the middle of its own chain (one frame: a compute
-// list of 433 commands with 13 waits; graphics lists of the form "341
-// dispatches, wait, draws"), so two lists each waited for a write behind
-// the other's wait and only the present moved them, in the wrong order.
-//
-// A present runs what queues still hold: a wait is not kept across frames.
 
 /// A submission to a queue whose lists are cut at their waits.
-/// The lists before the first one that waits run at once if the queue
-/// holds nothing; the rest goes behind what the queue holds, part by part
-/// (`crate::list::detach_parts`): the waits of a part, then its host
-/// lists. [`release_held`] runs the queue's line as far as the values are
-/// there, now and whenever a submission has run.
 fn submit_cut(this: This, lists: &[This]) {
     let Some(host) = crate::host::host() else {
         return;
@@ -267,9 +213,6 @@ fn submit_cut(this: This, lists: &[This]) {
         host.execute(&now);
         // They have run: their descriptor tables' slots are free again, as
         // on the path without cuts ([`execute`]). This path replaced that
-        // one without the call, so the lists that run at once kept their
-        // slots until the title's reset and the ring ran out as before
-        // (one run: 3,143 of 15,942 tables refused in one frame).
         crate::list::tables_done(&lists[..first]);
     }
     // An upscaler dispatch among them is the one the next present's frame
@@ -390,8 +333,6 @@ fn drain_held(all: bool) {
                         });
                         // Diagnostics: the part behind this one stands at
                         // waits that are met already, so the two could have
-                        // been one host submission (one wait for the card,
-                        // each range shaders write compared once).
                         #[cfg(feature = "diagnostics")]
                         {
                             let waits = held.iter().take_while(|h| matches!(h, Held::Value(_))).count();
@@ -463,10 +404,6 @@ fn drain_held(all: bool) {
 
 /// Runs what waiting queues hold as far as their fences have been reached
 /// (`all`: all of it), each queue's in the order it was given. Called
-/// where a fence may have moved: after a signal and after a submission (a
-/// list's bottom-of-pipe write may be into a fence), never from inside
-/// one. `by` says who calls, for the count of waits to take
-/// [`RELEASING`].
 pub(crate) fn release_held(all: bool, by: Releaser) {
     if lock(&WAITING).is_empty() {
         return;
@@ -523,10 +460,6 @@ fn release_held_at_present(late: bool) {
 
 /// What each waiting queue holds, for the stall report (`crate::stall`):
 /// its kind, what it stands at with the value there now, and what is
-/// behind that. A title thread that waits for a fence a queue holds a
-/// signal of, before the present that would run the queue on, waits for
-/// good (the title's synchronous texture read-back does, in three runs).
-/// Looks without waiting: a lock found held is said.
 pub(crate) fn held_report() -> Vec<String> {
     let Ok(waiting) = WAITING.try_lock() else {
         return vec!["queues: the list of waiting queues is locked".into()];
@@ -573,10 +506,6 @@ pub(crate) fn held_report() -> Vec<String> {
 
 /// Whether a queue may pass `wait`: memory holds the value, or, with
 /// submissions sent to the card without a wait (`crate::host::late`), it
-/// will once those in the air have run. If it may, per host queue the
-/// fence value from which the card has run what came before the
-/// bottom-of-pipe write that meets it (0: none), which the part behind the
-/// wait goes behind.
 fn value_met(wait: &crate::list::ValueWait) -> Option<[u64; 2]> {
     if wait.met() {
         return Some([0; 2]);
@@ -656,12 +585,6 @@ extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT
 }
 /// The title's release of a queue reference. The last one frees the queue,
 /// which may still be in [`WAITING`]; whoever reads a queue through that
-/// list holds [`RELEASING`] (a pass of [`release_held`], from its copy of
-/// the list to its end) or the list's own lock (the memory value watcher,
-/// the stall report). So the last release takes both, in a pass's order,
-/// takes the queue off the list and frees it before either is let go: no
-/// one finds it there freed. A release that leaves a reference takes
-/// neither.
 extern "system" fn release(this: This) -> u32 {
     let mut held_releasing = false;
     let count = object::release_boxed_held::<Queue, _>(this, || {
@@ -752,9 +675,6 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
 
 /// A present's plane as the title fills it (`frame_submit_thread_main`,
 /// 72 bytes each): frame token, the plane's resources, then the part of
-/// each that is shown and where on the screen (the title gives the whole
-/// of one resource over the whole screen, `crate::planes`) and its colour
-/// space.
 #[repr(C)]
 pub(crate) struct Plane {
     token: u64,
@@ -815,11 +735,6 @@ extern "system" fn signal(this: This, fence: This, value: u64) -> HRESULT {
 }
 /// From here on the queue runs nothing it is given until `fence` reaches
 /// `value`: how the console orders work between queues (the title's
-/// compute queue waits for the depth the graphics queue draws). Our
-/// submissions run when they are made, so a wait for a value already
-/// reached is nothing; otherwise what the queue is given next is held
-/// ([`Held`]) until a signal or a list's bottom-of-pipe write gets the
-/// fence there.
 extern "system" fn wait(this: This, fence: This, value: u64) -> HRESULT {
     if fence.is_null() {
         return E_INVALIDARG;
@@ -991,15 +906,6 @@ pub(crate) fn presented() -> u64 {
 
 /// The plane the others are laid over: the first in the HDR10 colour space
 /// that has a resource, else the first plane.
-///
-/// Under its HDR output mode with an interface plane of its own (which a
-/// custom output size brings, through the legacy 4K interface flag), the
-/// title gives the interface first (sRGB, 8 bits) and its scene second
-/// (HDR10, 10 bits), and the console's display lays the interface over the
-/// scene. Taken as the base, the interface would set the swap chain's
-/// format (8 bits, so HDR10 never on) and the opaque scene would cover it.
-/// Otherwise (SDR, where the scene comes first, or a first plane in the
-/// HDR10 colour space) the first plane stays the base.
 fn base_plane(planes: &[Plane]) -> usize {
     planes
         .iter()
@@ -1013,10 +919,6 @@ fn base_plane(planes: &[Plane]) -> usize {
 
 /// Shows the planes' first resources in our window, the others laid over
 /// the base plane ([`base_plane`], `crate::planes`).
-///
-/// shortcut: every plane whole over the whole window, whatever part and
-/// placement its parameters give; the sources expected in the common
-/// state.
 extern "system" fn present(
     _: This,
     planes: u32,
@@ -1034,27 +936,6 @@ extern "system" fn present(
     crate::passrec::present_begins();
     // The present is sent ahead too: what waits for a value a flight will
     // write runs behind that flight, and nothing is settled here; what a
-    // queue holds runs in its own order before anything is forced. Both the
-    // normal pass and the forced pass execute under one `RELEASING` guard.
-    //
-    // shortcut: what a queue still holds at a present runs now, whatever
-    // its fence or memory value: a wait is not kept across frames.
-    //
-    // On the console the queue that stands at a wait stays there, and the
-    // present, posted behind it on the same queue, waits with it. The one
-    // wait the title leaves to time is its CPU gate:
-    // the frame's
-    // graphics lists wait on the GPU for the gate word, which a write-back
-    // job stores, and nothing on the title's CPU waits for that job before
-    // the present of the same frame is posted. So only time orders the
-    // gate's store before the present; on the console the present simply
-    // runs once the queue has passed the gate. Serving that faithfully
-    // means a present held in the queue behind the wait and made by another
-    // thread once the queue reaches it. The layer instead runs, at the
-    // present, everything a queue still holds, the wait passed unmet. A
-    // run's log shows when it happens: "a wait for a memory value was not
-    // met at a present" (each wait passed so, the first 16) and "a queue
-    // still held a submission at a present" (once).
     let rel_t0 = std::time::Instant::now();
     release_held_at_present(crate::host::late());
     let release_us = rel_t0.elapsed().as_micros() as u64;
@@ -1180,9 +1061,6 @@ fn blinks(frame: u64, resource: This, shown: Option<bool>) {
 
 /// Suspend (0xb8 in newer queues): the title calls it on its way to being
 /// suspended (window closed, `mivc_hle::modules::lifecycle`), at
-/// title+0x24900a5. It got `E_NOTIMPL` from the missing slot, logged as a
-/// warning on every exit. The submissions sent to the card are settled so
-/// the queue is idle, as a suspended one is; arguments are not read.
 extern "system" fn suspend(_: This) -> HRESULT {
     crate::host::settle_for_suspend();
     S_OK
@@ -1228,11 +1106,6 @@ const METHODS: [(usize, *const ()); 16] = [
 
 /// Newer titles' queues have two more methods before Signal, which moved
 /// from 0x70 to 0x80: every slot from 0x70 on is two later (taken here as
-/// starting exactly at 0x70, the methods before it kept in place).
-/// Inferred from the title's calls: Signal 0x80 `(fence,
-/// value)`, timestamp frequency 0x90 (title+0x24841a6), suspend and resume
-/// 0xb8/0xc0, PresentX 0x100, the frame-token submission 0x118 `(count,
-/// lists, token, flags)` (title+0x24821dd).
 const fn newer_slot(slot: usize) -> usize {
     if slot >= 14 { slot + 2 } else { slot }
 }

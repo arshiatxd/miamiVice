@@ -96,8 +96,6 @@ pub fn load(prepared: &PreparedImage, dir: &Path) -> Result<LoadedImage> {
 
 /// Maps the DLLs the title ships in `title_dir` that `main` imports,
 /// directly or through each other, in initialisation order (dependencies
-/// first). Only DLL names `wanted` accepts are considered, so DLLs the host
-/// or our runtime provide stay with them. Imports are not bound.
 pub fn load_title_dlls(
     main: &ImageInfo,
     title_dir: &Path,
@@ -112,8 +110,6 @@ pub fn load_title_dlls(
 
 /// Maps the DLL `name` from `title_dir` like [`load_title_dlls`] does, with
 /// the title DLLs it imports (dependencies first, `name` last); empty if
-/// `wanted` refuses it or the folder has no such file. For DLLs a title
-/// loads itself; `wanted` must refuse those already mapped.
 pub fn load_title_dll(
     name: &str,
     title_dir: &Path,
@@ -221,9 +217,6 @@ impl LoadedImage {
     }
 
     /// Fills every IAT slot of the image.
-    ///
-    /// Each import goes to `resolver`; whatever it cannot resolve gets an
-    /// unimplemented-import stub that behaves according to `policy`.
     pub fn bind_imports(
         &self,
         resolver: &dyn ImportResolver,
@@ -298,8 +291,6 @@ impl LoadedImage {
 
     /// Puts `hook` in the IAT slot [`Self::bound_import`] finds, once
     /// imports are bound; returns what the slot held (the function to call
-    /// on). None if the image has no such import. The title must not run
-    /// yet.
     pub fn hook_import(&self, dll: &str, symbol: &str, hook: usize) -> Result<Option<usize>> {
         let Some((rva, original)) = self.bound_import(dll, symbol) else {
             return Ok(None);
@@ -349,9 +340,6 @@ impl LoadedImage {
     }
 
     /// The pointer in the slot at `rva`, read before a hook is placed there.
-    ///
-    /// # Safety
-    /// No title thread runs yet, and the slot's page is readable.
     pub unsafe fn read_pointer(&self, rva: u32) -> Result<usize, SlotError> {
         let slot = self.pointer_slot(rva)?;
         Ok(unsafe { slot.read_volatile() })
@@ -359,9 +347,6 @@ impl LoadedImage {
 
     /// Puts `pointer` in the slot at `rva`, for a hook placed before the
     /// title runs.
-    ///
-    /// # Safety
-    /// No title thread runs yet.
     pub unsafe fn write_pointer(&self, rva: u32, pointer: usize) -> Result<(), SlotError> {
         let slot = self.pointer_slot(rva)?;
         unsafe { write_slot(slot, rva, pointer) }
@@ -390,9 +375,6 @@ impl LoadedImage {
     }
 
     /// Calls the image's TLS callbacks with `reason` (e.g. `DLL_PROCESS_ATTACH`).
-    ///
-    /// # Safety
-    /// Runs title code. Imports must be bound first.
     pub unsafe fn run_tls_callbacks(&self, reason: u32) {
         // SAFETY: forwarded from the caller.
         unsafe { self.tls_callbacks(reason, std::ptr::null_mut()) }
@@ -413,11 +395,6 @@ impl LoadedImage {
 
     /// Initialises a DLL as the Windows loader would: its TLS callbacks,
     /// then `DllMain(DLL_PROCESS_ATTACH)`. From then on it hears of every
-    /// thread start and end (see `threads`).
-    ///
-    /// # Safety
-    /// Runs title code. Imports must be bound first, and the DLLs this one
-    /// depends on attached.
     pub unsafe fn attach(&self) -> Result<()> {
         // SAFETY: forwarded from the caller.
         if unsafe { self.notify(DLL_PROCESS_ATTACH, true, std::ptr::null_mut()) } == Some(0) {
@@ -429,10 +406,6 @@ impl LoadedImage {
 
     /// `DLL_PROCESS_DETACH` as `FreeLibrary` sends it (TLS callbacks, then
     /// `DllMain`); the image hears of no more threads.
-    ///
-    /// # Safety
-    /// Runs title code. The image must have been attached (or its attach
-    /// failed), and no other thread may be using it.
     pub unsafe fn detach(&self) {
         crate::threads::detached(self.base());
         // SAFETY: forwarded from the caller.
@@ -441,10 +414,6 @@ impl LoadedImage {
 
     /// Runs the image's TLS callbacks with `reason`, then, if `dll_main` and
     /// the image is a DLL with an entry point, its `DllMain`, whose result
-    /// is returned. `reserved` is the entry points' third argument.
-    ///
-    /// # Safety
-    /// Runs title code. Imports must be bound first.
     pub(crate) unsafe fn notify(
         &self,
         reason: u32,
@@ -466,12 +435,6 @@ impl LoadedImage {
 
     /// Starts the title: on a new thread with the stack size from the image
     /// header, attaches `dlls` in order (see [`Self::attach`]), runs the
-    /// image's TLS callbacks (`DLL_PROCESS_ATTACH`), then its original entry
-    /// point. `on_start` runs first on that thread, before any title code.
-    /// Returns the thread so the caller can join it.
-    ///
-    /// # Safety
-    /// Runs title code. Imports of the image and of `dlls` must be bound.
     pub unsafe fn spawn_main(
         self: Arc<Self>,
         dlls: Vec<(String, LoadedImage)>,
@@ -508,10 +471,6 @@ impl LoadedImage {
     }
 
     /// Unmaps the image.
-    ///
-    /// # Safety
-    /// No title code may be running or run later, and no pointer into the
-    /// image may be used afterwards.
     pub unsafe fn unload(self) {
         crate::threads::unmapped(self.base());
         // SAFETY: guaranteed by the caller.

@@ -129,12 +129,6 @@ extern "system" fn fence_wait_detour(obj: *const c_void, expected: u64, desc: *c
 
 /// Patches the title's constant buffer uploads in the image at `base` to
 /// allocate on 256 bytes of the transient pool, if it is a build we have
-/// them for (`mivc_game::hooks::Hooks::constant_alignments`): a table's
-/// constant view in the fed graphics heap is then on 256 bytes of its card
-/// buffer, and bound where it is with no copy where no heap view reads it
-/// (`mivc_gpu`'s `draw::table_constants`). Without them such a view is
-/// copied into the list's scratch memory there, as any view off 256 bytes
-/// is. Call before the title runs.
 pub fn constant_uploads(blake3_hex: &str, base: usize) {
     let Some(hooks) = mivc_game::hooks::hooks(blake3_hex).filter(|h| !h.constant_alignments.is_empty()) else {
         tracing::warn!("hook: none for this build (constant buffer uploads): tables' constant views are copied");
@@ -191,8 +185,6 @@ unsafe extern "C" fn weather_updating(_regs: *mut mivc_loader::callhook::Regs) {
 
 /// Watches the title's weather update in the image at `base`, if it is a
 /// build we have the weather table for: the change log, the F2 World page
-/// and the local scheduler (`mivc_hle::weather`). On another build they are
-/// off and one line says so. Call before the title runs.
 pub fn weather(blake3_hex: &str, base: usize) {
     let Some(w) = mivc_game::hooks::hooks(blake3_hex).and_then(|h| h.weather.as_ref()) else {
         tracing::info!("weather: no hooks for this build; the F2 World page and the weather scheduler are off");
@@ -210,12 +202,6 @@ pub fn weather(blake3_hex: &str, base: usize) {
 
 /// Points the early return of the title's audio mix, taken when it has no
 /// output stream, at the function's own exit that gives the stream
-/// manager's lock back, and says when the title runs without an output
-/// (`mivc_game::hooks::AudioMixUnlock`), if it is a build we have them
-/// for. Without the first, once the title's setup of the playback device
-/// has failed the audio thread waits for the lock forever and the title
-/// breaks when an effect command buffer is full. Call before the title
-/// runs.
 pub fn audio_mix_unlock(blake3_hex: &str, base: usize) {
     let Some(p) = mivc_game::hooks::hooks(blake3_hex).and_then(|h| h.audio_mix_unlock.as_ref()) else {
         tracing::warn!(
@@ -255,8 +241,6 @@ pub fn audio_mix_unlock(blake3_hex: &str, base: usize) {
 
 /// Detours the title's spatial audio endpoint initializer
 /// (`mivc_game::hooks::SpatialAudioInit`) to diagnose COM failures on the
-/// default endpoint and fall back to a working spatial render endpoint.
-/// Call before the title runs.
 pub fn spatial_audio_init(blake3_hex: &str, base: usize) {
     let Some(spec) = mivc_game::hooks::hooks(blake3_hex).and_then(|h| h.spatial_audio_init.as_ref()) else {
         tracing::debug!("hook: none for this build (spatial audio fallback)");
@@ -278,8 +262,6 @@ pub fn spatial_audio_init(blake3_hex: &str, base: usize) {
 
 /// Computes the 2 MiB-aligned UI memory pool size for two 3840x2160 legacy UI
 /// surfaces plus two `w x h` RGBA8 64 KiB-tiled (`SW_64KB_D_X`, 128x128 px/tile)
-/// UI targets. The title asserts at `+0x247AF2D` that at most `0x1FFFFF` bytes
-/// remain unused in this pool (Issues #7 & #14).
 pub fn ui_pool_bytes_for(w: u32, h: u32) -> u32 {
     ui_pool_bytes_for_layout((3840, 2160), (w, h))
 }
@@ -296,11 +278,6 @@ const RETAIL_BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f
 
 /// The settings collection's copy (`0x1D70750`), which every settings store
 /// goes through (the init's apply, the runtime updates, the backups): its
-/// last store of the video block and the `vzeroupper` after it (11 bytes).
-/// The video settings start at collection `+0x450`, so the legacy UI flag is
-/// at `+0x638` (settings `+0x1E8`, byte), the legacy UI size at
-/// `+0x63C/+0x640` (`+0x1EC/+0x1F0`) and the output size at `+0x654/+0x658`
-/// (`+0x204/+0x208`).
 const SETTINGS_COPY: u32 = 0x01d7_0b98;
 const STOCK_SETTINGS_COPY: &str = "9d8829e6720f7624fd7004b8905ccfd6e1d9c6610ec186100f8350e091344038";
 const SETTINGS_COPY_LEN: usize = 11;
@@ -527,20 +504,6 @@ extern "system" fn wc_heap_free(allocator: u64, at: u64) -> u64 {
 
 /// Gives the title's write-combined heap and its alias pool room past the
 /// console's (`mivc_game::hooks::Capacities`), in the image at `base`,
-/// if it is a build we have them for. Both are sized for the console's
-/// memory, by the model the title sees, and the title stops at a break
-/// when its render targets do not fit: at the render sizes and quality
-/// options this host is given they do not (the pool's placer wanted 811
-/// and 1293 MiB of its 710; the heap had no range for a target of the
-/// output's size). Here neither size is memory: the heap is a reservation
-/// committed as the title allocates from it (`mivc_gpu::wcdemand`), and
-/// the pool's pages are a section never committed, its targets and buffers
-/// on the card only (`mivc_gpu::regions`).
-///
-/// The pool's page numbers lie in a table in the image with room for 1 GiB
-/// of pages, so the table moves to memory of ours near the image and the
-/// four instructions that address it are aimed there; without that the
-/// pool keeps the console's size. Call before the title runs.
 pub fn capacities(blake3_hex: &str, base: usize) {
     let Some(c) = mivc_game::hooks::hooks(blake3_hex).and_then(|h| h.capacities.as_ref()) else {
         tracing::warn!("hook: none for this build (capacities): the write-combined heap and the alias pool are the console's");
@@ -682,12 +645,6 @@ fn pager_windows() -> mivc_hle::streamed::Windows {
 
 /// The physical chunks of a resource map as the title lays it out: counts
 /// of virtual and physical chunks at +0 and +1, chunks of 24 bytes
-/// `{source, destination, size}` from +16, the physical ones after the
-/// virtual ones; (destination, size) of each.
-///
-/// # Safety
-/// `map` is a resource map the title passed to one of its functions, alive
-/// for the call.
 unsafe fn physical_chunks(map: *const u8) -> Vec<(usize, usize)> {
     // SAFETY: by the contract, the header and the chunks it counts.
     unsafe {
@@ -703,11 +660,6 @@ unsafe fn physical_chunks(map: *const u8) -> Vec<(usize, usize)> {
 
 /// In place of `xmem_pager_writeback_ranges_if_unaliased_q(map)`, with the
 /// layer's allocator in the pager's place (`mivc_gpu::pager`): the map's
-/// physical chunks are final. The title's function does nothing else on a
-/// console with a GPU, and with the pager's windows one it writes the
-/// chunks' cache lines back, which is the console's concern and not the
-/// host's. It has no result (what it leaves in the register is the window's
-/// address or its loop's counter).
 extern "system" fn chunks_placed(map: *const u8) {
     // SAFETY: the map the title passed, alive for this call.
     let chunks = unsafe { physical_chunks(map) };
@@ -735,9 +687,6 @@ extern "system" fn chunk_released(address: u64, size: u64, is_physical: u64) -> 
 
 /// In place of `xmem_resource_map_release_q(manager, map)`: the map's
 /// physical chunks that go back other than through
-/// `xmem_stream_free_single_chunk_q` (under 0x801 bytes, to the tiny slab;
-/// all of a map with a page count at +2) stop being final, then the
-/// function releases the map.
 extern "system" fn map_released(manager: usize, map: *const u8) -> u64 {
     // SAFETY: as above, two arguments.
     let original: extern "system" fn(usize, *const u8) -> u64 =
@@ -755,10 +704,6 @@ extern "system" fn map_released(manager: usize, map: *const u8) -> u64 {
 
 /// In place of one of the three functions that write the vertices of a
 /// vertex-buffer editor copy (`fn(owner, ...)`): the function itself, then
-/// the bytes of the vertex buffer of the copy the owner now shows are final
-/// (`mivc_gpu::streamed::filled`). The buffer has no resource of the API
-/// (bind 9: `gbuf_wants_d3d_resource` is false), so its range is read from
-/// the title's buffer object.
 fn vertex_copy_filled<const N: usize>(owner: u64, b: u64, c: u64, d: u64) -> u64 {
     // SAFETY: the function as it was; it takes at most four integer
     // arguments and its `rax` is passed back as it comes.
@@ -796,8 +741,6 @@ extern "system" fn vertex_copy_filled_2(owner: u64, b: u64, c: u64, d: u64) -> u
 
 /// Detours the streaming pager's placement and releases of chunks in the
 /// image at `base`, if it is a build we have them for: what they say makes
-/// physical chunks final for the host copies (`mivc_gpu::streamed`).
-/// Call before the title runs.
 pub fn streamed_final(blake3_hex: &str, base: usize) {
     let Some(chunks) = mivc_game::hooks::hooks(blake3_hex).and_then(|h| h.streamed) else {
         tracing::warn!("hook: none for this build (streamed chunks): no streamed chunk is final");
@@ -867,8 +810,6 @@ pub fn streamed_final(blake3_hex: &str, base: usize) {
 
 /// Where the title keeps what the replacements of its pager read: the
 /// windows' bases and size, the prereserved window and its size (offsets
-/// resolved to addresses), and the functions the readback's destination
-/// calls.
 static PAGER_GLOBALS: std::sync::OnceLock<PagerGlobals> = std::sync::OnceLock::new();
 
 struct PagerGlobals {
@@ -887,12 +828,6 @@ fn pager_globals() -> &'static PagerGlobals {
 
 /// In place of `xmem_pager_init(window_size, pool_size)`: the arena of the
 /// layer's allocator, of the window's size (the prereserved window's, which
-/// overrides the argument as in the title's code), in the title's window's
-/// address range (XMem flags 0x21: from 4 GiB to 2^40), published as both
-/// windows; no pool, no pool view, no queue. Beside it, by the same call,
-/// the range of the pieces' addresses (`mivc_gpu::pieces`), of the
-/// same size: reserved, never backed. 0 if the windows are set already, or
-/// the arena cannot be reserved (said).
 extern "system" fn pager_init(window_size: u64, _pool_size: u64) -> u64 {
     let g = pager_globals();
     // SAFETY: the title's globals, eight bytes each, in its mapped image.
@@ -948,22 +883,6 @@ extern "system" fn pager_span_encode(_address: u64, _size: u64) -> u64 {
 
 /// In place of `xmem_readback_item_alloc_dest_q(item)` (0x1409799E0, read
 /// in its disassembly): it sizes the item and says where the CPU reads the
-/// texture, as the title's does with three differences. The copy into a
-/// block of the general heap is made whenever `tex_readback_copy_wanted_q`
-/// says so (the title's test that window A is not window B is gone: the
-/// card's memory is apart from the processor's here, always); the
-/// texture's address is taken as it is (the title moves one in window B
-/// into window A; the allocator's arena is both windows); and an item over
-/// a texture the card writes reads a block of the layer's (below).
-///
-/// The item (`rage_tex_readback_item`): +8 its descriptor (width +8, height
-/// +0xA, depth +0xC, dimension +0xE, format +0xF), +0x18 the CPU's source,
-/// +0x24 the size, +0x30 the texture, +0x38 the getter, +0x40 the mip
-/// (eight bytes copied), +0x48 the kind, +0x50 the copy's destination,
-/// +0x58 the row pitch. The texture (`rage_gpu_resource`): +8 the count,
-/// +0xC the stride (low 12 bits), +0xE the bind flags, +0x10 the memory
-/// flags, +0x18 the memory, +0x20 the resource, +0x30 the attribute list,
-/// +0x38 its descriptor, whose byte +0xC (+0x44) holds the flags.
 extern "system" fn readback_dest(item: *mut u8) -> u64 {
     let g = pager_globals();
     let calls = &g.readback;
@@ -1010,11 +929,6 @@ extern "system" fn readback_dest(item: *mut u8) -> u64 {
         item.add(0x50).cast::<u64>().write_unaligned(0);
         // A texture the card writes: the console's reader read its memory
         // in place, through a layout of the texture's. Here the item reads
-        // a block of the layer's holding the item's level, rows in order at
-        // the item's pitch (`crate::copyback::item_block`), through the
-        // layout of the item's description (its level the first) in the
-        // plain layout: swizzle mode (byte 8) 0 and flags byte 0xC without
-        // 0x10, which would force a tiled mode (`tex_desc_to_d3d_desc`).
         let resource = texture.add(0x20).cast::<usize>().read_unaligned();
         if crate::copyback::card_written(resource) {
             let mut block = [0u64; 4];
@@ -1031,8 +945,6 @@ extern "system" fn readback_dest(item: *mut u8) -> u64 {
         }
         // The getter's block: the texture's descriptor (its first 14
         // bytes), the memory flags' low two bits, the item's mip (eight
-        // bytes), the bind flags, the kind. The title leaves byte 15 and
-        // the last three as its stack held them; here they are 0.
         let mut block = [0u64; 4];
         let b = block.as_mut_ptr().cast::<u8>();
         b.cast::<u64>().write_unaligned(texture.add(0x38).cast::<u64>().read_unaligned());
@@ -1065,13 +977,6 @@ extern "system" fn readback_dest(item: *mut u8) -> u64 {
 
 /// Replaces the streaming pager's entry points in the image at `base` with
 /// the layer's allocator (`mivc_gpu::pager`). All or none: every entry
-/// is compared before the first is written. The layer serves streamed
-/// memory only through the allocator, so a build with no table, or an
-/// image whose entries are not the code the table names, is an error that
-/// stops the run. Call before the title runs, and before
-/// [`streamed_final`], which follows it.
-/// `budget`: the pool budget the launch asked for in the title's place, in
-/// bytes (`mivc_gpu::pager`, `lower_budget`).
 pub fn stream_pager(blake3_hex: &str, base: usize, budget: Option<u64>) -> Result<(), String> {
     let Some(p) = mivc_game::hooks::hooks(blake3_hex).and_then(|h| h.stream_pager) else {
         return Err("no table of the streaming pager's entry points for this build (stream pager): the layer serves \
@@ -1159,8 +1064,6 @@ extern "system" fn phase_invoke(phase: usize) -> u64 {
 
 /// In a build that is a profiler's client: detours the title's call of a
 /// render phase in the image at `base`, if it is a build we have it for,
-/// so the zones of the card's time are grouped by the phase whose work
-/// they are. Call before the title runs.
 pub fn render_phases(blake3_hex: &str, base: usize) {
     if !mivc_tracy::ON {
         return;
@@ -1197,8 +1100,6 @@ static PHASES_CREATE: AtomicUsize = AtomicUsize::new(0);
 
 /// In place of `frame_render_phases_create()`: the function, which ends
 /// with the title's own wait for all its pipeline jobs, then the layer's
-/// wait for the host pipelines of what it created
-/// (`mivc_gpu::pipeline`, `make::wait_until_all_made`).
 extern "system" fn phases_created() -> u64 {
     // SAFETY: the function as it was; it takes no argument.
     let original: extern "system" fn() -> u64 = unsafe { std::mem::transmute(PHASES_CREATE.load(Ordering::Acquire)) };
@@ -1209,8 +1110,6 @@ extern "system" fn phases_created() -> u64 {
 
 /// Detours the routine that builds the title's render phases in the image
 /// at `base`, if it is a build we have it for: the title then waits there
-/// for the host pipelines too, and its world does not start before they
-/// are made. Call before the title runs.
 pub fn render_phases_create(blake3_hex: &str, base: usize) {
     const WITHOUT: &str = "a first run's world starts while its pipelines are still being made";
     let Some(f) = mivc_game::hooks::hooks(blake3_hex).and_then(|h| h.render_phases_create) else {
@@ -1230,12 +1129,6 @@ static INGAME_TICK: AtomicUsize = AtomicUsize::new(0);
 
 /// In place of `frame_game_state_ingame_tick_q(state)`: the driver's Anti-Lag
 /// 2 update just before the tick reads the pad (`mivc_gpu::antilag`), then
-/// the driver's sleep with the start of a frame's simulation and that
-/// simulation's end (`mivc_gpu::reflex`).
-///
-/// Anti-Lag 2 goes first, as the SDK asks for its `Update` immediately
-/// before the input is read. A card has NVAPI's driver or AMD's, not both,
-/// so the two are never on together.
 extern "system" fn ingame_ticking(state: usize) -> usize {
     // SAFETY: the function as it was; its caller passes the state alone.
     let original: extern "system" fn(usize) -> usize = unsafe { std::mem::transmute(INGAME_TICK.load(Ordering::Acquire)) };
@@ -1252,9 +1145,6 @@ static POST_FRAME_TOKEN: AtomicUsize = AtomicUsize::new(0);
 
 /// In place of `frame_post_frame_token(token)`, which the render thread
 /// calls as it begins a frame: the frame takes its number
-/// (`mivc_gpu::reflex`), a change of upscaler not yet taken asks for the
-/// title's frame reset (`mivc_gpu::dlss` `render_frame_begins`), then
-/// the function, which posts the item the submit thread runs.
 extern "system" fn frame_token_posting(token: u64) -> u64 {
     // SAFETY: the function as it was.
     let original: extern "system" fn(u64) -> u64 = unsafe { std::mem::transmute(POST_FRAME_TOKEN.load(Ordering::Acquire)) };
@@ -1266,11 +1156,6 @@ extern "system" fn frame_token_posting(token: u64) -> u64 {
 
 /// Detours the title's in-game tick and its render thread's posting of a
 /// frame's token item in the image at `base`, if it is a build we have them
-/// for: the driver's low latency mode then decides when a frame's
-/// simulation starts, the frame's number goes with it to its present, and
-/// the render thread's frame begin is where the upscaler asks for a frame reset
-/// (the third place, the frame heaps' flip, is a heap event's hook). Call
-/// before the title runs.
 pub fn reflex(blake3_hex: &str, base: usize) {
     let hooks = mivc_game::hooks::hooks(blake3_hex);
     const NO_TICK: &str = "Reflex's markers have no simulation and its sleep is not called";
@@ -1300,9 +1185,6 @@ pub fn reflex(blake3_hex: &str, base: usize) {
 
 /// The two functions that bind a global block's shared table, as they
 /// were; where the title's byte per block is and how many blocks there are;
-/// the lock one thread holds while a block's table is rewritten; first
-/// binds that took the lock, and those of them that found another thread
-/// holding it.
 static GLOBAL_TABLE_BINDS: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 static GLOBAL_TABLE_WRITTEN: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 static GLOBAL_TABLE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -1315,20 +1197,6 @@ thread_local! {
 
 /// In place of `desc_global_table_bind_gfx_q(context, block)` and
 /// `desc_global_table_bind_compute_q(context, block)`: the function, with
-/// one thread at a time in it while the block's byte says its table is not
-/// written this frame. The first thread rewrites the table and sets the
-/// byte; the others wait, find the byte set and bind the address alone, so
-/// no thread rewrites a table that another already records draws from
-/// (`mivc_game::hooks::GlobalTables`). A bind that finds the byte set
-/// takes no lock: the byte is set after the last entry is written.
-///
-/// The title takes no lock here: two threads that find the byte clear both
-/// rewrite the table, and a rewrite first writes the entry of the render
-/// slot's state as the null view and then puts a view of a fresh copy
-/// there. The console's card reads the entries when the lists run, after
-/// every rewrite; the layer reads them as each draw is recorded
-/// (`mivc_gpu` `table_lists`), where a draw on one thread met another
-/// thread's rewrite and read that entry as null for one frame.
 fn global_table_bound<const N: usize>(context: u64, block: u64) -> u64 {
     // SAFETY: the function as it was, two integer arguments.
     let original: extern "system" fn(u64, u64) -> u64 =
@@ -1373,8 +1241,6 @@ extern "system" fn global_table_bound_compute(context: u64, block: u64) -> u64 {
 
 /// Detours the two functions that bind a global block's shared table in
 /// the image at `base`, if it is a build we have them for, so that one
-/// thread rewrites a block's table in a frame and no other thread records
-/// from it meanwhile. Call before the title runs.
 pub fn global_tables(blake3_hex: &str, base: usize) {
     const WITHOUT: &str = "threads that record may rewrite a shared table of views while another reads it";
     let Some(tables) = mivc_game::hooks::hooks(blake3_hex).and_then(|h| h.global_tables) else {
@@ -1402,8 +1268,6 @@ static TABLE_FILLS: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 
 /// In place of a descriptor table fill `fn(binding block, layout, table)`:
 /// the function fills the table, then the layer is told the table and its
-/// layout, for the bind that follows on this thread
-/// (`mivc_gpu::tablefill`).
 fn table_filled<const N: usize>(block: u64, layout: u64, table: u64) -> u64 {
     // SAFETY: the function as it was, three integer arguments; it returns
     // nothing, and `rax` is passed back as it comes.
@@ -1424,10 +1288,6 @@ extern "system" fn table_filled_compute(block: u64, layout: u64, table: u64) -> 
 
 /// Detours the two functions that fill a transient descriptor table in the
 /// image at `base`, and places the title's array of persistent tables, so
-/// that the layer is told what each table a draw binds holds. Without them
-/// (another build, or a detour not placed) no transient table is described
-/// and every draw or dispatch that reads one is dropped: the layer has no
-/// other way to a table's contents. Call before the title runs.
 pub fn descriptor_tables(blake3_hex: &str, base: usize) {
     const WITHOUT: &str = "every draw or dispatch that reads a transient descriptor table is dropped";
     let Some(tables) = mivc_game::hooks::hooks(blake3_hex).and_then(|h| h.descriptor_tables) else {
@@ -1475,11 +1335,6 @@ static WATCHED_RINGS: [(AtomicUsize, AtomicUsize); 2] = [const { (AtomicUsize::n
 
 /// A title buffer's fields the write-combined heap's events need, as
 /// `mivc_game::hooks::WcHeapWrites` lays them out, and its bind flags
-/// (+0xE, two bytes) for the diagnostics.
-///
-/// # Safety
-/// `resource` is a resource object the title passed to one of its
-/// functions, alive for the call.
 pub(crate) unsafe fn resource_at(resource: *const u8) -> mivc_hle::wcheap::Resource {
     // SAFETY: by the contract, the object's header.
     unsafe {
@@ -1495,10 +1350,6 @@ pub(crate) unsafe fn resource_at(resource: *const u8) -> mivc_hle::wcheap::Resou
 }
 
 /// A title lock as it is now (`rage_tex_lock`).
-///
-/// # Safety
-/// `lock` is a lock the title passed to one of its functions, alive for
-/// the call; its resource, if not null, is alive too.
 pub(crate) unsafe fn lock_at(lock: *const u8) -> mivc_hle::wcheap::Lock {
     // SAFETY: by the contract, the lock's 64 bytes and its resource.
     unsafe {
@@ -1538,9 +1389,6 @@ fn watched_ring_locked(ring: usize, lock: *const u8) {
             continue;
         }
         // SAFETY: the ring the title locked and the lock it passed, alive
-        // for this call (`rage_gpu_buffer_ring`: members +0, flags +0x18,
-        // counter +0x20; the lock's resource +0x30; a member's memory
-        // +0x18).
         unsafe {
             let ring_at = ring as *const u8;
             let count: u8 = if ring_at.add(0x18).cast::<u32>().read_unaligned() & 2 != 0 { 3 } else { 2 };
@@ -1565,8 +1413,6 @@ fn watched_ring_locked(ring: usize, lock: *const u8) {
 
 /// In place of `tex_unlock(lock)`: the end of the write window is told,
 /// then the function runs with the lock's mode left for the Unmap it makes
-/// (the texture events take it there: `tex_lock` never passes the mode to
-/// the API), and the mode is taken back after it.
 extern "system" fn tex_unlocking(lock: *mut u8) -> u64 {
     // SAFETY: as above, one argument; `rax` is passed back as it comes.
     let original: extern "system" fn(*mut u8) -> u64 =
@@ -1582,10 +1428,6 @@ extern "system" fn tex_unlocking(lock: *mut u8) -> u64 {
 
 /// In place of `gbuf_release(buffer)`: a buffer on borrowed memory is told
 /// released (one that owns its memory is told by `gbuf_release_parts`,
-/// which this calls) and a buffer over streamed memory ended, its piece
-/// with it (`mivc_gpu::pieces`: this is where the title ends a buffer
-/// object's resource, from every class's destructor and for an object it
-/// makes again); then the function runs.
 extern "system" fn buffer_released(buffer: *const u8) -> u64 {
     // SAFETY: as above, one argument; `rax` passed back.
     let original: extern "system" fn(*const u8) -> u64 =
@@ -1611,8 +1453,6 @@ extern "system" fn ring_filled(ring: *mut u8, flags: u32, factory: *const u8) ->
 
 /// In place of function `N` of those that make rings whose members are
 /// taken (at most three arguments; the four argument registers are passed
-/// as found): the ring members made while it runs on this thread are the
-/// GPU's.
 extern "system" fn taken_rings_made<const N: usize>(a: u64, b: u64, c: u64, d: u64) -> u64 {
     // SAFETY: the function as it was; `rax` passed back.
     let original: extern "system" fn(u64, u64, u64, u64) -> u64 =
@@ -1625,8 +1465,6 @@ extern "system" fn taken_rings_made<const N: usize>(a: u64, b: u64, c: u64, d: u
 
 /// In place of function `N` of those that make rings whose members are
 /// buffer objects despite their bind (at most three arguments; the four
-/// argument registers are passed as found): the ring members made while it
-/// runs on this thread are in the CPU-written class.
 extern "system" fn object_rings_made<const N: usize>(a: u64, b: u64, c: u64, d: u64) -> u64 {
     // SAFETY: the function as it was; `rax` passed back.
     let original: extern "system" fn(u64, u64, u64, u64) -> u64 =
@@ -1652,10 +1490,6 @@ extern "system" fn buffer_parts_released(parts: *const u8) -> u64 {
 
 /// Detours the write-combined heap's write windows (`gbuf_ring_lock_write`,
 /// `tex_unlock`) and its buffers' release in the image at `base`, if it is
-/// a build we have them for, and has the replacements of `tex_lock` and
-/// `gbuf_create_resource` tell their events (`crate::pieces`): what they
-/// say makes buffers there final for the host copies
-/// (`mivc_gpu::wcheap`). Call before the title runs.
 pub fn wcheap_final(blake3_hex: &str, base: usize) {
     let Some(writes) = mivc_game::hooks::hooks(blake3_hex).and_then(|h| h.wcheap) else {
         tracing::warn!("hook: none for this build (write-combined heap): nothing in the write-combined heap is final");
@@ -1663,11 +1497,6 @@ pub fn wcheap_final(blake3_hex: &str, base: usize) {
     };
     // The ends first: the release (without it a range would stay final
     // over memory handed to another owner), the unlock, then the lock's
-    // event and the ring fill, then the creation's event. A failure leaves
-    // the rest unplaced, and what is placed makes nothing final without
-    // what follows it. The ring fill goes before the creation's event:
-    // without it a ring member could not be told apart from a buffer the GPU
-    // is given, and no creation is seen.
     let detours = [
         ("gbuf_release_parts", &writes.release, buffer_parts_released as *const () as usize, &RELEASE_PARTS),
         ("tex_unlock", &writes.unlock, tex_unlocking as *const () as usize, &TEX_UNLOCK),
@@ -1755,9 +1584,6 @@ pub fn wcheap_final(blake3_hex: &str, base: usize) {
     }
     // The release of a buffer on borrowed memory: without it no such
     // buffer is registered (`mivc_gpu::wcheap::created_borrowed`), and
-    // a piece ends only when its object is made again or the allocator
-    // takes its memory back (so too where a failure above left this
-    // unplaced).
     let f = &writes.buffer_release;
     let hook = buffer_released as *const () as usize;
     // SAFETY: as above.
@@ -1792,13 +1618,6 @@ fn map_upscaler_mode(picked: u32, caps: u8, pc_upscaler_answers: bool) -> u32 {
 
 /// In place of `frame_upscaler_pick_mode() -> u32`: the function itself,
 /// then where it picked the title's own upscaler (6) on a device that is
-/// not a Series S, FidelityFX (7) under the same condition on the caps as
-/// its Series S branch (0x40), read after the call (it fills them on first
-/// use), while the settings have DLSS or FSR as the title last took them
-/// (`mivc_gpu::dlss` `answers`). FidelityFX is then answered by that.
-/// When no PC upscaler answers (or the settings chose the title's own),
-/// a native Series S FidelityFX pick (7) falls back to the title's own
-/// TAA2 (6) so the console's un-translatable FSR4 shaders are not invoked.
 extern "system" fn upscaler_mode_picked() -> u32 {
     // SAFETY: what the detour stored before this could be reached: the
     // function as it was, which takes nothing and returns the mode in eax.
@@ -1815,13 +1634,6 @@ extern "system" fn upscaler_mode_picked() -> u32 {
 static VIEWPORTS: std::sync::OnceLock<(mivc_game::hooks::Viewports, usize, u32)> = std::sync::OnceLock::new();
 
 /// The calling thread's block of the title's static thread-local data.
-/// The title's code reads it as slot 0 of the thread's TLS array (it was
-/// built as the process's executable); the loader maps the title as a
-/// library with a TLS index of its own and redirects those loads
-/// (`mivc_loader::title_tls_index`), so code of ours that does what a
-/// title function does takes the block from that index. Slot 0 is another
-/// module's block: a write at a title offset there lands past its end, in
-/// whatever the heap put behind it.
 pub(crate) fn title_tls_block() -> usize {
     let array: usize;
     // SAFETY: reads the TEB's pointer to the calling thread's TLS array.
@@ -1833,9 +1645,6 @@ pub(crate) fn title_tls_block() -> usize {
 
 /// The camera of the frame the calling thread draws, from the title's
 /// viewport record: the one `pass_postfx_chain_q` takes its upscaler's
-/// planes and field of view from, picked as it picks it (by the thread's
-/// flags). For frame generation (`mivc_gpu::dlssfg`), which checks it
-/// against the dispatch.
 fn camera() -> Option<mivc_hle::dlssfg::Camera> {
     let (v, base, tls_index) = VIEWPORTS.get()?;
     let array: usize;
@@ -1845,9 +1654,6 @@ fn camera() -> Option<mivc_hle::dlssfg::Camera> {
         return None;
     }
     // SAFETY: the thread's TLS array and, if the thread has one, the
-    // title's static block in it (the dispatch is recorded by a thread of
-    // the title's); the title's globals in its mapped image, the index
-    // bounded so that the record read is inside it.
     unsafe {
         let block = ((array + 8 * *tls_index as usize) as *const usize).read();
         if block == 0 {
@@ -1911,8 +1717,6 @@ pub fn frame_reset_for_hud(base: usize, mode: &mivc_game::hooks::UpscalerMode) -
 
 /// In place of `frame_reset_cb_output_render_size()`: what the settings ask
 /// of the upscaler is taken (`mivc_gpu::dlss` `resetting`), then the function
-/// itself, which asks the upscaler's pick and render size, as does every
-/// callback of the reset after it.
 extern "system" fn reset_sizes() {
     mivc_hle::dlss::resetting();
     crate::hud_virtual::resetting();
@@ -1924,13 +1728,6 @@ extern "system" fn reset_sizes() {
 
 /// In place of `frame_upscaler_fsr_render_size`: the function itself, then
 /// a render size of ours over its results. On a device that is not a
-/// Series S the function gives the output size, which no state of the
-/// title renders at (its own upscaler renders at 0.6667 of the output on
-/// both consoles, its Series S branch here too) and whose render targets
-/// the title's write-combined heap has no room for.
-/// The render size on the path DLSS or FSR answers is the part of the output size
-/// the settings ask for, on the title's grid (`mivc_gpu::dlss`
-/// `render_size`); the title's own on its consoles is 0.6667, DLSS Quality.
 extern "system" fn fsr_render_size(fsr: usize, width: *mut i32, height: *mut i32, out_width: i32, out_height: i32) -> i32 {
     type Original = extern "system" fn(usize, *mut i32, *mut i32, i32, i32) -> i32;
     // SAFETY: what the detour stored before this could be reached: the
@@ -1975,8 +1772,6 @@ pub fn upscaler_mode_pick_only(base: usize, mode: &mivc_game::hooks::UpscalerMod
 
 /// Detours the title's upscaler pick in the image at `base` so that the
 /// FidelityFX path is taken (`MIVC_UPSCALER`), and that path's render size;
-/// false if not placed, which leaves the pick as it was. Call before the
-/// title runs.
 pub fn upscaler_mode(base: usize, mode: &mivc_game::hooks::UpscalerMode) -> bool {
     UPSCALER_CAPS.store(base + mode.caps, Ordering::Relaxed);
     // The render size first: the path is not taken without it.
@@ -2053,9 +1848,6 @@ extern "system" fn bvh_alloc(size: u64) -> u64 {
 
 /// In place of `xmem_free_bvh(memory)`: the layer ends what it holds at the address
 /// (`mivc_gpu::bvh::structure_freed`), then the function as it was gives the memory back
-/// unless it was a buffer of the layer's. The function returns nothing (it ends in jumps to
-/// the two frees, or returns what a test left in `rax`; the callers read in the database call
-/// it for nothing back), so 0 stands for it when it does not run.
 extern "system" fn bvh_freed(memory: u64) -> u64 {
     if !mivc_hle::bvh::structure_freed(memory) {
         return 0;
@@ -2067,10 +1859,6 @@ extern "system" fn bvh_freed(memory: u64) -> u64 {
 
 /// Detours `xmem_alloc_wc_256_or_break` and `xmem_free_bvh` in the image at `base`, both or
 /// neither (both entries compared first), and gives `mivc_gpu::bvh` the structure arena's
-/// global and the allocation-failure counts. True when both are in place: only then may the
-/// builder's imports be hooked (`run.rs` `bvh_builder`), so that the title's structure memory
-/// is the layer's buffers exactly when the layer builds the title's structures. Until the
-/// imports are hooked the detours run the functions as they were. Call before the title runs.
 pub fn bvh_memory(blake3_hex: &str, base: usize) -> bool {
     let hooks = mivc_game::hooks::hooks(blake3_hex);
     let (Some(alloc), Some(free), Some(arena)) =
@@ -2112,14 +1900,6 @@ static VIEW_POOL_FREE: AtomicUsize = AtomicUsize::new(0);
 
 /// In place of `desc_view_pool_free(slot)`: the layer is told that the
 /// slot is no texture's any more; the slot's record is made to read as no
-/// view and the slot is held back from the title's pool until no list in
-/// flight can name it, when the function as it was pushes it
-/// (`mivc_gpu::slotfree`); then the layer is told that the slot holds no
-/// view (`mivc_gpu::descriptor`). The function's `rax` was its
-/// compare-and-exchange's leftover, which no caller reads:
-/// `desc_view_free_slot` and `gbuf_release_parts` return nothing, and
-/// `desc_view_free_slot_nocheck` leaves `rax` as it came when the view has
-/// no slot.
 extern "system" fn view_pool_freed(slot: u64) -> u64 {
     mivc_hle::view_slot_freeing(slot);
     mivc_hle::slotfree::defer(slot);
@@ -2149,20 +1929,6 @@ pub fn view_pool_free(blake3_hex: &str, base: usize) {
 
 /// In place of `tex_stream_band_from_thresholds(d2, thresholds, n, scale)`:
 /// the title's band (`mivc_game::hooks` `Hooks::stream_band` has its
-/// rule), less the levels the texture detail asks for
-/// (`mivc_hle::cardmem::texture_drop`), at least 0.
-///
-/// The title asks for a texture's levels by band, one mip level a band, 3
-/// the finest, from its distance against thresholds four times apart (two
-/// times in distance). So every band less k is every streamed texture asked
-/// for k levels coarser at every distance: the finest k levels of those
-/// near the camera, and as far out as their bands reach. Scaling the
-/// thresholds instead (the title's free-memory scale, the view's scale
-/// terms) moves the bands outward but leaves the nearest textures whole, and
-/// misses paths that build thresholds without that term or shrinks the
-/// range of entities streamed at all. The title drops the
-/// levels through its own jobs and sets its own views; a texture whose
-/// class has fewer levels is capped by the title after this, as before.
 extern "system" fn stream_band(d2: f32, thresholds: *const f32, n: u32, scale: f32) -> u32 {
     let x = d2 * scale;
     // With none the title reads nothing (the pointer need not be one).
@@ -2207,8 +1973,6 @@ static SETTINGS_ASK: AtomicUsize = AtomicUsize::new(0);
 
 /// In place of `frame_settings_mgr_apply(manager, settings, flag)`: the
 /// layer's settings go into the block (`mivc_hle::settings`), then the
-/// function applies it. Every reader of the settings reads them from the
-/// block this makes current.
 extern "system" fn settings_applied(manager: usize, settings: usize, flag: u32) -> u64 {
     // SAFETY: the title's settings block, 0x6F8 bytes, which it is about to
     // read whole on this thread.
@@ -2233,9 +1997,6 @@ extern "system" fn settings_updated(manager: usize) -> u64 {
 
 /// In place of `frame_settings_mgr_needs_update(manager)`, the condition
 /// of the update's node: a change of the layer's settings that takes
-/// effect in this run goes to the manager's set first
-/// (`mivc_hle::settings::asking`), then the condition answers with what
-/// the set left pending. One argument in rcx; `al` returned.
 extern "system" fn settings_asked(manager: usize) -> u64 {
     // SAFETY: the title's settings manager, at the entry of its update's
     // condition.
@@ -2268,10 +2029,6 @@ extern "system" fn rain_height_range_read() -> usize {
 
 /// Detours the rain collision phase's prepare and retargets the height
 /// map build's two reads of the phase's height range in the image at
-/// `base`, if it is a build we have them for: the build then turns a
-/// frame's depth into heights with the range that depth was drawn with,
-/// not with what the next tick has made of it (`mivc_hle::rainrange`).
-/// Call before the title runs.
 pub fn rain_height_range(blake3_hex: &str, base: usize) {
     const WITHOUT: &str = "the height map's build reads the range as the tick leaves it (heights off for a frame when it changes)";
     let Some(r) = mivc_game::hooks::hooks(blake3_hex).and_then(|h| h.rain_height_range.as_ref()) else {
@@ -2314,10 +2071,6 @@ pub fn rain_height_range(blake3_hex: &str, base: usize) {
 
 /// Detours the title's settings apply and its settings manager's update
 /// in the image at `base`, if it is a build we have them for: the layer's
-/// settings (the settings file and the menu, `mivc_hle::settings`,
-/// among them the frame-rate cap of `MIVC_FRAME_RATE`) reach the title
-/// at its own points. Call before the title runs, after the settings are
-/// loaded.
 pub fn settings(blake3_hex: &str, base: usize) {
     let Some(m) = mivc_game::hooks::hooks(blake3_hex).and_then(|h| h.settings.as_ref()) else {
         tracing::warn!("hook: none for this build (frame_settings_mgr_apply): the title's settings are not changed");
@@ -2385,8 +2138,6 @@ extern "C" fn first_person_selecting() {
 
 /// In place of the camera selector, whose arguments are not known: the
 /// flags and every register a caller may pass something in are kept over
-/// [`first_person_selecting`] (called with its shadow space, the stack on
-/// 16 bytes), then the selector as it was runs with them.
 #[unsafe(naked)]
 extern "C" fn first_person_select() {
     core::arch::naked_asm!(
@@ -2429,8 +2180,6 @@ extern "C" fn first_person_select() {
 
 /// Detours the title's camera selector in the image at `base`, if it is a
 /// build we have it for: the `first_person` option (the settings file, the
-/// menu's row, F7) then switches the title's first-person view. Call
-/// before the title runs.
 pub fn first_person(blake3_hex: &str, base: usize) {
     if !mivc_hle::firstperson::mod_enabled() {
         tracing::info!(
@@ -2583,8 +2332,6 @@ pub fn population(blake3_hex: &str, base: usize) {
 
 /// Mip streaming's decisions as they were, for the diagnostics counts
 /// (`mivc_gpu::texevents::mips`): add entry, eligible, lower caps,
-/// records' expiry, handle release, record init, owner band (the swap-in's
-/// count is taken by its replacement, `crate::mips`).
 #[cfg(feature = "diagnostics")]
 static MIP_COUNTS: [AtomicUsize; 7] = [const { AtomicUsize::new(0) }; 7];
 
@@ -2697,8 +2444,6 @@ extern "system" fn mip_set_band(owner: u64, band: u64) -> u64 {
 
 /// Diagnostics builds: detours mip streaming's decisions and the stream
 /// records' life in the image at `base`, if it is a build we have them
-/// for, for the counts that follow each mip slot and the stream memory's
-/// state (`mivc_gpu::texevents::mips`). Call before the title runs.
 #[cfg(feature = "diagnostics")]
 pub fn mip_counts(blake3_hex: &str, base: usize) {
     let Some(m) = mivc_game::hooks::hooks(blake3_hex).and_then(|h| h.mip_counts) else {
@@ -2746,11 +2491,6 @@ static VIDEO_FIELDS: [AtomicUsize; 9] = [const { AtomicUsize::new(0) }; 9];
 
 /// In place of `tex_bink_writeback_frame_planes(player)`: the function
 /// itself (it only writes cache lines back), then, as it decides, the
-/// present planes of the set just decoded are told to the texture events
-/// (`mivc_gpu::texevents::video_written`) with their window-A pointers,
-/// or why it did nothing. Wrapped: one argument in rcx, nothing read above
-/// its return address; the other argument registers are passed on as they
-/// come and `rax` is passed back.
 extern "system" fn planes_written_back(player: u64, b: u64, c: u64, d: u64) -> u64 {
     use mivc_hle::texevents::VideoSkip;
     // SAFETY: the function as it was.
@@ -2798,11 +2538,6 @@ extern "system" fn planes_written_back(player: u64, b: u64, c: u64, d: u64) -> u
 
 /// Detours the video player's write-back of a decoded frame's planes in
 /// the image at `base`, if it is a build we have it for and the pager's
-/// windows are known (`streamed_final` placed its detours: the plane
-/// pointers are window-A addresses): each plane of the set just decoded
-/// goes up whole into the host textures at its window-B address
-/// (`mivc_gpu::texevents`). Call after `streamed_final`, before the
-/// title runs.
 pub fn video_planes(blake3_hex: &str, base: usize) {
     let Some(v) = mivc_game::hooks::hooks(blake3_hex).and_then(|h| h.video_planes) else {
         tracing::warn!("hook: none for this build (video planes): video planes get no statement of their write-back (texture events)");
@@ -2866,8 +2601,6 @@ fn title_str(at: usize) -> String {
 
 /// In place of `aud_speech_line_play_q(line, params)`: the function, and a
 /// line naming the line, its volume type and route, the player index the
-/// route set, the result and the speech sound and owner it made, which the
-/// prepare lines name.
 #[cfg(feature = "diagnostics")]
 extern "system" fn speech_line_play(line: usize, params: usize) -> u64 {
     // SAFETY: the function as it was.

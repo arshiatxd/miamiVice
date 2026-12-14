@@ -1,58 +1,5 @@
 //! Buffer objects of the write-combined and coherent heaps that the CPU
 //! writes and the GPU only reads ("uploaded").
-//!
-//! **The class**, decided at `gbuf_create_resource` 0x14006DC20
-//! (`crate::wcheap`): the creation allocated the object's memory, all of it
-//! lies in the write-combined heap or in a reservation labelled GPU
-//! coherent (`crate::regions`), it has no GPU-write bind (0x80, 0x104,
-//! 0x108; a member of a ring made inside `crate::wcheap::object_rings_making`'s
-//! functions is judged without its copy-destination bit) and no "the CPU
-//! reads this" mark (bit 2 of the GPU's kind).
-//! Whether the API makes a resource for it does not enter. A creation on
-//! borrowed memory (its memory field set by the caller) starting in one of
-//! the two heaps is a candidate by the same rule and two more: the API made
-//! no resource for it inside the creation, and no registered buffer or
-//! object holds a byte of it (an alias over a live owner); registered at
-//! the return, its release is seen at `gbuf_release` 0x144FAFDB0, which
-//! names it (`gbuf_release_parts` is passed only memory a buffer owned).
-//!
-//! **What is done with it.** The object is registered once
-//! (`crate::shadow`): by the API's creation inside the title's call when
-//! there is one, else at the call's return with count x stride. Its host
-//! copy is made at its first use (a bind, view or copy that finds it by
-//! address), in the card's memory, shaped as the copy of memory the GPU
-//! owns, and title memory's bytes go up to it ahead of the next
-//! submission; the whole object goes up again at each close of a write
-//! lock on it (`tex_unlock` at entry, mode other than read), seen opened or
-//! not. Nothing asks the write watch, refreshes, snapshots, compares or
-//! writes back for it. Its range is not the GPU's: title memory stays the
-//! truth, for the title and for the layer's own readers of it. A list
-//! that reads it while a write lock on it is open is noted
-//! (`crate::host::HostList::note_open_use`), and the object's bytes as
-//! they are then go up ahead of that list's submission. A table's entry of
-//! its copy is asked at the list's first take of it and again after any
-//! write lock on an object opens ([`opened`]): a read under an open lock
-//! follows an ask made while that lock was open. Its release
-//! (`gbuf_release_parts` at entry) takes its entry out however it was
-//! registered; lists and waiting uploads keep its copy.
-//!
-//! **Leaving the class** ([`Leave`]): a read lock on it, shader writes a
-//! list declares on its copy, a copy of the title's into it, a write of the
-//! layer's into its title memory. The object is mirrored from then on: its
-//! entry gets a mirrored copy at the next lookup (`crate::shadow::lookup`).
-//! What the operation that found it wrote into the uploaded copy is in
-//! neither title memory nor that mirrored copy.
-//!
-//! **Counts** ([`report`], diagnostics builds): objects alive and the card's
-//! memory their copies hold, creations by heap, candidates left out by
-//! reason, uploads, objects that left by reason (each said once per reason
-//! and creation chain), the miss count (asks in the two heaps that find no
-//! registered object, by who asked and what the address is), the open-lock
-//! count (lists that used an object while a write lock on it was open, and
-//! of them those submitted with it still open) and, in diagnostics builds,
-//! the check: a hash of each object's
-//! title bytes at each event, taken again where no write lock is open; a
-//! difference is a write with no event.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release}, fence};
@@ -169,8 +116,6 @@ pub(crate) struct Object {
 impl Object {
     /// A new object over `[start, start + len)` of `heap`, with the
     /// creator's bind and mem_flags; `by_api`: the API's creation inside
-    /// the title's call registers it; `borrowed`: its memory is the
-    /// caller's.
     pub(crate) fn new(
         start: usize,
         len: usize,
@@ -211,8 +156,6 @@ impl Object {
 
     /// It leaves the class for `why` (the first reason only): counted, said
     /// once per reason and creation chain, and the staged views over it are
-    /// made again at their next use (`crate::descriptor::stage`), whose
-    /// lookup gives them its mirrored copy.
     pub(crate) fn leave(&self, why: Leave) {
         if self.left.compare_exchange(0, why as u8, Relaxed, Relaxed).is_err() {
             return;
@@ -303,8 +246,6 @@ impl ObjectsTable {
 
     /// Updates per-heap bounds incrementally after removing `removed` from
     /// `self.map`. Only rescans a heap's `min` or `max` when an extreme
-    /// boundary object of that heap was actually removed (at most 2/N of
-    /// removals).
     fn note_removed(&mut self, removed: &[Arc<Object>]) {
         let mut need_min = [false; 2];
         let mut need_max = [false; 2];
@@ -424,11 +365,6 @@ impl ObjectsTable {
 }
 
 /// Cache-line-aligned seqlock summary of per-heap live bounds in [`ObjectsTable`].
-///
-/// Writers serialize under `ObjectIndex::table.write()`. Readers check both
-/// heaps' live `[min, max)` spans with zero locks and zero atomic RMWs,
-/// rejecting addresses in the graphics heap, alias pool, streaming arena, and
-/// inter-heap gaps before ever touching `RwLock::read()`.
 #[repr(align(64))]
 struct ObjectsFast {
     seq: AtomicU64,
@@ -455,15 +391,6 @@ impl ObjectsFast {
 
     /// Publishes `table.heaps` under the seqlock writer protocol (C++11
     /// `[atomics.fences]` / Boehm 2012 §4). Caller MUST serialize writers
-    /// via `ObjectIndex::table.write()`.
-    ///
-    /// Writer ordering:
-    /// 1. Store odd `seq` (`Relaxed`) to mark an in-progress update.
-    /// 2. `fence(Release)` so the odd `seq` store cannot sink past the payload
-    ///    stores and pairs with both the reader's `Acquire` payload loads and
-    ///    the reader's `fence(Acquire)`.
-    /// 3. Store the 6 bounds fields (`Relaxed`).
-    /// 4. Store even `seq` (`Release`) to publish the completed snapshot.
     fn publish(&self, table: &ObjectsTable) {
         let s = self.seq.load(Relaxed);
         debug_assert_eq!(s & 1, 0);
@@ -481,20 +408,6 @@ impl ObjectsFast {
 
     /// Reads a consistent bounds snapshot, or returns `None` if a concurrent
     /// publish is observed so the caller falls back to `table.read()`.
-    ///
-    /// Reader ordering:
-    /// 1. `s1 = seq.load(Acquire)` synchronizes with the writer's even
-    ///    `seq.store(..., Release)` so all stores from generation `<= s1`
-    ///    happen-before step 2. Bail if `s1` is odd.
-    /// 2. Load each of the 6 bounds fields with `Acquire`. An `Acquire` load
-    ///    orders subsequent accesses (including step 4's `seq` re-check) after
-    ///    itself AND synchronizes directly with `publish`'s `fence(Release)`
-    ///    (C++11 `[atomics.fences]`), so observing any field from a newer
-    ///    generation `> s1` guarantees the writer's odd `seq` store
-    ///    happens-before step 4, forcing `s2 != s1`.
-    /// 3. `fence(Acquire)` before `seq.load(Acquire)` preserves the matching
-    ///    fence-to-fence edge as well. On x86_64 all `Acquire` loads and
-    ///    `fence(Acquire)` compile to plain `mov` instructions with no barriers.
     #[inline]
     fn snapshot(&self) -> Option<[HeapBounds; 2]> {
         let s1 = self.seq.load(Acquire);
@@ -768,8 +681,6 @@ pub(crate) fn left_out(why: Out) {
 
 /// The title's creation of `object` returned true: it is in the registry
 /// from now on, in place of any other object over its bytes (one whose
-/// release was not seen: counted, must be 0), which are returned for the
-/// caller to let their entries go. The check takes its first hash.
 pub(crate) fn created(object: &Arc<Object>) -> Vec<Arc<Object>> {
     let stale = OBJECTS.insert_replacing(object);
     ANY.store(true, Release);
@@ -805,8 +716,6 @@ pub(crate) fn meets(start: usize, len: usize) -> bool {
 
 /// The title's creation of `object` on borrowed memory returned true: it is
 /// in the registry from now on, unless another object holds a byte of its
-/// memory (false: nothing is let go, the memory has a live owner). The
-/// check takes its first hash.
 pub(crate) fn created_borrowed(object: &Arc<Object>) -> bool {
     if !OBJECTS.insert_borrowed(object) {
         return false;
@@ -878,8 +787,6 @@ pub(crate) fn layer_writes(at: usize, len: usize) {
 
 /// A list of the title's names `[at, at + len)` as a copy's destination,
 /// or a bottom-of-pipe write lands there: the objects of the class there
-/// leave it before the copy is recorded, so the copy finds their mirrored
-/// copies.
 #[inline]
 pub(crate) fn destination(at: usize, len: usize) {
     leave_over(at, len, Leave::CopyDest);
@@ -900,11 +807,6 @@ pub(crate) fn lock_opened(object: &Object) {
 
 /// Write locks opened on objects so far. Read before an object's
 /// [`Object::lock_open`]: that shows every lock this count includes. While
-/// it stands, no lock on any object opened, so one open now was open since
-/// the count was read: a list's ask of an object's copy since then saw it
-/// open and noted the use (`crate::host::HostList::note_open_use`). This
-/// is how a table's entry of an object's copy is asked once per list and
-/// again only after a lock opens (`crate::draw`'s `Seen`).
 pub(crate) fn opened() -> u64 {
     OPENED.load(std::sync::atomic::Ordering::Acquire)
 }
@@ -1226,9 +1128,6 @@ pub(crate) mod check {
 
     /// Once a frame (called at each submission): up to [`PER_FRAME`] bytes
     /// of objects with no write lock open hashed again, in address order
-    /// from where the last sweep stopped, and held against the hash of
-    /// their last event. A lock opened or an event made while hashing
-    /// leaves the object unjudged.
     pub(crate) fn sweep() {
         let frame = crate::frame::current();
         let from = {

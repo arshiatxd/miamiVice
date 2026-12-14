@@ -1,26 +1,5 @@
 //! AMD's FidelityFX runtime on the host: the loader
 //! `amd_fidelityfx_loader_dx12.dll` and the effect libraries beside it
-//! (`amd_fidelityfx_upscaler_dx12.dll`, `amd_fidelityfx_framegeneration_dx12.dll`),
-//! from the folder `MIVC_FSR_PATH` names. FSR upscaling ([`crate::dlss`])
-//! and FSR frame generation ([`crate::dlssfg`]) call it through [`api`].
-//!
-//! The runtime is loaded and called by function pointer, not linked:
-//! nothing of AMD's is part of this program. Its API is the public one of
-//! the SDK's headers (`ffx_api.h`, `dx12/ffx_api_dx12.h`, `ffx_upscale.h`,
-//! `ffx_framegeneration.h`): five calls taking chains of descriptions, each
-//! headed by its type and the next in the chain. The loader picks, for each
-//! effect, the newest version the device has (FSR 4 on the AMD cards that
-//! have it, else FSR 3.1); [`prepare`] says which versions it offers.
-//!
-//! A second runtime of the same API is DittoSR ([`Library::Ditto`]): one
-//! DLL, `amd_fidelityfx_dx12.dll` of its build, from the folder
-//! `MIVC_DITTOSR_PATH` names, else `dittosr\` beside `MiamiViceRuntime.exe`. It answers
-//! the upscaler itself and, with `frame_gen=1` in the `dittosr.ini` beside
-//! it, frame generation with a context of its own (prepare and dispatch
-//! alone, as [`crate::fsrfg`] drives it). Without AMD's DLL beside it (as
-//! `amd_fidelityfx_dx12.orig.dll`) it is DittoSR alone. Its menu and its
-//! keys are left off in that ini (`menu_key=0`: no hook of the swap chain or
-//! the queues; `reload_key=0`, `toggle_key=0`: F9 and F10 are the layer's).
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -356,9 +335,6 @@ pub fn provider(library: Library, context: &mut Context) -> Option<String> {
 
 /// Loads a runtime once the host device is made: AMD's from
 /// `MIVC_FSR_PATH`, DittoSR's from `MIVC_DITTOSR_PATH` (else `dittosr\`
-/// beside `MiamiViceRuntime.exe`). Ok: the line to print, with the versions offered on
-/// this device; Err: why it is not there. Calling again returns the first
-/// answer.
 pub fn prepare(library: Library) -> Result<String, String> {
     static ANSWER: [OnceLock<Result<String, String>>; 2] = [const { OnceLock::new() }; 2];
     ANSWER[library.index()].get_or_init(|| load(library)).clone()

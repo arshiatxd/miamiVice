@@ -1,47 +1,5 @@
 //! More recording threads than the title's build has: eight, or what
 //! `MIVC_SUBRENDER_WORKERS` asks (6 to 8; 5 leaves the title as it is).
-//!
-//! The title records its parallel render phases on five threads, a count
-//! compiled into it: its per-thread data are static arrays of five (by the
-//! index byte in the thread's TLS block) or six (by index + flag, the
-//! render thread first), addressed from some four thousand instructions,
-//! and a setter called off those threads changes all six elements with
-//! code written out six times. What is done about each, before the title
-//! runs (the arrays first, the count last):
-//!
-//! 1. Every such array is moved to memory near the image with room behind
-//!    it, and every instruction that addresses it is aimed there
-//!    (`mivc_loader::move_data`, which finds them itself and refuses on
-//!    a count the build's table does not give). The first elements stay as
-//!    they are laid out, so the title's code for its own five is unchanged.
-//! 2. An added thread gets an index byte the build never used
-//!    (`mivc_game::subrender`, `added`), so its elements lie in that
-//!    room, and the title's indexed code serves it as written.
-//! 3. The setters that change "all six" are detoured to a thunk that runs
-//!    each again for every added element (`mivc_loader`, `replay`), from
-//!    the first start of the recording threads on.
-//! 4. What the title counts or encodes by thread: the count itself, the
-//!    index byte a thread is given, the waiter's tag in a task's budget
-//!    word (the thread's number, so it stays in four bits), the ranks that
-//!    have a page reservation, and the mask of slots its contexts take in
-//!    the textures' state records (a byte: eight threads at most). A record
-//!    has two pointers for each of five such slots; an added thread's are
-//!    kept here, by the record's address (`track_cell`).
-//! 5. Arrays inside objects (the particle manager's, the async queue's
-//!    events, the render-phase objects' viewports): the object is made
-//!    longer and the added elements lie behind its end, or the array is
-//!    used at its end. Where the title builds or rewrites an array element
-//!    by element, with code written out for five, the added elements are
-//!    done right after its last (`mivc_loader::call_after`): the same
-//!    call, or a copy of the last element where the title makes them alike.
-//!
-//! Async compute is turned off by the title's own switch: each recording
-//! thread would have a second context for it, and the title has twelve
-//! track slots for all its contexts (the render thread's and five threads'
-//! two each are eleven).
-//!
-//! After the arrays are moved, a step that fails leaves the title's count
-//! at five: the moved arrays alone change nothing it does.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -105,8 +63,6 @@ impl Live {
 
 /// The pointers a texture's state record would hold for the queue slots
 /// behind the build's five (two for each: `first_use_rec`, `worker_xrec`),
-/// by the record's address. A record's cells are never taken away: the
-/// title clears a record it allocates, and so are they then.
 static TRACK: std::sync::RwLock<Option<std::collections::HashMap<usize, &'static [std::sync::atomic::AtomicU64; 6]>>> = std::sync::RwLock::new(None);
 
 /// Where record `entry` keeps pointer `kind` (0, 1) of queue slot `slot`
@@ -184,10 +140,6 @@ static SHADOW_VIEWS: std::sync::RwLock<Option<std::collections::HashMap<(usize, 
 
 /// The view of target `index` of the row at `row` for the thread whose
 /// index byte is `scaled / 16`. The title's five views of a target differ
-/// in nothing but the range each thread writes before it uses its own
-/// (they have one descriptor), and a use begins and ends within one call
-/// on one thread: an added thread's is a copy of the first thread's, taken
-/// again at every use so that it follows the title's making the views anew.
 extern "C" fn shadow_view(row: usize, scaled: usize, index: usize) -> usize {
     let key = (row, scaled >> 4, index);
     let tls_idx = shadow_slot(key);
@@ -233,10 +185,6 @@ unsafe extern "C" {
 
 // One routine for each of the six instructions (`track_slots`), called in
 // its place: the instruction itself for a slot below five, else the same
-// on the cell `track_cell` gives. `mivc_track_cell` takes the record,
-// the slot and the kind on the stack, returns the cell in rax and keeps
-// every other register and the flags; the two that clear keep the flags
-// themselves, the others stand before a `test` or a `cmp`.
 std::arch::global_asm!(
     "
     .globl mivc_track_cell
@@ -466,9 +414,6 @@ static RUN_PHASES: AtomicUsize = AtomicUsize::new(0);
 
 /// In place of `frame_run_render_phases(list)`, whose first call makes the
 /// recording threads: before that call, the added threads' elements of the
-/// arrays marked so become copies of the build's last one (which no thread
-/// has had for its own yet), their wait semaphores are made, and the
-/// setters start to run for them too.
 extern "system" fn run_phases(list: usize, b: usize, c: usize, d: usize) -> u64 {
     static FIRST: std::sync::Once = std::sync::Once::new();
     FIRST.call_once(|| {
@@ -708,9 +653,6 @@ fn asked(most: usize) -> Option<usize> {
 
 /// Gives the title in the image at `base` the recording threads
 /// [`asked`] says, if it is a build we have the table
-/// for. Call before any other hook is placed (a detour's moved
-/// instructions would keep an address this aims elsewhere) and before the
-/// title runs.
 pub fn recording_threads(blake3_hex: &str, base: usize) {
     let Some(s) = mivc_game::hooks::hooks(blake3_hex).and_then(|h| h.subrender) else {
         tracing::warn!("hook: none for this build (recording threads); the title keeps its {BUILT}");
@@ -763,8 +705,6 @@ pub fn recording_threads(blake3_hex: &str, base: usize) {
 fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result<usize, String> {
     // SAFETY (every call below): the table is for this exact image (its
     // hash), mapped at `base`; each patch compares the bytes it replaces,
-    // each detour decodes the function it is placed in, and no title code
-    // runs yet.
     let patch = |what: &str, rva: usize, old: &[u8], new: &[u8]| unsafe {
         mivc_loader::patch(base + rva, old, new).map_err(|e| format!("{what} at title+{rva:#x} not patched: {e}"))
     };

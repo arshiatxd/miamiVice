@@ -1,35 +1,5 @@
 //! I/O raising (decision 0003): what a program's input registers, its
 //! interpolation and its exports mean.
-//!
-//! Pixel shaders get the VGPRs `SPI_PS_INPUT_ADDR` enables, in a fixed
-//! order (barycentrics, then position, front face...). `v_interp_p1` and
-//! `v_interp_p2` (and their f16 forms) evaluate an attribute from a pair of
-//! barycentrics; `v_interp_mov` reads one vertex's value. After the 32-bit
-//! export patch ([`NativeProgram::patched_code`]) exports carry plain
-//! 32-bit values: `mrt<n>` is render target n, `mrtz` depth, stencil and
-//! sample mask, `null` nothing. A lane whose EXEC bit is clear at the
-//! export that ends the program (`done`) is discarded: that export's guard
-//! after structurisation.
-//!
-//! Vertex shaders that run as the hardware VS get the vertex id in v0, the
-//! primitive id in v2 and the instance id in v3; the fetch shader loads
-//! channel k of each attribute into its VGPR + k. `exp pos0` is the
-//! position, `exp param<n>` the output with parameter n.
-//!
-//! Attributes and outputs are named by their row: a register of the
-//! container's signature part.
-//!
-//! Compute programs get the thread id in the group in v0-v2 and the group
-//! id in the SGPRs after the user data, as `COMPUTE_PGM_RSRC2` enables them.
-//!
-//! Mesh programs run as one NGG stage. The program computes its thread
-//! index from the wave index (s3 bits 24-27) and the lane (`v_mbcnt`), and
-//! its group id from v5 of the first lane (`v_readfirstlane`: the group
-//! times the group size). Lane n exports vertex n (`exp pos`, `exp param`)
-//! and primitive n (`exp prim`: 10-bit vertex indices at bits 0, 10, 20,
-//! bit 31 culls); `param` entries with bit 7 are per-primitive outputs. One
-//! lane sends the output counts (`s_sendmsg` GS_ALLOC_REQ, m0 = vertices |
-//! primitives << 12).
 
 use crate::ShaderError;
 use crate::gfx10::{Fields, Operand};
@@ -140,8 +110,6 @@ pub enum Interp {
     Vertex { attribute: Attribute, vertex: u8 },
     /// A half of an interpolation whose i or j is computed rather than
     /// loaded: each half evaluates as the hardware does, from the
-    /// attribute's vertex values (`v_interp_p1*`: P0 + i P10, with P10 =
-    /// P1 - P0; `v_interp_p2*`: its old dst + j P20, with P20 = P2 - P0).
     Weighted { attribute: Attribute },
 }
 
@@ -280,12 +248,6 @@ pub fn raise(p: &Program, native: &NativeProgram) -> Result<Io, ShaderError> {
             }
             // The group input holds the same value in every lane only as the
             // first lane reads it. A write to v5 reads its old value too, which
-            // only lanes outside EXEC keep.
-            // shortcut: writes that may keep the old v5 in active lanes
-            // (v_fmac_f32's accumulator, a 16-bit half or d16 load,
-            // v_writelane_b32, v_movreld_b32, DPP that skips lanes) and
-            // partial-EXEC writes pass; check those too if a mesh program
-            // writes v5 that way.
             let per_lane = p.blocks.iter().flat_map(|b| &b.insts).find(|i| {
                 i.read(Reg::V(5)).is_some_and(|v| group.contains(&v))
                     && i.name() != "v_readfirstlane_b32"
@@ -527,9 +489,6 @@ struct Halves<'a> {
 impl Halves<'_> {
     /// The interpolation whose second half reads the first half's result
     /// `acc`, the barycentric `j`, and attribute `attr`: every first half
-    /// must read the same attribute channel. With j and every first half's
-    /// i loaded as one kind's, the pair interpolates with that kind;
-    /// otherwise each half evaluates on its own (`Interp::Weighted`).
     fn pair(
         &self,
         attr: &Operand,

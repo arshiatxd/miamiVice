@@ -1,26 +1,5 @@
 //! Exports the two data symbols the D3D12 loader reads to pick the Agility
 //! SDK's runtime (`src/agility.rs`), and compiles the replacement shaders.
-//!
-//! The replacement shaders (`shaders/replace/`, its `README.md`) are loaded
-//! by the layer from `target/shader-replace/`, compiled. They are compiled
-//! here so that no build of the program leaves them out or behind their
-//! sources: each `<16 hex>.<stage>.hlsl` into `<16 hex>.<stage>.dxil` when
-//! that is missing or older than the source or than any include (`*.hlsli`,
-//! `*.h` under `shaders/`); and a `.views` or `.interface` file beside a
-//! source is copied beside the output. A file that fails, or is misnamed,
-//! fails the build.
-//!
-//! The compiler is dxc: the one `DXC` names, else on a Windows host the
-//! newest of the Windows Kits, else `dxc` on the path. Flags: `-O3` (dxc's
-//! default, stated); validation on, which also writes the container's hash
-//! (native D3D12 refuses a container without one outside developer mode);
-//! `-Qstrip_reflect` drops the reflection part, which no runtime reads.
-//!
-//! The script runs again when anything under `shaders/` changes, and when
-//! the output folder does: a compiled file taken out of it (to see a fault
-//! go with a replacement) is put back by the next build. A build that
-//! wrote into that folder is therefore followed by one more run of the
-//! script, which writes nothing.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

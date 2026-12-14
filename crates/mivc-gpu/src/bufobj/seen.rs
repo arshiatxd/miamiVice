@@ -1,15 +1,5 @@
 //! Diagnostics: every buffer creation seen in the two heaps, with what
 //! became of it (registered, or why not), and the asks that find no
-//! registered object named by the creation they fall in (the miss count).
-//!
-//! The creations are kept from their creation to their release
-//! (`gbuf_release_parts` for memory the buffer owned, `gbuf_release` for
-//! borrowed memory); one that allocated memory takes the place of every
-//! record over it. Records on borrowed memory may lie over another's. In
-//! diagnostics builds each miss is counted by the innermost
-//! creation holding its address (what became of it, borrowed or not, its
-//! creation chain), or, inside none, by its 64 KiB page and the ask's title
-//! return chain.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;

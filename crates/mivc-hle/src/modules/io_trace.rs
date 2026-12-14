@@ -1,8 +1,4 @@
 //! Release-safe, low-overhead I/O trace (`MIVC_IO_TRACE=1`).
-//!
-//! Records DirectStorage and Win32/CRT file reads to `<cache>\io-trace.bin`
-//! via a bounded channel and a below-normal priority background writer thread.
-//! If the channel fills, events are dropped rather than blocking a reader.
 
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char};

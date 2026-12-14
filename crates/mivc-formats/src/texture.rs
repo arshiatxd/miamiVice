@@ -1,34 +1,5 @@
 //! Texture layouts of the console GPU (RDNA2, GFX10.3): a texture's size and
 //! alignment, where each mip and array slice starts, the address of each
-//! element, and copies between tiled memory and linear rows.
-//!
-//! Units: an element is a texel, or a 4x4 block of a block-compressed
-//! format. Mips of one array slice (or one depth slab of a thick 3D texture)
-//! are stored together, smallest first: the mip tail (the small mips sharing
-//! one block) at offset 0, mip 0 last.
-//!
-//! The algorithm follows AMD's address library (addrlib), as shipped in Mesa
-//! under `src/amd/addrlib`: block dimensions, mip placement and mip tails
-//! from `gfx10addrlib.cpp` and `addrlib2.cpp`
-//! (`ComputeSurfaceInfoMacroTiled`, `ComputeThinBlockDimension`,
-//! `GetMipTailDim`, `GetMaxNumMipsInTail`, `HwlComputeSurfaceInfoLinear`,
-//! `ComputeSurfaceAddrFromCoordMacroTiled`), and the 256-byte micro tile
-//! patterns in `MICRO` from `gfx10SwizzlePattern.h` (the RB+ tables, as on
-//! RDNA2). addrlib carries this notice:
-//!
-//! Copyright (C) 2007-2026 Advanced Micro Devices, Inc. All rights reserved.
-//! SPDX-License-Identifier: MIT
-//!
-//! Permission is hereby granted, free of charge, to any person obtaining a
-//! copy of this software and associated documentation files (the
-//! "Software"), to deal in the Software without restriction, including
-//! without limitation the rights to use, copy, modify, merge, publish,
-//! distribute, sublicense, and/or sell copies of the Software, and to permit
-//! persons to whom the Software is furnished to do so, subject to the
-//! following conditions: the above copyright notice and this permission
-//! notice shall be included in all copies or substantial portions of the
-//! Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-//! EXPRESS OR IMPLIED.
 
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -333,10 +304,6 @@ fn swizzle_table(kind: usize, element_log2: u32, block_log2: u32) -> TableRef {
 
 /// Micro tile (256 bytes) patterns by log2 of the element size: for each
 /// address bit, the element coordinate bit it takes (`x0`, `y1`, `z0`...),
-/// `--` for the bits inside an element. Thin `S`, thin `D`, thick `S`
-/// (also the `D` 3D modes). From addrlib's `GFX10_SW_256_S_RBPLUS`,
-/// `GFX10_SW_256_D_RBPLUS` and `GFX10_SW_4K_S3_RBPLUS` patterns; the larger
-/// blocks add bits Y, X (thin) or Y, X, Z (thick) in turn.
 const MICRO: [[&[u8; 16]; 5]; 3] = [
     [
         b"x0x1x2x3y0y1y2y3",
@@ -402,10 +369,6 @@ fn spread(bits: &[u32]) -> Vec<u32> {
 const MAX_MIPS: u32 = 16;
 
 /// The largest width, height and depth (or array size) accepted, in texels.
-/// GFX10's image descriptors hold at most 16384 texels per side, so no
-/// texture the GPU can use is refused. The bound also keeps every size
-/// computed below within `u64` (and its `u32` steps), which unchecked
-/// values from a title would otherwise overflow.
 const MAX_EXTENT: u32 = 1 << 14;
 
 /// 256-byte micro tile dimensions by log2 element size, 2D and 3D.
@@ -698,11 +661,6 @@ impl Layout {
 
     /// Whether [`Layout::offset`] and the copies work for this layout:
     /// linear and the modes without pipe or bank XOR, single-sampled.
-    ///
-    /// shortcut: no addressing for the XOR modes (`_X`, `_T`) and MSAA;
-    /// they need the GPU's pipe and bank configuration (Series X and S
-    /// differ). Titles use them for render targets and depth, which the
-    /// host renders; add them when a title copies into or out of one.
     pub fn addressable(&self) -> bool {
         self.desc.swizzle == Swizzle::LINEAR || self.table.is_some()
     }
@@ -783,9 +741,6 @@ impl Layout {
 
     /// The bytes from the texture's start that mip `first` and the smaller
     /// ones take: the smaller a mip, the nearer the start it lies, so a
-    /// title that streams textures has memory for the smaller mips only and
-    /// another texture right behind them. All of the layout where slices
-    /// follow each other (each holds its whole chain).
     pub fn bytes_from(&self, first: u32) -> u64 {
         let whole = first == 0
             || self.slices != 1
@@ -809,9 +764,6 @@ impl Layout {
 
     /// Copies one subresource out of tiled memory (the whole texture,
     /// [`Layout::size`] bytes, or the [`Layout::bytes_from`] of the mip)
-    /// into linear rows: mip `mip` of array slice
-    /// `slice` (3D: every depth slice of the mip, `slice` 0). Rows are
-    /// `row_pitch` bytes apart, depth slices `depth_pitch`.
     pub fn detile(
         &self,
         tiled: &[u8],
@@ -900,10 +852,6 @@ impl Layout {
 
         if let Some(tail) = m.tail {
             // Mip tails always lie inside a single block of `block_bytes`.
-            // As on main: the column runs are the same on every row and
-            // slice (column bits never overlap the row and depth bits they
-            // are or'ed with), so they are found once and equal aligned runs
-            // are copied as fixed-size chunks.
             thread_local! {
                 static TAIL_RUNS: std::cell::RefCell<Vec<(usize, usize, usize)>> =
                     const { std::cell::RefCell::new(Vec::new()) };
@@ -1504,9 +1452,6 @@ pub struct Format {
 
 /// By DXGI format number. `None` for 96-bit, 1-bit, packed 4:2:2 and video
 /// formats.
-///
-/// shortcut: those formats have no layout here; add them when a title uses
-/// one.
 pub fn format(dxgi: u32) -> Option<Format> {
     let (bytes, block, stencil) = match dxgi {
         1..=4 => (16, 1, false),
@@ -1555,12 +1500,6 @@ pub struct Plane {
 
 /// Every data plane of a texture (depth, then stencil), placed one after
 /// the other.
-///
-/// shortcut: no compression metadata planes (HTILE, CMASK, FMASK, DCC);
-/// the console adds them to render targets and depth buffers unless the
-/// description denies them, so those are smaller here than on the console.
-/// The host GPU renders them, so nothing reads that memory; add the planes
-/// if a title sizes a pool from console sizes and runs out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Texture {
     pub planes: Vec<Plane>,
@@ -1640,8 +1579,6 @@ mod tests {
         assert_eq!(l.first_tail_mip, 3);
         // Expected per-mip byte sizes:
         // mip 2 (32x32x16): 64 KB at 64 KB
-        // mip 1 (64x64x32): 512 KB at 128 KB
-        // mip 0 (128x128x64): 4096 KB at 640 KB; total = 4736 KB
         assert_eq!(l.mips[2].offset, 64 * 1024);
         assert_eq!(l.mips[1].offset, 128 * 1024);
         assert_eq!(l.mips[0].offset, 640 * 1024);
@@ -2007,9 +1944,6 @@ mod tests {
 
     /// Main's (eb85fe36) element-run walk, kept as an oracle for the
     /// macro-tile copies. Its offsets come from `pattern` and `spread`
-    /// directly, not from the swizzle tables, so a wrong table entry shows
-    /// up as a difference. Main copied equal runs as fixed-size chunks; the
-    /// bytes are the same as copying every run with `copy_run`, done here.
     fn reference_walk<const DETILE: bool>(
         l: &Layout,
         src: &[u8],
@@ -2195,9 +2129,6 @@ mod tests {
 
     /// Detiles and tiles every mip (and one past the last) of `l` with the
     /// PR's walk and the reference, over random pitches, buffer lengths
-    /// (exact, one short, whole texture) and slices (one past the last
-    /// included), and compares the results and the whole buffers: bytes
-    /// outside the subresource and in row padding must stay untouched.
     fn check_against_reference(l: &Layout, rng: &mut Rng) {
         let n = l.desc.element_bytes as usize;
         let slices = if l.desc.dimension == Dimension::Tex3d {

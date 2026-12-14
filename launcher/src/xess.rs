@@ -1,10 +1,5 @@
 //! Intel XeSS frame generation: Intel's XeSS SDK (Intel Simplified Software
 //! License: may be used and redistributed unmodified, with its notice) is
-//! fetched from Intel's GitHub release on request, checked against the
-//! SHA-256 GitHub publishes, and the files the runtime uses are kept in
-//! `xess` beside it with the license: `libxess_fg.dll` and `libxell.dll`
-//! for frame generation (`MIVC_XESS_FG`, 2x to 4x) and `libxess.dll` for
-//! the upscaler (`MIVC_UPSCALER=xess`), all loaded from `MIVC_XESS_PATH`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

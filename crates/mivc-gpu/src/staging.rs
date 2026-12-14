@@ -1,29 +1,4 @@
 //! Upload memory for bytes the CPU sends to buffers in the card's memory.
-//! A user cuts a piece of `n` bytes, writes the bytes into it, and queues a
-//! copy out of it; the submission that takes the copy marks the piece taken
-//! by its number. Pieces are cut from arenas of [`ARENA`] bytes, and an arena
-//! is cut from again once nothing waits in it and the highest submission
-//! that took a piece of it has finished. A piece of more than
-//! [`ARENA_PIECE_MOST`] bytes is an upload buffer of its own, which the
-//! caller retires once its copy is on a queue.
-//!
-//! Each user keeps its own [`Staging`] behind its own lock (the buffer
-//! objects' uploads, `crate::shadow`; the fed heap, `crate::heapfeed`): the
-//! arenas are written only under it.
-//!
-//! The lock protects the arenas; the host's call that makes upload memory is
-//! made with no lock held, since the submitting thread waits for the users'
-//! locks. So [`Staging::cut`] never makes memory: where no arena has room
-//! and none is free, or the piece is a buffer of its own, it says what is
-//! wanted ([`Want`]). The user lets its lock go, has it made
-//! ([`Want::make`]), takes the lock again and cuts the piece from what was
-//! made ([`Staging::cut_with`]). An arena made by a thread that another
-//! thread's arena overtook meanwhile is a spare. Idle spares go back
-//! after the load ([`Staging::trim`]).
-//!
-//! What the users keep for it: a piece's bytes are read and its copy queued
-//! in one section of the user's lock, the cut included, so that a later
-//! copy holds later bytes whichever threads make them.
 
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 
@@ -111,8 +86,6 @@ impl Staging {
 
     /// Upload memory for `len` bytes: from an arena, or a buffer of its own
     /// over [`ARENA_PIECE_MOST`]. Makes nothing: where that takes upload
-    /// memory not yet made, what is wanted, which the caller makes with its
-    /// lock let go and cuts from with [`Staging::cut_with`].
     fn piece_from_cut(&self, cut: Cut) -> Piece {
         let buffer = match cut.arena {
             Some(i) => self.arenas[i].as_ref().expect("cut arena exists").buffer.clone(),
@@ -150,12 +123,6 @@ impl Staging {
 
     /// Upload memory for `len` bytes from `made` (a [`Want`]'s, made with
     /// no lock held): a buffer of its own is the piece; an arena is added
-    /// to the arenas, becomes the current one if that has no room for the
-    /// piece, and the piece is cut from the current one. `Err(made)`, with
-    /// nothing changed, where `made` cannot hold the piece (an arena for a
-    /// piece over [`ARENA_PIECE_MOST`], a buffer of its own shorter than
-    /// `len`): never for the `len` of the [`Want`] it was made for. The
-    /// caller drops it with its lock let go.
     #[cfg(test)]
     pub(crate) fn cut_with(&mut self, len: u64, made: Made) -> Result<Piece, Made> {
         self.cut_fast_with(len, made).map(|c| self.piece_from_cut(c))

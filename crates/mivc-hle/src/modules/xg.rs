@@ -1,12 +1,5 @@
 //! `xg_xs.dll`: the console's texture layout library. Titles ask it which
 //! swizzle mode a texture should use, how large it is, where each mip and
-//! slice lies, and to copy linear data into tiled memory and back. Served
-//! from `mivc_formats::texture`.
-//!
-//! The title imports `XGCreateTextureComputer` and
-//! `XGSuggestSwizzleMode` and calls these computer methods: Release (0x08),
-//! the layout (0x10), copies into (0x40) and out of (0x48) a subresource,
-//! and the 64 KiB tiling (0x50). The other slots log and fail.
 #![allow(non_snake_case)]
 // Title code passes pointers the real library would trust.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
@@ -49,12 +42,6 @@ const TEXTURE_3D: u32 = 4;
 
 /// The mode the console's library picks for a description: linear for 1D,
 /// the XOR render and depth modes for targets, else 4 KiB standard
-/// (`.ttpf` textures without a mode of their own use it).
-///
-/// shortcut: the rule of the library's older optimal-mode function (any
-/// size, 2D, 3D and cubes alike); `XGSuggestSwizzleMode` itself is newer
-/// than every copy we could check. Revisit if streamed textures come out
-/// scrambled.
 fn suggested(desc: &ResourceDesc) -> Swizzle {
     if desc.dimension == TEXTURE_1D {
         Swizzle::LINEAR
@@ -462,11 +449,6 @@ const TILE: u64 = 64 << 10;
 
 /// `(total tiles, packed mips, tile shape in texels, in: room / out:
 /// count, first, subresource tilings)`, in 64 KiB tiles of plane 0, for 2D
-/// 64 KiB modes only (others fail, as on the console). The mip tail is the
-/// packed part, tile 0 of each slice; tilings list the standard mips of
-/// every slice in turn. With a tail the console's library lists two slices
-/// at most and zeroes all but the first; so do we (the title reads slice 0
-/// only).
 extern "system" fn tiling(
     this: This,
     tiles: *mut u32,
@@ -540,8 +522,6 @@ extern "system" fn tiling(
 
 /// Slot 0x30 `(plane, mip, x, y, z or slice, sample, bit position)`: an
 /// element's byte offset from the texture's start. The title reads
-/// texels of a 128x4 `4KB_S` texture on the CPU through it (title+0x5151c90);
-/// an error returned as an offset made it read wild memory. 0 if outside.
 extern "system" fn element_offset(
     this: This,
     plane: u32,

@@ -1,20 +1,4 @@
 //! `xgameruntime.dll`: the console game runtime (XGame*, XUser*, XTaskQueue*...).
-//!
-//! Titles rarely import it. A stub linked into the title loads the DLL with
-//! `LoadLibraryExA` (answered with a pseudo handle, see `kernel`), looks up
-//! the `*ApiImpl` functions and `XErrorReport` with `GetProcAddress`, and
-//! initialises. Each runtime API call then asks `QueryApiImpl` for a COM-style
-//! object of its area (provider and interface GUIDs), calls one method and
-//! releases it. Until an area is implemented its query fails, and the call
-//! returns that error without touching the object. An area's interface id
-//! changes when its method table does, so each object answers only the ids
-//! whose slots we know. Implemented, as an offline retail console with one
-//! signed-in user: task queues and async blocks (`xasync`), the user
-//! (`xuser`), system information (`xsystem`), title id, feature checks,
-//! invites and events (`xgame`), persistent local storage (`storage`), game
-//! saves (`xgamesave`), networking (`xnetworking`), the package
-//! (`xpackage`), the store (`xstore`), system dialogs (`xgameui`), speech
-//! (`speech`), HDR, URIs, display deferrals and screenshots (`display`).
 #![allow(non_snake_case)]
 // Title code calls these through its import table, passing pointers the real
 // API would trust.

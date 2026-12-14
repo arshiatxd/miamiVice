@@ -1,8 +1,5 @@
 //! Media Foundation is the host's (`mfplat.dll` passes through), except for
 //! the source resolver: the host's would fetch `http`, `rtsp` and other
-//! URLs over the network, past `modules::net`. Titles get a proxy that
-//! opens local files only, with paths on our virtual drives rewritten to
-//! their host folders, and forwards everything else to the host's resolver.
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 

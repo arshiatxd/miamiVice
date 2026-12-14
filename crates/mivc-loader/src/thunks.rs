@@ -1,16 +1,4 @@
 //! Stubs for imports nobody implements yet.
-//!
-//! Each unresolved import gets 32 bytes of generated code:
-//!
-//! ```text
-//! mov rcx, <&'static ImportSite>   ; 48 B9 imm64
-//! mov rax, <unimplemented_import>  ; 48 B8 imm64
-//! jmp rax                          ; FF E0
-//! ```
-//!
-//! The jump keeps the title's return address on the stack, so the handler
-//! returns straight to the caller. Bring-up then shows exactly which API to
-//! implement next, rather than failing at load time.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

@@ -1,49 +1,5 @@
 //! NVIDIA DLSS or AMD FSR in place of the title's FidelityFX upscaler
 //! (on by default; `MIVC_UPSCALER=off` leaves the title as it is).
-//!
-//! The title calls FidelityFX through four imports of
-//! `amd_fidelityfx_loader_xbox.dll`; `apps/mivc` puts [`create_context`],
-//! [`destroy_context`], [`query`] and [`dispatch`] in their slots, so the
-//! console's FidelityFX code never runs. The descriptions are FidelityFX's
-//! public API (`ffx_api.h`, `ffx_upscale.h`): a context is an object of
-//! ours, made for DLSS or for FSR ([`crate::fsr`]) as the upscaler taken
-//! when the title makes it. On a DLSS context the jitter queries are
-//! answered as FSR answers them, and a dispatch is a DLSS evaluation
-//! recorded into the title's host list where the dispatch stands; on an
-//! FSR context both are AMD's runtime's. The title picks the FidelityFX path
-//! only on a Series S; `apps/mivc` detours its pick, after [`prepare`]
-//! or [`crate::fsr::prepare`] said one of the two is ready.
-//!
-//! DittoSR ([`DITTO`]) is a third answer, on the FSR path with its own
-//! FidelityFX runtime ([`crate::ffx::Library::Ditto`]).
-//!
-//! Which upscaler answers (the title's own, DLSS or FSR), and at what part
-//! of the output size the title renders for DLSS or FSR, is asked for at any
-//! time ([`ask_upscaler`], [`ask_scale`]: the layer's settings) and taken up
-//! where the title takes up its own
-//! settings: at its start and at its frame reset, which makes the
-//! render-size targets, the upscaler and its context again from sizes it
-//! asks for anew: every reset
-//! destroys the title's FidelityFX context and makes it again (its callback
-//! 18, "FidelityFX upscaler (FSR)"), so a change between DLSS and FSR is
-//! a context of the other kind. The reset's
-//! callback that sets those sizes is detoured ([`resetting`]) and what is
-//! asked is taken there, so every size the reset reads is the new one and
-//! none read before it is; outside a reset the title is answered as it was
-//! at the last. A change asks the title for the reset by the request its
-//! own settings raise, on the title's render thread as it begins a frame
-//! ([`render_frame_begins`]). The thread matters: the render thread tests
-//! the request twice at a frame's end, before and after it lets the update
-//! thread go on. A reset found at the first test runs while the update
-//! thread waits; one found only at the second runs while the update thread
-//! builds the next frame, which is then recorded with pointers the reset
-//! freed (the cascade shadows' shader instance, for one). Raised on the
-//! render thread at its frame's begin, the request is there at the first test.
-//!
-//! NGX is called by function pointer from the driver's core library
-//! (`_nvngx.dll`), not linked: nothing of NVIDIA's is part of this program.
-//! Its parameter maps are a C++ interface, called through its table of
-//! virtual functions, whose layout is checked at start ([`Layout`]).
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
@@ -239,9 +195,6 @@ fn taken() -> u64 {
 
 /// The title's render thread begins a frame: while what is asked is not
 /// what the title was answered with, its request for the frame reset is
-/// raised, here and on this thread so that the frame's end finds it at its
-/// first test (module comment), and at every frame until the reset has
-/// taken it.
 pub fn render_frame_begins() {
     let request = RESET_REQUEST.load(Relaxed);
     let taken = TAKEN.load(Relaxed);
@@ -370,10 +323,6 @@ pub(crate) struct ResultName {
 }
 
 /// The name and meaning NGX's header gives a failure (`NVSDK_NGX_Result`).
-/// None: a success, or a failure the header has no name for.
-///
-/// From `include/nvsdk_ngx_defs.h` of NVIDIA/DLSS (commit 9981c63), lines
-/// 96 to 178; each arm names the line of its value.
 pub(crate) fn result_name(result: u32) -> Option<ResultName> {
     let (name, meaning) = match result {
         // Line 102.
@@ -603,9 +552,6 @@ pub(crate) struct Params {
 
 /// Where each `Set` and `Get` overload of `NVSDK_NGX_Parameter` is in its
 /// table. Declared: `Set` for u64, f32, f64, u32, i32, D3D11, D3D12,
-/// pointer, the same eight `Get`, then `Reset`. MSVC places the overloads
-/// of one name in reverse order of declaration; which layout the core has
-/// is found at start ([`probe`]).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Layout {
     set_u32: usize,
@@ -760,9 +706,6 @@ fn wide(s: &str) -> Vec<u16> {
 
 /// The folders the registry names for NGX's core, in the order NVIDIA's
 /// own loader reads them (`nvsdk_ngx_loader.h`): the driver's keys (a
-/// driver installed into the driver store), then the older location, which
-/// is the one Wine and Proton set. The loader's first source, a query of
-/// the adapter for the same path, is not made.
 fn core_folders() -> Vec<String> {
     [
         (r"SYSTEM\CurrentControlSet\Services\nvlddmkm\Parameters\NGXCore", "NGXPath"),
@@ -941,8 +884,6 @@ mod preset_tests {
 
 /// Makes NGX ready on the host device, before the title runs: loads the
 /// core, initialises it with a project identifier, asks whether DLSS is
-/// there and checks the parameter maps' layout. Ok: the line to print;
-/// Err: why DLSS is not used.
 pub fn prepare() -> Result<String, String> {
     let _zone = mivc_tracy::zone!("upscaler: prepare");
     let host = crate::host::host().ok_or("no host D3D12 device")?;
@@ -1211,8 +1152,6 @@ static RELEASED: AtomicU64 = AtomicU64::new(0);
 static FORCED: AtomicU64 = AtomicU64::new(0);
 /// Since the last report: evaluations, failed evaluations or creations,
 /// resets asked, dispatches with nothing recorded (no host list or
-/// resource), dispatches without an exposure texture, queries by type
-/// (phase count, jitter, memory, other), and descriptions not known.
 static EVALUATED: AtomicU64 = AtomicU64::new(0);
 static FAILED: AtomicU64 = AtomicU64::new(0);
 static RESETS: AtomicU64 = AtomicU64::new(0);
@@ -1230,8 +1169,6 @@ static PRE_EXPOSURE: Mutex<Option<([f32; 2], u64)>> = Mutex::new(None);
 
 /// Diagnostics: what a dispatch asks, as far as it stays the same from
 /// frame to frame: the five resources (colour, depth, motion vectors,
-/// exposure, output), the render and output sizes, a reset, and whether
-/// the pre-exposure and the frame's time are finite and above 0.
 #[cfg(feature = "diagnostics")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Asked {
@@ -1243,9 +1180,6 @@ struct Asked {
 
 /// Diagnostics: a line at each dispatch that asks something other than the
 /// one before it ([`Asked`]), the first 200: the log then has the frame at
-/// which the title changed a resource, asked a reset or passed a value no
-/// evaluation can use (a picture that goes black and stays so after a
-/// change of scene is one of these, or is not the upscaler's).
 #[cfg(feature = "diagnostics")]
 fn asked(now: Asked, pre_exposure: f32, frame_ms: f32) {
     static LAST: Mutex<Option<Asked>> = Mutex::new(None);
@@ -1299,9 +1233,6 @@ fn read<T: Copy>(desc: *const u8, offset: usize) -> T {
 
 /// `ffxCreateContext(context, description, allocator)`: a context for the
 /// upscaler taken ([`upscaler_of`]), fixed for its life; with the title's
-/// own taken (the title took the FidelityFX path itself), for the default.
-/// A context is written whatever the runtime answered: the title does not
-/// test the result (`gctx_ffx_fsr_create_context_q`).
 pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8, _alloc: *const c_void) -> u32 {
     let _zone = mivc_tracy::zone!("upscaler: create context");
     if context.is_null() || desc.is_null() {

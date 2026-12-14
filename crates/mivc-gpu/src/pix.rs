@@ -1,14 +1,5 @@
 //! PIX on Windows (`MIVC_PIX=1`): Microsoft's capture libraries loaded
 //! before the host device is made.
-//!
-//! PIX takes a GPU capture (a frame's D3D12 calls, each timed when it is
-//! replayed) or a timing capture of a program it launched, or of one that
-//! loaded `WinPixGpuCapturer.dll` and `WinPixTimingCapturer.dll` itself
-//! before its first D3D12 call: PIX then attaches to the running process.
-//! They are loaded from the newest version folder of PIX's installation
-//! (`%ProgramFiles%\Microsoft PIX\<version>`), as Microsoft's
-//! `PIXLoadLatestWinPixGpuCapturerLibrary` does. Nothing is loaded without
-//! the switch: the capturer hooks the device's calls.
 
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;

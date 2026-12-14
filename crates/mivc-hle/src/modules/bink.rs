@@ -1,30 +1,5 @@
 //! Skipping the title's Bink movies (`MIVC_SKIP_BINK`). The title's own
 //! Bink DLL stays loaded and opens every movie as before, but a movie that is
-//! skipped is put on its last frame before its first one is shown and no
-//! frame of it is decoded, so the title's own end-of-movie check ends it at
-//! once. Off unless asked for: `1` skips the movies that do not loop (logos,
-//! intros), `all` those that loop too (menu backgrounds, which then stay
-//! dark). `MIVC_SKIP_INTRO=1` skips only the intro, straight to the menu:
-//! the title opens its movies from memory, so no name reaches the DLL, and
-//! the intro is the first movie, skipped only when its size and length are
-//! the intro's ([`INTRO`]); no later movie is skipped.
-//!
-//! Only the exports a player loop calls on an open movie are wrapped; they
-//! all take the movie first and at most three integer or pointer arguments,
-//! so a wrapper passes all four argument registers on unchanged. Opening,
-//! frame buffers, sound and the decoding threads go straight to the DLL.
-//! Each movie is looked at once, on the first of these calls for it, when
-//! its looping flag is final (`BinkSetWillLoop` may change it after opening).
-//!
-//! Imports bound by the loader are wrapped ([`SkipMovies`]): those of the
-//! executable and its DLLs at startup (beneath the FidelityFX interposer,
-//! which only looks at its own DLL), and those of DLLs the title loads
-//! later; a Bink export looked up with `GetProcAddress` is not.
-//!
-//! Written by C-GDev (fork PR 613, 75fe122c; the idea from XCL PR #1053,
-//! code written anew for VIctory's loader), as carried in
-//! CuteBooty/victory-8gb and lobomfz/VIctory-xmem (0a4aadf, 25b1a09);
-//! the `VICTORY_` switches renamed `MIVC_` for this tree.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;

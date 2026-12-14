@@ -1,18 +1,4 @@
 //! GFX10 machine code: instruction boundaries, encodings and opcodes.
-//!
-//! Instructions are found by following control flow from offset 0, not by a
-//! linear sweep: compilers place data (constant tables) in the code region
-//! after the end of the program. [`Instruction::fields`] decodes the operand
-//! fields and [`Instruction::text`] prints them in AMD's SP3 syntax.
-//!
-//! Encodings by the top bits of the first dword:
-//!
-//! ```text
-//! 0xxxxxxx  VOP2; 0111111 VOP1; 0111110 VOPC
-//! 10        SOP2; 1011 SOPK; 101111101 SOP1; 101111110 SOPC; 101111111 SOPP
-//! 110010 VINTRP  110011 VOP3P  110101 VOP3  110110 DS  110111 FLAT/GLOBAL/SCRATCH
-//! 111000 MUBUF   111010 MTBUF  111100 MIMG  111101 SMEM  111110 EXP
-//! ```
 
 mod fields;
 mod opcodes;
@@ -151,9 +137,6 @@ fn flow(inst: &Instruction, next: usize, len: usize) -> Result<Flow, ShaderError
 
 /// Resolves the far jump compilers emit beyond the reach of a branch offset:
 /// `s_getpc_b64 s[n:n+1]`, `s_add_u32|s_sub_u32 sn, sn, literal`, a carry
-/// into s(n+1), `s_setpc_b64 s[n:n+1]`, looking back over the straight-line
-/// run just decoded. Any other `s_setpc_b64` (e.g. a handover to the next
-/// merged stage through registers) gives `None`.
 fn far_jump<'a>(
     before: impl Fn(usize) -> Option<&'a Instruction>,
     setpc: &Instruction,

@@ -1,41 +1,5 @@
 //! Host textures for the textures the title places, cut from heaps that
 //! stay.
-//!
-//! A committed texture is an allocation of the graphics kernel's on
-//! Microsoft's runtime, and the title places textures by the thousand a
-//! second while it streams: a capture of a drive had 171,774 of them in
-//! 150 s at 0.31 ms each on the title's render thread, 72% of the time of
-//! its long frames. A texture placed in a heap that
-//! is there already asks the kernel for nothing.
-//!
-//! The heaps and their pieces are D3D12 Memory Allocator's (`d3d12ma/`,
-//! built by `build.rs`), behind the functions here: heaps of [`BLOCK`]
-//! bytes in two pools of the layer's, by what they may hold
-//! (`d3d12ma/shim.cpp` has why the pools are the layer's and their heaps of
-//! one size), and a piece taken back when the host destroys the texture
-//! placed in it (the piece is the texture's private data).
-//!
-//! Whether a heap may be made for a texture is the budget's word
-//! (`crate::cardmem::may_grow`): while the card's use with one more heap is
-//! at or under the target, it may; from there a texture takes free space of
-//! the heaps there are, which `crate::mips` holds free by dropping kept
-//! textures. A texture that finds no room there has a heap made all the
-//! same, counted: it is one the title shows. A texture larger than a heap
-//! has a heap of its own, counted.
-//!
-//! A texture that takes 128 KiB or less at the default 64 KiB is placed
-//! on 4 KiB instead where the host allows it and it then takes less
-//! (`d3d12ma/shim.cpp` `on_4k`): the title streams tens of thousands of
-//! textures smaller than 64 KiB, and at the default each takes that. They
-//! have heaps of their own, so that their coming and going leaves the
-//! larger textures' heaps whole spaces.
-//! Counted with the budget's line (`crate::cardmem`).
-//!
-//! The layer lets a texture go only once the submissions that name
-//! it have finished, so a piece is not taken again while the card may use
-//! it. A piece holds what the texture before it held: the levels a
-//! placement shows are uploaded before they are read
-//! (`crate::texevents`).
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -109,8 +73,6 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
 
 /// A host texture of `desc` (the host's layout) in `state`, placed in a
 /// piece of a heap of the allocator's (module comment: whether one may be
-/// made for it). `None`, said once, if the allocator or the host refuses
-/// it.
 #[track_caller]
 pub(crate) fn texture(
     host: &crate::host::Host,
@@ -164,10 +126,6 @@ pub(crate) fn texture(
 
 /// The bytes of the heaps on the card and, of them, those in pieces taken
 /// (the allocator's own counts); `None` before the first texture. A piece
-/// given back is free space of its heap, for the next texture: the heap
-/// itself goes back to the system only when it is empty, so letting
-/// textures go lowers the second figure and, as a rule, not the card's
-/// memory in use.
 pub(crate) fn bytes() -> Option<[u64; 2]> {
     let allocator = ALLOCATOR.get()?.as_ref()?;
     let (mut heaps, mut taken) = (0u64, 0u64);

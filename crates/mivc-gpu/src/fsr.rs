@@ -1,31 +1,5 @@
 //! AMD FSR in place of the title's FidelityFX upscaler: the second answer
 //! of [`crate::dlss`], whose four entry points pass a context made for FSR
-//! here. The title's descriptions are FidelityFX's public API, the same
-//! structures AMD's PC runtime takes ([`crate::ffx`]), so FSR is the title's
-//! own calls passed on with what names the console replaced by the host's:
-//! the backend description, the command list and the resources.
-//!
-//! The runtime picks the newest upscaler the card has (FSR 4 on the AMD
-//! cards that have it, else FSR 3.1); [`version`] says which.
-//!
-//! The third answer of [`crate::dlss`], DittoSR, is the same path on its
-//! own runtime ([`ffx::Library::Ditto`]): a context remembers the runtime
-//! that made it, and its queries and dispatches go to that one.
-//!
-//! AMD's documents ask that every input be readable by a compute shader
-//! when the dispatch is recorded, and the output writable
-//! (`super-resolution-upscaler.md`, "Input resources"). A title texture's
-//! host texture is driven by enhanced barriers alone (`crate::barriers`),
-//! and is in the layout the title's barriers leave it in: the state the
-//! title states in the description. So each resource is stated as the
-//! title states it where that holds the read or unordered access the
-//! runtime needs; one stated without (the title's reactive and
-//! transparency masks, left as its mask pass wrote them,
-//! `gctx_ffx_dispatch_pass_q`) is moved for the
-//! dispatch and back by a transition of the title's kind
-//! ([`crate::barriers::title_transition`]). Not known, the SDK having no
-//! backend source: whether the runtime records barriers of its own on what
-//! it is handed.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -173,8 +147,6 @@ pub fn version(library: ffx::Library) -> Option<String> {
 
 /// The runtime's context. Destroyed when the last share goes: the title's
 /// context's, and each host list's that recorded a dispatch of it
-/// ([`crate::host::HostList::hold`]), let go once it has run: the runtime
-/// releases its resources at once.
 struct Runtime {
     /// The runtime that made it.
     library: ffx::Library,
@@ -270,9 +242,6 @@ fn upscaler_version_matches(name: &str, want: &str) -> bool {
 
 /// The title's `ffxCreateContextDescUpscale` made on the PC runtime: its
 /// flags and sizes, its version description, the host device's backend in
-/// place of its console's, and a message callback of ours (the title gives
-/// none). Returns the context and the runtime's result; a refused context
-/// has no runtime, and its dispatches record nothing.
 pub(crate) fn create(library: ffx::Library, desc: *const u8) -> (Context, u32) {
     let _zone = mivc_tracy::zone!("upscaler: FidelityFX context");
     let name = library.name();
@@ -363,9 +332,6 @@ pub(crate) fn create(library: ffx::Library, desc: *const u8) -> (Context, u32) {
 
 /// `ffxQuery` on an FSR context: the jitter phase count, jitter offset and
 /// memory queries passed to the runtime on its context, with no chain (each
-/// is a header, plain values and out pointers into the title's memory).
-/// None: not passed (no runtime context, or another query), for
-/// [`crate::dlss::query`] to answer.
 pub(crate) fn query(ctx: &Context, desc: *mut u8) -> Option<u32> {
     let runtime = ctx.runtime.as_ref()?;
     let api = ffx::api(runtime.library)?;
@@ -417,9 +383,6 @@ fn once_failed(what: &str, result: u32) {
 
 /// `ffxDispatch` on an FSR context: the title's description recorded by the
 /// runtime into the title's host list where the dispatch stands, with the
-/// host list and host resources in place of the title's (each described as
-/// the host texture is, the runtime's views being made of it), and the
-/// layer's sharpening ([`crate::sharpen`]; the title asks none).
 pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_list: This, handed: crate::dlss::Handed) -> u32 {
     let _zone = mivc_tracy::zone!("upscaler: FSR dispatch");
     // SAFETY: the title's description of this type.

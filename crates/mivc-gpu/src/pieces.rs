@@ -1,114 +1,5 @@
 //! Buffers of streamed memory on the card: pieces of the layer's own
 //! buffers, named by addresses of the layer's.
-//!
-//! **What the title does.** A buffer object (`rage_gpu_buffer`) holds its
-//! CPU memory at +0x18 and the address the GPU reads at +0x38 (for bind & 4
-//! a constant-view record made from it). The title's `gbuf_create_resource`
-//! is the one writer of both for the buffers it creates and those placed in
-//! a streamed resource; on the console the two are the same bytes. The
-//! streaming allocator's arena (`crate::pager`) holds the system copy of
-//! every streamed buffer: the bytes the loader read, final from the place
-//! to the release (`crate::streamed`), and a vertex copy's bytes, written
-//! at each of its fills.
-//!
-//! **What is done with it.** The front end replaces `gbuf_create_resource`
-//! (`apps/mivc` `pieces.rs`): a buffer whose memory lies in the arena
-//! gets a piece here ([`make`]), its +0x18 stays the system copy and its
-//! +0x38 is the piece's address, and the title's readers of +0x38 as a GPU
-//! address (the root view setters, the ray-tracing geometry, its views and
-//! resource objects, made from it by the title's own callers) name the
-//! piece. Its readers of +0x18 as one are rewritten to read +0x38.
-//!
-//! - **The address.** A range the front end reserves beside the arena at
-//!   start-up, by the same call, and never backs with memory ([`open`]): a
-//!   piece's address is a number under the title's 40 bits, held wherever
-//!   the title and the layer hold a title address (views, records, the
-//!   raw-view directory), told apart by a range test ([`holds`]), and a CPU
-//!   access through one faults at once. Each [`LARGE`] bytes of the range
-//!   is a slot: a large buffer's, or one of an own buffer's.
-//! - **The buffers.** Large buffers: buffers on the card of [`LARGE`]
-//!   bytes (one raw-view section, `crate::memory`), which shaders may write
-//!   (the compute graph's constants are written by programs), made as they
-//!   are needed; pieces take their first [`LARGE`] - [`TAIL`] bytes, so a
-//!   read rounded up past a piece at the end (a constant view's size to
-//!   256, the packed indices' estimate) stays inside the buffer. A piece
-//!   over half of one gets a committed buffer of its own, of its size and
-//!   the tail.
-//! - **A large buffer's memory** is where its pieces lie. The buffer is a
-//!   reserved one (`crate::sparse`, class `Geometry`), its memory mapped in
-//!   chunks of [`CHUNK`]: a piece holds the chunks it lies on from its
-//!   making until its space is free again, and a chunk no piece holds is
-//!   unmapped after the reserved buffers' idle time. So the card holds the
-//!   pieces' bytes on [`CHUNK`], not [`LARGE`] bytes a buffer: a drive as a
-//!   Series S had 611 MB of pieces in four large buffers, 1,024 MB. Pieces
-//!   are placed first fit, which keeps them low and the chunks few. Where
-//!   the host cannot do it (`crate::sparse` has from which tier and why)
-//!   the buffer is committed whole.
-//! - **A piece** is a range of one: on 256 bytes (a constant view's
-//!   alignment), its length the buffer's count times stride rounded up to
-//!   256. Free space per large buffer: a first-fit list in 256-byte units.
-//! - **Bytes up.** At the making the system copy's bytes are read into
-//!   upload memory on the making thread (a placed buffer's are final then);
-//!   a vertex copy's go up again at each fill ([`filled`]). The copies go
-//!   to the copy queue ahead of the next host submission, which runs behind
-//!   them (`Host::pieces_send`, [`take`]). Upload bytes waiting are bounded
-//!   ([`MOST`]): a making past the bound waits for a submission to take
-//!   them, at most a second. The table's lock protects the table: upload
-//!   memory is made with no lock held and installed under the lock
-//!   afterwards ([`upload`]).
-//! - **A piece lives as long as its buffer object.** It is made where the
-//!   title makes the object's resource (`gbuf_create_resource`) and
-//!   released where the title ends it: `gbuf_release`, which every buffer
-//!   class's destructor reaches while the object has memory or a resource,
-//!   and which the title also calls on an object it will make again
-//!   ([`ended`], told by the front end's detour). Some placed objects the
-//!   title never ends: their headers are file data in a chunk, gone when
-//!   the chunk is used again.
-//!   Those are released
-//!   with the system copy: every piece whose system range meets memory the
-//!   streaming allocator takes back, a block or a small page's slots
-//!   (`crate::pager`, [`released`]), whatever the memory was handed out
-//!   for. A released piece's space, and an own buffer's slots, are free
-//!   again once the host submissions started before the release have
-//!   finished. The title releases memory and waits for no GPU work, and
-//!   nothing of its ties a release to the lists that name the buffer:
-//!   a list it recorded before a release and sends after the rest reads
-//!   what the space holds by then, as the console's card reads memory the
-//!   title has freed.
-//! - **Several buffer objects over the same bytes.** The title makes more
-//!   than one buffer object over one range, or over a part of another's (a
-//!   geometry's vertex buffer and its meshlet descriptors' buffers; the
-//!   instance lists of map data, each a part of the data another object
-//!   holds). Each object has a piece of its own, with the bytes as they
-//!   are at its making: nothing is concluded from two objects' addresses
-//!   meeting, as nothing tells whether the earlier one is still the
-//!   title's. The title's CPU code writes no placed buffer's bytes after
-//!   the load, so the copies are equal; a program's write through one
-//!   object is not seen through another (the compute graph's constants,
-//!   the one place the title does that, name their source's piece:
-//!   [`alias_source`]). The makings over bytes a live piece has are
-//!   counted, with those bytes.
-//! - **Found** by address (a bind; the layer's reads, [`system`]), by
-//!   system range (the release, the fills) and by buffer object (the
-//!   compute graph's constants, [`alias_source`]).
-//!
-//! **A bind.** Each large or own buffer has one host copy object
-//! (`Shadow::pieces`), owned (the card's memory is the only holder) and
-//! never refreshed; `crate::shadow` `found` answers an address in the range
-//! with it ([`answer`]) before anything else, so every path that reaches
-//! the card through a title address serves pieces with no change. Shader
-//! writes declared into one mark the piece ([`gpu_written`]): it is the
-//! GPU's from then on, and nothing is copied back.
-//!
-//! **Where the layer itself reads or writes memory at an address it was
-//! given**, a piece's address is not memory. A read goes to the piece's
-//! system copy ([`readable`]), counted when a program was declared to
-//! write the piece; a write is refused and counted ([`refused`]); none is
-//! expected. A copy to or from a piece is made on the card (`crate::list`
-//! `copy_owned`).
-//!
-//! Diagnostics builds count it in the frame lines ([`report`]), with the
-//! title's premises the design rests on.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, Ordering::Relaxed};
@@ -130,9 +21,6 @@ const UNITS: u32 = ((LARGE - TAIL) / UNIT) as u32;
 const OWN: u64 = LARGE / 2;
 /// The bytes of a large buffer that get their memory together: large enough
 /// that the pieces made and released each frame map and unmap few of them
-/// (a mapping is an operation on the graphics queue, which the copy queue
-/// then waits for: `Host::copies_behind_tiles`), small against what a
-/// buffer holds.
 const CHUNK: u64 = 4 << 20;
 /// Upload memory is cut from buffers of this size; a request over
 /// [`OWN_UPLOAD`] gets a buffer of its own.
@@ -179,8 +67,6 @@ pub fn holds(at: u64, len: u64) -> bool {
 
 /// The classes of buffer objects a piece is counted by: the vtables of a
 /// buffer placed in a streamed resource (`gbuf_place_from_resource`) and of
-/// a vertex buffer (`gbuf_vertex_buffer_create`; in the arena, a vertex
-/// copy's). Set by the front end before the title runs.
 static CLASSES: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
 
 pub fn classes(placed: usize, vertex: usize) {
@@ -513,8 +399,6 @@ impl State {
 
     /// The piece at `address` is released: its space rests until the
     /// submissions started now have finished, and the staged views' entries
-    /// of the views the title made of it end
-    /// (`crate::descriptor::stage::left`).
     fn release(&mut self, address: u64) {
         let Some(p) = self.pieces.remove(&address) else { return };
         crate::descriptor::stage::left(address, address + p.len.max(1));
@@ -538,10 +422,6 @@ impl State {
 
     /// `len` bytes of upload memory, cut from the current upload buffer, or
     /// what must be made first. `made`, memory made for an earlier `Want`
-    /// of the same `len`: a buffer of its own is taken; an upload buffer
-    /// replaces the current one only if that still lacks room. What is not
-    /// used any more (the made buffer, or the one it replaced) is handed
-    /// back, to be let go after the lock.
     fn cut(&mut self, len: u64, made: Option<Made>) -> Result<(Cut, Option<Made>), Want> {
         if len > OWN_UPLOAD {
             return match made {
@@ -602,12 +482,6 @@ fn make_upload(want: Want) -> Option<Made> {
 
 /// `len` bytes of upload memory: the buffer, the offset in it, where the
 /// CPU writes them. `STATE` protects the table only: memory to be made (a
-/// new upload buffer, or a buffer of its own over [`OWN_UPLOAD`]) is made
-/// with the lock let go ([`make_upload`]), so that a submission's [`take`]
-/// is not held up by a creation; then the lock is taken again and the cut
-/// made with the new memory, which replaces the current buffer only if that
-/// still lacks room (another cut may have made one meanwhile; the spare is
-/// let go after the lock).
 fn upload(len: u64) -> Option<Cut> {
     let want = {
         let mut g = state();
@@ -660,11 +534,6 @@ fn said_once(once: &'static std::sync::Once, text: &'static str) {
 
 /// The title creates buffer object `object` (its vtable `vtable`, bind
 /// `bind`) over `len` bytes of memory at `system` (`gbuf_create_resource`,
-/// replaced by the front end). Memory in the arena gets a piece: its
-/// address, which the object's +0x38 holds from now on, its bytes as they
-/// are now on their way up. None for memory outside the arena, and
-/// (counted) when the card or the range has no room: the buffer is then
-/// served from title memory as any other.
 pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) -> Option<u64> {
     if RANGE[1].load(Relaxed) == 0 {
         return None;
@@ -769,8 +638,6 @@ pub fn unmade(address: u64) {
 
 /// The title ends buffer object `object`, whose memory is at `system`
 /// (`gbuf_release`, before it runs): its piece is released. An object in
-/// the arena with no piece is counted (one refused a piece, or one over a
-/// piece's address: the compute graph's).
 pub fn ended(object: usize, system: usize) {
     if RANGE[1].load(Relaxed) == 0 {
         return;
@@ -995,8 +862,6 @@ const READERS: [&str; 6] = ["fills", "constant views", "rectangles", "vertex hea
 
 /// Where the layer reads `[at, at + len)` (an address it was given): a
 /// piece's system copy for a piece's address (counted by reader, and apart
-/// where a program was declared to write the piece: its bytes on the card
-/// are not the system copy's), else `at`.
 pub(crate) fn readable(at: u64, len: u64, reader: Reader) -> u64 {
     if !holds(at, len) {
         return at;
@@ -1114,9 +979,6 @@ pub(crate) fn ours(at: usize, len: usize, kind: Ours) {
 
 /// The compute graph's source object `object` (`gbuf_uav_alias_slot_create_q`,
 /// replaced by the front end) asks for `size` bytes over its buffer: its
-/// piece's address, the memory the title's new buffer is made at. None
-/// (counted) for a source with no piece; a size past the piece's end is
-/// counted and the piece's address given.
 pub fn alias_source(object: usize, size: u64) -> Option<u64> {
     if RANGE[1].load(Relaxed) == 0 {
         return None;
@@ -1135,8 +997,6 @@ pub fn alias_source(object: usize, size: u64) -> Option<u64> {
 
 /// Diagnostics: the ray-tracing input reads the 32 bytes before the vertex
 /// buffer at `vb` from `header` (`crate::rt`): counted when `vb` is a
-/// piece's and the header lies outside that piece (the format's header is
-/// shorter than the input reads).
 pub(crate) fn header(header: u64, vb: u64) {
     if !holds(vb, 1) {
         return;
@@ -1305,12 +1165,6 @@ static OVER_NAMED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Diagnostics: buffer object `object` is made over bytes of the live
 /// piece `old` at `address`: counted by what the two are, the first 24
-/// named with the title's chain at the second making. A live piece's
-/// object was not ended by the title (`ended`); whether it is still there
-/// is read from its header: its memory (+0x18) the piece's system copy
-/// and, unless it is a constant buffer (whose +0x38 is a view record), its
-/// +0x38 the piece's address. A header that changed is a placed object
-/// whose chunk was used again with no end.
 #[cfg(feature = "diagnostics")]
 #[allow(clippy::too_many_arguments)]
 fn made_over(address: u64, old: &Piece, made: u64, object: usize, vtable: usize, system: usize, len: usize, bind: u16) {
@@ -1342,8 +1196,6 @@ fn made_over(address: u64, old: &Piece, made: u64, object: usize, vtable: usize,
 
 /// Diagnostics: a piece made with bind `bind`: counted by bit; one with a
 /// vertex or index bit and the constant-buffer bit (its +0x38 a record,
-/// which the rewritten loads would bind as an address) is named once; a
-/// class of kind "other" is named once.
 #[cfg(feature = "diagnostics")]
 fn made_bind(bind: u16, kind: Kind, vtable: usize) {
     for (bit, n) in BIND_BITS.iter().enumerate() {

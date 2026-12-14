@@ -111,8 +111,6 @@ pub fn run(
     let title_watchdog = quiet_title_watchdog(image.base(), &prepared.original_hash);
     // The program is mapped from the copy `load` wrote: the file's bytes
     // and their patched copy are not read again, and were held for the
-    // whole run (two blocks of 114.7 MB each for the title, in
-    // physical memory: one run's memory map).
     drop(prepared);
     mivc_hle::runtime::set_main_image(image.base());
     mivc_hle::runtime::set_image_path(image.base(), exe);
@@ -193,14 +191,6 @@ pub fn run(
     let _timer_guard = TimerResolutionGuard::enable();
     // Native PlayStation button prompts (Cross / Circle / Square / Triangle / L1-R2 / Touchpad)
     // and PC Keyboard key-cap prompts:
-    //   MIVC_PROMPTS=auto (default), chosen once at start:
-    //     MIVC_CONTROLS=mnk                      -> keyboard key caps
-    //     a DualSense/DS4 pad is connected       -> PlayStation prompts
-    //     MIVC_CONTROLS=pad, or an XInput pad    -> stock Xbox prompts
-    //     no controller at all                   -> keyboard key caps
-    //   MIVC_PROMPTS=playstation|ps|dualsense: force PlayStation prompts
-    //   MIVC_PROMPTS=keys|keycaps|keyboard|kb: force PC keyboard key-cap prompts
-    //   MIVC_PROMPTS=xbox: keep stock Xbox prompts
     {
         let prompts_env = mivc_core::env("MIVC_PROMPTS").ok();
         let env_lc = prompts_env.as_deref().map(|s| s.trim().to_ascii_lowercase());
@@ -358,9 +348,6 @@ pub fn run(
 
 /// The folder compiled pipelines are kept in: `MIVC_PIPELINE_CACHE_DIR`,
 /// else `pipeline_cache_dir` of the title's settings file (read here, before
-/// the title starts), else the cache's `pipelines`. A folder asked for that
-/// is inside the source tree or cannot be made is said once, and the
-/// cache's is used.
 fn pipelines_dir(cfg: &mivc_core::Config, settings: &Path) -> Result<std::path::PathBuf> {
     use mivc_core::config::{PipelinesFrom, cache_dir_at, pipelines_override};
     let setting = mivc_hle::settings::layer_value(settings, "pipeline_cache_dir");
@@ -397,9 +384,6 @@ const CREATED_LIST: &str = "created-pipelines.bin";
 
 /// A pipelines folder named elsewhere (Pipelines On SSD) starts with what the cache's own holds:
 /// copied once, while `to` has no list of creations and `from` has one, so the history of drawn
-/// pipelines and their blobs carry over and the first start there does not make every pipeline
-/// again. The list is copied last, so a copy cut short is tried again at the next start; files
-/// already in `to` are kept.
 fn seed_pipelines(from: &Path, to: &Path) -> (u64, u64) {
     if from == to || to.join(CREATED_LIST).is_file() || !from.join(CREATED_LIST).is_file() {
         return (0, 0);
@@ -490,11 +474,6 @@ mod pipeline_residency_tests {
 
 /// The title's calls into the console's ray-tracing structure builder
 /// (`XboxBvhBuilder.dll`) go to `mivc_gpu::bvh`, which answers the prebuild with the host's
-/// sizes and the build, rehydrate and copy calls with host structures alone (the prebuild with
-/// the DLL's own when the host has no ray tracing), and the title's structure memory is the
-/// layer's buffers (`crate::hooks::bvh_memory`). Only if all four imports are there and both
-/// memory functions are detoured; else no import is touched (a detour placed runs the function
-/// as it was), and nothing builds the title's structures.
 fn bvh_builder(image: &mivc_loader::LoadedImage, hash: &str) -> Result<()> {
     use mivc_hle::bvh;
     const DLL: &str = "xboxbvhbuilder";
@@ -530,10 +509,6 @@ fn bvh_builder(image: &mivc_loader::LoadedImage, hash: &str) -> Result<()> {
 
 /// Unless `MIVC_UPSCALER=off`: the title's FidelityFX upscaler is answered
 /// by DLSS, FSR or DittoSR (`mivc_gpu::dlss`, `mivc_gpu::fsr`): the four
-/// FidelityFX imports go to the layer and the title's upscaler pick is
-/// detoured to the FidelityFX path. Everything is checked first (the build's
-/// hooks, the imports, NGX, AMD's runtime and DittoSR's on the host device);
-/// each one missing is said, and with none the title is left as it is.
 fn dlss(hash: &str, image: &mivc_loader::LoadedImage) -> Result<()> {
     use mivc_hle::dlss;
     const DLL: &str = "amd_fidelityfx_loader_xbox";
@@ -636,8 +611,6 @@ struct LateDlls {
 impl LateDlls {
     /// Every `LoadLibrary` of the title comes here first. Returns a title
     /// image called `file`, mapping it and the title DLLs it needs first,
-    /// binding them and running their `DllMain` on the calling thread, as
-    /// the Windows loader would; `None` if `file` is no title image.
     fn load(
         &self,
         file: &str,
@@ -745,8 +718,6 @@ impl LoaderLock {
 
 /// The prompt style `MIVC_PROMPTS=auto` picks, once at start: key caps when
 /// mouse & keyboard is asked for (`MIVC_CONTROLS=mnk`) or no controller is
-/// connected, PlayStation symbols for a DualSense/DS4, else the stock Xbox
-/// prompts (`None`).
 fn auto_prompt_style() -> Option<mivc_game::prompts::Style> {
     use mivc_hle::modules::gameinput::{self, mouse::ControlsMode};
     let mode = gameinput::mouse::controls_mode();
@@ -832,9 +803,6 @@ mod prompt_style_tests {
 
 /// The start options chosen in the settings menu (its own file beside the
 /// title's settings file, `mivc_hle::settings`): each variable the
-/// environment does not set is set from it, each budget the command line
-/// does not give is taken from it. Also reads NVIDIA's shader heap for the
-/// menu. Run before anything reads them (the advisor, the mods, the title).
 pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Option<u64>, Option<u64>) {
     #[cfg(windows)]
     {
@@ -887,13 +855,6 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
 }
 /// `MIVC_TITLE_WATCHDOG=0`: the title's watchdog is told to quit. It ends
 /// the process when its heartbeat has not changed for 30 one-second ticks,
-/// by writing to address 0 (`+0x23cf683`, which reads as a crash); MiamiVice
-/// feeds the heartbeat while a draw waits for its pipeline, but a stall
-/// elsewhere (stream-in, a long driver call) still trips it. In
-/// VIctory-NVIDIA every run on an RTX 5060 Laptop that ended at
-/// `+0x23cf683` had stood 30 s with its frames stopped first. The flag is
-/// set again every half second, as the title may clear it while it starts.
-/// Off by default: with it a real hang stays a hang instead of ending.
 fn quiet_title_watchdog(base: usize, hash: &blake3::Hash) -> Option<QuietTitleWatchdog> {
     if !mivc_core::env("MIVC_TITLE_WATCHDOG").is_ok_and(|v| v.trim() == "0") {
         return None;

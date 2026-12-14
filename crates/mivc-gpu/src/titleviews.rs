@@ -1,9 +1,5 @@
 //! The title's views of its physical pages, as the runtime maps them
 //! (`mivc_hle` xmem: each allocation of physical pages a section, each
-//! mapping a view of consecutive pages of it): which title memory views
-//! show now ([`shown`], what makes it readable in place), and which other
-//! addresses show the same bytes ([`aliases_of_block`], for the write
-//! guards).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
@@ -13,10 +9,6 @@ struct Views {
     views: BTreeMap<usize, (usize, usize, u64)>,
     /// By section bytes, one 64 KiB block at a time (section, offset): the
     /// addresses of the views' blocks that show them. The title maps the
-    /// same physical pages at more than one address (Bink's video planes:
-    /// once for the GPU, once 0x600000000 lower for its decoder), and the
-    /// write guards must guard every address a block shows at
-    /// ([`aliases_of_block`]).
     by_bytes: BTreeMap<(usize, u64), BTreeSet<usize>>,
 }
 
@@ -64,10 +56,6 @@ pub(crate) fn aliases_of_block(block: usize) -> Vec<usize> {
 
 /// For each block of `[at, at + len)` (block starts, from the one `at`
 /// lies in): the other addresses that show its bytes, as
-/// [`aliases_of_block`] gives them, where they are fewer than `fewer_than`
-/// (else none). One look at the views for the whole range: a view's blocks
-/// follow one another, so the view a block lies in is looked up again only
-/// past the end of the last one.
 pub(crate) fn aliases_of_range(
     at: usize,
     len: usize,
@@ -143,8 +131,6 @@ pub(crate) fn views_gone(at: usize, len: usize) {
 
 /// Whether views the runtime mapped show every byte of `[at, at + len)`
 /// now (`crate::safecopy::read`: what makes a step's source readable
-/// in place). Holds only while the caller excludes changes of the mapping
-/// over the range (`crate::watch::title_memory_reading_now`).
 pub(crate) fn shown(at: usize, len: usize) -> bool {
     let v = views();
     let end = at + len.max(1);
@@ -238,9 +224,6 @@ mod tests {
 
     /// Not a check: how long the views of a frame reset take to look up, by
     /// block and by range (`cargo test --release -p mivc-gpu -- --ignored
-    /// --nocapture titleviews`). The shape measured in game: about 28,000
-    /// views, most of 5 to 33 or more blocks, most blocks shown at a few
-    /// other addresses.
     #[test]
     #[ignore]
     fn time_a_frame_reset_of_views() {

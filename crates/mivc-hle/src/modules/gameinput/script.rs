@@ -1,26 +1,5 @@
 //! Scripted gamepad input, `MIVC_INPUT_SCRIPT=<path>`: timed steps that
 //! press host pad slot 0's buttons, sticks and triggers, for runs nobody
-//! plays. Slot 0 is then always connected: the script's state on top of the
-//! host pad there (buttons added, a stick or trigger the script sets taking
-//! its value), or the script's alone with none there. The steps run in the
-//! poll thread, so a reading is made per change of the merged state.
-//!
-//! One step a line, `#` starts a comment:
-//!
-//! ```text
-//! <when> <what>
-//! <when>: <seconds>s since the process started | f<frame> (frames begun)
-//! <what>: press <button> [<ms>]   down, held <ms> (150), up
-//!         down <button> | up <button>
-//!         stick <l|r> <x> <y>     -1 to 1, up positive; held until the
-//!                                 next; 0 0 hands it back to the host
-//!         trigger <l|r> <v>       0 to 1; 0 hands it back to the host
-//! ```
-//!
-//! Buttons: A, B, X, Y, MENU, VIEW, UP, DOWN, LEFT, RIGHT, LEFT_SHOULDER,
-//! RIGHT_SHOULDER, LEFT_STICK, RIGHT_STICK (any case). Each step happens
-//! once, at the first poll at or after its moment; steps due at the same
-//! poll happen in file order. A bad line refuses the whole script.
 
 use std::fmt;
 use std::time::{Duration, Instant};

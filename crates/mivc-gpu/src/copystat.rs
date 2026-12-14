@@ -118,8 +118,6 @@ pub(crate) enum C {
     NothingBackUs,
     /// Waits for every earlier shader write recorded into host lists: for
     /// the title's barrier groups, for its barriers on buffers, and the
-    /// indirect commands bounded (each a dispatch of ours between two such
-    /// waits).
     WaitsForGroups,
     WaitsForBuffers,
     IndirectBounded,
@@ -127,9 +125,6 @@ pub(crate) enum C {
     TimedGroups,
     /// Timing run: what the waits for them took past their timestamped
     /// commands (µs): submission and wake-up, the list's start before its
-    /// first command, commands past the timestamps; the first list of a
-    /// submission ([`C::TimedOutsideFirstUs`]) also holds the card copies'
-    /// list sent ahead of it.
     TimedOutsideUs,
     TimedOutsideFirstUs,
     /// Timing run: commands past a list's timestamps (not timed).
@@ -179,11 +174,6 @@ static WAITS_BY_WORK: Mutex<Option<HashMap<String, (u64, u64)>>> = Mutex::new(No
 static COMMANDS_BY_WORK: Mutex<Option<HashMap<String, (u64, u64, u64)>>> = Mutex::new(None);
 
 /// What the timing run's commands read, as `State::placements` names it.
-/// The last four are the host's own buffers of programs that read title
-/// memory by address or pick buffers from the view heap: the directory of
-/// title memory by address in the PC's or the card's memory, the fault
-/// notes (PC memory), the element strides by heap slot in the PC's
-/// memory.
 const MEM_WORDS: [&str; 9] = ["pcw", "pcb", "mapped", "card", "up", "dir-pc", "dir-card", "faults-pc", "strides-pc"];
 
 /// The words of [`MEM_WORDS`] that a program reads in the PC's memory on
@@ -193,9 +183,6 @@ const PC_WORDS: [&str; 4] = ["pcw", "pcb", "dir-pc", "strides-pc"];
 
 /// The timing run's commands by where what they read lives: reading some
 /// host copy in the PC's memory, the others; then by [`PC_WORDS`], binding
-/// anything in the PC's memory read on the common path, and the others;
-/// then those reading each of [`MEM_WORDS`] (a command may count in
-/// several): how many, microseconds.
 static MEM_TIMED: Mutex<[(u64, u64); 4 + MEM_WORDS.len()]> = Mutex::new([(0, 0); 4 + MEM_WORDS.len()]);
 
 /// How many of the timing run's slowest programs (by card time a frame,
@@ -336,13 +323,6 @@ pub(crate) fn range(src: usize, len: usize, us: u64, kind: u32) {
 
 /// Our own allocations alive now, by size of block (under 4 KiB, to 64 KiB,
 /// to 1 MiB, larger): bytes, then blocks. "Our own" is the Rust code of
-/// every crate in the process: in diagnostics builds [`Counting`] stands in
-/// front of the binary's allocator (mimalloc, whose arenas the memory map
-/// lists among the other private allocations of 1 MB and more). The map's
-/// "process heap segments" hold the graphics runtime's and the driver's
-/// blocks (before mimalloc, ours too: 3.5 GB in one run's gameplay, growing
-/// by some 2 MB a frame, and nothing said whose): this says which part is
-/// ours.
 static OWN: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 
 /// The class of [`OWN`] a block of `size` bytes counts in.
@@ -368,9 +348,6 @@ fn own(size: usize, made: bool) {
 
 /// Our own blocks of [`BIG`] bytes and more alive now: where each is (0:
 /// none) and its bytes. The memory map lists the process's big allocations
-/// by size without saying whose they are (one run: one of 544 MB, one of
-/// 401 MB, two of 174 MB, two of 115 MB); the sizes here say which of them
-/// are ours.
 static BIG_AT: [std::sync::atomic::AtomicUsize; 64] = [const { std::sync::atomic::AtomicUsize::new(0) }; 64];
 static BIG_BYTES: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
 const BIG: usize = 32 << 20;
@@ -404,8 +381,6 @@ fn big_blocks() -> String {
 
 /// An allocator with every block counted in [`OWN`] (two atomic additions
 /// per allocation and per release: diagnostics builds only). The `MiamiViceRuntime`
-/// binary makes it its global allocator around mimalloc; a library never
-/// does, so the binary alone picks what stands behind it.
 pub struct Counting<A>(pub A);
 
 // SAFETY: every call goes to the inner allocator unchanged; only counters
@@ -503,18 +478,6 @@ fn in_memory(asked: &mut Vec<[usize; 2]>, stands: &mut Vec<(usize, u64)>, presen
 
 /// Logs what the process has committed by kind, from a walk of its address
 /// space, and how much of each kind is in physical memory (one page in
-/// sixteen is asked about). The kinds tell the title's own memory from
-/// ours: the title's heaps and page views lie at console addresses (below
-/// 1 TiB), everything the host allocates lies far above. One run, seen
-/// from outside at 18.0 GB private: 4.6 GB the title's heaps, 2.6 GB in
-/// 162 segments of the process heap, 2.7 GB in 707 allocations of 4 MiB
-/// (windows of title memory), 0.46 GB the pipeline library's file; mapped
-/// and so not private: 6.2 GB the title's page pool, 2.0 GB the driver's
-/// shader cache file.
-/// shortcut: the walk takes about 0.6 s on a thread of its own, and a
-/// query of a region of gigabytes holds up other threads' memory calls
-/// for its length (89 ms for the 6.2 GB pool), so it runs with every
-/// sixth memory line only.
 fn log_memory_map() {
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEM_FREE, MEM_IMAGE, MEM_MAPPED, MEMORY_BASIC_INFORMATION, PAGE_WRITECOMBINE,
@@ -626,9 +589,6 @@ fn log_memory_map() {
     );
     // The private allocations the kinds above leave as "other" (and the
     // write-combined ones), grouped by their size: the sizes name their
-    // owners (the pipeline library's file to the byte, a snapshot buffer
-    // of a title heap's size, the driver's blocks). Committed bytes by
-    // allocation first, then allocations by (kind, whole size).
     let mut by_allocation: HashMap<usize, (usize, u64)> = HashMap::new();
     for r in regions.iter().filter(|r| r.3) {
         let k = kind(r);
@@ -845,8 +805,6 @@ fn log_memory() {
 
 /// Logs what the title textures' host copies are ([`crate::resource::Census`]):
 /// by where the title's object lies, its kind and the host copy's size; the
-/// largest; and the depth textures' twins, made with their texture, set
-/// against those ever asked for.
 fn log_texture_kinds(c: &crate::resource::Census) {
     use crate::resource::{KINDS, SIZES};
     let mib = |v: u64| v as f64 / (1 << 20) as f64;
@@ -933,8 +891,6 @@ struct Submitter {
     between_ours: u64,
     /// Waiting for the submission lock itself; from holding it to the
     /// preparing (settles for flights in the air, the sweep:
-    /// these two were once one figure, "waiting for the submission lock");
-    /// running inside submissions; their wall time in all.
     lock: u64,
     before: u64,
     inside_user: u64,
@@ -1097,9 +1053,6 @@ fn page_faults() -> u64 {
 
 /// Logs the counters per frame, and the ranges that took most bytes. The
 /// counters run from line to line, so they are divided by the frames
-/// presented since the last line, not by `frames` (the frames of the last
-/// second or more: a 4 s frame after an unlogged 4 s frame showed two
-/// frames' counts as one's).
 pub(crate) fn log(frames: f64) {
     let counted = COUNT[C::Frames as usize].swap(0, Relaxed);
     let frames = if counted > 0 { counted as f64 } else { frames };
@@ -1264,8 +1217,6 @@ pub(crate) fn log(frames: f64) {
     by.sort_by_key(|&(_, (_, us, _))| std::cmp::Reverse(us));
     // All of them together, and by their first word: the forty lines below
     // are the heaviest only (100 of 226 ms waited in one run), and what the
-    // commands do not account for is the layer's own lists (the card
-    // copies' passes, preludes) and the waits themselves.
     if !by.is_empty() {
         let mut kinds: Vec<(String, u64, u64)> = Vec::new();
         for (what, (n, us, _)) in &by {
@@ -1496,9 +1447,6 @@ pub(crate) fn own_thread() {
 static FENCE_ASKS: Mutex<Vec<(usize, u64, u32)>> = Mutex::new(Vec::new());
 /// Since the last report: events set that had waited, their microseconds,
 /// the longest, those set by a thread of ours (behind flights); frames in
-/// which an event was set between the present and the first list call,
-/// the microseconds from that event to the call, those where the call was
-/// on the thread that had asked for the event.
 static FENCE_STATS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 /// By the thread that asked: events, microseconds until they were set.
 static FENCE_ASKERS: Mutex<Vec<(u32, u64, u64)>> = Mutex::new(Vec::new());

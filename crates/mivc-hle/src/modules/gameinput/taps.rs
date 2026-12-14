@@ -1,7 +1,5 @@
 //! Keep a sampled digital KB/M tap visible to one current-reading request
 //! for this pad. With an 8 ms poll, a short press and release can both
-//! precede the next title frame. Never replay taps on a later device or
-//! after a long stall; analog stick motion follows its own rules.
 use super::PadState;
 
 #[derive(Default)]

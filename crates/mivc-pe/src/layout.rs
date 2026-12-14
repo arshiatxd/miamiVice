@@ -1,7 +1,4 @@
 //! Raw byte offsets of PE32+ header fields, for code that patches images.
-//!
-//! All offsets are relative to the start of the structure named in the
-//! constant's prefix. They follow the published PE/COFF specification.
 
 /// Offset of `e_lfanew` (u32) in the DOS header.
 pub const DOS_E_LFANEW: usize = 0x3C;

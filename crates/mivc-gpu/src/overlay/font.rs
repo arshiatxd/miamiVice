@@ -1,8 +1,5 @@
 //! The overlay's font: our own glyphs for the printable ASCII characters,
 //! five pixels wide and nine high (seven above the baseline, two below
-//! it), drawn here by hand. `#` is a pixel set; rows top to bottom, split
-//! by `/`. [`glyph`] smooths them to ten by eighteen (Scale2x), which
-//! rounds the diagonals.
 
 /// Glyphs from 0x20 (space) to 0x7E (tilde).
 const GLYPHS: [&str; 95] = [

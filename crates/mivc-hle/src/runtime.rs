@@ -120,8 +120,6 @@ impl Title {
 
 /// Each element of an XML text as its path from the root (`Game/TitleId`)
 /// and its trimmed text up to the first child, the predefined entities
-/// decoded; comments, CDATA sections, declarations and attributes are
-/// skipped.
 fn elements(text: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut path: Vec<&str> = Vec::new();
@@ -183,10 +181,6 @@ pub fn title() -> Title {
 
 /// Gives the process the console's millisecond timers. Titles pace
 /// themselves with short waits (the title's audio mixer sleeps
-/// about 4 ms per 5.3 ms block) and cannot tune the timer on the console;
-/// a desktop process waits in 15.6 ms ticks unless it asks for finer ones,
-/// and Windows 11 drops that request while the window is hidden unless the
-/// process opts out. Process-wide, for the whole run.
 pub fn use_console_timers() {
     use windows_sys::Win32::Media::timeBeginPeriod;
     use windows_sys::Win32::System::Threading::{

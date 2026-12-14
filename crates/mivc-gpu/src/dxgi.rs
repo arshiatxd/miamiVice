@@ -272,7 +272,6 @@ fn waitable_enabled(external_proxy_fg: bool, env_raw: Option<&str>) -> bool {
 }
 
 /// Returns `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT` unless an external FG proxy owns pacing.
-#[allow(dead_code)]
 pub(crate) fn swapchain_waitable_flag(
     external_proxy_fg: bool,
 ) -> windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_FLAG {
@@ -288,7 +287,6 @@ pub(crate) fn swapchain_waitable_flag(
 }
 
 /// Target DXGI frame latency (`1` without FG to avoid 3-frame batching; `2..=4` with FG pacer).
-#[allow(dead_code)]
 pub(crate) fn target_frame_latency(fg_active: bool, generated_each: u32) -> u32 {
     if !fg_active {
         1
@@ -298,12 +296,10 @@ pub(crate) fn target_frame_latency(fg_active: bool, generated_each: u32) -> u32 
 }
 
 /// Waitable swapchain latency handle; closed on drop.
-#[allow(dead_code)]
 pub(crate) struct SwapChainLatency {
     waitable: Option<usize>,
 }
 
-#[allow(dead_code)]
 impl SwapChainLatency {
     /// Configures `SetMaximumFrameLatency` and retrieves the waitable latency handle if available.
     pub(crate) fn configure(

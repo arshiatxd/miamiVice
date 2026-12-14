@@ -1,15 +1,5 @@
 //! Diagnostics: the two rings whose write lock stays open while the render
 //! side records and submits (147BE0328, 14AB56208).
-//! At each open of their lock
-//! (`gbuf_ring_lock_write` returned true, on the title's thread) and at each
-//! list's first use of a member under its open lock (`crate::shadow`'s
-//! owned use), the title's thread state is read as the ring functions read
-//! it (`gbuf_ring_lock_write` 0x145121579..0x145121585: the flags byte of
-//! the thread's title TLS block, `& 6`, choosing the snapshot count
-//! `*0x14ABCE2A8` over the live count 0x14ABCE29C), with the counters and
-//! the ring's own counter (ring+0x20: the counter, and the frame it last
-//! advanced at). Counted by (ring, thread flags at the open, at the use),
-//! the first few of each said with the title's chain and the ask.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -157,8 +147,6 @@ fn ring_words(name: usize) -> String {
 
 /// A write lock on the watched ring whose global is at image offset `name`
 /// opened on this thread: `ring` the ring object, `member` the index of
-/// the member locked (`None`: not one of `members`), `members` the memory
-/// of its `count` members, `counter` its counter after the lock.
 pub(crate) fn opened(name: usize, ring: usize, member: Option<u8>, members: [usize; 3], count: u8, counter: u64) {
     let state = state();
     let same = state.live.is_some() && state.live == state.snapshot;

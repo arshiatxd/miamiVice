@@ -1,22 +1,5 @@
 //! Diagnostics: the textures behind two picture faults, named where the
 //! other lines only total them. Counts
-//! only; nothing here changes what is drawn.
-//!
-//! - Texture views stages bind (the table and list entries a stage names,
-//!   `crate::draw` `readable`) whose host texture lacks the bytes of a
-//!   level inside the view's level range: for a texture of
-//!   `crate::texevents`' registry, its levels from the one its last read
-//!   found all there ([`bound`]); for a texture object whose host copy
-//!   the title's events feed, whether pages were missing at its last fill.
-//!   By texture, most bound first. Programs that pick textures by an
-//!   index they compute read the heap without a bind: they are not seen
-//!   here.
-//! - Host slots made at once to show a registry texture while a list that
-//!   may run before its first copy was unfinished (what the hold of
-//!   `crate::texevents::hold` does not cover), by what the slot showed, and
-//!   of them those a list of a submission not finished then had bound
-//!   through a table entry ([`bind`], [`submitted`], [`in_flight`]): a
-//!   draw that read the new texture before its copy.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -24,10 +7,6 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// How a bound texture view stands. Registry textures: every viewed level's
 /// bytes there at its last read; its first copy not drained at the bind
-/// (its bytes read at the drain, which runs before the list); no read of
-/// it ever had bytes (its uploads dropped); pages of a viewed level not
-/// there at its last read (zeros shown). Texture objects the title's
-/// events feed: fed; fed, with pages not there at its last fill.
 pub(crate) const FULL: usize = 0;
 pub(crate) const NOT_DRAINED: usize = 1;
 pub(crate) const NEVER: usize = 2;
@@ -91,9 +70,6 @@ static ROWS: Mutex<Option<HashMap<Tex, Row>>> = Mutex::new(None);
 
 /// A stage bound a view of `tex` (made only if it is named) of the title
 /// levels `viewed` (first, end), found as `kind`; `clamped`: the view's
-/// first level is finer than `held`, the first the host texture holds.
-/// `present`: the first level whose bytes were all there at the texture's
-/// last read (registry; [`NEVER_READ`], [`NONE_THERE`]; 0 for objects).
 pub(crate) fn bound(kind: usize, clamped: bool, tex: impl FnOnce() -> Tex, viewed: (u32, u32), held: u32, present: u32) {
     BOUND[kind.min(KINDS - 1)].fetch_add(1, Relaxed);
     if clamped {
@@ -114,10 +90,6 @@ pub(crate) fn bound(kind: usize, clamped: bool, tex: impl FnOnce() -> Tex, viewe
 
 /// What the slot showed when it was made at once from a registry record
 /// while a list that may run before the new texture's copy was unfinished
-/// (as `crate::texevents`' `SHOWED_` classes): the same texture, nothing,
-/// a texture with the record copied into the slot, another texture, the
-/// same texture at other levels in place, at another address (the last two
-/// are held, not made at once).
 const CLASSES: usize = 6;
 const CLASS_NAMES: [&str; CLASSES] = [
     "the same texture",
@@ -129,8 +101,6 @@ const CLASS_NAMES: [&str; CLASSES] = [
 ];
 /// For a slot that showed nothing of the registry: whether the record is
 /// the slot's own (the title's view slot a texture event wrote: a first
-/// appearance, or the slot again after its texture was released) or a
-/// record copied into it.
 pub(crate) const BEFORE_OWN: u8 = 0;
 pub(crate) const BEFORE_COPIED: u8 = 1;
 const BEFORES: usize = 2;
@@ -138,12 +108,6 @@ const BEFORE_NAMES: [&str; BEFORES] = ["the slot's own record (an event's)", "a 
 
 /// Since the last line: makings at once while exposed, by class, and of
 /// them bound by a list in flight ([0], [1]); holds begun while exposed,
-/// and of them bound in flight (the reads the hold kept on the old
-/// texture); of "another texture", those whose view is the slot's old one
-/// but for its address (the same description and first level: a fresh
-/// range's swap-in or drop as the title writes it), and of those the ones
-/// whose old texture is still in the registry (it could have stood in);
-/// of "nothing", by what the slot was made from before.
 static AT_ONCE: [[AtomicU64; 2]; CLASSES] = [const { [const { AtomicU64::new(0) }; 2] }; CLASSES];
 static HELD: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// Of the holds begun so exposed, those of a slot whose old view is the new
@@ -157,12 +121,6 @@ static NAMED: AtomicU64 = AtomicU64::new(0);
 
 /// A host slot was made at once (`held` false) or held (`held` true) from
 /// a registry record while a list that may run before the new texture's
-/// copy was unfinished. `class`: what it showed; `moved`: the slot's old
-/// view is the new one but for its address, and (the value) its old
-/// texture is still in the registry; `before`: for
-/// "nothing", what it was made from before; `in_flight`: a list of a
-/// submission not finished at the write bound the slot ([`in_flight`]).
-/// The first 16 made at once and bound in flight are named (`name`).
 pub(crate) fn exposed(class: usize, held: bool, moved: Option<bool>, before: u8, in_flight: bool, name: impl FnOnce() -> String) {
     let i = usize::from(in_flight);
     if held {
@@ -209,8 +167,6 @@ static BINDS: Mutex<Option<HashMap<usize, Vec<u64>>>> = Mutex::new(None);
 
 /// A draw of the list `list` bound the title slot `handle`, a texture
 /// view, through a table entry: its host slot, which the list reads when it
-/// runs. (A list entry is a slot of the list's own, made at the bind: a
-/// later write to the title's slot does not reach it.)
 pub(crate) fn bind(list: usize, handle: u64) {
     let mut binds = BINDS.lock().unwrap_or_else(|e| e.into_inner());
     let v = binds.get_or_insert_with(HashMap::new).entry(list).or_default();

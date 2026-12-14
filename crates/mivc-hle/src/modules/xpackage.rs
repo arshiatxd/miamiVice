@@ -137,10 +137,6 @@ extern "system" fn register_progress(
 }
 
 /// 0: ready.
-// shortcut: every selector counts as installed, including ones the
-// package's layout does not have (the console answers those with an
-// invalid-selector error); the title asks only about its own
-// chunks, which a full install has.
 extern "system" fn find_availability(
     _: This,
     id: *const c_char,

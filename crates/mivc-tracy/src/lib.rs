@@ -1,28 +1,4 @@
 //! Instrumentation for the Tracy profiler, in one place.
-//!
-//! With the `tracy` feature (`MiamiVice`'s `tracy`, which turns this crate's
-//! on) the process is a Tracy client: it listens on 127.0.0.1 (port 8086,
-//! `TRACY_PORT` to change it) and gathers nothing until a profiler
-//! (`tracy-profiler`, `tracy-capture -a 127.0.0.1`) connects. Without the
-//! feature every macro and function here compiles to nothing: arguments are
-//! type-checked, never evaluated.
-//!
-//! - [`zone!`]: a timed zone until the value is dropped, with a static name
-//!   and optionally a text (`zone!("translate", "{stage} {hash}")`), made
-//!   only while a profiler is connected.
-//! - [`zone_fine!`]: the same in paths that run thousands of times a frame
-//!   (a list call, a draw's tables): recorded only with
-//!   `MIVC_TRACY_FINE=1`, read once.
-//! - [`location!`] and [`Zone::at`]: a zone whose name is picked at run time
-//!   from a fixed set (one `location!` per name, in a `match`);
-//!   [`Zone::named`]: one whose name is made at run time.
-//! - [`frame_mark`], [`frame_mark_named!`]: the end of a frame (the
-//!   present) and of other periodic work.
-//! - [`plot!`]: a value over time.
-//! - [`message!`]: a line on the timeline.
-//! - [`CardRow`]: zones timed by the graphics card's clock, a row per queue.
-//! - [`thread_name`]: names this thread in the profiler;
-//!   [`title_thread_name`] only if it has no name yet.
 
 #[cfg(feature = "tracy")]
 #[doc(hidden)]
@@ -47,8 +23,6 @@ pub fn connected() -> bool {
 
 /// With `MIVC_TRACY_WAIT=<seconds>`, waits until a profiler connects or
 /// that long has passed: nothing is gathered before a connection, so a
-/// short program (the offline translator) or the start of a run is
-/// recorded only if the profiler is there first. Says so on stderr.
 pub fn wait_for_profiler() {
     #[cfg(feature = "tracy")]
     {
@@ -405,8 +379,6 @@ pub fn thread_name(name: &str) {
 
 /// Names this thread in the profiler as [`thread_name`] does, but only the
 /// first time it is asked on the thread and only if the thread has no
-/// description yet: for the title's threads, which the layer's calls run
-/// on, so a name the title gave its thread stays.
 #[inline(always)]
 pub fn title_thread_name(name: &str) {
     #[cfg(feature = "tracy")]
@@ -445,13 +417,6 @@ fn described() -> bool {
 
 /// A row of zones timed by a clock that is not this process's: a queue of
 /// the graphics card. Zones are given whole, with their start and end by
-/// that clock, once both are known; a zone begun inside another's begin
-/// and end is drawn inside it.
-///
-/// The profiler keeps the open zones of the thread that gives them, so
-/// one flight's zones are given by one thread without a break, in the
-/// order the card ran them: it takes a time more than two seconds before
-/// the last one given for a clock that wrapped.
 pub struct CardRow {
     #[cfg(feature = "tracy")]
     context: tracy_client::GpuContext,

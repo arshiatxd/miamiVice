@@ -1,33 +1,5 @@
 //! Where the title's frame stands in the layer, with the card's time
 //! summed (`MIVC_CARD_TIMES`; nothing otherwise): what the frame line
-//! cannot say when no thread and not the card is at its limit.
-//!
-//! The title's frame is a chain of its own threads:
-//! its update thread
-//! waits for its render thread, which waits for its submit thread's
-//! present and for the card's fence to reach the frame before's value,
-//! while the submit thread runs the calls it is posted and waits for the
-//! flip event before each present. The layer answers three of those: how
-//! long each call of the title's takes ([`call`]), how long the wait for a
-//! frame event sleeps ([`slept`]), and how long after the title's signal
-//! of a fence the fence has its value ([`signalled`], [`reached`]), which
-//! is what the render thread reads from the fence's memory.
-//!
-//! The title's own waits are semaphores between its threads, and polls
-//! with `Sleep`: a spin with `Sleep(0)` on the fence's memory where its
-//! render thread ends a frame, and `Sleep(1)` loops where a pool has run
-//! out (its transient pages, its command lists, its job slots).
-//! The `Sleep` calls are counted by the place in the
-//! title that made them ([`title_sleep`]), with the time of the loop
-//! around each: how long the render thread stands at the fence, and
-//! whether a pool runs out in a frame at all.
-//!
-//! When in the frame its threads work is told by what they call: the draws
-//! they record and the submissions they make, by the millisecond since the
-//! present before ([`happened`]). A stretch of the frame with neither is
-//! one in which the title records nothing and submits nothing. What its
-//! threads do otherwise is theirs, and is in the sampled profile's shares
-//! of a processor by thread.
 
 use std::cell::Cell;
 use std::sync::{Mutex, OnceLock};
@@ -155,8 +127,6 @@ pub(crate) fn slept(us: u64) {
 
 /// The title's signals of fences that have not reached their value, and
 /// per fence (its address) since the last report: signals that reached
-/// theirs, the microseconds from the signal's call to the value, the
-/// longest.
 struct Fences {
     pending: Vec<(usize, u64, Instant)>,
     sums: Vec<(usize, [u64; 3])>,
@@ -210,9 +180,6 @@ const PLACES: usize = 256;
 
 /// A place in the title that calls `Sleep` (its offset in the title's
 /// image plus one; 0: none yet), and since the last report: its calls,
-/// their nanoseconds asleep, the nanoseconds between one call's return
-/// and the next from the same place where that was a loop ([`LOOP_GAP`]),
-/// and the most milliseconds it asked for.
 struct Place {
     at: AtomicUsize,
     sums: [AtomicU64; 4],

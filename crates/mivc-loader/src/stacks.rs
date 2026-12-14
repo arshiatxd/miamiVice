@@ -48,9 +48,6 @@ pub fn dump_stacks_on_schedule() {
 
 /// Parses the comma-separated seconds of `MIVC_STACKS` (or `LARP_STACKS`) into sorted
 /// durations. Non-finite or overflowing values saturate to
-/// [`std::time::Duration::MAX`] instead of panicking (which would kill the
-/// dump thread and print no stacks at all); finite negatives clamp to
-/// zero, as before (non-finite values, including `-inf`, saturate to MAX).
 fn parse_times(list: &str) -> Vec<std::time::Duration> {
     let mut times: Vec<std::time::Duration> = list
         .split(',')
@@ -178,9 +175,6 @@ fn frames_of(thread: HANDLE) -> (Vec<u64>, (i32, i32)) {
     context.0.ContextFlags = CONTEXT_FULL_AMD64;
     // The stack is copied while the thread is suspended and unwound after
     // the resume, in the copy (`unwind_copy`): unwinding the live stack can
-    // read pages the thread never committed and fault. The read goes through
-    // the kernel, which fails where memory is missing instead of faulting;
-    // the buffer was made before the suspend.
     COPY.with(|copy| {
         let mut copy = copy.borrow_mut();
         let mut got = None;

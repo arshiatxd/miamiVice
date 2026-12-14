@@ -1,36 +1,4 @@
 //! A title function run again for threads the title was not built for.
-//!
-//! The title keeps a copy of its render state per recording thread ("slot")
-//! and its state setters have two ways through them: on a recording thread
-//! (a flag byte in the thread's TLS block is 1) a setter changes that
-//! thread's slot, found by an index byte beside the flag; on any other
-//! thread it changes every slot, with code written out for the slots the
-//! build has. Slots added behind the title's back are reached by the first
-//! way and not by the second.
-//!
-//! So each such function is detoured to a thunk. On a recording thread the
-//! thunk is a jump to the function. Elsewhere it first calls the function
-//! once for every added slot with the thread's TLS bytes saying "recording
-//! thread, that slot", so the function does for the added slot what it is
-//! about to do for the title's own, by its own code; then, with the bytes
-//! as they were, it calls it as the title did, last, so that what the
-//! function leaves in the calling thread's own state is what the title
-//! leaves there. Functions the function calls meanwhile see the same bytes
-//! and follow. A detoured function entered while another one's call is
-//! under way on the thread (flag 0) is not run again by itself: the outer
-//! one's added runs went through it, once per slot.
-//!
-//! Some setters store to the calling thread's slot only and mark every
-//! slot dirty. Those are not run again: the thunk sets their dirty bits in
-//! the added slots' words after the call.
-//!
-//! What must hold of a function for this to be the same as a longer loop in
-//! it is the caller's to know: that it does nothing else that a repeat with
-//! the same arguments would change.
-//!
-//! The thunk passes on rcx, rdx, r8, r9, r10, xmm0 to xmm3 and eight
-//! stack arguments, afresh for each run, and returns the last run's rax and
-//! xmm0.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
@@ -295,12 +263,6 @@ unsafe extern "C" {
 
 /// The first whole instructions of the function at `target`, five bytes or
 /// more, with the offsets of the 32-bit fields that are relative to the
-/// instruction's end (RIP-relative operands, direct calls): what a detour
-/// displaces. `None` if they hold a branch, or if code of the function up
-/// to `end` branches into them.
-///
-/// # Safety
-/// `[target, end)` is mapped code that starts at an instruction.
 unsafe fn displaced(target: usize, end: usize) -> Option<(Vec<u8>, Vec<usize>)> {
     // SAFETY: by contract.
     let code = unsafe { std::slice::from_raw_parts(target as *const u8, end - target) };
@@ -345,10 +307,6 @@ unsafe fn displaced(target: usize, end: usize) -> Option<(Vec<u8>, Vec<usize>)> 
 
 /// [`detour`] with the displaced instructions found by decoding the function
 /// `[target, end)`: refused if its first five bytes hold a branch or are
-/// branched into.
-///
-/// # Safety
-/// As [`detour`]; `[target, end)` is a whole function of mapped code.
 pub unsafe fn detour_found(target: usize, end: usize, hook: usize, original: &AtomicUsize) -> Result<(), DetourError> {
     // SAFETY: by contract.
     unsafe {
@@ -391,12 +349,6 @@ pub fn replayed() -> usize {
 
 /// Detours each function of `functions` (its start, its end, and the dirty
 /// bits it sets in the added slots instead of running again, or 0) to the
-/// replay thunk. Returns the ones that could not be detoured, with why.
-/// [`replay_bytes`] is called first.
-///
-/// # Safety
-/// Each range is a whole function of mapped title code; no title code runs
-/// yet.
 pub unsafe fn replay_install(functions: &[(usize, usize, u32)]) -> Vec<(usize, DetourError)> {
     // One stub per function: `mov r11, entry; mov rax, thunk; jmp rax`.
     const STUB: usize = 24;

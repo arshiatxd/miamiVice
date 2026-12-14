@@ -1,7 +1,5 @@
 //! Redesigned Vice Violet in-game settings menu matching the launcher UI
 //! (`launcher/src/theme.rs`): centered translucent backdrop, rounded `#2E154D`
-//! container, pill tab bar, two-column settings + info/hardware cards, and
-//! zero-overlap placement beside the top-left performance HUD.
 
 use std::sync::Arc;
 

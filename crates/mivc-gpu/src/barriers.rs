@@ -1,84 +1,4 @@
 //! The title's barrier groups and the layer's own waits on host lists.
-//!
-//! The title records its orderings as barrier groups only (`BarrierX`,
-//! `crate::list` `barrier_groups`): PC `D3D12_BARRIER_GROUP`s of buffer and
-//! texture barriers, the values PC sync, access and layout constants.
-//! Each call goes to the host as one `Barrier` call: its buffer
-//! entries as global barriers, one per entry with its four values
-//! unchanged (those that order nothing on the host, SyncBefore or
-//! SyncAfter NONE, are dropped), and its texture entries as texture
-//! barriers on the host textures ([`Read::texture`]). A buffer barrier's
-//! resource has no host counterpart: a title buffer's bytes are served by
-//! whichever host buffer holds their address (its host copy,
-//! `crate::shadow`; the graphics heap's one buffer, `crate::heapfeed`; a
-//! piece's buffer, `crate::pieces`), so no one host
-//! resource stands for it. The layer's own waits become global barriers
-//! that name what follows them ([`Wait`]).
-//!
-//! # Textures
-//!
-//! A title texture's host texture is in the layout the title's records
-//! state, subresource by subresource, at every point of the order in which
-//! the lists are submitted. The title makes that true by itself: it creates
-//! the texture with its initial layout (the host texture is made in it,
-//! `crate::resource` `hosted`, at its first use or at the first barrier
-//! that names it, so that none is recorded without it), records a barrier
-//! wherever a use needs another layout, and states a list's first use of a
-//! texture in a list of its own that it submits ahead.
-//! The layer changes no title texture's
-//! layout for a use that mirrors a title command (a draw's targets, a
-//! table's views, a copy, a clear, a resolve): the title recorded the
-//! layout each needs. A host texture named by enhanced barriers is named by
-//! no legacy `ResourceBarrier` (the specification allows the two on one
-//! texture only through the common state): a legacy transition of the
-//! title's is recorded as the texture barrier it stands for
-//! ([`title_transition`]), its other legacy barriers of a texture name no
-//! resource (`crate::list` `host_barrier`). The layer's own textures (a
-//! depth texture's twins, an object at a loaded handle,
-//! `crate::resource::HostTexture::rest`) keep legacy states, and an entry
-//! of the title's that names one is not passed.
-//!
-//! An entry is translated by itself, so the layout before one entry is the
-//! layout after the entry before it without the layer keeping any
-//! ([`side`]):
-//! - SHADER_RESOURCE becomes GENERIC_READ, and an access SHADER_RESOURCE
-//!   in a read layout also has COPY_SOURCE, its sync COPY: a texture the
-//!   title's shaders read is one the layer's copies read too (frame
-//!   generation's copies of the upscaler's inputs, a cast view's copy),
-//!   with no barrier of the layer's. A list cannot bracket such a read: it
-//!   does not know the layout a texture has at its start.
-//! - Layout 31, the back buffer handed to the display (state 22), becomes
-//!   the common layout with any access: the layer reads the frame from it
-//!   there (`crate::host` `present`).
-//! - UNORDERED_ACCESS on a depth texture becomes the common layout with
-//!   any access. The host gives a depth texture no unordered access: the
-//!   shaders write its colour twin (`crate::resource::Twin`), and the
-//!   common layout holds the reads and writes of the copies between the
-//!   two, which stand at these entries: behind one that enters the layout
-//!   the depth texture is copied to the twin, ahead of one that leaves it
-//!   the twin to the depth texture ([`Read::twins`]). The entry's sync
-//!   and access are also passed as a global barrier, which orders the
-//!   twin's writes and reads: the texture barrier does not name the twin.
-//! - Everything else, the subresource range and the flags, is the title's.
-//!
-//! What the layer records of its own on a title texture outside these: at
-//! a submission, ahead of or behind its lists (uploads, the copy back of
-//! written textures, the capture, the present), bracketed from and to the
-//! layout each subresource has there ([`bracket`]), which each list's
-//! entries are applied to when the list is submitted
-//! (`crate::host::HostList::layouts_submitted`).
-//!
-//! An indirect record is ordered before its fetch by the title's barriers
-//! alone, passed through, wherever they stand on the one host queue, and by
-//! its waits for memory values, which need no barrier: the write a queue
-//! waits for ends its `ExecuteCommandLists` call
-//! (`crate::host::Host::send_groups`), the waiter's list is sent after it,
-//! and D3D12 finishes and flushes a call's work at its completion
-//! (DirectX-Specs `D3D12EnhancedBarriers.md`). The layer orders only what it
-//! writes itself, the clamp's scratch ([`Wait::ClampAfter`]).
-//!
-//! With diagnostics each call and each wait of the layer's own is a line of
-//! the frame dump's ops file, and the diagnostics report counts them.
 
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_BARRIER_GROUP, D3D12_BARRIER_GROUP_0, D3D12_BARRIER_TYPE_GLOBAL, D3D12_BARRIER_TYPE_TEXTURE,
@@ -125,8 +45,6 @@ const LAYOUT_DISPLAYED: u32 = 31;
 
 /// The sync bits the title's sync mapping gives (`gctx_state_code_to_barrier_sync`
 /// 0x144E3A780; the title's global barrier ORs pending ones): ALL,
-/// INDEX_INPUT, VERTEX_SHADING, PIXEL_SHADING, DEPTH_STENCIL, RENDER_TARGET,
-/// COMPUTE_SHADING, COPY, RESOLVE, EXECUTE_INDIRECT, ALL_SHADING.
 const SYNC_IMAGE: u32 = 0x1 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40 | 0x80 | 0x200 | 0x400 | 0x800 | 0x1000;
 /// The access bits its access mapping gives (`gctx_state_code_to_barrier_access`
 /// 0x144E3A820); NO_ACCESS only alone.
@@ -135,11 +53,6 @@ const ACCESS_IMAGE: u32 =
 
 /// The accesses each texture layout allows, for the layouts no other
 /// contains (the specification's "Layout Access Compatibility", a direct
-/// queue's): COMMON (SHADER_RESOURCE, COPY_DEST, COPY_SOURCE,
-/// UNORDERED_ACCESS), GENERIC_READ (SHADER_RESOURCE, COPY_SOURCE,
-/// DEPTH_STENCIL_READ, RESOLVE_SOURCE, SHADING_RATE_SOURCE), RENDER_TARGET,
-/// DEPTH_STENCIL_WRITE (with DEPTH_STENCIL_READ), RESOLVE_DEST. The other
-/// access bits are a buffer's, which has no layout.
 const LAYOUTS: [u32; 5] = [0x80 | 0x400 | 0x800 | 0x10, 0x80 | 0x800 | 0x40 | 0x2000 | 0x10000, 0x8, 0x20 | 0x40, 0x1000];
 
 /// The most groups a title call has (its batch holds 256), and records of
@@ -191,9 +104,6 @@ const _: () = assert!(size_of::<Texture>() == size_of::<TextureRecord>());
 
 /// A texture barrier on a host texture (`D3D12_TEXTURE_BARRIER`'s layout):
 /// sync, access and layout before and after, the texture (borrowed: whoever
-/// records the barrier holds it), the subresource range (an index with no
-/// mip count, all of them for `u32::MAX`; or first mip, mips, first slice,
-/// slices, first plane, planes) and the flags (1: discard).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct Texture {
@@ -210,17 +120,12 @@ pub(crate) const WHOLE: [u32; 6] = [ALL_SUBRESOURCES, 0, 0, 0, 0, 0];
 
 /// The title layouts in which the title writes a texture (target,
 /// unordered access, depth write, copy and resolve destination, the direct
-/// queue's of these): a list whose entry takes a texture to one names it
-/// as written for the order between the host queues
-/// (`crate::host::HostList::stated`).
 fn written_layout(layout: u32) -> bool {
     matches!(layout, 2 | 3 | 4 | 8 | 10 | 20 | 23)
 }
 
 /// One side of a title texture entry on the host: the layout, access and
 /// sync of the title's `(layout, access, sync)` (the module's notes say why
-/// each). `depth_unordered`: the texture is a depth texture the title also
-/// asks unordered access for.
 fn side(layout: u32, access: u32, sync: u32, depth_unordered: bool) -> (u32, u32, u32) {
     // (ALL names every stage: no other bit goes with it. NONE goes with no
     // access.)
@@ -258,9 +163,6 @@ fn side(layout: u32, access: u32, sync: u32, depth_unordered: bool) -> (u32, u32
 
 /// The layout a title texture's host texture is made in for the layout the
 /// title creates it with ([`side`]'s; a texture the title creates in no
-/// layout, a member of its alias pool, in the common one: the first
-/// barrier that names it leaves UNDEFINED, which any layout may be left
-/// as).
 pub(crate) fn made_in(layout: u32, depth_unordered: bool) -> u32 {
     match side(layout, ACCESS_COMMON, SYNC_ALL, depth_unordered).0 {
         LAYOUT_UNDEFINED => LAYOUT_COMMON,
@@ -292,8 +194,6 @@ pub(crate) fn state_layout(state: u32) -> u32 {
 
 /// Whether a texture in host layout `layout` may be used with `access`
 /// (one of COPY_SOURCE, COPY_DEST, SHADER_RESOURCE) with no change of
-/// layout, by the specification's table of the accesses each layout is
-/// compatible with.
 pub(crate) fn holds(layout: u32, access: u32) -> bool {
     match access {
         ACCESS_SHADER_RESOURCE => matches!(layout, 0 | 1 | 6 | 18 | 19 | 21),
@@ -355,13 +255,6 @@ pub(crate) fn resolve_subresource_layout(
 
 /// The texture barriers that take host texture `texture` of a title
 /// texture, at a submission (ahead of or behind its lists: the layouts it
-/// has are those of the lists submitted, `HostTexture::layouts`), to a
-/// layout in which a list of the layer's may use it with `access`
-/// ([`ACCESS_COPY_SOURCE`], [`ACCESS_COPY_DEST`] or, for a shader of the
-/// layer's that reads it, [`ACCESS_SHADER_RESOURCE`]), and those that take
-/// it back: none for a subresource whose layout holds the access. One in
-/// no layout (the title's last barrier left it UNDEFINED) is taken from
-/// and back to UNDEFINED with no access, as the specification asks.
 pub(crate) fn bracket(texture: &crate::resource::HostTexture, access: u32) -> (Vec<Texture>, Vec<Texture>) {
     let mut there = Vec::new();
     let mut back = Vec::new();
@@ -399,16 +292,6 @@ pub(crate) fn around(texture: &ID3D12Resource, sub: [u32; 6], layout: u32, acces
 
 /// Diagnostics (the pass recorder's and the capture's copies inside a
 /// title list): the two barriers around a copy out of the first
-/// subresource of title texture `texture` where a command of the title's
-/// in the list just used it with legacy state `last`
-/// (`crate::host::HostList::last_use`), by the layout that use needs: a
-/// target's, an unordered access view's, a written depth plane's. None
-/// where the layout holds the copy's read: any use that reads the texture
-/// through a shader's view ([`side`]), and unordered access to a depth
-/// texture, which is its twin's. (Not told apart: a depth view that
-/// writes the stencil plane alone, which has the depth plane in a read
-/// layout; a depth view that writes no plane and is not sampled, whose
-/// layout, DEPTH_STENCIL_READ, does not hold the copy's read.)
 #[cfg(feature = "diagnostics")]
 pub(crate) fn read_first(texture: &ID3D12Resource, last: u32, depth: bool) -> Option<[Texture; 2]> {
     let layout = match last {
@@ -434,8 +317,6 @@ pub(crate) fn record_textures(list: &ID3D12GraphicsCommandList, barriers: &[Text
 
 /// The barriers that take the whole of a depth texture from the common
 /// layout to DEPTH_STENCIL_WRITE and back: around the pass that draws a
-/// depth plane's twin into the plane (`crate::host::HostList::twin_out`),
-/// where an entry takes the whole texture out of UNORDERED_ACCESS.
 pub(crate) fn depth_written(texture: &crate::resource::HostTexture) -> [Texture; 2] {
     use windows::core::Interface;
     let resource = texture.texture.as_raw();
@@ -476,8 +357,6 @@ pub(crate) const FULL: Global = Global { sync: [SYNC_ALL, SYNC_ALL], access: [AC
 impl Global {
     /// Whether what follows it reads indirect arguments behind it: SyncAfter
     /// covers execute-indirect and AccessAfter names indirect arguments or
-    /// any access (the test vkd3d-proton makes,
-    /// `d3d12_barrier_invalidates_indirect_arguments`).
     pub(crate) fn orders_indirect(&self) -> bool {
         self.sync[1] & (SYNC_ALL | SYNC_EXECUTE_INDIRECT) != 0
             && (self.access[1] == ACCESS_COMMON || self.access[1] & ACCESS_INDIRECT_ARGUMENT != 0)
@@ -485,15 +364,6 @@ impl Global {
 
     /// Whether D3D12 takes its access pair in a global barrier. A global
     /// barrier changes no texture's layout, so it "may not be used in
-    /// transitions that otherwise would require a layout change"
-    /// (Microsoft's D3D12EnhancedBarriers.md, "Global Barriers"; the debug
-    /// layer's id 1331, and the list does not close): the accesses a
-    /// texture can be given, before and after together, must be ones a
-    /// single layout allows ([`LAYOUTS`]; that this is the runtime's test
-    /// is read from its two refusals, DEPTH_STENCIL_WRITE to
-    /// SHADER_RESOURCE and the rule for COMMON, not from the
-    /// specification). Any access before (COMMON) goes with any after
-    /// alone, and NO_ACCESS is no global barrier's.
     fn global_takes(&self) -> bool {
         let [before, after] = self.access;
         if before == ACCESS_COMMON || after == ACCESS_COMMON {
@@ -636,18 +506,12 @@ pub(crate) struct Read {
     says: Vec<(usize, bool)>,
     /// The entries that take a depth texture with a colour twin into
     /// UNORDERED_ACCESS (true) or out of it: the texture's place in
-    /// `copies`, its twin and the entry's subresource range. The twin is
-    /// given what the depth texture holds behind the first kind, the depth
-    /// texture what the twin holds ahead of the second (not where the
-    /// other layout is UNDEFINED: nothing is held).
     twins: Vec<(bool, usize, std::sync::Arc<crate::resource::Twin>, [u32; 6])>,
     /// Texture entries whose texture has no host texture (the host refused
     /// it): not passed.
     refused: u32,
     /// Diagnostics: what the call's texture entries that name a whole
     /// texture state of its layout, one entry a texture in the title's
-    /// order: the resource and the layout its last entry goes to; and the
-    /// textures of the entries that name a range ([`stated`]).
     #[cfg(feature = "diagnostics")]
     told: Vec<(usize, u32)>,
     #[cfg(feature = "diagnostics")]
@@ -656,8 +520,6 @@ pub(crate) struct Read {
 
 /// The groups of a title call `(count, groups)`, read into `read` (emptied
 /// first). A group of an unknown type or with a record count outside
-/// 1..=1024, a call of more than 256 groups, and an entry with a value
-/// outside the title's mappings, become [`FULL`] (counted).
 pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
     read.kept.clear();
     read.dropped = [0; 2];
@@ -764,10 +626,6 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
 impl Read {
     /// The kept entries that order execute-indirect after them also order
     /// the clamp's read of the record, a compute shader's (`crate::indirect`)
-    /// that stands between them and the fetch: SyncAfter EXECUTE_INDIRECT gets
-    /// COMPUTE_SHADING, AccessAfter INDIRECT_ARGUMENT gets SHADER_RESOURCE.
-    /// (vkd3d-proton's mapping of the two has both already; D3D12 does not
-    /// promise it.)
     fn widen(&mut self) {
         for g in &mut self.kept {
             let before = *g;
@@ -783,8 +641,6 @@ impl Read {
 
     /// The kept entries whose access pair D3D12 refuses in a global barrier
     /// ([`Global::global_takes`]: the title states them of one buffer)
-    /// keep their syncs, which order, and name any access before and
-    /// after.
     fn host_access(&mut self) {
         for g in &mut self.kept {
             if !g.global_takes() {
@@ -823,8 +679,6 @@ impl Read {
         if let Some(twin) = twin {
             // The shaders' unordered access is the twin's, a texture the
             // entry does not name: its sync and access also as a global
-            // barrier, which orders the twin's writes and reads as the
-            // entry orders the depth texture's.
             self.take(Global { sync: r.sync, access: r.access });
             let [from, to] = r.layout;
             if to == LAYOUT_UNORDERED_ACCESS && !matches!(from, LAYOUT_UNORDERED_ACCESS | LAYOUT_UNDEFINED) {
@@ -835,16 +689,6 @@ impl Read {
         }
         // The title's SyncAfter NONE ("not accessed after this barrier in the same
         // ExecuteCommandLists scope", true of the console's list) is not true where the
-        // host sends several of its lists in one call and a later one uses the texture
-        // again: D3D12 debug layer error 1417, hundreds of thousands a session. ALL in
-        // its place, which allows any later use behind the transition.
-        // The same of its SyncBefore NONE ("not accessed before this barrier in the same
-        // scope"): an earlier host list of the same call may have used the texture (1417,
-        // "has been accessed before"). ALL in its place too: a wait, nothing more. Not of a
-        // depth texture with unordered access (a twin's, its layout mapped by `side`): there
-        // the debug layer then loses the entry's layout change and finds the title's later
-        // copies in DEPTH_STENCIL_WRITE (error 1334). A plain depth texture takes it.
-        // `MIVC_BARRIERS_TITLE_SYNC_NONE=1`: the title's as it is (up to 14.0.7).
         let keep = title_sync_none();
         let before_sync = if before.2 == SYNC_NONE && !keep && !depth_unordered { SYNC_ALL } else { before.2 };
         let after_sync = if after.2 == SYNC_NONE && !keep { SYNC_ALL } else { after.2 };
@@ -989,17 +833,6 @@ pub(crate) enum Wait {
 impl Wait {
     /// The global barrier it is: from the accesses that may have written
     /// what follows reads, to the access that follows.
-    /// - After the clamp: its compute writes before; the fetch after.
-    /// - Before a copy: earlier accesses, including copies and uploads
-    ///   recorded outside this helper; the copy after, named by its sync.
-    /// - Between the two copies through a list buffer: the first copy's
-    ///   read of a range the second writes.
-    /// - After a copy: its reads and writes before; anything after.
-    /// - Before the dump's copies: anything before; the copies after.
-    ///
-    /// A global barrier whose access before is any (COMMON) has any after:
-    /// D3D12 refuses another (the list does not close; vkd3d-proton takes
-    /// it), so such a wait names what follows by its sync.
     fn global(self) -> Global {
         match self {
             Wait::ClampAfter => Global {
@@ -1086,12 +919,6 @@ fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Te
 
 /// A title call `(count, groups)` on `list`: read, and recorded as one
 /// `Barrier` call of its buffer entries as global barriers (those
-/// ordering execute-indirect widened for the clamp's read,
-/// [`Read::widen`]) and its texture entries as texture barriers (nothing
-/// when no entry is left), with the copies of depth textures' twins ahead
-/// of and behind it ([`Read::twins`]). The list is told what the entries
-/// say of each texture (`HostList::stated`). Whether an entry orders
-/// execute-indirect after it.
 pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bool {
     thread_local! {
         static READ: std::cell::RefCell<Read> = Default::default();
@@ -1149,10 +976,6 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
 
 /// A legacy transition of the title's (`ResourceBarrier`) of title texture
 /// `resource` from state `before` to `after`, of one subresource or all
-/// (`u32::MAX`): the texture barrier between the layouts the specification
-/// gives the two states, with every access either holds, recorded as a
-/// title entry is ([`title_groups`]). A title texture is driven by
-/// enhanced barriers alone.
 pub(crate) fn title_transition(list: &HostList, resource: usize, subresource: u32, before: u32, after: u32) {
     let record = TextureRecord {
         sync: [SYNC_ALL, SYNC_ALL],
@@ -1180,8 +1003,6 @@ pub(crate) fn sync_wait(list: &HostList) {
 
 /// The title's wait for earlier work as [`sync_wait`] records it, into
 /// `list`, a list of ours; the error of its cast to
-/// `ID3D12GraphicsCommandList7` if that fails (the host device's lists
-/// have the interface, `crate::host` `enhanced_barriers`).
 pub(crate) fn sync_on(list: &ID3D12GraphicsCommandList) -> windows::core::Result<()> {
     record(&list.cast()?, &[FULL], &[]);
     Ok(())
@@ -1226,8 +1047,6 @@ fn marks(list: &HostList) -> std::sync::MutexGuard<'_, Marks> {
 
 /// Diagnostics: the layouts a title call states of its textures are kept
 /// for the list ([`Marks::stated`]), for [`used`] and
-/// [`submitted`]. (A texture a call names both whole and by a range counts
-/// as named by the range: the call's order between the two is not kept.)
 #[cfg(feature = "diagnostics")]
 fn stated(list: &HostList, read: &Read) {
     if read.told.is_empty() && read.ranged_named.is_empty() {
@@ -1244,11 +1063,6 @@ fn stated(list: &HostList, read: &Read) {
 
 /// The host states a texture in layout `layout` (a `D3D12_BARRIER_LAYOUT`)
 /// may be used in, by the enhanced barriers specification's table of the
-/// accesses each layout is compatible with: shader reads 0x40 | 0x80, depth
-/// read 0x20 and write 0x10, render target 0x4, unordered access 0x8, copy
-/// destination 0x400 and source 0x800, resolve destination 0x1000 and
-/// source 0x2000; as the host has the title's layout ([`side`]). A layout
-/// not in the table holds none.
 #[cfg(feature = "diagnostics")]
 fn layout_holds(layout: u32) -> u32 {
     const SHADER: u32 = 0x40 | 0x80;
@@ -1285,16 +1099,6 @@ fn layout_holds(layout: u32) -> u32 {
 
 /// Diagnostics: a command of the title's in `list` uses title texture
 /// `resource` in a way that needs host state `wanted` (the legacy state of
-/// the use: a target, a depth target read or written, a shader's read or
-/// unordered access, a copy's or resolve's side), at `at` in the code.
-/// Counted by what the title's own barriers said of the texture
-/// ([`stats::Moved`]): the layer records no layout change for the use, so
-/// the layout the title states must hold it. With a barrier of the texture
-/// in the list already, by that; else when the list is submitted
-/// ([`submitted`]), by the barriers of the lists submitted before it: the
-/// title states a list's first use of a texture in a list of its own,
-/// recorded when the lists are submitted and submitted ahead of them
-/// (`gctx_barrier_record_transition`'s first uses).
 #[cfg(feature = "diagnostics")]
 pub(crate) fn used(list: &HostList, resource: usize, wanted: u32, at: &'static std::panic::Location<'static>) {
     use stats::Moved;
@@ -1312,8 +1116,6 @@ pub(crate) fn used(list: &HostList, resource: usize, wanted: u32, at: &'static s
 
 /// Diagnostics: `list` is submitted, in the title's order. Its uses of
 /// textures no barrier of its own had named ([`used`]) are counted
-/// by what the lists submitted before it said, and what its own barriers
-/// say is kept for the lists after it ([`stats::NAMED`]).
 #[cfg(feature = "diagnostics")]
 pub(crate) fn submitted(list: &HostList) {
     use stats::Moved;
@@ -1396,8 +1198,6 @@ pub(crate) fn epochs(list: &HostList) -> (u64, u64) {
 
 /// A draw into the target set `targets` (a key of its handles) is
 /// recorded into `list`: the barrier calls recorded since the list's last
-/// draw into the same set are counted (each may end a render pass that
-/// the draws could have shared).
 #[cfg(feature = "diagnostics")]
 pub(crate) fn drawn(list: &HostList, targets: u64) {
     let mut marks = marks(list);
@@ -1517,11 +1317,6 @@ pub(crate) mod stats {
 
     /// What the title's barriers said of a texture a command of the
     /// title's uses (`super::used`). The last one in the same list: left the
-    /// whole texture in a layout that holds the use; in one that does not;
-    /// named a range of its subresources. With none in the list yet, the
-    /// last one of the lists submitted before it (`super::submitted`), the
-    /// same three. Or no barrier of the title's in a list submitted before
-    /// named the texture.
     #[derive(Clone, Copy)]
     pub(crate) enum Moved {
         Stated = 0,
@@ -1539,9 +1334,6 @@ pub(crate) mod stats {
     pub(crate) static MOVED_OTHER: Mutex<Option<HashMap<(u32, u32), u64>>> = Mutex::new(None);
     /// The textures a title barrier named in a list submitted so far, each
     /// with the layout the last one left the whole of it in (none: it named
-    /// a range), in the order of submission. By the resource object's
-    /// address: one made again at an address has what was said of the one
-    /// before.
     pub(crate) static NAMED: Mutex<Option<HashMap<usize, Option<u32>>>> = Mutex::new(None);
 
     /// The barrier lines of the diagnostics report, per frame.

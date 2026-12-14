@@ -42,8 +42,6 @@ pub(crate) fn active() -> bool {
 
 /// Virtual dimensions used for layout. A larger virtual surface makes the
 /// authored UI proportionally smaller when the title maps it to the output.
-/// The centered mode uses the 16:9 authored stage, while the edge mode
-/// spans the actual output aspect ratio.
 pub(crate) fn virtual_size(output: (u32, u32), edges: bool, scale: f32) -> Option<(u32, u32)> {
     let (width, height) = output;
     if width == 0 || height == 0 || !scale.is_finite() || !(0.5..=1.5).contains(&scale) {

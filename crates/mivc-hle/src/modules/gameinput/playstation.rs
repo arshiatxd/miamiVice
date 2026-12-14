@@ -1,21 +1,5 @@
 //! PlayStation pads read straight from HID: the PS4's DualShock 4 (both
 //! revisions and Sony's wireless adapter) and the PS5's DualSense and
-//! DualSense Edge. They are not XInput devices, so without a remapper (Steam
-//! Input, DS4Windows) XInput never lists them. Reports can be USB or
-//! Bluetooth. A scan thread looks for new pads every [`SCAN`]; each pad has a
-//! reader thread that keeps its latest state until the pad goes away, and
-//! sends the pad the motor speeds the title last asked for. By default XInput
-//! has priority over HID, since a remapper can present the same pad twice.
-//!
-//! `MIVC_DS_TRIGGERS=1` also forwards the title's adaptive-trigger effects
-//! to a DualSense (off by default).
-//!
-//! The DualShock 4 reading and the rumble reports (both pads, with the CRC
-//! that Bluetooth output reports carry) are ported from
-//! FrancescoGelosoEterea/VIscosity, commit d8db7a0 (`gameinput/hid.rs`, by
-//! marquezini), GPL-3.0 like this crate. Its report layouts are the ones
-//! Linux's `hid-playstation` and `hid-sony` drivers read and write. This
-//! reader opens Sony's pads only; other HID pads are [`super::generic`]'s.
 
 use super::{
     A, B, DOWN, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PadState, RIGHT, RIGHT_SHOULDER,
@@ -356,8 +340,6 @@ fn vibration(level: f32) -> Trigger {
 
 // The title's effect type is the DualSense mode for the low values (3 slope,
 // 4 vibration, 6 weapon); the high ones are its own enum and go to the modes
-// the PS5 dispatcher uses for them. 10 is a vibration strength the original
-// method still applies, so it is left alone here.
 fn trigger_mode(ty: i32) -> u8 {
     match ty {
         1 => 0x01,
@@ -584,8 +566,6 @@ fn hat(value: u8) -> u32 {
 
 /// Face buttons in the first button byte, the rest in the second and third
 /// (the PS button and the mute button have no console pad button). Both pads
-/// lay the three bytes out alike; the DualShock 4's Share is the
-/// DualSense's Create.
 const BUTTONS: [(usize, u8, u32); 11] = [
     (0, 0x10, X), // square
     (0, 0x20, A), // cross
@@ -601,13 +581,6 @@ const BUTTONS: [(usize, u8, u32); 11] = [
 ];
 
 /// The pad in one input report, `None` for a report of another kind.
-/// `bluetooth`: the pad is connected over Bluetooth, where the DualSense's
-/// full report is 0x31 (one byte further in) and 0x01 is the short report
-/// the pad sends before it was asked for the full one. The DualShock 4's
-/// 0x01 is the same report over USB and Bluetooth (buttons before the
-/// triggers, as in the DualSense's short one), and its full Bluetooth report
-/// 0x11 is that two bytes further in; 0x11 is never a USB report, so it
-/// needs no transport.
 pub(super) fn parse(pad: Sony, report: &[u8], bluetooth: bool) -> Option<PadState> {
     // Offsets of the sticks (LX LY RX RY), the triggers (L2 R2) and the
     // three button bytes.
@@ -648,10 +621,6 @@ fn mac(pairing: &[u8]) -> Option<[u8; 6]> {
 
 /// The Bluetooth address in the serial number Windows gives a Bluetooth HID
 /// device (twelve hex digits, the first byte first as the address is
-/// written; separators allowed), in the pairing report's order (last byte
-/// first), `None` for anything else. A DualShock 4 on Bluetooth has no
-/// pairing report to ask, and without the address its USB twin is not
-/// recognised: only that is lost when this reads nothing.
 fn serial_mac(serial: &str) -> Option<[u8; 6]> {
     let digits: Vec<u8> = serial
         .bytes()
@@ -690,11 +659,6 @@ fn crc32(parts: &[&[u8]]) -> u32 {
 
 /// The output report that sets the motors (`low` the left, heavy one;
 /// `high` the right, light one) and, on a DualSense, the adaptive-trigger
-/// effects in `triggers`. Over Bluetooth the report is 78 bytes ending in
-/// its CRC (seeded with 0xA2, the HID output header). Windows takes a write
-/// as long as the device's longest output report (`length`, 547 bytes for
-/// these pads over Bluetooth), so the report is padded with zeros to that
-/// after the CRC, which stays at 74.
 #[cfg(test)]
 pub(super) fn rumble_report(
     pad: Sony,
@@ -812,9 +776,6 @@ pub(super) fn mode() -> Mode {
 
 /// Whether a PlayStation pad (DualSense, DualSense Edge or DualShock 4) is
 /// connected, read from the HID device paths alone, without opening one:
-/// the runner draws PlayStation prompts at the start when it is (unless
-/// `MIVC_PROMPTS=xbox`).
-/// None with `MIVC_DUALSENSE=0`, which reads no PlayStation pad.
 #[cfg(windows)]
 pub(super) fn present() -> bool {
     mode() != Mode::Off && hid_paths().iter().any(|path| in_path(&String::from_utf16_lossy(path)).is_some())
@@ -909,8 +870,6 @@ mod host {
 
     /// A pad in full-report mode sends reports all the time (hundreds a
     /// second); this long without one and we ask it whether it is still
-    /// there. Over Bluetooth Windows can keep the device after the pad is
-    /// switched off or out of range, and a read then waits for ever.
     const QUIET_MS: u32 = 500;
 
     /// The longest a reader waits for a rumble report to go out before it
@@ -976,8 +935,6 @@ mod host {
 
     /// Asks every open pad to stop its motors and release DualSense adaptive
     /// triggers (the game is ending: a pad left rumbling or with latched trigger
-    /// resistance would stay active until switched off, #875). Their readers
-    /// send it with their next report, within a few milliseconds.
     pub(in super::super) fn stop_rumble() -> bool {
         *super::HOOKED
             .lock()
@@ -1021,9 +978,6 @@ mod host {
     }
 
     /// Windows sizes each report buffer for its top-level HID collection.
-    /// The calibration and pairing reports use the same feature buffer; an
-    /// output report is written as long as `output`, 0 when the pad
-    /// declares none (then it does not rumble).
     struct Reports {
         input: Vec<u8>,
         feature: Vec<u8>,
@@ -1067,8 +1021,6 @@ mod host {
 
     /// Asks for the calibration report: it switches a pad on Bluetooth to
     /// full reports (DualSense 0x31, DualShock 4 0x11), again after it
-    /// reconnected; over USB it changes nothing. `false` when the pad did
-    /// not answer.
     fn full_reports(handle: HANDLE, pad: Sony, buffer: &mut [u8]) -> bool {
         feature(handle, pad.full_reports_feature(), buffer)
     }
@@ -1238,8 +1190,6 @@ mod host {
 
     /// Reads reports until the pad goes away, then forgets it. Between
     /// reports it sends the pad the motor speeds the title asked for, when
-    /// they changed: here rather than on the title's thread, which a write
-    /// to a pad that went quiet would hold up.
     fn read(handle: HANDLE, id: u64, link: Link, mut reports: Reports) {
         let Link {
             pad: kind,

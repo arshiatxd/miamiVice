@@ -1,8 +1,4 @@
 //! Runtime-backed `ASAV` save decryptor / verifier / encryptor.
-//!
-//! Uses the user's own local `game_scarlett_master.exe` mapped through
-//! `mivc-loader` so zero proprietary keys, tables, or binary secrets live in
-//! this repository (`docs/asset-policy.md`).
 
 use std::collections::HashSet;
 use std::ffi::c_void;

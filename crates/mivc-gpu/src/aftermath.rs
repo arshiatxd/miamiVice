@@ -1,36 +1,5 @@
 //! NVIDIA's Aftermath on Windows (`MIVC_AFTERMATH=<folder>`): the card
 //! driver's own record of a fault, taken by the program itself.
-//!
-//! For a device that asked, the driver keeps what the card was at when it
-//! stopped: the kind of fault, the faulting address and the resource it
-//! lay in (alive or destroyed, by the name the layer gave it,
-//! `crate::host::names_on`), and the shaders that ran. NVIDIA's library
-//! (`GFSDK_Aftermath_Lib.x64.dll` of the Aftermath SDK, whose headers are
-//! the source of every declaration here: API version 2.27) asks for that
-//! and is handed the record as a dump. Without the library the record goes
-//! only to Nsight Graphics' crash-dump monitor, which must be installed and
-//! running, with the driver's setting changed for the whole machine.
-//!
-//! The folder then holds, for a fault:
-//! - `MiamiVice-<pid>-<date>_<time>.nv-gpudmp`: the dump, as Nsight Graphics
-//!   opens it;
-//! - the same name with `.json`: the dump decoded by the library, without
-//!   the shaders' lines (that needs each shader's code by the driver's hash
-//!   of it, which is not kept);
-//! - `shader-<id>.nvdbg`: the driver's line tables of the shaders in the
-//!   dump, which Nsight Graphics reads beside it.
-//!
-//! Built only with the `aftermath` feature. The library is looked for in
-//! `MIVC_AFTERMATH_PATH`, else beside the program. Nothing is loaded
-//! without the switch. Not under Wine, where
-//! D3D12 is vkd3d-proton and not NVIDIA's driver: the library loads there
-//! and refuses to enable crash dumps (driver version not supported, in a
-//! bare prefix of Proton's Wine).
-//!
-//! The driver's features asked for: resource tracking and the shaders'
-//! debug information. Not its shader error reporting, with which the card
-//! stops at reads it otherwise lets pass; not event markers, which the
-//! layer does not set; not call stacks.
 
 use std::ffi::{c_char, c_void};
 use std::os::windows::ffi::OsStrExt;
@@ -50,8 +19,6 @@ const DLL: &str = "GFSDK_Aftermath_Lib.x64.dll";
 const WATCH_DX: u32 = 0x1;
 /// `GFSDK_Aftermath_GpuCrashDumpFeatureFlags_DeferDebugInfoCallbacks`: the
 /// library keeps the shaders' debug information and hands over, at a dump,
-/// only that of the shaders in it (else one call for every shader the
-/// driver compiles).
 const DEFER_DEBUG_INFO: u32 = 0x1;
 /// `GFSDK_Aftermath_FeatureFlags_EnableResourceTracking` and
 /// `_GenerateShaderDebugInfo`.
@@ -260,9 +227,6 @@ pub(crate) fn initialize(device: &ID3D12Device) {
 
 /// After the host device was found removed: waits until the driver has
 /// handed its dump over and [`on_dump`] has written it, so that the
-/// process does not end under it. 10 s for the driver to say it saw a
-/// fault of the card (a device removed for another reason has none), then
-/// 30 s for the dump.
 pub(crate) fn wait_dump() {
     let Some(lib) = LIB.get() else { return };
     let began = Instant::now();
@@ -300,9 +264,6 @@ fn stamp() -> String {
 
 impl Lib {
     /// The dump decoded as JSON text.
-    ///
-    /// # Safety
-    /// `dump` is a dump of `size` bytes, as the library handed it over.
     unsafe fn json(&self, dump: *const c_void, size: u32) -> Result<Vec<u8>, String> {
         let mut decoder = std::ptr::null_mut();
         // SAFETY: the calls as the header declares them; the lookup
@@ -342,10 +303,6 @@ impl Lib {
 
 /// The driver's dump of a fault, on a thread of the driver's: written to
 /// the folder, and decoded beside it. The card has stopped, and a thread
-/// of ours that waits on it may wait for good: the run is ended from here
-/// [`END_S`] seconds on, if the thread that finds the device removed has
-/// not ended it by then (`crate::host::fail`, which waits for this call
-/// to return).
 unsafe extern "C" fn on_dump(dump: *const c_void, size: u32, _user: *mut c_void) {
     let Some(lib) = LIB.get() else { return };
     if dump.is_null() {

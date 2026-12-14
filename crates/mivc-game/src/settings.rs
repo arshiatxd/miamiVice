@@ -1,13 +1,5 @@
 //! The title's graphics settings the layer offers the player (the
 //! settings file and the menu over the game, `mivc_hle::settings`):
-//! where each lies in the title's settings block, its type, the values
-//! offered, and when a change reaches the picture.
-//!
-//! The block (0x6F8 bytes) is the one `frame_settings_mgr_apply` takes
-//! and makes current: a profile part at +0x10 and the system part at
-//! +0x450, whose graphics part is at +0x460, its advanced graphics part
-//! at +0x4E0 and its video part at +0x628. Offsets here are of the
-//! block, as read in the title's code.
 
 /// The size of a settings block.
 pub const BLOCK_SIZE: usize = 0x6F8;
@@ -139,19 +131,9 @@ pub fn size_of(v: f64) -> (u32, u32) {
 pub enum When {
     /// While it runs: the title does not list the field among those
     /// whose change needs a restart (`frame_settings_needs_restart_cmp`),
-    /// and the change goes the way the title's own changes go (its
-    /// settings manager's set, then its commit at the manager's update).
     Now,
     /// While it runs, by the title's frame reset: the title lists the
     /// field among those whose change it keeps apart
-    /// (`frame_settings_needs_restart_cmp`). Its settings manager's set
-    /// puts such a change into its restart-pending block and asks for a
-    /// frame reset; at the next frame boundary the render thread commits
-    /// the block, gives the alias pool back, runs the 48 callbacks that
-    /// make the targets, pools and passes again from the current
-    /// settings, and builds the pool anew (the frame reset).
-    /// The change goes to the same set as one that takes
-    /// effect at once.
     Reset,
     /// At the next start, for the reason given: the field's only reader
     /// runs once.
@@ -248,9 +230,6 @@ const fn untested(
 
 /// Every option, in the order of the file and the menu. Left out of the
 /// title's graphics, advanced graphics and video parts: what the layer's
-/// presentation decides on this host (adapter and output, the other
-/// resolutions, refresh rate, the window, triple buffering) and the HDR
-/// fields (the layer's swap chain is not an HDR one).
 pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "language",
@@ -279,11 +258,6 @@ pub const SETTINGS: &[Setting] = &[
         about: "Output size the title renders at: its window, its back buffers and the targets sized from the output (the render size is a part of it).",
         // video.resolutionFullscreen: frame_settings_fill_device_cfg copies
         // it into the device config and takes the mode of that size from
-        // the title's own fixed list (these five sizes; one not in it
-        // becomes a listed one there, while the frame resets take the
-        // setting as it is). rdev_init makes the window and the back
-        // buffers at the config's size, once; nothing makes the back
-        // buffers again for a changed size.
         target: Target::OutputSize { width_at: 0x654, height_at: 0x658 },
         choices: &[
             c("3840x2160", size(3840, 2160)),

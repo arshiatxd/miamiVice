@@ -1,7 +1,5 @@
 //! The streaming pager asks while holding its allocator lock. Do not walk
 //! thousands of queued reads under the storage scheduler's lock for each
-//! block it tries to reuse. Overlaps, duplicates and adjacent requests are
-//! distinct; a read remains indexed until its destination has actually landed.
 use std::collections::BTreeMap;
 
 #[derive(Default)]

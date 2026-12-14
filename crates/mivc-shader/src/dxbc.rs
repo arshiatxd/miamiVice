@@ -1,14 +1,4 @@
 //! The DXBC container: a header, then a table of FourCC-tagged parts.
-//!
-//! ```text
-//! 0x00  "DXBC"
-//! 0x04  digest[16]
-//! 0x14  version major u16, minor u16
-//! 0x18  total size u32
-//! 0x1C  part count u32
-//! 0x20  part offsets u32[count]
-//! part: fourcc[4], size u32, data[size]
-//! ```
 
 use crate::ShaderError;
 

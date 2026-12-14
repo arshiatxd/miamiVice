@@ -1,29 +1,5 @@
 //! The mouse on the title's world map (build 1.0.2.1; RVAs from the
 //! preferred base `0x140000000`), with mouse and keyboard on (not
-//! `MIVC_CONTROLS=pad`; `MIVC_MAP_MOUSE=0` turns this part off).
-//!
-//! Ported from Darner (`crates/darner-hle/src/mousehook.rs` and
-//! `modules/gameinput.rs`, GPL-3.0, TrustNo1, git.gtahub.st/trustno1/Darner,
-//! release v2026.12.04.01): the map hooks and the map's share of its UI mouse
-//! state.
-//!
-//! While the map is open the mouse is let go (`gameinput::mouse` releases
-//! its capture and takes it back when the map closes) and:
-//! - the map's own cursor follows the Windows cursor;
-//! - a left click (no drag) presses A: a waypoint where the cursor is, or
-//!   the blip under it;
-//! - left or middle drag pans the map 1:1 under the cursor
-//!   (`MIVC_MAP_DRAG_SENS`, default 2.5; `MIVC_MAP_DRAG_INVERT=1`);
-//! - the wheel zooms around the cursor (`MIVC_MAP_WHEEL_INVERT=1` turns
-//!   it around); in an interior, wheel down leaves the interior view;
-//! - a middle click presses X, a right click B (back), the side buttons LB
-//!   and RB.
-//!
-//! Hooks: `MapInputHandler` update / bind / unbind / destructor (which
-//! handler is live), the call that fetches the handler's `MapCam` (where the
-//! cursor, drag and zoom are applied, on the title's own map thread), and
-//! the call that centres the map's cursor (kept where the mouse is). Every
-//! hook and helper waits for its prologue to match that build's bytes.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -913,11 +889,6 @@ pub(crate) fn pad() -> MapPad {
 }
 
 /// Places the map hooks when the image is build 1.0.2.1.
-///
-/// # Safety
-/// `base` is the mapped title image and no title thread runs yet. Every
-/// hook's prologue is checked inside the image first, so another build
-/// gets no hook.
 pub unsafe fn install(base: usize) {
     if !*ON {
         return;

@@ -1,11 +1,4 @@
 //! Static TLS of an executable mapped as a DLL.
-//!
-//! An exe always gets TLS index 0, so title code reaches its thread-local
-//! block as `mov r64, gs:[0x58]` (the thread's TLS array) followed by
-//! `[r64]`, without reading `_tls_index`. Mapped as a DLL, the image gets
-//! another index. Every such load is turned into a call to a thunk that
-//! yields `&array[index]` instead, and the image's `_tls_index` (which CRT
-//! code does read, and adds to the array pointer) is set to 0.
 
 use std::ffi::c_void;
 
@@ -29,8 +22,6 @@ static TITLE_INDEX: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32:
 
 /// The slot of the thread's TLS array that holds the title's static TLS
 /// block (`gs:[0x58]` then `[index]`): what the title's `[gs:58h][0]`
-/// reads once its loads are redirected. `None` before the image is mapped,
-/// or if it has no static TLS.
 pub fn title_tls_index() -> Option<u32> {
     let index = TITLE_INDEX.load(std::sync::atomic::Ordering::Relaxed);
     (index != u32::MAX).then_some(index)
@@ -38,9 +29,6 @@ pub fn title_tls_index() -> Option<u32> {
 
 /// Redirects the image's TLS-array loads if the OS gave it an index other
 /// than 0. Returns the number of loads patched.
-///
-/// # Safety
-/// `base` is the image `info` describes, mapped and not yet running.
 pub(crate) unsafe fn redirect(base: usize, info: &ImageInfo) -> Result<usize> {
     let Some(tls) = &info.tls else { return Ok(0) };
     // SAFETY: the TLS directory and the index it points to are in the image;

@@ -107,8 +107,6 @@ pub(crate) fn opt_inline_copy() -> bool {
 
 /// `MIVC_OPT_RECORD_PRIORITY` (opt-in, Windows-only): `1`/`on` raises title
 /// command-list recording threads to `THREAD_PRIORITY_HIGHEST`, `ab` alternates
-/// each frame-rate log line for A/B measurement, and `0`/`off`/unset leaves
-/// them unchanged.
 pub(crate) fn opt_record_priority() -> u8 {
     #[cfg(windows)]
     {

@@ -1,12 +1,5 @@
 //! The console's audio decoder (`xapu.dll`): Opus packets in, float PCM out,
 //! and its sample-rate converter (Opus decoded then converted, or float PCM
-//! converted), driven by a pitch that ramps toward a target.
-//!
-//! A title connects once for one kind of processing, gets a block of memory
-//! for its packets and output, and then queues per-stream commands
-//! (activate, process, reset, deactivate) and dequeues one result per
-//! command. We decode each command when it is queued, so its result is ready
-//! at once; the order of results is the order of commands.
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
@@ -540,8 +533,6 @@ impl Stream {
 
     /// One command of a converting kind: its frames (an Opus packet decoded,
     /// from `first_frame` on and at most `frame_count`, or the title's float
-    /// PCM) go into the converter, and a whole output of converted frames
-    /// comes out once there is one (all there is, with `Flush`).
     fn convert(
         &mut self,
         options: u32,

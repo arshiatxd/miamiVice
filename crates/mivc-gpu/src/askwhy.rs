@@ -1,31 +1,5 @@
 //! Diagnostics: why the refreshes of host copies ask what was written
 //! (`MIVC_ASK_WHY=1`, diagnostics builds; off by default). Nothing here
-//! changes what the layer does.
-//!
-//! The unit is one call of `Shadow::update` (or `Shadow::take_exact`, the
-//! by-size path, which never asks) from the submission's batch
-//! (`crate::host`'s `Batch::update`). The batch merges every refresh step
-//! of one copy between two flushes into one span: those steps are the
-//! unit's *members*. Each step carries who scheduled it and how many bytes
-//! the title's call declares the reader may read ([`Ask`], given to
-//! `Shadow::refresh` by every caller); a unit's tag is its first member's.
-//!
-//! Per unit: the reservation of its span (`crate::regions`), whether and how
-//! often it asked (`watch::writes`, beside `regions::asked`), the ranges it
-//! asked about and their time, the bytes said written (pages copied as never
-//! copied or written since), or why it asked nothing; the bytes asked about
-//! split by the members' declared bytes and by what the title's events say
-//! about them (the write-combined heap's buffers, from a registry kept from
-//! the hooks of `crate::wcheap`; the coherent heap's by the creation holding
-//! them, `crate::bufobj::seen`), and the one reason. Per host copy the same classes, and the
-//! creation at its start in either heap (bind, mem_flags with the GPU's kind
-//! and the readback mark, a ring member, what became of it, the buffer
-//! object there, its creator); every copy that asked about 0.1 MB a frame
-//! or more is listed, and every copy that asked at all by the kind of
-//! creation at its start. Logged in the frame lines ([`report`]).
-//!
-//! Outside diagnostics builds only [`Who`] and a zero-sized [`Ask`] exist,
-//! so that the callers need no conditions.
 
 #![cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 
@@ -292,9 +266,7 @@ mod on {
     }
 
     // ----- The write-combined heap's buffers -----
-    //
     // Their registry is kept by `crate::wcheap` (`registry`, from the
-    // creation, lock and release hooks).
 
     use crate::wcheap::{meeting, registry as buffers};
 
@@ -314,8 +286,6 @@ mod on {
     const E_ELSEWHERE: usize = 9;
     /// The coherent heap, by the innermost creation holding the bytes
     /// (`crate::bufobj::seen`): a buffer object in the class, one that left
-    /// it, a creation left out for a GPU-write bind or for the readback
-    /// mark, another creation (textures, other reasons), none.
     const E_COH_OBJECT: usize = 10;
     const E_COH_LEFT: usize = 11;
     const E_COH_GPU: usize = 12;

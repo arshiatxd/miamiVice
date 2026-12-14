@@ -1,22 +1,5 @@
 //! Two opt-in vehicle controls for mouse and keyboard, build 1.0.2.1 only
 //! (RVAs from the preferred base `0x140000000`; the image's BLAKE3 hash is
-//! checked, and the bytes of the one call hooked). Both are off by default:
-//! the title then behaves as before.
-//!
-//! - Keyboard driving (`controls.ini` `keyboard_driving = 1`, or
-//!   `MIVC_KEYBOARD_DRIVING=1`): in the driver's seat of a car, boat or bike
-//!   (not an aircraft), the move up / down keys (W / S) are the right / left
-//!   triggers (gas / brake), Shift / Ctrl lean (left stick up / down), and
-//!   the mouse's left / right buttons are the right / left shoulders.
-//!   `gameinput::mouse` applies it; [`seat`] tells it where the player sits.
-//! - No vehicle camera auto-center (`controls.ini` `vehicle_auto_center = 0`,
-//!   or `MIVC_VEHICLE_AUTO_CENTER=0`): the call to the follow camera's
-//!   auto-center update is hooked; while the player is in a vehicle the
-//!   camera is held where the player left it, its springs at rest.
-//!
-//! Ported (reduced) from Darner (`crates/darner-hle/src/mousehook.rs`,
-//! GPL-3.0, TrustNo1; the same upstream as `crate::mousehook`): the seat read from the
-//! title's entity / component state, and the auto-center bypass.
 
 use std::cell::RefCell;
 use std::sync::LazyLock;
@@ -42,9 +25,6 @@ const AUTO_CENTER_CALL_SITE: usize = 0x007c_5ee1;
 const AUTO_CENTER_UPDATE: usize = 0x00b6_9900;
 /// `camInterface` camera director globals (`0x145715680`, `0x144e747b0`, `0x1450ea1c0`):
 /// - `CAM_GAMEPLAY_DIRECTOR` (`0x099f_ece8`): `camGameplayDirector` (`0x3e9ed27f`)
-/// - `CAM_CINEMATIC_DIRECTOR` (`0x098c_1470`): `camCinematicDirector` (`0xd9b9a56e`)
-/// - `CAM_CINEMATIC_ALT_DIRECTOR` (`0x098c_1478`): secondary cinematic director (`0xfe7349f3`)
-/// - `CAM_DOMINANT_DIRECTOR` (`0x098c_14e8`): `camInterface::ms_DominantRenderedDirector`
 const CAM_GAMEPLAY_DIRECTOR: usize = 0x099f_ece8;
 const CAM_CINEMATIC_DIRECTOR: usize = 0x098c_1470;
 const CAM_CINEMATIC_ALT_DIRECTOR: usize = 0x098c_1478;
@@ -199,9 +179,6 @@ pub fn keyboard_driving() -> bool {
 
 /// Turns on what `controls.ini` / the environment ask for, if the image is
 /// build 1.0.2.1 (`blake3_hex`).
-///
-/// # Safety
-/// `base` is the mapped title image and no title thread runs yet.
 pub unsafe fn install(blake3_hex: &str, base: usize) {
     let driving = mouse::keyboard_driving_wanted();
     let ac_mode = mouse::vehicle_auto_center_mode();
@@ -312,9 +289,6 @@ fn auto_center_state(ac: u64, flag: u64) -> Option<(f32, f32)> {
 }
 
 /// A damped spring (0x1c bytes) at rest at `val`.
-///
-/// # Safety
-/// `spring` is one.
 unsafe fn reset_spring(spring: *mut u8, val: f32) {
     // SAFETY: the caller's.
     unsafe {
@@ -326,9 +300,6 @@ unsafe fn reset_spring(spring: *mut u8, val: f32) {
 }
 
 /// The auto-center's outputs held at `(h, p)`, its springs at rest.
-///
-/// # Safety
-/// `ac` is the live auto-center whose update just returned.
 unsafe fn hold(ac: u64, h: f32, p: f32) {
     let out = [h, p, 0.0f32, 0.0f32];
     // SAFETY: the caller's; the output pointer is checked before use.

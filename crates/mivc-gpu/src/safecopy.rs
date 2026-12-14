@@ -1,44 +1,5 @@
 //! Reads of title memory in place, without a call into the system (x86_64
 //! builds), where we know the pages are readable before touching them.
-//!
-//! A refresh reads title memory through the kernel
-//! (`crate::host::copy_mapped`, `ReadProcessMemory` of our own process) so
-//! that a page that is not there (the runtime remapping it, a streamed
-//! texture's missing mips) makes the read fail instead of faulting. That is
-//! a system call per range: 19,592 a frame in the refresh phase of one run,
-//! 75.9 ms with their bytes, and under Wine each one also takes the lock
-//! over the process's memory map.
-//!
-//! Here the bytes are copied by one `rep movsb`, only where the source is
-//! known readable from our own notes, decided before the copy
-//! (`crate::watch::read_only_why`): every 64 KiB block of the range is
-//! view memory we made read-only ourselves and the runtime has not remapped
-//! since, and the copy runs while the runtime cannot remap it
-//! (`crate::watch::title_memory_reading_now`). Only into memory of ours
-//! (`crate::host::read_to`). Anything else (write-watched heaps, whose
-//! protection is the title's; blocks open for writing; memory that is no
-//! title memory, such as the thread stack beside title memory that one run
-//! read through its guard page) goes through the kernel, as before.
-//!
-//! Two kinds of memory are read in place with the guards not asked:
-//! - a range that lies whole in one of the title's heaps committed at their
-//!   reservation, the write-combined heap and the coherent heaps
-//!   (`crate::regions::in_committed_heap`), with nothing asked at all: the
-//!   title makes each with one call that reserves and commits it readable
-//!   and writable, the runtime answers the call with plain committed memory
-//!   and maps no view into it (`mivc_hle`, `XMemVirtualAlloc`), the
-//!   title has no call that changes a protection, and it frees them only as
-//!   it ends. Buffer objects' and taken buffers' bytes are read from them
-//!   at every close of a lock;
-//! - a range that views the runtime mapped show whole
-//!   (`crate::titleviews::shown`), asked while the mapping holds still, for
-//!   every reader ([`read`] says why such a view is readable).
-//!
-//! A vectored handler stays as a backstop: an access violation or in-page
-//! error at the routine's one copy instruction sends the thread to the
-//! failure return, and the kernel then reads the range. The reads above
-//! expect none; one reader relies on it ([`copy_known`] of memory that
-//! may be gone). Guard pages and stack overflows are not taken.
 
 #[cfg(target_arch = "x86_64")]
 std::arch::global_asm!(
@@ -117,9 +78,6 @@ fn install() {
 
 /// Since the last frame-rate line, reads of title memory that went through
 /// the kernel, by why, as (reads, bytes): 0 into title memory (a title
-/// buffer copy), 1 unused, 2 the runtime was changing the
-/// range's mapping, 3 the guards' lock was held, 4 view memory the guards
-/// know but do not hold read-only now, 5 memory the guards do not keep.
 pub(crate) static NOT_IN_PLACE: [[std::sync::atomic::AtomicU64; 2]; 6] =
     [const { [const { std::sync::atomic::AtomicU64::new(0) }; 2] }; 6];
 
@@ -262,14 +220,6 @@ pub(crate) fn steps_line(frames: f64) {
 
 /// Copies `len` bytes of title memory at `src` to `dst` with the routine's
 /// one instruction and nothing asked first: for a source the caller knows
-/// committed (the fed heap's memory, `crate::heapfeed`, shown whole by the
-/// runtime's views when its card buffer was made, and reserved for the
-/// run), or for one that may be gone, where a failed read is the answer
-/// (a piece's system copy in the streaming allocator's arena, read by the
-/// rectangle expansion at submission: `crate::draw`). False if a page
-/// faulted (the vectored handler's backstop; part of `dst` may be
-/// written): the caller then reads through the kernel or gives up. `dst`
-/// is mapped writable memory of ours of `len` bytes.
 pub(crate) fn copy_known(src: *const u8, dst: *mut u8, len: usize) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
@@ -287,28 +237,6 @@ pub(crate) fn copy_known(src: *const u8, dst: *mut u8, len: usize) -> bool {
 
 /// Copies `len` bytes of title memory at `src` to `dst` in place; false if
 /// it did not (the source is not known readable, the runtime is changing
-/// the range's mapping, or reads in place are off): the caller then reads
-/// through the kernel. `dst` is mapped writable memory of ours of `len`
-/// bytes.
-///
-/// A source that views the runtime mapped show whole is read in place,
-/// whoever reads it. The guards' rule
-/// ([`crate::watch::read_only_why`]) knows readable only what they made
-/// read-only themselves; memory nothing guards would go to the kernel. A
-/// view the runtime mapped and told of (`crate::titleviews::title_memory_view`) is
-/// committed (`xmem` commits a reserved section's pages before it tells;
-/// under Wine the section is committed whole) and read-write, or read-only
-/// by the guards' hand; it stays so until the runtime changes the mapping,
-/// which it does only under [`crate::watch::title_memory_remapping`] and
-/// after taking the view out of the table
-/// ([`crate::watch::title_memory_remapped`]). The read holds
-/// [`crate::watch::title_memory_reading_now`] across the question and the
-/// copy, so a view found there stays mapped until the bytes are read.
-///
-/// What it assumes, as the guards do: the title changes view memory's
-/// mapping and protection only through the runtime. If not, the copy
-/// faults, the vectored handler sends it to the failure return, and the
-/// kernel reads the range (counted as "the copy faulted").
 pub(crate) fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
@@ -350,9 +278,6 @@ pub(crate) fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
             how::GUARDS
         };
         // SAFETY: `dst` is the caller's mapped writable memory of `len`
-        // bytes; the source's pages are committed and read-only by our
-        // hand, or shown by views the runtime mapped committed, and stay
-        // committed while `_held` is held.
         let done = crate::vmcalls::timed(
             || unsafe { mivc_read_in_place(dst, src, len) } == 0,
             |_| crate::vmcalls::Vm::ReadInPlace,

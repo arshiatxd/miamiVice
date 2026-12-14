@@ -1,17 +1,5 @@
 //! Translated shaders kept on disk (decision 0003): under the configured
 //! cache folder, keyed by the container's content, by the translator
-//! that translated it (the BLAKE3 of its sources and settings, [`build`]),
-//! and by the rules by hash that apply to the container's program
-//! (`mivc_shader::emit::rules_for`), so a changed translator never serves
-//! an old translation, one that did not change keeps its translations
-//! through a rebuild, and a rule by hash edited, added or removed translates
-//! again only the programs it applies to. Entries go through
-//! `mivc-pipeline`'s content-addressed cache, which writes them
-//! atomically; an entry that does not read back is translated again.
-//!
-//! The entry is our own encoding of [`HostShader`]: a field added to it
-//! must be added to `encode` and `decode` too (entries of older builds
-//! are ignored anyway).
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -43,10 +31,6 @@ pub(crate) fn counts() -> (u64, u64) {
 
 /// What identifies this translator: the BLAKE3 of its sources
 /// (`mivc_shader::sources`: the rules by hash are not among them, each
-/// program's key takes its own, [`cached`]), of this file (the entries' encoding), of
-/// the package version, and of the translation settings it runs with (the loop limit, the view heap's null slot and the
-/// end of the title's slots there, the clean-up passes, and every
-/// `MIVC_` switch a translation reads, `mivc_shader::SWITCHES`).
 fn build() -> &'static [u8; 32] {
     static BUILD: OnceLock<[u8; 32]> = OnceLock::new();
     BUILD.get_or_init(|| {
@@ -69,8 +53,6 @@ fn build() -> &'static [u8; 32] {
         hash.update(&limit.to_le_bytes());
         // So are the view heap's null slot (it differs by host GPU) and the
         // null slot that ends the title's slots there (it follows from the
-        // host's own regions, `descriptor/host.rs`): a translation cached
-        // with another clamp must not be served.
         crate::descriptor::host::probe_view_limit();
         hash.update(&mivc_shader::emit::view_heap_limit().to_le_bytes());
         hash.update(&mivc_shader::emit::view_title_limit().to_le_bytes());
@@ -83,9 +65,6 @@ fn build() -> &'static [u8; 32] {
         hash.update(&[u8::from(mivc_shader::emit::host_is_amd())]);
         // And whether pixel shaders keep the console's own waterfall loops (Windows AMD RDNA 1),
         // separating enabled vs. disabled translations within the same build (even when
-        // `MIVC_PS_KEEP_WATERFALL` is unset and resolved from the host default). Hashed only
-        // when on, so every other host keeps its identity; `MIVC_PS_KEEP_WATERFALL` in
-        // `SWITCHES` covers the switch's value.
         if mivc_shader::emit::ps_keep_waterfall_enabled() {
             hash.update(b"ps_keep_waterfall");
         }
@@ -193,10 +172,6 @@ const KEYED: usize = 32 + 1 + 1 + 32;
 
 /// `diagnostics`: whether this build's translation of the container is one a
 /// build without the diagnostics feature does not make
-/// (`mivc_shader::emit::differs_by_diagnostics`). Only those entries are
-/// kept apart: every other translation is the same in both builds, which
-/// share them. `rules`: the digest of the rules by hash that apply to the
-/// container's program (`mivc_shader::emit::rules_for`).
 fn cached(
     cache: &Cache,
     id: &'static str,

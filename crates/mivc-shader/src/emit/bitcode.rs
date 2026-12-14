@@ -1,9 +1,5 @@
 //! A DXIL module and its LLVM 3.7 bitcode, written with unabbreviated
 //! records only (the format DXIL fixes; codes from LLVM's `LLVMBitCodes.h`).
-//!
-//! Values are symbolic while the module is built ([`V`]) and numbered when
-//! it is written: functions, then constants (all at module level), then the
-//! instructions of `main` in block order.
 
 use std::collections::HashMap;
 
@@ -521,10 +517,6 @@ impl Module {
     }
 
     /// The module as bitcode.
-    /// Which instructions are written: every body instruction, the branch
-    /// conditions, and whatever they read, transitively (a phi nothing reads
-    /// is dropped). A worklist visits each instruction once, so a long chain
-    /// of merges costs one pass, not one pass per merge.
     fn live(&self) -> Vec<bool> {
         let mut live = vec![false; self.insts.len()];
         let mut work: Vec<u32> = Vec::new();
@@ -554,13 +546,6 @@ impl Module {
 
     /// Gives every loop one latch ([`Self::split_shared_latches`],
     /// [`Self::unify_latches`]) and changes nothing else: no value is
-    /// rerouted or left undefined. dxil-spirv's structurizer (vkd3d-proton
-    /// v3.1-83 and later) converts programs with several returns and loops
-    /// of several exits as they are, but never finishes on a header with two
-    /// back edges. Its legacy structurizer, in older vkd3d-proton builds, got
-    /// loops leaving both to a return and to the code after them wrong, and
-    /// the NVIDIA Linux driver crashed compiling what it made of them; the
-    /// module is not reshaped for those builds.
     pub fn single_latches(&mut self) {
         self.split_shared_latches();
         self.unify_latches();
@@ -568,9 +553,6 @@ impl Module {
 
     /// A block that branches back to two loop headers (the inner loop's,
     /// and the outer's: "continue the outer loop" from inside the inner one)
-    /// gets a latch block of its own for the outer loop, so each loop has
-    /// one. dxil-spirv's structurizer never finished on a compute program
-    /// with such a block.
     fn split_shared_latches(&mut self) {
         let (rpo, _, idom) = self.analyze();
         let dominates = |a: usize, mut b: usize| loop {
@@ -609,9 +591,6 @@ impl Module {
 
     /// A loop header reached by two or more back edges ("continue" from
     /// two places) gets one latch block they all go through, as DXC's loops
-    /// have (LLVM's loop-simplify). dxil-spirv's structurizer never finished
-    /// on compute programs with such a header (the title's
-    /// irradiance cache shading).
     fn unify_latches(&mut self) {
         let (rpo, preds, idom) = self.analyze();
         let dominates = |a: usize, mut b: usize| loop {

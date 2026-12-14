@@ -1,12 +1,5 @@
 //! XTaskQueue and XAsync: the runtime's callback queues and async-call
 //! blocks, served as the task-queue provider's object from `QueryApiImpl`.
-//!
-//! As documented for the public API: a queue has a work port and a
-//! completion port, each dispatched manually (the title calls dispatch),
-//! on a thread pool, serialised on one thread, or immediately on the
-//! submitting thread. A null queue handle means the process queue. An
-//! async block's system area holds its status and result size, so both
-//! stay readable after our state for the call is gone.
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
@@ -194,9 +187,6 @@ impl QueueAccounting {
 }
 
 /// Tracks one outstanding piece of work belonging to a [`Queue`].
-///
-/// Created atomically while checking `!terminated`, and dropped only after
-/// the callback has returned (or been rejected before `submit` succeeded).
 struct WorkGuard(Arc<QueueAccounting>);
 
 impl Drop for WorkGuard {
@@ -642,12 +632,6 @@ pub fn XTaskQueueSubmitDelayedCallback(
 
 /// Cancels what is still queued for this queue (callbacks see `canceled`),
 /// refuses new work, and invokes `callback` after all outstanding work for
-/// this queue has finished.
-///
-/// With `wait == true`, blocks until all outstanding work is canceled or
-/// completed and `callback` (plus any previously registered termination
-/// callbacks) has returned. With `wait == false`, returns promptly and runs
-/// cancellation/termination callbacks asynchronously.
 pub fn XTaskQueueTerminate(
     handle: *const Queue,
     wait: bool,
@@ -936,26 +920,18 @@ fn complete_call(call: Arc<Call>, block: *mut AsyncBlock, result: HRESULT, requi
         }
         state.completing = true;
     }
-    // Read before publishing: once the status is set, the title may free
-    // the block.
     // SAFETY: a block in flight is valid; status stays `E_PENDING` until
-    // published below.
     let (handle, routine) = unsafe { ((*block).queue, (*block).callback) };
     let (status, size) = words(block);
     let release_now = result < 0 || required_size == 0;
     if release_now {
         // Run cleanup before removing `block` from `CALLS` and publishing
         // `status`: neither `CALLS` nor `call.state` is held during
-        // `OP_CLEANUP`, `block` remains valid, and `XAsyncGetStatus(_, true)`
-        // keeps waiting until completion is published.
         call.provider(OP_CLEANUP, block, 0, std::ptr::null_mut());
     }
     {
         // Hold `CALLS` across removal and `status.store` so no concurrent
         // `XAsyncGetStatus(block, true)` can miss `block` in `CALLS` while
-        // `status(block)` is still `E_PENDING`, and removal precedes
-        // `status.store` so a caller seeing the terminal status can reuse
-        // `block` immediately.
         let mut calls = lock(&CALLS);
         let mut state = lock(&call.state);
         if release_now

@@ -1,26 +1,5 @@
 // The layer's use of D3D12 Memory Allocator (D3D12MemAlloc.h, D3D12MemAlloc.cpp: AMD's, v3.3.0, as
 // released; LICENSE.txt, NOTICES.txt), as C functions for `mivc_gpu::texheap`.
-//
-// A texture is placed in a piece of a heap of one of three pools of the allocator's: by what the heap
-// may hold (textures that are targets, and those that are not: as the lowest heap tier wants them),
-// and the textures placed on 4 KiB apart from the others (below).
-// The pools have a fixed heap size. That is what keeps the allocator's own budget rule out: in its
-// default pools, and in a pool that sizes its heaps itself, an allocation made while the process is
-// over the system's budget gets a heap of its own before the heaps there are looked at
-// (`CalcAllocationParams`, `AllocateMemory`), so their free space is never taken again and every
-// texture is a heap. A pool with a fixed heap size has no such path. Whether a pool may make a heap
-// is the caller's word (`grow`).
-//
-// A small texture is placed on 4 KiB where the host allows it (`on_4k`): at the default alignment
-// every texture takes a multiple of 64 KiB, and most streamed textures are smaller than that. The
-// allocator asks for it only on its own `CreateResource` path, which would own the texture; here
-// the caller's `AllocateMemory` is given the sizes the device answers. These textures have heaps of
-// their own: tens of thousands of pieces of a few KiB, taken and given back among pieces of
-// megabytes, leave free space in which no large texture fits, and a heap is then made for one with
-// hundreds of megabytes free (a drive as a Series S: 12 heaps made so with 600 to 870 MB free).
-//
-// The piece is the texture's private data, so it goes back to the allocator when the host destroys
-// the texture, whoever held it last.
 #include "D3D12MemAlloc.h"
 
 // {5C2E8E1B-93F4-4B0C-A6D1-3E7F0B2A9C44}
@@ -72,10 +51,6 @@ static const UINT64 SMALL_MOST = 128 << 10;
 
 // What `desc` takes placed on 4 KiB, where that is allowed and is less than `whole` (what it takes
 // at the default alignment): `desc` then names that alignment, as the placed texture's description
-// must. Not for a target (the host allows those only the default) nor a texture of several samples.
-// A host that cannot place on 4 KiB answers with the default alignment, with a size made larger so
-// that it can align the texture itself (vkd3d-proton, where the driver wants more), or with no
-// size: each leaves `desc` as it was.
 static bool on_4k(ID3D12Device* device, D3D12_RESOURCE_DESC* desc, D3D12_RESOURCE_ALLOCATION_INFO* whole) {
     if (whole->SizeInBytes > SMALL_MOST || desc->Alignment != 0 || desc->SampleDesc.Count != 1 ||
         desc->Layout != D3D12_TEXTURE_LAYOUT_UNKNOWN || desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER ||
@@ -135,10 +110,6 @@ static HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DE
 
 // A texture of `asked` in `state`, placed in a piece of a heap; `bytes` is the piece's size. With
 // `grow` its pool may make a heap for it; without, it is placed in the heaps there are, and only
-// where none has room is a heap made all the same (`how` 1: the texture is needed). A texture
-// larger than a heap gets a heap of its own (`how` 2). `how` has 4 added for a texture placed on
-// 4 KiB, and `saved` is what that took less than the default alignment would have. A texture the
-// device said it places on 4 KiB and then does not is placed at the default alignment.
 extern "C" HRESULT mivc_d3d12ma_texture(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DESC* asked,
                                            D3D12_RESOURCE_STATES state, BOOL grow, ID3D12Resource** texture,
                                            UINT64* bytes, UINT32* how, UINT64* saved) {

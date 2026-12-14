@@ -773,8 +773,6 @@ fn parse_smbios_ram_below_rated(data: &[u8]) -> Option<(u16, u16)> {
         }
         // SMBIOS Type 17: Memory Device
         // Offset 0x0C: Size (u16; 0 = empty slot, 0xFFFF = unknown)
-        // Offset 0x15: Speed (rated MT/s, u16)
-        // Offset 0x20: Configured Memory Speed (MT/s, u16, SMBIOS 2.7+)
         if kind == 17 && len >= 0x22 {
             let mem_size = u16::from_le_bytes([data[i + 0x0C], data[i + 0x0D]]);
             let rated = u16::from_le_bytes([data[i + 0x15], data[i + 0x16]]);

@@ -1,10 +1,4 @@
 //! Xbox Series shaders to host shaders.
-//!
-//! An Xbox Series shader is a standard DXBC container ([`dxbc`]). Its `DXIL`
-//! part ([`dxil`]) may carry Xbox additions around the LLVM bitcode: an
-//! `XDAT` table before it indexing blobs after it, among them `xbop`
-//! (compiler options) and the zlib-compressed GFX10 code. The bitcode may use
-//! console-only intrinsics, so the GFX10 code is translated in general.
 
 pub mod bvh;
 pub mod dxbc;
@@ -39,12 +33,6 @@ pub enum ShaderError {
 
 /// The translator's own sources, by which translations kept on disk tell
 /// whether this translator made them (`mivc-gpu` `shader_cache`): a
-/// rebuild that changed no file here keeps them (the fork larp-amd,
-/// 4436f8f1). Every source file of the crate but the data files of the
-/// rules by hash (`emit/by_hash/*.rs` and `emit/sites/table.rs`, the
-/// tables read by the code of `emit::by_hash` and `emit::sites`): each
-/// translation is kept by what of them applies to its program instead
-/// ([`emit::rules_for`]).
 pub fn sources() -> &'static [&'static str] {
     &[
         include_str!("bvh.rs"),

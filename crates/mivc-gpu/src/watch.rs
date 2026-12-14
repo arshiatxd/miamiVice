@@ -1,20 +1,5 @@
 //! Which title memory the title wrote since a host copy took it (decision
 //! 0007, "Copies of title memory"). The runtime reserves title GPU memory
-//! with write watching (`mivc-hle` xmem), so the kernel keeps a dirty bit
-//! per 4 KiB page; asking for a range's written pages also clears them. Host
-//! copies of the same memory can overlap (nested buffers, textures in
-//! buffers), so what one asks is kept here for the others: a journal of
-//! each page's last write, numbered by the asking.
-//!
-//! Physical-page views (xmem's sections) cannot be write-watched. There a
-//! copy leaves each 64 KiB block it took read-only, and our vectored handler
-//! takes the first write to it: it notes the block as written and gives the
-//! write access back. The runtime tells us when it maps or unmaps views
-//! ([`title_memory_remapped`]), which resets their protection. Blocks found
-//! wholly uncommitted are skipped while they remain so; one query can
-//! confirm a whole region, including ordinary reservations between views.
-//!
-//! A system call writing into a guarded block fails (none is known to).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -65,18 +50,12 @@ pub(crate) fn kept() -> bool {
 
 /// Ranges of one submission closer than this are asked about together:
 /// walking the pages between them costs less than another kernel call (a
-/// call that resets written pages costs 30-70 microseconds whatever the
-/// range).
 const AHEAD_GAP: usize = (8 << 20) / PAGE;
 /// The most one asking covers (its answer needs 8 bytes per 4 KiB page).
 const AHEAD_MAX: usize = (1 << 30) / PAGE;
 
 /// Asks the kernel about many ranges `(start, end)` at once, before the
 /// [`writes`] of each: ranges close together are one asking, and `writes`
-/// then answers from the journal until [`ask_ahead_done`]. The world's
-/// submissions refresh thousands of host copies (6,664 askings a frame,
-/// 456 ms, in one run). Ranges that are not write-watched, or lie alone, are
-/// left to `writes`.
 pub(crate) fn ask_ahead(ranges: &[(usize, usize)]) {
     if kept() {
         return;
@@ -133,9 +112,6 @@ pub(crate) fn ask_ahead(ranges: &[(usize, usize)]) {
 
 /// Sorts and merges overlapping or adjacent `[first, last)` page runs in
 /// `ahead` so `ahead_covers` can answer queries in O(log K) via binary search.
-/// Merging is sound because every run in `ahead` was queried under the same
-/// `Journal::ahead_asked` timestamp, so the union of `ahead` is the exact set
-/// of pages whose `Journal::written` entries are current for `ahead_asked`.
 fn normalize_ahead(ahead: &mut Vec<(usize, usize)>) {
     if ahead.len() <= 1 {
         return;
@@ -189,9 +165,6 @@ fn ahead_covers(ahead: &[(usize, usize)], first: usize, last: usize) -> bool {
 
 /// Asks about any non-view byte ranges in `ranges` not yet covered by `ahead`
 /// (already normalized), merging each successful ask into `ahead` immediately
-/// so later ranges covered by the union of earlier asks in the same batch do
-/// not trigger redundant kernel calls. Returns the raw `(first, last)` page
-/// pairs passed to `ask` for `calls::covering` diagnostics.
 fn ask_once_uncovered(
     ahead: &mut Vec<(usize, usize)>,
     ranges: &[(usize, usize)],
@@ -220,10 +193,6 @@ fn ask_once_uncovered(
 
 /// Since the last frame line: the kernel askings that took a millisecond
 /// or more, their microseconds, and the longest asking's. An asking walks
-/// page tables, some ten microseconds for most ranges; in one run the 2,644
-/// askings of a frame took 219 ms in the lines where the pass over the
-/// heap's views ran long, 25-50 ms in the others. These numbers say
-/// whether a few askings wait for something or all of them are slow.
 #[cfg(feature = "diagnostics")]
 static SLOW: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
@@ -256,21 +225,6 @@ pub(crate) fn ask_ahead_done() {
 
 /// A submission asks the kernel once, before its first refresh, about
 /// every range its lists refresh: asks about `ranges` as [`ask_ahead`]
-/// does, and lets that asking stand until [`ask_once_end`].
-///
-/// A submission's refreshes are done in groups, between the title's own
-/// buffer copies (each copy flushes the refreshes recorded before it), and
-/// every group asked the kernel again: 2,644 askings a frame, 70 a
-/// submission. The journal answers all of them from one asking made when
-/// the submission starts (one run, with card buffers: 375-450 ms a frame
-/// against 573-647, the picture unchanged over four minutes).
-///
-/// What changes: memory the title's other threads write while the
-/// submission is being prepared is seen by the next submission's asking,
-/// not by this one's later groups. What this submission's lists read was
-/// written before they were submitted, so before the asking. Our own
-/// writes into title memory while preparing are told to the journal
-/// ([`wrote`]) or end the asking ([`ask_once_end`]).
 pub(crate) fn ask_once(ranges: &[(usize, usize)]) {
     let _zone = mivc_tracy::zone!("write watch: one asking");
     ask_once_end();
@@ -284,9 +238,6 @@ pub(crate) fn ask_once(ranges: &[(usize, usize)]) {
     }
     // `ask_ahead` leaves a range that lies alone to `writes`, which asks
     // once per flush: with one asking for the submission that was every
-    // such range asked again at each of its 70 flushes (one run: 2,300
-    // askings a frame with the switch on, as without it). They are asked
-    // here, once; what is not write-watched stays with `writes`.
     let mut ahead = std::mem::take(&mut j.ahead);
     let added = ask_once_uncovered(
         &mut ahead,
@@ -416,9 +367,6 @@ fn ask_kernel(j: &mut Journal, first: usize, last: usize) -> bool {
 
 /// What [`writes`] would say of `[start, end)` from the journal alone, if
 /// the range lies in one asked ahead ([`ask_ahead`], [`ask_once`]): the
-/// pages written since tracking began and the asking that last found each
-/// written, with the number of the asking that stands (as [`writes`] gives
-/// it). `None` if the kernel would have to be asked.
 pub(crate) fn asked(start: usize, end: usize) -> Option<(u64, Vec<(usize, u64)>)> {
     let (first, last) = (start / PAGE, end.div_ceil(PAGE));
     let j = journal_read();
@@ -428,9 +376,6 @@ pub(crate) fn asked(start: usize, end: usize) -> Option<(u64, Vec<(usize, u64)>)
 
 /// The pages of `[start, end)` (whole pages) as last written, for pages
 /// written since tracking began: `(page number, asking)` in page order, and
-/// this asking's number, which is higher than any in the list but those the
-/// kernel just reported. `None` if the memory is neither write-watched nor
-/// view memory, which is guarded.
 pub(crate) fn writes(start: usize, end: usize) -> Option<(u64, Vec<(usize, u64)>)> {
     let _zone = mivc_tracy::zone_fine!("write watch: writes in a range");
     use windows_sys::Win32::System::Memory::GetWriteWatch;
@@ -545,11 +490,6 @@ struct Guards {
     absent: BTreeSet<usize>,
     /// Other addresses of guarded blocks' bytes, made read-only with them:
     /// alias block → the guarded blocks whose bytes it shows. The title
-    /// maps some physical pages twice and writes them through the other
-    /// address (Bink decodes its video planes 0x600000000 below the
-    /// textures the GPU samples); guarding only the texture's address saw
-    /// none of those writes, and the planes changed only at the hash every
-    /// eighth frame (three decode slots shown in turn, two of them stale).
     alias: BTreeMap<usize, BTreeSet<usize>>,
     /// Guarded block → its alias blocks (the reverse of `alias`).
     alias_of: BTreeMap<usize, BTreeSet<usize>>,
@@ -565,17 +505,6 @@ struct Guards {
 
 /// How long a block the title writes again soon after it was guarded is
 /// left open (`MIVC_GUARD_HOT=<ms>`; 20 under Wine unless set, off
-/// elsewhere; `0`: off). Ported from the Darner fork (`DARNER_GUARD_HOT`,
-/// commit de5c6f678): a write fault that opens a block within that time of
-/// its guarding makes it rest that long unguarded. Meanwhile every
-/// guarding of a range holding it reports it written (it is not clean), so
-/// its copy takes it at every refresh: no write is missed, with no fault and
-/// no change of protection. Under Wine both cost far more than on Windows
-/// (a fault is a signal, and each protection change waits for Wine's one
-/// lock over the address space); the prologue's streaming makes thousands a
-/// second. Measured there (RTX 5070 Ti, Proton): frames over 70 ms 331 ->
-/// 286 with 20 ms, the frame rate after it unchanged; 50 ms cut as many
-/// but cost 1.4 fps.
 fn hot() -> Option<std::time::Duration> {
     static HOT: std::sync::OnceLock<Option<std::time::Duration>> = std::sync::OnceLock::new();
     *HOT.get_or_init(|| {
@@ -604,50 +533,17 @@ static GUARDS: Mutex<Guards> = Mutex::new(Guards {
 
 // The other addresses of a guarded block's bytes. The title shows some
 // physical pages at more than one address and writes them through one the
-// copy did not take (see [`Guards::alias`]); the runtime's own writes into
-// physical pages are told at every address they show at (`mivc-hle`
-// xmem `written`), so only the title's threads' writes are in question.
-// Every other address of a guarded block is made read-only too, and a
-// write through one faults and marks the block written
-// ([`protect_aliases`]): one more protection change per alias when the
-// block is guarded, and per alias when it is written.
 
 /// A page shown at more addresses than this is guarded at the address a
 /// copy took alone (the fork larp-amd's bound, c6dc4d8c:
-/// the title shows one page wherever it has nothing, at thousands of
-/// addresses, and guarding all of them would be thousands of protection
-/// changes for a page nothing writes).
 pub(crate) const MANY_VIEWS: usize = 64;
 
 /// Diagnostics, since the start: blocks found to have other views when
 /// they were guarded (those views were made read-only), guarded blocks
-/// noted written because a view of their bytes was mapped
-/// ([`views_mapped`]), and pages left to one view because they have more
-/// than [`MANY_VIEWS`].
 pub(crate) static ALIASES: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
 /// Whether block `block` is known view memory: memory found to be a view
 /// stays known as one until the runtime changes its mapping.
-///
-/// Physical-page views cannot be write-watched, so every asking of the
-/// kernel about one fails, and a failing asking costs as much as one that
-/// answers: under Wine it waits for the lock over the process's memory map,
-/// which the title's changes of mapping hold (about a millisecond each in
-/// the world, `crate::vmcalls`). A texture in view memory was asked about
-/// twice before its guards were looked at (`texture.rs`: `writes(.., false)`
-/// then `writes(.., true)`), at every submission that samples it; a
-/// submission's one asking split runs holding a view in halves until they
-/// failed alone. So a range whose first block is a known view
-/// goes straight to the guards (or is answered "not write-watched"), and is
-/// left out of the askings ahead; nothing else changes: the guards decide
-/// what was written, as they did after the failing askings.
-///
-/// What is known: blocks a guarding took as a view (by the guards' own
-/// notes, or `is_view`), and blocks the guards hold read-only or absent.
-/// What forgets: [`title_memory_remapped`] over the block. If a block known
-/// as a view became write-watched memory without the runtime telling us, it
-/// is guarded instead of watched: writes by the title's threads still fault
-/// and are noted, and the kernel's are opened by [`kernel_write_begins`].
 fn known_view(g: &Guards, block: usize) -> bool {
     g.views.contains(&block) || g.protected.contains(&block) || g.absent.contains(&block)
 }
@@ -793,10 +689,6 @@ fn guard(start: usize, end: usize) -> Option<Vec<usize>> {
     let _zone = mivc_tracy::zone_fine!("guards: guard a range");
     // A range whose first block the guards hold already (read-only by our
     // hand, or noted absent) is a view: no question to Windows. The
-    // question walks the page tables to the end of the pages that share the
-    // first one's state, and a guarded view is one long run of read-only
-    // pages: 0.6 ms for the title's 174 MB heap, 16 times a frame, and most
-    // of the 68 ms a frame of "guards".
     let (first, last) = (start / BLOCK, end.div_ceil(BLOCK));
     let mut g = guards();
     let mut in_views = g.views.contains(&first);
@@ -828,8 +720,6 @@ fn guard_view_locked(g: &mut Guards, first: usize, last: usize) -> Vec<usize> {
     let mut written = Vec::new();
     // Nearly all blocks queried per frame (~150,000) are clean: extract only
     // the missing (dirty) runs in one sequential BTree leaf scan — zero heap
-    // allocation when all blocks are clean, and O(dirty runs) space & work
-    // instead of cloning every clean block when a few blocks are dirty.
     let dirty_runs = missing_runs(&g.clean, first, last);
     if dirty_runs.is_empty() {
         // Nothing written, mapped or new since the range was last taken.
@@ -905,15 +795,6 @@ fn faulted(g: &mut Guards, block: usize) {
 
 /// Whether `[start, end)` is view memory. The title's views lie in
 /// placeholders, mapped and unmapped block by block as it streams, so a
-/// range can begin in a block that is not mapped right now: the first
-/// pages of the range that are there decide. A range with nothing there
-/// counts as a view (its blocks are noted absent, and looked at again when
-/// the runtime maps them).
-///
-/// Looking at the first address only took such a range for "not a view":
-/// its copy was marked not watched for good and copied whole at every
-/// refresh, around its unmapped pages (one run: 300 such ranges, 570 MB
-/// copied a frame for them, 255 copies a frame reading around holes).
 fn is_view(start: usize, end: usize) -> bool {
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEM_MAPPED, MEMORY_BASIC_INFORMATION, VirtualQuery,
@@ -986,17 +867,12 @@ fn protect(g: &mut Guards, from: usize, to: usize) {
 
 /// The runtime mapped a view at `[at, at + len)` of bytes that other views
 /// show (`crate::titleviews::title_memory_view`): it is read-write, so a guarded
-/// block at another address of the same bytes can be written through it
-/// unseen. Such blocks are noted written (no protection changes: they stay
-/// read-only, and their next check reports them and guards the new view).
 pub(crate) fn views_mapped(at: usize, len: usize) {
     if len == 0 {
         return;
     }
     // The guards' lock, then the views' (the order `protect_aliases`
     // takes them in). With no block noted clean there is none to note
-    // written: a frame reset maps some 28,000 views, of 5 to 33 or more
-    // blocks each, whose aliases are not looked up then.
     let mut g = guards();
     if g.clean.is_empty() {
         return;
@@ -1012,27 +888,6 @@ pub(crate) fn views_mapped(at: usize, len: usize) {
 
 /// Whether every block of `[at, at + len)` is one we made read-only
 /// ourselves ([`protect`]: a `VirtualProtect` to `PAGE_READONLY` that
-/// succeeded, so all its pages were committed, and no guard page or other
-/// protection of the title's is left on them) and that has not been
-/// remapped since: [`title_memory_remapped`] takes a block off before the
-/// runtime changes its mapping, under a [`title_memory_remapping`] that a
-/// caller holding [`title_memory_reading_now`] over the range excludes.
-/// Opening a block ([`open_into`]) takes it off before making it
-/// read-write. So while the caller holds that reading, the bytes can be
-/// read in place with no fault and no side effect (`crate::safecopy`).
-///
-/// What it assumes, as the guards do: the title changes the protection of
-/// view memory only through the runtime (no protection call of the title's
-/// on a guarded block: one would already break the guards).
-///
-/// Not if the guards' lock is held (by this thread, or another): the
-/// caller reads through the kernel.
-///
-/// 0 if it is; else why not: 1 the guards'
-/// lock is held, 2 some block is view memory the guards know but not
-/// read-only by us now (open for writing, absent, an alias), 3 some block
-/// is memory the guards do not keep (write-watched heaps, windows outside
-/// title memory, anything else).
 pub(crate) fn read_only_why(at: usize, len: usize) -> u8 {
     if len == 0 {
         return 3;
@@ -1156,15 +1011,6 @@ fn open(g: &mut Guards, start: usize, end: usize) -> bool {
 
 /// Before our writes into title memory at `ranges` (address, length), all
 /// their guarded blocks are given write access back together, one
-/// protection change per run of adjoining blocks across all of them; the
-/// `writing` of each that follows then finds nothing to open.
-///
-/// What shaders wrote goes back by 64 KiB piece (927 pieces a frame in
-/// one run); opened piece by piece, each protection change waited for the lock
-/// over the process's memory map that the title's changes of mapping hold
-/// under Wine (`crate::vmcalls`). What it costs: a piece opened ahead whose
-/// bytes turn out to need no write counts as written at its copy's next
-/// refresh, which then copies it once more.
 pub(crate) fn opening(ranges: impl Iterator<Item = (usize, usize)>) {
     // What shaders wrote goes back there: not final any longer
     // (`crate::finals`).
@@ -1225,10 +1071,6 @@ fn open_into(g: &mut Guards, start: usize, end: usize, to_open: &mut Vec<usize>)
             opened = true;
         }
         // Written: its aliases need no guard until it is guarded again.
-        // Leaving them guarded for a write of ours at the block's own
-        // address made the relay's protection changes fewer (one run: about
-        // 7,000 a frame to 2,000-2,900) but their time did not fall: the
-        // calls it saved were the cheap ones.
         opened |= release_aliases(g, block) > 0;
     }
     opened
@@ -1273,9 +1115,6 @@ fn set_blocks(from: usize, to: usize, protection: u32) -> bool {
 
 /// Before our own write into title memory `[at, at + len)` through the
 /// kernel (which does not fault into our handler): opens its guarded blocks
-/// ([`write_begins`]). The consumers are told ([`write_told`]) when what it
-/// returns is dropped, so it is held until the bytes are in, whole or in
-/// part.
 #[must_use]
 pub(crate) fn writing(at: usize, len: usize) -> Writing {
     write_begins(at, len);
@@ -1294,8 +1133,6 @@ impl Drop for Writing {
 
 /// What has to come before a write of ours into title memory `[at, at +
 /// len)`: what is final there stops being so, and its guarded blocks are
-/// opened. It tells no consumer of the bytes: [`write_told`] does, once they are
-/// in.
 fn write_begins(at: usize, len: usize) {
     // Not final any longer (`crate::finals`): the guards see this write.
     crate::finals::written(at, len, false);
@@ -1309,9 +1146,6 @@ fn write_begins(at: usize, len: usize) {
 
 /// A write of ours into title memory `[at, at + len)` is done (after
 /// [`write_begins`]): the consumers that take the bytes at their own pace
-/// are told. Each reads title memory when it acts, so told before the bytes
-/// are in, one that acts meanwhile takes them half written and nothing
-/// tells it again.
 fn write_told(at: usize, len: usize) {
     // Textures of the title's events (`crate::texevents`) there: counted, and
     // uploaded again.
@@ -1320,19 +1154,6 @@ fn write_told(at: usize, len: usize) {
 
 /// [`writing`] and then our own write `write` into title memory `[at, at +
 /// len)` (`crate::host::write_mapped` of what shaders wrote), with the
-/// guards' lock held from the opening until the bytes are in. `write` may
-/// store only runs of the range (`crate::shadow`'s merge of what the card
-/// changed): the range is what is told and opened, once.
-///
-/// Between the two another thread's guarding ([`guard`]: a refresh, the
-/// submission's asking) could find the blocks just opened, report them
-/// written, and make them read-only again, before our bytes went in.
-/// Under Wine the write (a read of our own process into the title page,
-/// which checks the page is writable first) then failed, piece by piece,
-/// and what the shaders wrote never reached title memory; on Windows the
-/// kernel's write goes through a read-only page and no guard sees it, so
-/// the copies that took the block before it keep the old bytes. Either
-/// way for good: the block stays clean.
 pub(crate) fn our_write<R>(at: usize, len: usize, write: impl FnOnce() -> R) -> R {
     // What shaders wrote, put back: not final any longer
     // (`crate::finals`; a title copy done here was told so already).
@@ -1357,8 +1178,6 @@ pub(crate) fn our_write<R>(at: usize, len: usize, write: impl FnOnce() -> R) -> 
 
 /// Before the runtime writes title memory `[at, at + len)` (a file read into
 /// it, a storage read and its decode into the destination): the guarded
-/// blocks are opened and nothing is told yet. [`kernel_wrote`] follows when
-/// the bytes are in.
 pub fn kernel_write_begins(at: usize, len: usize) {
     write_begins(at, len);
 }
@@ -1371,25 +1190,6 @@ pub fn kernel_wrote(at: usize, len: usize) {
 
 // Reads of title memory in place and changes of its mapping keep apart
 // where their bytes meet.
-//
-// The runtime does not change a mapping in one step. To unmap one page of
-// a view it unmaps the whole view and maps what stays again
-// (`xmem.rs` `unmap`), and a view it maps is a reservation until the next
-// call commits it (`map`, then `commit`). For that moment pages the title
-// never gave up are "reserved, never committed", and a thread reading
-// them in place takes an access violation: two runs, in a read of
-// a texture's memory that had asked whether it was all mapped and been
-// told yes. Asking cannot help; not changing the mapping while such a read
-// is under way does.
-//
-// Only where their bytes meet, not whatever memory each touches: with one
-// lock over all of title memory each read in place waited for every
-// change of mapping anywhere, and each change for the read under way.
-// While the world streams in the title changes mappings 650-1,100 times a
-// frame, many a page at a time (`XMemMapPhysicalPagesScatter` maps each
-// page on its own). With the one lock the refreshes waited 203 ms of an 801
-// ms frame for title memory to hold still; holding only the bytes touched,
-// 0 ms of a 486 ms frame (medians, a pair of runs).
 
 /// Reads of title memory in place under way, and changes of its mapping,
 /// by the bytes they touch.
@@ -1472,14 +1272,6 @@ pub(crate) static REMAPS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync
 
 /// Since the last frame-rate line: views of title memory mapped and the
 /// pages they show, views taken away and their pages, of those the views
-/// taken away for a part of them only (the rest mapped again) and the
-/// pages mapped again; then the faults of title threads in such a view's
-/// gap, waited out and run again, and those that found the change ended
-/// and the address mapped again ([`install_gap`]); then the views that
-/// ended where the next page was of another section, where it was not at
-/// the next place of the same section, and the pages mapped one by one
-/// for lying over placeholders that could not be joined; then the views
-/// taken away to be mapped again as part of a longer one.
 pub(crate) static VIEW_CALLS: [std::sync::atomic::AtomicU64; 12] = [const { std::sync::atomic::AtomicU64::new(0) }; 12];
 /// The lowest and the end of the highest address a change of mapping ever
 /// held: a fault outside is not a gap's.
@@ -1540,15 +1332,6 @@ thread_local! {
 
 /// Windows cannot cut a mapped view: to change one page of a view of
 /// several, the runtime takes the whole view away and maps the rest again
-/// where it was, and for that moment the rest is not mapped either. On
-/// the console those pages never stop being mapped. A thread that touches
-/// one of them in the gap faults; this handler waits until the change over
-/// the address has ended and has the instruction run again. The change may
-/// have ended before the handler looks (the fault takes its time to get
-/// here; one run died of a read whose page was mapped again by then):
-/// an address inside what changes ever held that can be read, or written,
-/// now is run again too. Anything else is not ours and goes on to the
-/// next handler.
 fn install_gap() {
     use windows_sys::Win32::Foundation::{EXCEPTION_ACCESS_VIOLATION, NTSTATUS};
     use windows_sys::Win32::System::Diagnostics::Debug::{
@@ -1614,15 +1397,6 @@ impl Drop for Remapping {
 
 /// The runtime is about to map, unmap or move physical pages of title
 /// memory `[at, at + len)`: until what it returns is dropped, no read of
-/// those bytes in place is under way and none begins
-/// ([`title_memory_reading`]). Taken around the whole change, the unmapping
-/// and the mapping again, over all the bytes whose mapping it changes.
-///
-/// The caller (`mivc_hle` `XMemMapPhysicalPages`) holds its mapping table
-/// across this wait, so one change waiting for a reader holds up every
-/// other mapping call; the time spent here shows as "ms of them waiting for
-/// reads in place" in the mapping line of the frame report. The comment at
-/// the call has the steps that lift it.
 pub fn title_memory_remapping(at: usize, len: usize) -> Remapping {
     use std::sync::atomic::Ordering::Relaxed;
     install_gap();
@@ -1659,8 +1433,6 @@ pub struct Reading(#[allow(dead_code)] Span);
 
 /// For reading title memory `[at, at + len)` in place: until what it
 /// returns is dropped, the runtime changes no mapping of those bytes, so
-/// memory found mapped stays mapped. Not to be taken twice by one thread,
-/// nor held across anything that maps title memory.
 pub fn title_memory_reading(at: usize, len: usize) -> Reading {
     let end = at.saturating_add(len);
     let mut s = spans();
@@ -1694,12 +1466,6 @@ pub fn title_memory_remapped(at: usize, len: usize) {
 
 /// The runtime takes the view over title memory `[at, at + len)` away and
 /// maps the same pages again at the same addresses, as a part of another
-/// view (Windows cannot cut a mapped view or make one longer: to change a
-/// page beside these the runtime takes their view away whole). What the
-/// bytes show does not change, for the title or for the card: no placed
-/// texture arrives or goes. Only the protection is the new view's, read-write: the
-/// guards there are given up, and the views the runtime told us of are
-/// forgotten until it tells them again. Called before the view goes.
 pub fn title_memory_view_again(at: usize, len: usize) {
     unguarded(at, len);
 }
@@ -1829,11 +1595,6 @@ fn install() {
         let mut g = guards();
         // A block read-only only to name its writer ([`observe`]): it has
         // its protection back; a guard on it is still opened below. Under
-        // the guards' lock, which `observe` holds while it makes blocks
-        // read-only: asked before it, a thread that waited here for the lock
-        // found the block made read-only again behind its answer, by a
-        // refresh that followed another thread's write to the same block,
-        // and passed the fault on as the title's own.
         #[cfg(feature = "diagnostics")]
         let observed = unobserve(at, at + 1);
         if open(&mut g, at, at + 1) {
@@ -1874,19 +1635,11 @@ fn install() {
 
 /// Diagnostics, with `crate::writers::observing`: blocks of write-watched
 /// memory made read-only after a refresh took them, with the protection
-/// they had, only so that the first write to each is a fault whose writer
-/// can be named. Nothing a copy holds depends on them.
 #[cfg(feature = "diagnostics")]
 static OBSERVED: Mutex<BTreeMap<usize, u32>> = Mutex::new(BTreeMap::new());
 
 /// A refresh asked about title memory `[start, end)`: with
 /// `crate::writers::observing`, its blocks that are not view memory (which
-/// has its guards) are made read-only until their next write.
-///
-/// A write the kernel makes for the title into such a block fails, as into
-/// a guarded one; the runtime's own are announced ([`writing`]), and one
-/// that races a refresh on another thread can still find the block
-/// read-only again.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn observe(start: usize, end: usize) {
     use windows_sys::Win32::System::Memory::{PAGE_READONLY, PAGE_READWRITE, VirtualProtect};

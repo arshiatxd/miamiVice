@@ -1,15 +1,5 @@
 //! XMA2, the console's hardware audio codec: mono or stereo WMA Pro frames of
 //! 512 samples per channel, packed into 2048-byte packets.
-//!
-//! A packet starts with a 32-bit header (MSB first): the number of frames
-//! that begin in it (6 bits), the number of bits that finish the previous
-//! frame before the first new one (15), metadata (3) and how many packets of
-//! other streams follow before this stream's next packet (8). Every frame
-//! starts with its length in bits (15) and ends with a "more frames" bit.
-//!
-//! The frame decoder follows FFmpeg's `wmaprodec.c` (LGPL-2.1-or-later, used
-//! under GPL-3.0-or-later) restricted to what XMA needs: at most two
-//! channels, four subframe sizes (512 down to 128), no LFE channel.
 
 mod tables;
 
@@ -486,11 +476,6 @@ fn log2(v: usize) -> u32 {
 
 /// Half-length inverse MDCT as FFmpeg defines it (`av_tx` MDCT, inverse):
 /// `n` coefficients to the middle `n` samples of the 2n-sample window,
-/// negated and scaled by `scale`. Computed as a DCT-IV through an
-/// n/2-point complex FFT.
-///
-/// The rotations come from [`Rotations`], built once per subframe size, so
-/// a subframe costs no sines or cosines and no allocation.
 fn imdct_half(input: &[f32], out: &mut [f32], scale: f32) {
     let n = input.len();
     if n < 2 {
@@ -610,10 +595,6 @@ fn imdct_half_inner(
 
 /// Everything [`imdct_half`] needs for one size `n` that does not depend on
 /// the coefficients: the pre-rotation `exp(-iπk/n)` and post-rotation
-/// `exp(-iπ(4k+1)/4n)` of each of the n/2 FFT points, the FFT's bit-reversed
-/// order and its butterfly rotations. Each value is computed with the same
-/// expression (for the butterflies the same running product) the transform
-/// used to work out on every call, so it gives the same bits.
 struct Rotations {
     pre_re: Vec<f64>,
     pre_im: Vec<f64>,
@@ -992,8 +973,6 @@ impl Decoder {
 
     /// What this decoder carries into its next frame, for a stream that
     /// goes on in another decoder (the console's XMA contexts of one voice
-    /// chain through an overlap buffer): each channel's last block length
-    /// and the half frame of overlap still to be added to.
     pub fn carry(&self) -> Carry {
         let mut samples = Vec::with_capacity(FRAME_SAMPLES / 2 * self.channels);
         for i in 0..FRAME_SAMPLES / 2 {
@@ -1599,8 +1578,6 @@ mod tests {
 
     /// A frame that crosses a packet where no frame begins (a full
     /// continuation) and ends in another such packet, followed by padding: the
-    /// next frame is the first one of the next packet that has frames, not the
-    /// padding the frame ended in.
     #[test]
     fn the_frame_after_continuation_packets_starts_in_the_next_packet_with_frames() {
         let mut data = vec![0u8; 4 * PACKET_BYTES];
@@ -1897,10 +1874,6 @@ mod tests {
 
     /// What a hand-built stereo frame decodes to, pinned in source: the
     /// other decode tests check sizes and that noise does not panic, so a
-    /// wrong scale, quantiser step or stereo transform still passed them.
-    /// The second decode of the frame is a whole one (the first overlaps
-    /// silence). Its channels are compared by their energy and a few
-    /// samples, with room for float rounding.
     #[test]
     fn a_stereo_frame_decodes_to_its_pinned_samples() {
         let (mut decoder, frame, bits) = stereo_frame();
@@ -2127,9 +2100,6 @@ mod tests {
 
     /// `packets` packets of one stream: back-to-back frames of noise after
     /// their length fields, 300 to 4299 bits long (so every packet but the
-    /// last has a frame start, and at most 55 do), then padding of ones.
-    /// The headers count the frames that begin in each packet. Also gives
-    /// the number of frames.
     fn noise_stream(noise: &mut Noise, packets: usize, density: usize) -> (Vec<u8>, usize) {
         const PAYLOAD: usize = PACKET_BITS - HEADER_BITS;
         let mut data = noise.bytes(packets * PACKET_BYTES, density);
@@ -2165,9 +2135,6 @@ mod tests {
 
     /// Packets of noise, streams of frames of noise, and such streams with
     /// headers and bits damaged: walking the frames from the first packet
-    /// and decoding each, mono and stereo, gives a frame of samples per
-    /// frame and ends within the frames the buffer can hold (each is over
-    /// 15 bits and the walk only moves on).
     #[test]
     fn noise_packets_walk_and_decode() {
         let mut noise = Noise(0x2545_f491_4f6c_dd1d);
@@ -2248,8 +2215,6 @@ mod tests {
 
     /// Bit counts past the end of a frame's data, up to `usize::MAX`: the
     /// decoding ends, with a frame of samples. A stereo tile header that ran
-    /// out of data used to loop on the zeros past it for good (found by
-    /// this test).
     #[test]
     fn noise_frames_with_bit_counts_past_the_data() {
         let mut noise = Noise(0xd1b5_4a32_d192_ed03);
@@ -2320,8 +2285,6 @@ mod tests {
 
     /// Walks and decodes saved input buffers (`MIVC_XMA_STREAMS=<dir>` of
     /// `*.xma` files with their `*.ctx` context words, made outside the
-    /// repository): the frames walked from the first packet must be the
-    /// frames the packet headers count, and every frame must decode.
     #[test]
     #[ignore = "needs streams outside the repository"]
     fn walks_saved_streams() {
@@ -2367,8 +2330,6 @@ mod tests {
 
     /// Decodes a stream's packets and compares with a reference decode of
     /// the same file (16-bit PCM): `MIVC_XMA_REFERENCE=<dir>` holding
-    /// `mono.xmadata`/`mono.ref` and `stereo.xmadata`/`stereo.ref` (made
-    /// outside the repository).
     #[test]
     #[ignore = "needs reference files outside the repository"]
     fn matches_a_reference_decoder() {

@@ -1,16 +1,5 @@
 //! The submit path's zones in the profiler (builds that are its client,
 //! `mivc_tracy::ON`; nothing otherwise): the title's queue calls and
-//! present, the frame event wait, the layer's places around a submission
-//! ([`enter`]), the stages of a submission one after another inside it
-//! ([`submission`], [`to`]), and the waits and host calls inside those
-//! ([`within`], [`host`]).
-//!
-//! A place entered is a zone until its guard goes; a stage is a zone from
-//! its [`to`] until the next one or the end of the place it is in. A place
-//! entered inside a stage is a zone inside the stage's, its own stages end
-//! with it, and the stage goes on after it: zones end in the order they
-//! began.
-//! A reader of the trace finds the frames by "the title's present".
 
 use std::cell::RefCell;
 use mivc_tracy::Zone;

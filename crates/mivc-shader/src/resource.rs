@@ -1,16 +1,5 @@
 //! Resource tracking (decision 0003): where each descriptor a program uses
 //! comes from, in terms of the root signature.
-//!
-//! Root parameters arrive in user SGPRs ([`RootParam`]): a descriptor table
-//! as the 32-bit heap address of its range (the code sets the high half to
-//! 0), a root descriptor as a 64-bit buffer address, root constants as
-//! themselves. A root signature with dynamic resources (SM 6.6) adds the
-//! 32-bit base addresses of both heaps; a descriptor is then loaded from
-//! one of them at an index the code computes (from a root constant, say). The code loads table descriptors from heap memory with
-//! `s_load_dword*`, and builds a buffer descriptor around a root
-//! descriptor's address itself. Each descriptor operand and each scalar
-//! memory address is traced through the SSA values back to those
-//! parameters, by data flow: copies, phis that agree, and additions.
 
 use crate::ShaderError;
 use crate::gfx10::{Fields, NULL, Operand};
@@ -40,10 +29,6 @@ pub const CODE: usize = usize::MAX;
 
 /// [`Address::param`] of title memory at an address no root parameter
 /// gives: one the code computes from root constants, reads out of a
-/// descriptor or loads from other memory (compute programs only: the
-/// ray-tracing structure builder and the programs that walk its
-/// structures). Offset and computed term are not used: lowering takes the
-/// 64-bit address from the instruction's operands.
 pub const MEMORY: usize = usize::MAX - 1;
 
 /// The reasons an address traces to no root parameter for which the
@@ -78,8 +63,6 @@ pub enum Source {
     Select { scc: Value, args: Vec<Source> },
     /// Dwords `first..` of what the vector load at `load` (`global_load_*`)
     /// reads, each lane at its own address (see [`Resources::scalar`]); the
-    /// dwords past that load come from loads of the bytes that follow. A
-    /// descriptor that differs between lanes.
     Fetched { load: Site, first: u8 },
     /// Picked per lane by `v_cndmask_b32` reading the lane mask whose low
     /// dword is `mask`: the source where the lane's bit is set, then where it
@@ -87,9 +70,6 @@ pub enum Source {
     Lanes { mask: Value, args: Vec<Source> },
     /// Per-lane dwords chosen by control flow (VGPRs joined where lanes
     /// that took different paths meet): one source per predecessor of
-    /// `block`, in [`crate::ir::Block::preds`] order, `None` on an edge no
-    /// lane that accesses the descriptor takes. A descriptor that differs
-    /// between lanes.
     LanePhi {
         block: usize,
         args: Vec<Option<Source>>,
@@ -163,9 +143,6 @@ pub struct Resources {
 pub enum BvhNodes {
     /// A buffer of the host: the descriptor is loaded from a table (it is
     /// among [`Resources::descriptors`]), and node pointers count from the
-    /// buffer's start. Its flags are not known to the shader: boxes are
-    /// sorted and triangles return barycentrics, as every descriptor
-    /// the title builds asks.
     Resource,
     /// Title memory by address: the code makes the descriptor from numbers
     /// (the title: the whole address space, or one structure's address in
@@ -175,11 +152,6 @@ pub enum BvhNodes {
 
 /// Waterfall loops over descriptors that differ between lanes: each pass
 /// reads the first active lane's descriptor with `v_readfirstlane_b32`,
-/// compares it with every lane's own (`v_cmp_eq`), and runs the access with
-/// the lanes that match. Their accesses take each lane's own descriptor
-/// ([`Source::Fetched`], [`Source::Lanes`]), so the first lane's dwords are
-/// each lane's own too: the compares hold in every lane and one pass serves
-/// all lanes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Waterfall {
     /// The compares, true in every lane.
@@ -194,10 +166,6 @@ pub struct Waterfall {
 
 /// Traces every descriptor and scalar address of `p`, which runs as
 /// `stage`, to the root parameters in `layout`. Fails on the first one it
-/// cannot trace. `lanes`, `p` as one lane runs it, tells which paths the
-/// lanes that access a per-lane descriptor took and which writes they ran;
-/// without it, per-lane descriptors chosen by control flow are refused and
-/// per-lane writes are taken to run in every lane.
 pub fn track(
     p: &Program,
     layout: &[RootParam],
@@ -255,11 +223,6 @@ pub fn track(
                 Fields::Image { rsrc, .. } if inst.name().starts_with("image_bvh") => {
                     // The ray and node test names no texture. A descriptor
                     // whose flag dwords the code sets as numbers and whose
-                    // type is a ray-tracing structure is a range of title
-                    // memory (the title: all of it, or from one structure's
-                    // address on), and the node's address is among the
-                    // operands; any other descriptor must be a resource of
-                    // the host.
                     let word = |k: u8| match *rsrc {
                         Operand::Scalar { code, dwords } if k < dwords => {
                             inst.read(Reg::S(code + k)).map(|v| t.origin(v))
@@ -355,13 +318,6 @@ pub fn track(
     }
     // Unproven, an offset read stays the first lane's (one uniform entry),
     // which is what the hardware reads outside a waterfall loop.
-    // On Windows AMD RDNA 1 (`MIVC_PS_KEEP_WATERFALL`), keep the console's own
-    // bounded waterfall loops in pixel shaders so `amdxc64.dll` never emits a
-    // WQM waterfall loop for `createHandleFromHeap(..., nonUniformIndex=true)`.
-    // Note: keeping the per-lane loop means implicit-LOD texture samples run
-    // inside a loop where other lanes of the quad may already have exited; by
-    // strict DXIL rules screen-space derivatives are undefined there, though
-    // the Windows RDNA 1 driver handles it in practice and avoids the hang.
     if !(stage == HwStage::Ps && crate::emit::ps_keep_waterfall_enabled()) {
         for (block, (accesses, mut reads, loads)) in offset_at {
             reads.sort_unstable();
@@ -685,9 +641,6 @@ impl<'a> Tracer<'a> {
         }
         // Paths that each add an index to a table in the code and meet before one
         // load: the join itself is the computed term. Lowering gives every
-        // `s_getpc_b64` its own offset in the code as its value, so the join is the
-        // byte in the code whichever table a path took ([`Self::address`] adds no
-        // base to it).
         if let Some(pc) = self.code_join(v) {
             return Sum {
                 base: Some(pc),
@@ -697,12 +650,6 @@ impl<'a> Tracer<'a> {
         }
         // An address computed in VGPRs and taken from the first lane (a
         // table in the code indexed by a value held per lane, or a table
-        // offset held per lane, the console's waterfall): the sum of what
-        // the lanes hold. Loads at one offset in different loops (each with
-        // its own `v_readfirstlane_b32`) then have one address, which is
-        // what tells lowering that they read one descriptor. With
-        // `read_first_lane` a first-lane read of an index alone stays the
-        // computed term ([`Self::first_lane_offset`]).
         if let Some(lane) = self.first_lane(v) {
             let per_lane = self.sum(self.vorigin(lane));
             return if per_lane.base.is_some() || !self.read_first_lane.get() {
@@ -731,10 +678,6 @@ impl<'a> Tracer<'a> {
 
     /// For a join `v` whose every incoming value adds to an `s_getpc_b64` low
     /// dword: the first of those (one level of joins only). The paths may add
-    /// to different ones: two tables in the code, one picked by control flow
-    /// (the title's fog reconstruction reads its sample offsets from
-    /// one of two tables, by the sample's number; refused, the lit frame was
-    /// multiplied by a fog transmittance nothing had written).
     fn code_join(&self, v: Value) -> Option<Value> {
         let (b, i) = self.phis[v.0 as usize]?;
         let mut base = None;
@@ -951,8 +894,6 @@ impl<'a> Tracer<'a> {
     fn address(&self, lo: Term, hi: Term, extra: Sum) -> Result<Address, &'static str> {
         // The high half as the lanes that read through the address hold
         // it, where that is a constant or what a register held on entry
-        // (the code clears a table address's high half inside a branch
-        // and uses the address after the join).
         let hi = match self.live(hi) {
             t @ Term::Const(_) => t,
             Term::Value(v) if self.inputs[v.0 as usize].is_some() => Term::Value(v),
@@ -1225,13 +1166,6 @@ impl<'a> Tracer<'a> {
 
     /// The one edge into the join `block` that lanes satisfying `known`
     /// can have taken, if the lanes' paths ([`Structured`]) rule out every
-    /// other: the console compiler loads a descriptor (or clears an
-    /// address's high half) inside a branch that skips code when no lane
-    /// is left for it, and uses it after the join, where only lanes that
-    /// ran the branch are left (the title's
-    /// `CS_Alpha_Schedule`: the registers' values from before the branch,
-    /// which the join also sees, are what a wave with no such lane holds).
-    /// None at loop headers and without the lanes' paths.
     fn only_edge(&self, block: usize, known: &mut Known) -> Option<usize> {
         let lanes = self.lanes?;
         let preds = &self.p.blocks[block].preds;
@@ -1351,9 +1285,6 @@ impl<'a> Tracer<'a> {
             Ok(args) => Ok(Source::Phi { block, args }),
             // An edge holds no descriptor. With only one edge the lanes
             // that read the descriptor can have come by, it is what the
-            // registers hold on that one (a wave that took another edge
-            // has no lane left that reads it), if that can be named where
-            // it is read.
             Err(e) => {
                 let only = self
                     .only_edge(block, known)
@@ -1373,12 +1304,6 @@ impl<'a> Tracer<'a> {
 
     /// [`Self::only_edge`] for the lanes that are also in EXEC at the access being traced:
     /// asked only where the lanes that reach the access can have come by several edges. A
-    /// lane that walks the code with its EXEC bit clear reads no descriptor. In a form of a
-    /// program without its early-outs ([`crate::ir::without_early_outs`]) every lane reaches
-    /// every access, and what tells the lanes that ran a branch from those whose wave
-    /// skipped it is EXEC alone (the title's `CS_AlphTransmissionPrefilterMip` builds a
-    /// sampler behind `s_and_saveexec_b64 s20, s40; s_cbranch_execz` at 0x4a0, which only a
-    /// wave with no lane left takes, and samples with it at 0x4d0 after the join).
     fn only_edge_in_exec(&self, block: usize, known: &mut Known) -> Option<usize> {
         let exec = self.exec.get()?;
         let n = known.len();
@@ -1520,8 +1445,6 @@ impl<'a> Tracer<'a> {
 
     /// The `v_readfirstlane_b32` result the scalar load at `load` adds to
     /// its address as a table offset (the console's waterfall,
-    /// `s_load_dwordx8 .., s[4:5], s20`): `track` proves the waterfall from
-    /// it, and lowering reads it per lane there.
     fn first_lane_offset(&self, load: Site) -> Option<Value> {
         let inst = self.inst(load);
         let Fields::Smem {
@@ -1660,9 +1583,6 @@ impl<'a> Tracer<'a> {
 
     /// The source of descriptor dwords each lane holds its own of (a
     /// waterfall loop reads them from the first active lane): the same in
-    /// every lane, loaded per lane from memory a heap address points to, or
-    /// picked per lane between such sources, by a lane mask or by the path
-    /// the lane took. `known` holds in every lane that accesses them.
     fn per_lane(
         &self,
         words: &[Term],
@@ -1853,11 +1773,6 @@ impl<'a> Tracer<'a> {
 
     /// Per-lane words that phis of one block join, as an if/else on a
     /// per-lane condition leaves them: traced on each edge into the block
-    /// that lanes in `known` can take (other words hold on every edge).
-    /// Lanes take their own paths ([`Structured`]), so each gets the value
-    /// of the edge it came by; an edge they cannot take is `None` (a flow
-    /// block's phi joins an arm's dwords with what lanes that skipped the
-    /// arm held before, which only they read).
     fn lane_phi(
         &self,
         words: &[Term],
@@ -1959,13 +1874,6 @@ impl<'a> Tracer<'a> {
 
     /// Prove a single-block waterfall at the descriptor access. In each
     /// iteration the access serves exactly the matching lanes, and the
-    /// back edge keeps exactly the other lanes active. Otherwise, why not.
-    ///
-    // shortcut: only the accesses are proven. Any other per-lane work in the
-    // loop is taken to run once for each lane, as the access does; a body
-    // whose effect adds up over the passes a lane waits through (a counter
-    // before the mask is narrowed) would differ. Compilers put nothing but
-    // the reads, the compares and the access in these loops.
     fn waterfall(
         &self,
         b: usize,
@@ -2131,17 +2039,6 @@ impl<'a> Tracer<'a> {
 
     /// A descriptor the code keeps per lane: every dword of `words` is the
     /// first lane (`v_readfirstlane_b32`) of a VGPR that `v_mov_b32` filled
-    /// from SGPRs. The console compiler does this to a descriptor loaded on
-    /// both sides of a per-lane branch: the join is per lane, so it lives in
-    /// VGPRs, and the instruction that needs it in SGPRs runs in a loop over
-    /// the distinct values (the first lane's, the lanes holding the same,
-    /// then the rest). When every scalar those moves copy is the same dword
-    /// of loads from one constant address, the lanes agree and the
-    /// descriptor is any of those loads.
-    // shortcut: what else the VGPRs held (numbers, on paths or in lanes that
-    // never read them as a descriptor) is ignored, and a move is taken to
-    // leave either its source or what a move before it wrote; a descriptor
-    // read per lane from memory (`global_load_*`) refuses.
     fn lane_copies(&self, words: &[Term]) -> Option<Source> {
         let mut loads: Vec<Site> = Vec::new();
         let mut first = None;
@@ -2205,8 +2102,6 @@ impl<'a> Tracer<'a> {
 
     /// The scalars (as origins) that `v_mov_b32` copies put in VGPR value
     /// `v`, through joins, moves between VGPRs and per-lane selects; a move
-    /// keeps what it wrote over in the lanes it does not run. False if the
-    /// VGPR may hold something read per lane from memory.
     fn scalar_copies(&self, v: Value, out: &mut Vec<Term>) -> bool {
         let (mut seen, mut work) = (Vec::new(), vec![v]);
         while let Some(v) = work.pop() {

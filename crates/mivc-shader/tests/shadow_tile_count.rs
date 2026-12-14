@@ -1,7 +1,5 @@
 //! The replacements of the two programs that sort the screen's tiles into the sun
 //! shadow lists: `eae3498e6553afa8` counts the tiles of each class, `b8f3f7979d6bbc50`
-//! writes them into the room that was counted. A tile classified differently by the two
-//! lands outside its list.
 
 const COUNT: &str = include_str!("../../../shaders/replace/eae3498e6553afa8.compute.hlsl");
 const WRITE: &str = include_str!("../../../shaders/replace/b8f3f7979d6bbc50.compute.hlsl");
@@ -171,8 +169,6 @@ fn the_count_adds_each_live_tile_to_its_classes_and_stores_the_totals() {
 
 /// The count and the writer must run on the same groups of the same tiles and read the same
 /// word through the same constants, tiles in a row included, or a tile is counted in one
-/// class or group and listed in another: the same interface, helpers and bounds, the same
-/// group, tables, constants, picture edges and word.
 #[test]
 fn the_count_and_the_writer_read_the_tile_alike() {
     let count = code(COUNT);

@@ -1,7 +1,4 @@
 //! `MiamiVice`: the command-line front end.
-//!
-//! Every command reads the user's own files and writes only to stdout or to
-//! the user's cache directory (outside the repository).
 
 mod advisor;
 mod agility;
@@ -32,29 +29,12 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 /// The process's allocator: mimalloc v3 (3.3.2, as the `mimalloc` crate
 /// bundles it with its default features), whose per-thread heaps keep the
-/// translation workers and the recording threads from queueing on the
-/// system heap's locks. It replaces no `malloc`: only what goes through
-/// Rust's global allocator comes from mimalloc (ours, and the blocks
-/// `XMemAllocDefault` takes with `std::alloc::alloc`), while the title's
-/// CRT `malloc`, `XMemVirtualAlloc`, the graphics runtime and the driver
-/// keep the system's heaps and `VirtualAlloc`, and no block is freed by an
-/// allocator other than its own. Its memory comes from `VirtualAlloc` with
-/// no fixed address, only a hint from 2 TiB up that falls back to an
-/// address the OS picks when that range is taken, so its blocks normally
-/// lie above 2^40 as the system heap's do: the same exposure, not a
-/// guarantee. Freed pages are scheduled for decommit once
-/// `MIMALLOC_PURGE_DELAY` (1000 ms by default) has passed, and that expiry
-/// is checked while the allocator runs or collects, so idle time alone
-/// does not promise the memory back.
 #[cfg(not(feature = "diagnostics"))]
 #[global_allocator]
 static HEAP: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// In diagnostics builds every block of ours is counted on its way to
 /// mimalloc (`mivc_gpu` `copystat`'s memory lines). Only this binary's own
-/// `diagnostics` feature selects it: other binaries and the tests, and a
-/// build that turns on just `mivc-gpu/diagnostics` (feature unification
-/// included), leave their allocator uncounted and those counters at zero.
 #[cfg(feature = "diagnostics")]
 #[global_allocator]
 static HEAP: mivc_gpu::Counting<mimalloc::MiMalloc> = mivc_gpu::Counting(mimalloc::MiMalloc);
@@ -174,8 +154,6 @@ enum Command {
         console: Option<Console>,
         /// The title's budget for streamed memory (texture levels and
         /// geometry) in MB, in place of the one it sets for the console it
-        /// sees: for a card with less memory than that console. Lower
-        /// only; the title drops levels to fit.
         #[arg(long, value_name = "MB", value_parser = parse_budget_mb)]
         stream_budget: Option<u64>,
         /// The budget of the card's memory the layer goes by, in MB, in
@@ -210,18 +188,12 @@ enum Command {
     },
     /// The HDD optimized layout: the last recorded load copied into one
     /// file in the cache, read front to back. `plan` shows the space it
-    /// needs, `build` makes or resumes it, `verify` checks its hashes,
-    /// `undo` deletes it. The game's files are never changed.
     HddLayout {
         #[arg(value_enum)]
         action: LayoutAction,
     },
     /// Unpacked archives: the zlib reads recorded for the given archives,
     /// inflated into `--out`, so a run with `MIVC_ZLIB_UNPACK_DIR` set to
-    /// that folder reads them with no inflate. `--shaders` also copies
-    /// shaders.rpf into the cache folder. `build` makes or updates them,
-    /// `delete` removes them (all of them with no `--archive`), `status`
-    /// rewrites the folder's status. The game's files are never changed.
     ZlibUnpack {
         #[arg(value_enum)]
         action: UnpackAction,

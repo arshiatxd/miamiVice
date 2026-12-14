@@ -1,20 +1,4 @@
 //! What our threads are waiting for when the title stops making frames.
-//!
-//! Each thread that waits at one of our locks or conditions notes what it
-//! waits for in a slot of its own ([`doing`]: a word, an address or number,
-//! and since when), and puts back what it noted before when the wait ends.
-//! The noting is a few atomic stores, made only where a thread is about to
-//! block (a lock found held, a condition waited on), so it costs nothing
-//! on the paths that do not wait.
-//!
-//! A thread of ours ([`start`]) looks at the frame count once a second.
-//! When no frame has begun for `MIVC_STALL_S` seconds (20 by default; 0
-//! turns it off) it says, once per stall, every slot that is not idle: the
-//! thread (its id and name), what it waits for, where, and for how long;
-//! and the state of the locks it can look at without waiting (the guards'
-//! and the journal's: held or free, and the thread that last took each).
-//! One run stopped for 4 min 30 s with nothing said; this says who waits for
-//! whom.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
@@ -104,8 +88,6 @@ static SLOT: [Slot; SLOTS] = [const {
 
 /// The process's clock in milliseconds ([`now_ms`]) as the thread that
 /// watches for stalls last read it (every 100 ms): what a note stores,
-/// with no clock read of its own. One run: 8,346 notes and 26,239 locks
-/// taken a frame, each with a read of the clock.
 static COARSE: AtomicU64 = AtomicU64::new(0);
 
 /// [`COARSE`], or the clock itself while nothing keeps it (the watching
@@ -314,18 +296,12 @@ static ON_STALL: std::sync::OnceLock<fn() -> Vec<String>> = std::sync::OnceLock:
 
 /// Adds lines to each stall report, in every build. Release builds log
 /// nothing else about the read queues, and one cutscene stopped for 36.8 s
-/// with no pipeline wait and the guards' lock last taken by a DirectStorage
-/// worker.
 pub fn on_stall(report: fn() -> Vec<String>) {
     let _ = ON_STALL.set(report);
 }
 
 /// Every thread's stack, once per run: where each thread waits during a
 /// stall (at a lock of ours, the title's, or in the system). At the second
-/// report of a stall, three times `MIVC_STALL_S` without a frame: a
-/// title that has stopped for good says nothing else, and no debugger
-/// attaches from outside under Proton. `MIVC_STACKS` (diagnostics
-/// builds) prints them at set times instead.
 fn stacks(why: &str) {
     static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let Some(dump) = STACKS.get() else { return };

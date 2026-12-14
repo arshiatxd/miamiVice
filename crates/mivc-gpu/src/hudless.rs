@@ -1,21 +1,5 @@
 //! The colour of a presented frame without the title's interface, for
 //! frame generation's UI exclusion (DLSS-G's `DLSSG.HUDLess`, FSR's
-//! `hudless`): where the interface is drawn into the texture the title
-//! presents by one triangle of the interface composite, the texture as it
-//! is before that draw is copied into one of our textures in front of it,
-//! and the present after the list's submission tags the frame with the
-//! copy. Mirrors `victory-gpu`'s `streamline.rs` hudless capture.
-//!
-//! A copy is recorded by [`before_target_draw`], called from
-//! `crate::draw` before a draw into a single colour target with no
-//! depth, while frame generation is on ([`wanted`]): the target is one
-//! the title presents ([`SHOWN`]) and the draw is the title's interface
-//! composite ([`INTERFACE_COMPOSITE`]; `triangle`: one triangle, one
-//! instance). One copy a list ([`crate::host::HostList::hudless`]); a
-//! list that recorded one has it taken at its submission
-//! ([`submitted`], from `crate::host`), and the present of its target
-//! ([`presented`], from `crate::dlssfg`) takes the first copy submitted
-//! for it since the target's last present.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -32,16 +16,10 @@ use crate::pipeline::host::HostPipeline;
 
 /// The title's interface composite where the interface is no plane of the
 /// present: one triangle that blends the interface target over the
-/// frame's colour, the frame's last draw into the texture it presents.
-/// The hashes are the shaders' content hashes (`pipeline.rs` `Shader::hash`,
-/// blake3's first 16 hex digits), as `victory-gpu` names the same draw.
 pub(crate) const INTERFACE_COMPOSITE: [&str; 2] = ["0602c2384acbb3b2", "a78d088fa55aa495"];
 
 /// Whether draws are looked at for the colour without the interface:
 /// frame generation is on (`crate::dlssfg`), and the capture has not been
-/// switched off with `MIVC_FG_HUDLESS=0` (the escape hatch if the composite
-/// detection ever misbehaves on a machine: frame generation then works
-/// exactly as it did before this capture existed).
 #[inline]
 pub(crate) fn wanted() -> bool {
     static OFF: AtomicBool = AtomicBool::new(false);
@@ -89,8 +67,6 @@ static HUD_TEXTURES: Mutex<Option<HudlessTextures>> = Mutex::new(None);
 
 // Since the last line about it (every ten seconds): copies recorded,
 // presents tagged with one, presents with frame generation on that had
-// none, composite draws, those after a copy in their list, draws of other
-// pipelines into a presented texture, copies with no free texture.
 static HUD_COUNTS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 const HUD_COPIES: usize = 0;
 const HUD_TAGGED: usize = 1;
@@ -106,15 +82,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Before a draw of `pipeline` into `target` alone (no depth), with frame
 /// generation: if `target` is a texture the title presents and the draw is
-/// the title's interface composite ([`INTERFACE_COMPOSITE`]; `triangle`:
-/// one triangle, one instance), the target as it is now, the frame
-/// without the interface, is copied into a texture of ours, recorded into
-/// `list` in front of the draw; the present after the list's submission
-/// takes it as the colour without the interface. One copy a list. Other
-/// pipelines that draw into a presented texture are named in the log once
-/// each with their shader hashes: the interface is in the copy if one of
-/// them draws it before the composite, and the hashes say whether the
-/// composite's are [`INTERFACE_COMPOSITE`]'s.
 pub(crate) fn before_target_draw(list: &HostList, target: This, pipeline: &HostPipeline, triangle: bool) {
     let Some(texture) = crate::resource::host_resource(target) else { return };
     let shown = texture.as_raw() as usize;
@@ -201,9 +168,6 @@ pub(crate) fn before_target_draw(list: &HostList, target: This, pipeline: &HostP
 
 /// One of the four textures the colour without the interface is copied to
 /// (the first of them, from `id` on, that no pending or submitted copy
-/// still names), made like `target` in the swap chain's format; `None` if
-/// `target` is no plain 2D texture of a format that is shown, or all four
-/// are in use.
 fn hudless_texture(target: &ID3D12Resource, id: u64) -> Option<ID3D12Resource> {
     // SAFETY: a live texture.
     let desc = unsafe { target.GetDesc() };
@@ -279,9 +243,6 @@ pub(crate) fn submitted(id: u64) {
 
 /// At a present of host texture `shown`: it is one the title presents
 /// ([`SHOWN`]), and the first copy of it submitted since its last present,
-/// if any, is the frame's colour without the interface. Called for every
-/// present, frame generation or not: a copy is never left for a later
-/// frame's present to take.
 pub(crate) fn presented(shown: &ID3D12Resource) -> Option<ID3D12Resource> {
     let shown_addr = shown.as_raw() as usize;
     if !SHOWN.iter().any(|s| s.load(Ordering::Relaxed) == shown_addr) {

@@ -1,9 +1,5 @@
 //! Group-wise submission pipelining (`sendprep`): splits a large late
 //! submission's command lists at safe closed prefix boundaries so each group
-//! goes to the host GPU queue while the CPU prepares the next group.
-//!
-//! Planning and all groups execute under a single `host.submitted` lock hold so
-//! no other submission path can interleave between groups or invalidate `LINE`.
 
 use crate::object::This;
 

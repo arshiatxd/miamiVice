@@ -1,12 +1,5 @@
 //! Buffer views a translated program moves 16-bit halves through as
 //! unsigned integers (`mivc_shader::emit::HostShader::half_views`).
-//! The translation reads and writes such a view
-//! through an unsigned handle, which an unsigned 16-bit view (the title's
-//! `R16G16B16A16_UINT` and `R16_UINT` buffers) carries as it is. A 16-bit
-//! float or signed buffer view at such a place is shown to the program as
-//! the unsigned format of the same layout ([`twin`], made in a single slot
-//! of the stage's list by `crate::draw`, `table_lists`); the title's own
-//! slot keeps the title's format for the programs that read it as floats.
 
 #[cfg(feature = "diagnostics")]
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -49,8 +42,6 @@ const UNSIGNED: [u32; 3] = [12, 36, 57];
 
 /// `view` as a program that moves halves through it is shown it: a buffer
 /// view in a 16-bit float or signed format, in the unsigned format of the
-/// same layout (the same elements, every 16-bit pattern read and stored as
-/// it is). `None` for every other view.
 pub(crate) fn twin(view: &View) -> Option<View> {
     let unsigned = unsigned_twin(buffer_format(view)?)?;
     let mut view = view.clone();
@@ -64,8 +55,6 @@ pub(crate) fn twin(view: &View) -> Option<View> {
 
 /// What a half place's view is, counted by [`looked`]: a 16-bit unsigned
 /// view (used as it is), a view with an unsigned twin, or another view
-/// (none at the place, or not a typed buffer view, or of another format:
-/// the integers move unconverted, where the console would convert them).
 pub(crate) fn looked(view: Option<&View>) -> Option<View> {
     add(N::Looked, 1);
     let format = view.and_then(buffer_format);

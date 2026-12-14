@@ -33,11 +33,6 @@ fn crc32(data: &[u8]) -> u32 {
 }
 
 /// Writes a standard uncompressed (Store) ZIP file containing `(name, bytes)` entries.
-/// The text of a log or settings file whatever its encoding: UTF-16 by its
-/// byte order mark (LE or BE), UTF-8 without its mark, and anything else as
-/// UTF-8 with the bytes that are not UTF-8 replaced, so no file is left out of
-/// the zip for its encoding. A UTF-16 file cut off after an odd byte ends
-/// in U+FFFD for it.
 fn decode_text(bytes: &[u8]) -> String {
     let utf16 = |rest: &[u8], word: fn([u8; 2]) -> u16| {
         let words = rest.chunks_exact(2).map(|c| word([c[0], c[1]]));
@@ -137,8 +132,6 @@ fn write_zip(dest: &Path, entries: &[(String, Vec<u8>)]) -> Result<()> {
 
 /// The controls file MiamiVice reads, the first of its places that is a file,
 /// in the order `gameinput::mouse` tries them: `MIVC_CONTROLS_INI`
-/// (`explicit`, trimmed), `<root>\controls.ini`,
-/// `<root>\data\7952987A\controls.ini`, `<bin>\controls.ini`, then the working folder's (`cwd`).
 fn controls_file(
     explicit: Option<&str>,
     root: &Path,
@@ -159,9 +152,6 @@ fn controls_file(
 
 /// The data folders to take each title's `crashes.log` and `settings.ini`
 /// from, with the folder name they get in the zip: the one MiamiVice uses
-/// (`configured`, `mivc_core::Config`'s: `MIVC_DATA_DIR`, else the user's
-/// folder) as `data`, and without the variable (`env_set`) the folder beside
-/// MiamiVice as well, which the launchers point the variable at.
 fn data_dirs(configured: Option<PathBuf>, env_set: bool, root: &Path) -> Vec<(&'static str, PathBuf)> {
     let beside = root.join("data");
     match configured {

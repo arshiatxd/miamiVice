@@ -1,14 +1,4 @@
 //! Query heaps, and the title's occlusion queries on the host GPU.
-//!
-//! A title heap keeps one answer per query ([`Answers`]). The title's
-//! occlusion queries run as host queries in segments ([`OnList`]): at every
-//! title Begin or End the host query open on the host list is ended, and if
-//! title queries are still open a new one is begun, so at most one host
-//! occlusion query is active at a time although the title nests them
-//! (Vulkan forbids two active queries of one type). Each segment's count is
-//! added to every title query that was open for it when the list has run;
-//! the title's `ResolveQueryData` stores the answers into its buffer when
-//! the resolving list has run (`crate::list` `resolve_queries`).
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::sync::Arc;
@@ -51,8 +41,6 @@ pub(crate) struct Desc {
 
 /// A heap's answers, one per query: the answer, then (diagnostics) a word
 /// that is not 0 from the recording of the query's End until the list that
-/// ended it has run. Held by the heap and by every host list whose steps
-/// name them, until it is reset.
 pub(crate) struct Answers {
     words: Box<[[AtomicU64; 2]]>,
 }
@@ -140,8 +128,6 @@ static FUNCTIONS: Table<24> = {
 
 /// The title's `ResolveQueryData(heap, OCCLUSION, first, n)` with the
 /// queries answered: the heap's answers (to be held by the resolving list)
-/// and the address of each answer of `first..first + n` that is in the heap
-/// (the rest are not resolved, counted). `None`: not one the layer answers.
 pub(crate) fn resolved(this: This, kind: u32, first: u32, n: u32) -> Option<(Arc<Answers>, Vec<usize>)> {
     count(C_RESOLVES + type_place(kind), 1);
     count(C_RESOLVED + type_place(kind), u64::from(n));
@@ -269,10 +255,6 @@ impl Queries {
 
     /// The steps that give query `o` its count on this list, done when the
     /// list has run: from zero if it was begun here, then each segment's
-    /// count added. Recorded when it ends or goes on in the next part, not
-    /// at each segment: a query the title never ends on the list (the
-    /// per-item queries of a context whose +0xC is not 1) gets only the old
-    /// answer at the close.
     fn flush(&self, list: &crate::host::HostList, o: &mut Open) {
         let at = o.answers.answer(o.index) as *mut u8;
         if std::mem::take(&mut o.fresh) {

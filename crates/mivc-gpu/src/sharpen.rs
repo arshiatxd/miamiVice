@@ -1,51 +1,5 @@
 //! Sharpening of the upscaled picture, one strength for whichever upscaler
 //! answers the title's (the layer's settings, [`ask`]): FSR sharpens with
-//! its own RCAS, given the strength in its dispatch (`crate::fsr`); DLSS
-//! has no sharpening of its own, so an NVIDIA Image Scaling pass of ours in
-//! its sharpen-only mode runs on DLSS's output, in the title's list where
-//! the dispatch stands. With the title's own upscaler nothing is sharpened.
-//!
-//! The title sharpens neither: its FidelityFX dispatch asks for none (the
-//! FSR object's sharpness, 0 from its constructor), and its own sharpening
-//! pass runs only below upscaler mode 2, so never with TAA2 (6) or
-//! FidelityFX (7). Off
-//! by default, as on the console.
-//!
-//! # The pass ([`record`])
-//!
-//! NVIDIA's sources (Image Scaling SDK 1.0.3, MIT: `nis/LICENSE.txt`),
-//! unchanged, `NVSharpen` with the options NVIDIA's `NISOptimizer` gives
-//! sharpening alone on its own cards (DLSS runs on no other), compiled by
-//! `D3DCompile` at the first pass (`crate::host::compile`, cs_5_1; NIS's
-//! HLSL 5 path takes both compilers it may be, Microsoft's and Wine's
-//! vkd3d-shader). NIS reads one texture and writes another; DLSS wrote the
-//! title's output, so the output's first subresource is copied into a
-//! texture of ours (made for its size and format, again when they change)
-//! and NIS writes from that back into the output. The output stands in the
-//! unordered access layout the title hands it in (`crate::dlss` `output`):
-//! it is taken to the copy's layout and back around the copy, and NIS
-//! writes it there. Our texture rests in the common layout, which holds
-//! the shader's read, and is taken to the copy's layout and back around
-//! the copy; those barriers order the copy after the previous pass's read
-//! and before this one's. Root
-//! signature, pipeline and the shader-visible heap of the two views are
-//! ours; the title's next draw or dispatch sets its own again
-//! (`crate::draw::State::after_foreign`, as after NGX).
-//!
-//! The mode follows the context's FFX_HDR. With it the upscaler's output
-//! is linear and scene-referred (the title's tone mapping comes after it):
-//! NIS's linear HDR mode, which sharpens the square root of the luminance
-//! and scales the colour by the change, never below 0, and with no clamp
-//! (its clamp, at 12.5, would cut the highlights the tone mapping has yet
-//! to compress). Without it the input is in [0, 1], as FSR takes it: the
-//! SDR mode, which adds the change to each channel, clamped to [0, 1].
-//! Not known: where the title's unexposed values lie against the scale
-//! NIS's linear mode is tuned for (1.0 is 80 nits, 12.5 is 1000); its edge
-//! threshold and its luminance ramp are absolute, its correction relative.
-//!
-//! A failure (the compiler, the host's objects, a format the host cannot
-//! sample or store) is said once and gives the pass up for the run: the
-//! picture stays as DLSS made it.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
@@ -393,9 +347,6 @@ fn usable(device: &ID3D12Device, format: DXGI_FORMAT) -> bool {
 
 /// A DLSS evaluation was recorded into `list` (`crate::dlss` `dispatch`),
 /// writing `output` (the host texture of the title's output) in linear HDR
-/// (`hdr`, the context's FFX_HDR) or not: where a strength is asked, the
-/// pass is recorded behind it (module comment), and the title's state is
-/// set again by its next draw or dispatch.
 pub(crate) fn record(list: &HostList, state: &mut crate::draw::State, output: *mut c_void, hdr: bool) {
     LAST_DLSS.store(crate::frame::current().max(1), Relaxed);
     HDR.store(hdr, Relaxed);

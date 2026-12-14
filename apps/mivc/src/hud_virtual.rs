@@ -168,8 +168,6 @@ pub fn install(base: usize, hash: &str, original: &[u8], output: (u32, u32)) -> 
     }
     // A centered stage is itself 16:9, so the title's original comparison
     // already takes this branch in that mode. Wider stages must also take
-    // it, otherwise the title narrows them to 16:9. Install it once for both
-    // modes so a later layout change needs no live code patch.
     {
         let rva = 0x032b_e289_u32;
         let file_offset = info.rva_to_file_offset(rva).context("HUD rectangle branch missing")? as usize;

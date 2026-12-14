@@ -1,44 +1,5 @@
 //! DLSS Frame Generation and Reflex through NVIDIA Streamline: the second
 //! frame generation backend, ported from Darner (`darner-gpu::streamline`,
-//! its Linux/NVIDIA fork "ultimate"), where it is the path that shows
-//! generated frames under Proton.
-//!
-//! `MIVC_FG_BACKEND` picks the backend of DLSS frame generation:
-//!
-//! - `streamline` (opt-in, never the default): Streamline's `sl.interposer.dll`
-//!   and its plugins (`sl.dlss_g.dll`, `sl.reflex.dll`, `sl.pcl.dll`,
-//!   `sl.common.dll`, `nvngx_dlssg.dll`) are loaded from a folder
-//!   ([`dir`]) when the host device is made; the direct queue is made through
-//!   Streamline's device proxy and the swap chain through its DXGI factory
-//!   proxy, so the swap chain is Streamline's and DLSS-G generates and paces
-//!   the frames itself at each of our presents. Every present is tagged with
-//!   the copies of the frame's depth and motion vectors that
-//!   [`crate::dlssfg`] takes at the title's upscaler dispatch, and with
-//!   constants made from the same camera. Reflex's sleep and PCL markers
-//!   ([`crate::reflex`]) go through Streamline (DLSS-G needs them).
-//! - `ngx` (the default, on Windows and under Wine alike): MiamiVice's own path, NGX's frame generation
-//!   evaluated by the layer and paced by its own thread ([`crate::dlssfg`]).
-//!
-//! `MIVC_STREAMLINE_DIR` names the folder; without it the first of
-//! `<exe>\streamline` and `<exe>\dlss` that
-//! holds `sl.interposer.dll`. `MIVC_STREAMLINE_VERIFY=0` skips the
-//! signature check of the interposer. `MIVC_STREAMLINE_LOG=<folder>`:
-//! Streamline's own verbose log there. `MIVC_SL_BUFFERS` (2..8, default 4):
-//! back buffers of the swap chain while Streamline owns it.
-//!
-//! How many frames are generated follows the layer's frame generation
-//! setting (its menu: 2x to 8x), within what DLSS-G says this card gives (at most 6x here).
-//! Anything missing leaves our plain present as it was, with a warning.
-//!
-//! With MFG Unlocker asked for (`MIVC_MFG_UNLOCKER`), `MIVC_FG_BACKEND` not
-//! set and Streamline's files found ([`find_runtime`]), `MiamiViceRuntime run` picks
-//! this backend itself ([`prefer`]): the unlocker lets DLSS frame generation
-//! through only once Streamline has started (`slInit`, `slSetD3DDevice`),
-//! and refuses every creation on the `ngx` path (`0xBAD00001`).
-//!
-//! Without `MIVC_FG_BACKEND=streamline` (or that pick) nothing of this module runs:
-//! [`init`] is not called, nothing is loaded, and every hook in
-//! `crate::host`, `crate::dlssfg` and `crate::reflex` sees it as off.
 
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
@@ -72,8 +33,6 @@ macro_rules! once {
 
 /// Whether DLSS frame generation goes through Streamline: only with
 /// `MIVC_FG_BACKEND=streamline` (or `sl`), or when `MiamiViceRuntime run` picked it for
-/// MFG Unlocker ([`prefer`]). Else MiamiVice's own NGX path, on Windows and
-/// under Wine alike.
 pub fn backend_streamline() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -93,9 +52,6 @@ static PREFERRED: AtomicBool = AtomicBool::new(false);
 
 /// Picks the Streamline backend without `MIVC_FG_BACKEND`: `MiamiViceRuntime run` does
 /// when MFG Unlocker is asked for, the variable is not set and
-/// [`find_runtime`] found Streamline (the unlocker lets DLSS frame
-/// generation through only after Streamline's start). Call before the host
-/// device is made; later it changes nothing.
 pub fn prefer() {
     PREFERRED.store(true, Release);
 }
@@ -237,8 +193,6 @@ pub fn find_runtime() -> Result<PathBuf, MissingFile> {
 
 /// Loads Streamline and asks for DLSS-G, Reflex and PCL; call once, before
 /// the host device is made, and only with [`backend_streamline`] (the
-/// caller checks; this checks again). Fails soft: logged, and the plain
-/// present stays.
 pub(crate) fn init() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -367,9 +321,7 @@ fn requirements(sl: &Sl, feature: u32) -> String {
 }
 
 /// The card the host device is made on first (`host::create_host_device`,
-/// #852): the first hardware card of DXGI's high-performance order, else
-/// DXGI's first card. On a hybrid laptop DXGI's first card is often the
-/// integrated GPU, which Streamline was asked about before (#617).
+/// 852): the first hardware card of DXGI's high-performance order, else
 fn default_adapter() -> Option<(String, windows::Win32::Foundation::LUID)> {
     // SAFETY: plain factory and adapter queries.
     unsafe {
@@ -442,12 +394,6 @@ fn wide(path: &Path) -> Vec<u16> {
 
 /// Plugin and NGX feature search folders passed to `slInit`: Streamline's own
 /// folder always comes first (so Streamline loads its plugins from there),
-/// followed by the DLSS model folder (`MIVC_DLSS_PATH` / `<exe>\dlss`) when
-/// distinct. Streamline's `sl.common` forwards all `paths_to_plugins` entries
-/// to `NVSDK_NGX_FeatureCommonInfo::PathListInfo` on `slSetD3DDevice`, so
-/// omitting the DLSS folder causes MiamiVice's subsequent NGX DLSS Super Resolution
-/// init to fail with `0xBAD00004` (`FeatureNotFound`) unless `nvngx_dlss.dll`
-/// is duplicated into `<exe>\streamline` (issue #1080).
 fn plugin_search_paths(streamline_dir: &Path, dlss_dir: Option<&Path>) -> Vec<PathBuf> {
     let primary = std::path::absolute(streamline_dir).unwrap_or_else(|_| streamline_dir.to_path_buf());
     let mut dirs = vec![primary.clone()];
@@ -628,9 +574,6 @@ mod card_tests {
 
 /// The host device is made: it is handed to Streamline, and the direct
 /// queue is made through Streamline's device proxy. The native queue behind
-/// that proxy is returned for the host's own submissions (the swap chain is
-/// made on the proxy, [`swap_chain_factory`]); `None`: the host makes its
-/// queue as before.
 pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
     if !SUPPORTED.load(Acquire) {
         return None;
@@ -829,8 +772,6 @@ static PRESENTS: AtomicU64 = AtomicU64::new(0);
 
 /// Before the present of frame `frame` (its Reflex number) of a picture of
 /// `size` (the back buffer's): the frame's constants and tags, and frame
-/// generation switched as the layer's setting asks. Call only on a swap
-/// chain that is Streamline's ([`live`]).
 pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
     if !live() {
         return;

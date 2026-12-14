@@ -1,26 +1,5 @@
 //! Host pads through SDL3's gamepad API: XInput's pads, and those XInput
 //! does not see, the DualShock 4 and the DualSense over USB and Bluetooth.
-//! `SDL3.dll` is loaded at run time from the folder `MIVC_SDL_PATH` names,
-//! else from beside the executable; without it, or when SDL's gamepads do
-//! not start, the pads come from XInput (`super::host`). The keyboard is
-//! read as with XInput (`host::keys`).
-//!
-//! One thread owns SDL. It starts it, then every [`TICK`] updates the pads,
-//! opens those that came and closes those that went, writes each slot's
-//! state into a snapshot, and applies the motor speeds the title asked for.
-//! [`Sdl::pad`] reads the snapshot and never calls SDL. Pads take the lowest
-//! free slot in the order SDL lists them (the order they connected); a slot
-//! is free again when its pad goes. A pad beyond the slots gets one when
-//! one is free.
-//!
-//! SDL has no packet number: the thread counts the changes of each pad's
-//! state it sees, and that count stands in for XInput's in the counters and
-//! the edge lines ([`super::Packets`]): it rises by more than one between
-//! two polls when the pad changed more than once between them.
-//!
-//! SDL's video subsystem is not started, so SDL makes no window to show;
-//! its joystick code makes message-only windows, which no enumeration of
-//! windows lists.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::os::windows::ffi::OsStrExt;
@@ -47,8 +26,6 @@ const TICK: Duration = Duration::from_millis(1);
 const START_WAIT: Duration = Duration::from_secs(10);
 /// SDL runs a rumble for a duration; the title, as XInput, sets a speed
 /// that holds until the next. A speed is sent for this long and sent again
-/// after [`RUMBLE_RESEND`] (SDL then only moves its end), so it holds until
-/// the title changes it, and ends by itself should this thread stop.
 const RUMBLE_HOLD_MS: u32 = 2000;
 const RUMBLE_RESEND: Duration = Duration::from_secs(1);
 /// A trigger at least this far down (of 32767) counts as down in the edge
@@ -59,8 +36,6 @@ const SDL_INIT_GAMEPAD: u32 = 0x2000;
 
 /// `SDL_GamepadButton` by position (south: Xbox A, PlayStation cross), and
 /// our bit for it. Touchpad click (20) maps to `VIEW` alongside Back (4),
-/// matching native PlayStation HID (`super::playstation`). Not given to the
-/// title: guide, paddles, misc.
 const BUTTONS: [(c_int, u32); 15] = [
     (0, A), // south
     (1, B), // east
@@ -218,9 +193,6 @@ impl Api {
 }
 
 /// A C string of SDL's, or "" for none.
-///
-/// # Safety
-/// `s` is null or a terminated string.
 unsafe fn text(s: *const c_char) -> String {
     if s.is_null() {
         String::new()

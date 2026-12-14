@@ -1,40 +1,5 @@
 //! The title's functions that give a buffer object its GPU address or read
 //! one, replaced whole at their boundary, the title's lines in the title's
-//! order, with a piece of the layer's buffers where the title had the
-//! buffer's memory (`mivc_gpu::pieces`, whose comment says what a piece
-//! is, when it is made, filled and released).
-//!
-//! On the console a buffer's memory is the GPU's too, and the title gives
-//! the GPU a buffer's memory address moved from its CPU window to its GPU
-//! window. Here a buffer whose memory lies in the streaming arena is read
-//! by the card in a piece, at the piece's address:
-//! - `gbuf_create_resource` (the one writer of +0x18 and +0x38 for created
-//!   and placed buffers): +0x38 is the piece's address for memory in the
-//!   arena, the memory's own otherwise; given a piece's address as the
-//!   memory (the compute graph's constants, below), +0x18 is the piece's
-//!   system copy. The resource object, a constant-view record (bind & 4)
-//!   and every view the title's callers make are made from +0x38. The
-//!   write-combined heap's events of a creation (`mivc_gpu::wcheap`)
-//!   are told inside, as its detour told them.
-//! - `gctx_set_root_srv`, `cctx_set_root_srv`: the address stored as given
-//!   (no window move), and passed on with its size
-//!   (`mivc_gpu::rootsize`).
-//! - The thirteen loads of +0x18 that feed the two setters read +0x38
-//!   (`mivc_game::hooks::Load`): each is followed by a compare with the
-//!   context's stored address through the same register, and the size the
-//!   site passes is the buffer's count x stride.
-//! - `xmem_bvh_title_geometry_from_drawable_q`: the vertex buffer, index
-//!   buffer and packed index object are taken from +0x38.
-//! - `gbuf_uav_alias_slot_create_q`: the new buffer's memory is the source
-//!   object's piece (found by object), in place of its +0x18.
-//! - `tex_lock`: a buffer with no resource object is pointed at +0x18 (with
-//!   the offset the title adds), not at +0x38 moved back. Its texture and
-//!   format-44 paths keep the title's window tests; the write-combined
-//!   heap's event of a lock that succeeded is told inside.
-//!
-//! The table's entries are compared first, and any that differs stops the
-//! run before anything is written: half of these would bind a piece's
-//! address where the title reads memory, or memory where a piece is.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -66,9 +31,6 @@ pub fn wcheap_hooked(creates: bool) {
 }
 
 /// A value of `T` at `at` (title memory, any alignment).
-///
-/// # Safety
-/// `at` is readable for `T`.
 unsafe fn get<T: Copy>(at: usize) -> T {
     unsafe { (at as *const T).read_unaligned() }
 }
@@ -108,12 +70,6 @@ impl At {
 }
 
 /// In place of `gbuf_create_resource(buf, init) -> byte`.
-///
-/// The buffer (`rage_gpu_buffer`): +8 the count (dword), +0xC the stride
-/// (low 12 bits), +0xE the bind, +0x10 mem_flags (cpu_kind bits 0-1, owned
-/// bit 2, gpu_kind bits 3-4), +0x18 the memory, +0x20 the resource object,
-/// +0x38 the GPU address or record. `init` (`rage_buffer_init_data`): +0 a
-/// source, +8 its bytes, +0x10 memory to make the buffer at.
 extern "system" fn create(buf: usize, init: usize) -> u64 {
     let wcheap = WCHEAP_CREATES.load(Ordering::Relaxed);
     // SAFETY: the buffer the title passed, alive for this call, and its
@@ -144,9 +100,6 @@ extern "system" fn create(buf: usize, init: usize) -> u64 {
 
 /// The title's `gbuf_create_resource`, with the GPU address taken from
 /// where it is (a piece's for memory in the arena).
-///
-/// # Safety
-/// `buf` is a live buffer object; `init` null or its initial data.
 unsafe fn create_buffer(buf: usize, init: usize) -> bool {
     let a = at();
     let c = &a.p.calls;
@@ -157,8 +110,6 @@ unsafe fn create_buffer(buf: usize, init: usize) -> bool {
         let rounded = if bind & 4 != 0 || bind & 3 != 0 { size.wrapping_add(15) & !15 } else { size };
         // The description (64 bytes, as the title lays it out): a buffer of
         // `rounded` bytes, one high, deep and mip; the format, samples and
-        // layout from the title's qword (twice); its flags from the bind
-        // (0x80 unordered access, 0x10 the console's 0x20000).
         let mut desc = [0u8; 64];
         desc[0..4].copy_from_slice(&1u32.to_le_bytes());
         desc[16..24].copy_from_slice(&u64::from(rounded).to_le_bytes());
@@ -285,10 +236,6 @@ extern "system" fn compute_root_view(context: usize, address: u64, size: u64) ->
 
 /// In place of `xmem_bvh_title_geometry_from_drawable_q(out, geometry,
 /// opaque, own_format)`: the 48-byte geometry `out` from the drawable's
-/// `geometry` (+8 the vertex buffer, whose +0x40 is its format; +0x10 the
-/// index buffer; +0x40 the packed index object, if any, whose +0 is a
-/// buffer and +0xA its dword index count in the low 23 bits, in
-/// triangles).
 extern "system" fn bvh_geometry(out: usize, geometry: usize, opaque: u64, own_format: u64) -> u64 {
     // SAFETY: the title's objects, alive for this call.
     unsafe {
@@ -328,9 +275,6 @@ extern "system" fn bvh_geometry(out: usize, geometry: usize, opaque: u64, own_fo
 
 /// In place of `gbuf_uav_alias_slot_create_q(slot, key, source) -> byte`:
 /// an unordered-access buffer of `source+0x28` bytes (format 57, two bytes
-/// an element, bind 0x88) over the source's buffer (`source+0x10`), at its
-/// piece's address, or over a copy of `source+0x18`; its two views in the
-/// slot (+0x18, +0x20), the slot keyed (+0) and counted (+8) on success.
 extern "system" fn uav_alias(slot: usize, key: u64, source: usize) -> u64 {
     let a = at();
     let c = &a.p.calls;
@@ -386,8 +330,6 @@ extern "system" fn uav_alias(slot: usize, key: u64, source: usize) -> u64 {
 
 /// In place of `tex_lock(lock) -> byte`: the title's four paths (a texture,
 /// a format-44 buffer with memory, a buffer with no resource object, a
-/// buffer with one), the third pointed at +0x18; a lock that succeeded is
-/// told to the write-combined heap.
 extern "system" fn lock(lock: usize) -> u64 {
     // SAFETY: the lock the title passed and its resource, alive for this
     // call.
@@ -400,9 +342,6 @@ extern "system" fn lock(lock: usize) -> u64 {
 }
 
 /// The title's `tex_lock`.
-///
-/// # Safety
-/// `lock` is a live lock whose resource (+0x30) is live.
 unsafe fn lock_resource(lock: usize) -> bool {
     let a = at();
     // SAFETY: by the contract, throughout; the functions are the title's.
@@ -486,8 +425,6 @@ unsafe fn lock_resource(lock: usize) -> bool {
 
 /// Replaces the functions and rewrites the loads of the table for the build
 /// in the image at `base`, all or none: an entry that differs, or no table,
-/// stops the run. Reserves nothing (the range is reserved with the arena,
-/// `crate::hooks` `pager_init`). Call before the title runs.
 pub fn install(blake3_hex: &str, base: usize) -> Result<(), String> {
     let Some(p) = mivc_game::hooks::hooks(blake3_hex).and_then(|h| h.pieces) else {
         return Err("no table of the pieces' functions for this build (pieces): streamed buffers cannot be bound".into());

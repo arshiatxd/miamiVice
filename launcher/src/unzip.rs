@@ -1,7 +1,5 @@
 // --- Zip unpacking without Expand-Archive ---
 // Expand-Archive fails on some Windows installs in other languages, where its module cannot load
-// its messages; .NET's ZipFile reads the archive on every Windows language. Each entry has to stay
-// inside the target folder and is written over a file already there (ported from jaxe 44413bc).
 
 use std::path::Path;
 

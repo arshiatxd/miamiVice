@@ -1,58 +1,5 @@
 //! The title's view slots go back to its pool only when no list in flight
 //! can name them, and their host slots keep what they showed until then.
-//!
-//! The title gives a view slot back with `desc_view_pool_free`, a lock-free
-//! push onto a list that is last in, first out, with no frame count and no
-//! fence: the slot freed last is the next one handed out.
-//! Two of its paths free a slot
-//! while frames in flight still pick it by the index in their data (a
-//! material's parameter change, the mip record's release): lists recorded
-//! before the free, and for the mip record's release lists of the frame
-//! being recorded at the free, recorded after it, carry the index (the same
-//! section). On the console that shows nothing: at most one frame is in
-//! flight, and a slot handed out again names nothing until its texture's
-//! reads are complete, then complete memory. Here the slot's next view is of
-//! a host texture whose bytes are copied in at the next submission, and a
-//! list sent before reads the texture's piece of the heap as it was left.
-//!
-//! So the push waits: [`defer`] (from the detour of `desc_view_pool_free`,
-//! on the title's thread) queues the slot, and it is pushed ([`send`], and
-//! at each later free) when [`FRAMES`] frames have begun since and every
-//! submission started by then has finished. The frames counted are the
-//! title's submit thread's (`crate::frame::current`: the frame-begin items it
-//! has processed), not its render thread's, and a frame's lists are all
-//! submitted once the submit thread begins the next frame. While the render
-//! thread records frame M, the last frame whose lists can name the slot is
-//! M, and the count is M-2 at least: the render thread waits for the present
-//! before the last, no more.
-//! Once it has recorded M, that last frame is M+1, which the update thread
-//! builds then and whose draw data may name the slot, and the count is M-1
-//! at least. Either way the count rises by three before every such list is
-//! submitted. Until the
-//! push no view can be written in the slot: the pool does not have it. The
-//! layer's own state is as before: the detour tells it at the title's call
-//! that the slot is freed (`crate::descriptor` `view_slot_freeing`,
-//! `view_slot_freed`), and its record reads as no view from then
-//! ([`defer`] clears the word the push will overwrite with the list's link;
-//! no title code reads a freed slot's record).
-//!
-//! The same wait keeps the host slot: a slot freed while it showed a texture
-//! of `crate::texevents`' registry keeps showing it while the slot waits here
-//! (`crate::texevents::freed_held`), for the lists above, which may run up to
-//! the push. Just before the push [`send`] ends that hold, and the host slot
-//! is made from its record, null (`crate::texevents::slot_returning`): after
-//! the push the pool may give the slot to a view on any thread at once, and
-//! that view's making must find the hold over. So no record is ever written
-//! in a slot whose hold stands, and one clock, this module's, ends both.
-//!
-//! The pool has no count of its own and `desc_view_pool_alloc` returns 0
-//! from an empty list, untested by its callers. More than [`LIMIT`] slots
-//! waiting is taken as a fault of this module's: the oldest are pushed
-//! early, their holds ended first all the same, counted and said once.
-//!
-//! What the push calls is the title's function as it was, which is a
-//! compare-and-exchange loop on the pool's globals and may run on any
-//! thread.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -79,8 +26,6 @@ struct Queue {
     entries: VecDeque<Waiting>,
     /// Length of the stamped prefix `entries[0..stamped]` whose entries all
     /// have `stamp != 0`; every entry at `stamped..` still has `stamp == 0`.
-    /// Advancing this cursor avoids rescanning thousands of already-stamped
-    /// entries on every `defer` / `send`.
     stamped: usize,
 }
 
@@ -147,8 +92,6 @@ const EARLY: usize = 2;
 const WAITED_FRAMES: usize = 3;
 /// Host slots made null while their slot waits here: of texture and other
 /// views (must be 0: `crate::texevents::freed_held` keeps a registry
-/// texture's), of buffer views (the draws' pass over the buffer views picked
-/// by index, `crate::draw`, looks at a freed one again and makes it null).
 #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 const NULLED_WAITING: usize = 4;
 const COUNTS: usize = 6;
@@ -174,8 +117,6 @@ pub fn placed(push: usize) {
 
 /// The title freed the view slot at `slot` (its record's address), and the
 /// layer has been told: the record reads as no view from here on, and the
-/// slot goes back to the title's pool when no list in flight can name it
-/// (module comment). The slots that can go back now do.
 pub fn defer(slot: u64) {
     // A write of the record, counted as the layer's writes are
     // (`crate::descriptor::writing`).
@@ -211,8 +152,6 @@ pub fn defer(slot: u64) {
 
 /// Pushes the slots whose wait is over (module comment), each after the
 /// layer's hold on its host slot is ended; from [`defer`] and once a
-/// submission (`Host::submit`). The holds are ended outside the queue's
-/// lock: ending one takes the registry's lock and makes the host slot.
 pub(crate) fn send() {
     let push = PUSH.load(Relaxed);
     if push == 0 || !HAS_WAITING.load(Acquire) {
@@ -273,10 +212,6 @@ fn finish_send(push: usize, ready: Vec<u64>, early: u64, waited_frames: u64) {
 
 /// Diagnostics: the host slot of the title slot at `handle` was made null;
 /// `buffer`: it held a buffer view. Counted if the slot waits here; of
-/// texture and other views, counted by `what` it showed (the texture's
-/// description) for the periodic line, and the first [`SAID`] since the
-/// start or the title's last frame reset ([`frame_reset`]) said with `how`
-/// (who made it null). What it showed, if it was so counted.
 #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
 pub(crate) fn nulled(handle: u64, buffer: bool, what: impl FnOnce() -> String, how: impl FnOnce() -> String) -> Option<String> {
     #[cfg(feature = "diagnostics")]
@@ -325,8 +260,6 @@ static NULLED_BY: Mutex<Option<std::collections::HashMap<String, u64>>> = Mutex:
 
 /// The periodic line (diagnostics builds): per frame, the frees held back
 /// and the slots pushed, how long they waited, those pushed early for the
-/// limit (must be 0), and the host slots made null while they waited
-/// ([`nulled`]), then those of texture and other views by what they showed.
 pub(crate) fn line(frames: f64) {
     #[cfg(feature = "diagnostics")]
     {

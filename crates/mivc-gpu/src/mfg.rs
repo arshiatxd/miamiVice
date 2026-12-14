@@ -1,18 +1,4 @@
 //! Built-in Multi-Frame Generation (MFG) unlocker (`2x`–`6x`).
-//!
-//! - Detects NVIDIA GPU architecture via DXGI adapter enumeration (`VendorId == 0x10DE`),
-//!   cached in a `OnceLock`.
-//! - On RTX 50 (`Blackwell`), native hardware supports up to `6x` (`5` generated frames)
-//!   without patching any NVIDIA binary.
-//! - On RTX 40 (`Ada`) when `MIVC_MFG_UNLOCKER` is enabled (`1`/`true`/`on`) and no external
-//!   `mfg\winmm.dll` / `MFGUnlocker.dll` is loaded, inspects loaded `nvngx_dlssg*.dll`
-//!   and NVIDIA OTA DLSS-G `.bin` modules for the 13-byte `ngx_mfg_gate` check, validates exact
-//!   uniqueness, forward `disp32` (`0x10..=0x400`), branch target `cmp r8d, 1`, valid SEH unwind
-//!   entries in the image, and `PAGE_EXECUTE_READ` protection, and patches the 2-byte conditional
-//!   branch `[0x0f, 0x84]` to short jump `[0xeb, 0x04]`.
-//! - If a loaded `nvngx_dlssg*.dll` / OTA `.bin` on `Ada` lacks the gate check or validation rejects
-//!   the patch, holds the safe maximum at `1` (`2x`) so NGX does not freeze, and exposes a status
-//!   note for the UI.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 

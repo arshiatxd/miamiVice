@@ -1,13 +1,4 @@
 //! Command allocators and command lists.
-//!
-//! The title's inlined code writes packets into a list only while its put
-//! pointer is below a limit, and calls the list's method otherwise. Our
-//! lists keep the pointer and every limit at zero, so every command reaches
-//! the table as a call.
-//!
-//! Each list records onto a host command list as its methods are called
-//! (decision 0007); draw state lives in `crate::draw`. Methods not
-//! written yet log once with their caller, so a run lists what to do next.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::mem::offset_of;
@@ -32,8 +23,6 @@ const ALLOCATOR_IIDS: [Iid; 4] = [
 
 /// The list interfaces up to `ID3D12GraphicsCommandList6` (the table has
 /// all their slots): those whose ids are the same as on PC, the console's
-/// own List5 and List6 (the title asks for List6), then the
-/// device child's.
 const LIST_IIDS: [Iid; 10] = [
     guid(
         0x7116d91c,
@@ -108,8 +97,6 @@ struct List {
     pipeline_shadow: [u32; 8],
     /// Newer titles' lists are larger: the title's state flush
     /// (title+0x32786) copies a pipeline's 32 bytes to +0x544..+0x564 and
-    /// tests +0x548, so its layout runs past 0x560. Its size is unknown;
-    /// this keeps our fields clear of whatever the title writes there.
     newer: [u32; 256],
     /// Ours, after the console layout: memory handed out by
     /// [`allocate_upload`], kept until the list is reset; the host list the
@@ -206,8 +193,6 @@ pub(crate) fn host_list<'a>(this: This) -> Option<&'a crate::host::HostList> {
 
 /// All the host lists a closed title list was recorded into, in order: its
 /// earlier parts (cut at its value writes and waits), then its current
-/// one. For a submission that runs them at once, which takes only lists
-/// without waits.
 pub(crate) fn host_lists_of<'a>(this: This) -> Vec<&'a crate::host::HostList> {
     if this.is_null() {
         return Vec::new();
@@ -261,8 +246,6 @@ pub(crate) fn with_recording<R>(
 
 /// The host side of a submitted list, taken from it: a queue that waits
 /// for a fence runs it later, and the title may reset the list meanwhile.
-/// With it go the upload memory and the dynamic descriptor slots its
-/// commands name, kept until it has run.
 pub(crate) struct Detached {
     host: crate::host::HostList,
     _uploads: Vec<Vec<u8>>,
@@ -287,30 +270,14 @@ unsafe impl Send for Idle {}
 
 /// Host lists that have run, given back (`crate::host::HostList::release`:
 /// closed, holding no allocator): the host side of a list a queue held, or
-/// of a part of a list cut at a wait, is taken from the title's list at its
-/// submission, and the title's list needs another. Each was made new and
-/// thrown away after its run: a hundred a frame in gameplay, each two
-/// command allocators and two lists, and for four in ten a budget and an
-/// argument buffer (one run: "104 host lists made 21.2 ms" a frame, and the
-/// graphics kernel's time to free them).
 static IDLE: std::sync::Mutex<(Vec<Idle>, u64)> = std::sync::Mutex::new((Vec::new(), 0));
 
 /// The most host lists kept idle, and the most upload memory they may keep
 /// between them (a list keeps no scratch chunks over a reset). The count is
-/// above what a frame's flights hold at once, not a budget: a list dropped
-/// here is made again at the next need, with its prelude's list and its
-/// budget and argument buffers, and on Microsoft's runtime each
-/// of those is an allocation of the graphics kernel's own, mapped into the
-/// card's address space and unmapped again (one run, native Windows, at
-/// 128: 45 host lists made a frame, 250 allocations a second, the card
-/// running packets 8% of the time; under vkd3d-proton they are pieces of
-/// larger allocations and 7 lists a frame were made).
 const IDLE_MOST: (usize, u64) = (1024, 256 << 20);
 
 /// Draw states of lists that have run, cleared (`State::clear`), for the
 /// title's lists whose state goes with their submission ([`detach`]): a
-/// state taken new there grew its vectors and maps again in every
-/// recording. At most [`IDLE_MOST`]'s count of them.
 static SPARE_STATES: std::sync::Mutex<Vec<crate::draw::State>> = std::sync::Mutex::new(Vec::new());
 
 /// A cleared draw state ([`SPARE_STATES`]), or a new one.
@@ -344,8 +311,6 @@ fn fresh_list() -> Option<crate::host::HostList> {
 
 /// A closed host list on no allocator, for a title list whose host side a
 /// submission takes: the title's next call on its list is a reset, which
-/// opens it on the thread that records ([`reset`]). One that has run, or a
-/// new one.
 fn spare_list() -> Option<crate::host::HostList> {
     idle_list().or_else(|| {
         crate::host::host().and_then(|h| {
@@ -358,9 +323,6 @@ fn spare_list() -> Option<crate::host::HostList> {
 
 /// The host sides of lists whose submission has run (submissions are
 /// waited for; `ran` names the ones it ran, by their place in `lists`):
-/// what they held is let go, as before, and the host lists are given back
-/// (their allocators with them) and kept for [`fresh_list`] and
-/// [`spare_list`].
 pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
     if crate::perf_flags::opt_list_reuse() {
         let mut states = Vec::with_capacity(lists.len());
@@ -450,26 +412,6 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
 
 /// A wait for a memory value recorded into list `this`: the list is cut
 /// there (`crate::queue`). On the console the queue runs the
-/// list up to the wait, stands there until the value is in memory, and
-/// runs on; the list's bottom-of-pipe writes before the wait are done by
-/// then, and other queues may be waiting for exactly those. So the
-/// recording is cut here: the host list so far is closed and kept as a
-/// part of its own ([`Part`]), the title's calls record into a new host
-/// list from here on, and the wait stands before that one. A submission
-/// then gives the queue the parts in order ([`detach_parts`]).
-///
-/// A wait before any work (the first call after a reset, or a wait right
-/// after another) cuts nothing: it joins the waits before the current
-/// host list.
-///
-/// The host list after a wait begins with no barrier: what another queue
-/// wrote before the value, ordered on the console by the signal and the
-/// wait alone, ran in an earlier `ExecuteCommandLists` call, whose
-/// completion orders it (`crate::barriers`, the module header).
-///
-/// A bottom-of-pipe value write that a queue may wait for ends its host
-/// list too ([`end_at_write`]), so that a waiter goes behind what was
-/// recorded before the write and nothing after it.
 fn cut(this: This, wait: ValueWait) {
     waited_at(&wait);
     if this.is_null() {
@@ -516,11 +458,6 @@ fn cut(this: This, wait: ValueWait) {
 
 /// The memory value waits have named, as the 8-byte words they read: a
 /// bottom-of-pipe value write into one of them ends its host list
-/// ([`end_at_write`]). The title waits for values in slots it keeps for
-/// the purpose and writes them every frame (its cross-queue fences), so a
-/// slot is named by the first frame's waits; a write into a slot no wait
-/// has named yet counts when its flight has run, later than its place,
-/// never earlier.
 static WAITED: std::sync::Mutex<Option<std::collections::HashSet<u64>>> = std::sync::Mutex::new(None);
 
 /// Notes the memory `wait` reads ([`WAITED`]).
@@ -548,20 +485,6 @@ fn waited(address: u64, bytes: usize) -> bool {
 
 /// A bottom-of-pipe value write into memory a value wait has named
 /// ([`WAITED`]), recorded into list `this`: on the console it is made when
-/// the work recorded before it in the queue has run, and a queue waiting
-/// for it goes on from there, while the work recorded after it runs on.
-/// So the host list so far takes the write as its last thing, is closed
-/// and kept as a part of its own ([`Part`], with no wait before the part
-/// after it), and the title's calls record into a new host list from here
-/// on, which takes what the title set so far, as at a wait ([`cut`]). The
-/// submission sends the lists in groups, a fence signal behind each list
-/// that ends at such a write (`crate::host::Host::submit`), and a queue
-/// waiting for the value goes behind that signal.
-///
-/// With nothing recorded since a part that ended at a write, and no wait
-/// between, the write joins that part: nothing lies between the two
-/// places. Without a new host list the write stays in the host list it was
-/// recorded in and counts when that one has run (said once, counted).
 fn end_at_write(this: This, address: u64, what: Written, bytes: usize) {
     use crate::queues::{WRITE_ENDED, WRITE_JOINED, WRITE_NO_LIST, write};
     // SAFETY: the title passes one of our lists; a list is recorded by one
@@ -642,14 +565,6 @@ pub(crate) type Parts = Vec<(Vec<ValueWait>, Vec<Detached>, Vec<usize>)>;
 
 /// Takes the host sides of the submitted `lists`, part by part ([`cut`]),
 /// and leaves each list a closed host list for its next reset, as
-/// [`detach`] does. What comes back is in the order the queue runs it: a
-/// new entry starts at every part that has waits; host lists without
-/// waits join the entry before them. The list's upload memory and draw
-/// state (its dynamic descriptor slots) go with its last part, which runs
-/// last.
-/// shortcut: a list the submission names a second time runs again only if
-/// it has no wait and its host lists are in the entry being filled;
-/// otherwise the second naming is dropped (logged once).
 pub(crate) fn detach_parts(lists: &[This]) -> Parts {
     let mut parts: Parts = vec![(Vec::new(), Vec::new(), Vec::new())];
     // The lists taken: where its host lists are (entry, places), or none
@@ -732,11 +647,6 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
 
 /// A submission takes `host`, the first host list of title list `list`:
 /// it is told what the title's list holds that the host lists do not show
-/// ([`crate::host::Repeat`]). A list submitted again with no reset since
-/// (the title's setup lists, recorded once) has a host side given back by
-/// then, holding nothing (it is not run): what its first submission ran is
-/// not run again, but its pipeline syncs are ([`crate::host::Host`]'s
-/// submission).
 fn taking(list: &List, host: &crate::host::HostList) {
     use std::sync::atomic::Ordering::Relaxed;
     let again = list.taken.swap(true, Relaxed);
@@ -752,10 +662,6 @@ fn taking(list: &List, host: &crate::host::HostList) {
 
 /// Takes the host sides of submitted lists without waits for memory values
 /// (each once, however often the submission names it) and leaves each list
-/// a closed host list for its next reset ([`spare_list`]): what was taken,
-/// and which of them run in what order. A list cut at its bottom-of-pipe
-/// writes ([`end_at_write`]) gives its parts in order, its upload memory and
-/// draw state going with the last.
 pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
     let mut taken: Vec<Detached> = Vec::new();
     // The lists taken, with the places of their host lists in `taken`.
@@ -1077,14 +983,10 @@ pub(crate) struct Barrier {
 
 /// The barrier on host resources, or `None` if it names a resource the host
 /// GPU does not have (buffers so far), or is a transition of a texture:
-/// recorded here as the texture barrier it stands for
-/// (`crate::barriers::title_transition`).
 fn host_barrier(list: &crate::host::HostList, b: &Barrier) -> Option<Barrier> {
     use windows::core::Interface;
     // A title texture's host texture is named by enhanced barriers alone
     // (`crate::barriers`): a legacy barrier that names one names no
-    // resource on the host, which is every resource. A texture of the
-    // layer's own (an object at a loaded handle) is named as it is.
     let host = |r: This| -> Option<This> {
         let (copy, _) = crate::resource::host_side(r)?;
         Some(if copy.rest().is_some() { copy.texture.as_raw().cast_const().cast() } else { std::ptr::null() })
@@ -1205,8 +1107,6 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
 
 /// A command of the title's about to be recorded into the list uses
 /// title texture `resource` in a way that needs legacy state `state`
-/// (`crate::host::HostList::uses`): nothing for a resource with no host
-/// texture.
 #[cfg_attr(feature = "diagnostics", track_caller)]
 pub(crate) fn uses(list: &crate::host::HostList, resource: This, state: u32) {
     if let Some((copy, _)) = crate::resource::host_side(resource) {
@@ -1231,16 +1131,6 @@ fn buffer_range(buffer: This, offset: u64, len: u64) -> Option<*mut u8> {
 
 /// A GPU copy of the title's, `len` bytes from title address `src` to
 /// `dst`, of which a side is memory the GPU owns
-/// (`crate::regions::owned`), or whose source lies in a buffer object of
-/// `crate::bufobj`'s class: recorded where the list stands, on the card,
-/// from the source's host copy into the destination's. A side the GPU does
-/// not own is handled as a shader's read or write of its copy: the source
-/// brought up to date from title memory before the lists, the destination
-/// declared written and put back into title memory after the submission. A
-/// buffer object's copy holds the object's bytes as they were at the
-/// recording (its first use uploads them; `tex_cmd_copy`'s staging buffer
-/// is released right after the copy is recorded). False otherwise: the copy
-/// is done in title memory at submission, as before.
 fn copy_owned(list: &crate::host::HostList, dst: u64, src: u64, len: u64) -> bool {
     let n = len as usize;
     // A buffer object of the class as the destination leaves it first: the
@@ -1248,9 +1138,6 @@ fn copy_owned(list: &crate::host::HostList, dst: u64, src: u64, len: u64) -> boo
     crate::bufobj::destination(dst as usize, n);
     // The fed heap (`crate::heapfeed`) as either side: its card buffer holds
     // what the card wrote there, and a copy into it made in title memory
-    // would not reach it.
-    // A piece (`crate::pieces`) as either side: its bytes are on the card
-    // only.
     let owned_side = crate::regions::owned(dst as usize, n)
         || crate::regions::owned(src as usize, n)
         || crate::heapfeed::holds(dst, len)
@@ -1433,10 +1320,6 @@ extern "system" fn copy_texture_region(
     let Some(to) = crate::resource::host_resource(dst.resource) else {
         // Texture to buffer: a read back. The list copies the texels
         // into a host buffer of ours; once it has run they go to the
-        // title's buffer (`HostList::defer_read_back`).
-        // The title reads two tiny float targets back every frame (5x1
-        // and 1x1 RGBA32F, 80 and 16 bytes: one run), and read a buffer
-        // nobody wrote.
         static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let made = read_back(list, dst, x, y, z, src, source_box);
@@ -1555,9 +1438,6 @@ extern "system" fn copy_texture_region(
 
 /// The buffer and offset a buffer-to-texture copy reads `bytes` of title
 /// memory at `data` from, memory the GPU owns: its host copy, where the
-/// offset suits a placed footprint (512 bytes); else a buffer of the list's
-/// own the bytes are first copied into on the card. `None` (said once) if
-/// there is no host copy.
 fn owned_footprint_source(
     list: &crate::host::HostList,
     host: &crate::host::Host,
@@ -1664,9 +1544,6 @@ fn read_back(
         let host_box = (!source_box.is_null()).then(|| source_box.cast::<D3D12_BOX>());
         crate::barriers::wait(list, crate::barriers::Wait::CopyBefore);
         // SAFETY: an open list; both locations in the host's layout, naming
-        // a live texture and the live host copy, which the list keeps; the
-        // footprint lies in the copy (checked above); the box is the
-        // title's.
         unsafe {
             list.list
                 .CopyTextureRegion((&raw const to).cast(), 0, 0, 0, (&raw const from).cast(), host_box)
@@ -1704,11 +1581,8 @@ fn read_back(
     Ok(())
 }
 
-/// The title's copy of a readback item's level, where it states it
-/// (`gctx_copy_from_texture_memory_q`, `crate::copyback::buffers`
-/// `item_copy`): subresource `subresource` of title texture `resource` into
-/// the item's block `buffer` at `footprint`, recorded in title list `this`
 // --- Readback copy bracket (AMD black phone photos) ---
+/// The title's copy of a readback item's level, where it states it
 
 /// What a copy of flattened `subresource` of a title-managed texture needs
 /// from the barriers, by the subresource's current host layout.
@@ -1746,15 +1620,6 @@ pub(crate) fn copy_into_block(
     let texture = &copy.texture;
     // The title's `gctx_copy_from_texture_memory_q` uses `CopyMemoryToMemoryX`
     // on the console and may not transition the texture into a copy-source
-    // layout first. For title-managed textures (`rest().is_none()`), bracket
-    // with a layout transition to `COPY_SOURCE` (and back) when the texture's
-    // current layout does not allow copy reads, or emit a copy-before barrier
-    // otherwise so prior GPU writes (and DCC on AMD) are visible to
-    // `CopyTextureRegion`. Layer-owned textures (`rest().is_some()`) are
-    // transitioned by `uses` via `own_use`.
-    // Resolved per subresource, so mips and slices past the first (and
-    // multi-plane textures) get their own bracket; an index past the last
-    // fails closed instead of copying unbracketed.
     let bracket = if copy.rest().is_none() {
         match copy_bracket(list.layout_of_now(&copy, subresource)) {
             CopyBracket::Invalid => return false,
@@ -2058,8 +1923,6 @@ const USE_THREAD_DIMENSIONS: u32 = 1 << 5;
 
 /// `DispatchX(x, y, z, flags)`: a dispatch with the hardware's
 /// `COMPUTE_DISPATCH_INITIATOR` bits in `flags` (the ray-tracing builder
-/// dispatches this way). Of them [`USE_THREAD_DIMENSIONS`] is followed;
-/// bit 15, waves of 32 lanes, is the program's own.
 extern "system" fn dispatch_x(this: This, x: u32, y: u32, z: u32, flags: u32) {
     let _zone = mivc_tracy::zone_fine!("list: dispatch");
     #[cfg(feature = "diagnostics")]
@@ -2086,16 +1949,6 @@ extern "system" fn end_query(this: This, heap: This, kind: u32, index: u32) {
 
 /// `ResolveQueryData(heap, type, first, count, buffer, offset)`: writes
 /// each query's result into the buffer once the list has run. Occlusion
-/// counts (0) of an occlusion heap are the answers the host counted
-/// (`crate::query`), each as it is when this list has run: the lists that
-/// counted them ran before it. Otherwise timestamps (type 2) are the GPU
-/// clock then; occlusion counts of a heap the layer does not answer say a
-/// million samples passed and binary occlusion (1) visible, so nothing is
-/// culled by a query.
-/// shortcut: timestamps, binary occlusion and pipeline statistics are not
-/// run on the host GPU; their results are plausible values, not measured
-/// ones (time spans come out as the submission's length). The title
-/// resolves none of them.
 extern "system" fn resolve_queries(
     this: This,
     heap: This,
@@ -2164,11 +2017,6 @@ extern "system" fn set_pipeline(this: This, pipeline: This) {
 
 /// Pipeline syncs `(flags, control, address, size)`: the cache
 /// write-back or invalidate (vt+0x418 on newer lists) and the wait for
-/// earlier work (vt+0x420) of the title's setup lists, and one cache action
-/// a list after a texture is created.
-/// The title orders no shader write before a read with a sync (it
-/// uses barriers). The cache action records nothing (the host's barriers
-/// make memory visible).
 extern "system" fn sync_cache(this: This, flags: u32, control: u32, _address: u64, _size: u64) {
     #[cfg(feature = "diagnostics")]
     if let Some(list) = host_list(this) {
@@ -2202,12 +2050,6 @@ extern "system" fn reset_x(this: This, allocator: This, pipeline: This, _flags: 
 
 /// Newer lists' 0x4a0 `(size, alignment) -> pointer`: memory the list
 /// owns until it is reset, which the CPU writes and the GPU reads at the
-/// same address; null on failure. The title's BVH builder puts
-/// its instance descriptions and its per-geometry records there and binds
-/// them as root views (and wrote through our old `E_NOTIMPL` as a
-/// pointer). The block is ours, from our heap: the list's state is told
-/// its range, and a root view bound inside it takes the block's bytes
-/// (`crate::draw::State::upload_block`).
 extern "system" fn allocate_upload(this: This, size: u32, alignment: u32) -> *mut u8 {
     let _zone = mivc_tracy::zone_fine!("list: allocate upload");
     // (both 32 bits wide: the upper halves of their registers are not the title's)
@@ -2359,10 +2201,6 @@ mod state {
     }
     /// The size the engine's setter stored for a root view bound now on
     /// this thread (`crate::rootsize::bound`; 0: none, and always 0 on a
-    /// build without the hooks): it goes with the view to the draws that
-    /// use it. Diagnostics: the bind is counted, and with
-    /// `MIVC_WRITERS=1` its binder noted, apart if the hooks are in and
-    /// gave no size.
     fn root_size(compute: bool, uav: bool, slot: u32, address: u64) -> u64 {
         let size = crate::rootsize::bound(compute, uav, slot, address);
         #[cfg(feature = "diagnostics")]
@@ -2545,13 +2383,6 @@ fn count_draw() {
 
 /// `ExecuteIndirect(signature, max count, arguments, offset, count buffer,
 /// offset)`. The title's signatures (title+0x2479466)
-/// hold one argument each: draw (stride 16), indexed draw (20), dispatch
-/// (12), mesh dispatch (12), and the console's single-pass dispatch, type
-/// 105 (stride 12: the three group counts; its flags live in the
-/// signature, the title passes none), run as a plain dispatch. They run
-/// through the host's indirect execution (`State::execute_indirect`).
-/// shortcut: signatures that change root arguments are dropped (logged
-/// once per signature).
 extern "system" fn execute_indirect(
     this: This,
     signature: This,
@@ -2639,21 +2470,6 @@ pub(crate) struct ValueWait {
 
 impl ValueWait {
     /// Whether the memory holds what is waited for now.
-    /// shortcut: the comparison codes are taken to be the comparison
-    /// functions' (1 never .. 8 always, value against reference); one not
-    /// known counts as met, and so does memory that is not mapped.
-    ///
-    /// The value is read through the kernel, which reports memory that is
-    /// not there instead of faulting (as the copies of title memory are
-    /// read, `crate::host::copy_mapped`). Asking Windows first whether the
-    /// memory is committed (`VirtualQuery`) walks the page tables to the
-    /// end of the region: the title keeps these values in a 1.1 GB
-    /// allocation (0xd00000000), where one question took about 8 ms, and a
-    /// queue asks at every submission and every signal, for each queue that
-    /// stands at a wait (the title has five queues). That was
-    /// 1.0-2.2 s of every cutscene frame on the thread that submits (several
-    /// runs: "between its submissions ... kernel"; 47 of 110 looks at
-    /// that thread in one run found it in this question).
     pub(crate) fn met(&self) -> bool {
         #[cfg(feature = "diagnostics")]
         let started = std::time::Instant::now();
@@ -2764,9 +2580,6 @@ extern "system" fn wait_value64(
 
 /// The enhanced barriers `(group count, groups)`: the title's barrier
 /// groups, PC `D3D12_BARRIER_GROUP`s of buffer and texture barriers,
-/// passed to the host: the buffer barriers as global barriers with their
-/// syncs and accesses, the texture barriers on the textures' host copies,
-/// which are in the layouts the title states (`crate::barriers`).
 extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
     let _zone = mivc_tracy::zone_fine!("list: barrier groups");
     let _bt = RecordTimer::start(crate::host::RL_DRAW_BARRIER);
@@ -2788,16 +2601,6 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
 
 /// The bottom-of-pipe value writes `(address, value, flush, flags)`, 32 and
 /// 64 bits: made when the work recorded before them has run. Flag 1 writes
-/// the GPU timestamp instead (64-bit form), flag 2 the system timestamp.
-///
-/// A value write into memory a value wait has named ends its host list
-/// there ([`end_at_write`]): a queue waiting for it goes on when the work
-/// recorded before it has run. Every write is stored in title memory when
-/// its flight has run, later than its place and never earlier; for the
-/// others that is all there is, which none of their readers can tell: no
-/// queue waits for them, and the title's CPU reads them without a fence
-/// (the clocks a few frames later for its frame statistics, the
-/// watchdog's location markers at a crash).
 extern "system" fn write32(this: This, address: u64, value: u32, _flush: u32, _flags: u32) {
     crate::queues::write(crate::queues::WRITE_VALUE32);
     value_written(this, address, u64::from(value));
@@ -2826,8 +2629,6 @@ extern "system" fn write64(this: This, address: u64, value: u64, _flush: u32, fl
 
 /// A bottom-of-pipe value write: at its place if a value wait has named
 /// its memory ([`end_at_write`]), else when its flight has run. Only where
-/// submissions are sent ahead (`crate::host::late`): a submission that
-/// runs at once has nothing in the air for a queue to wait behind.
 fn write_value(this: This, address: u64, what: Written, bytes: usize) {
     if address != 0 && crate::host::late() && host_list(this).is_some() && waited(address, bytes) {
         crate::queues::write(crate::queues::WRITE_WAITED);
@@ -2887,8 +2688,6 @@ fn defer_write_on(list: &crate::host::HostList, address: u64, what: Written, byt
 
 /// The list methods by their slot in older titles' lists (the 2020-era
 /// layout): IUnknown 3, object 4, device child 1, list 1, graphics list 96
-/// (59 as on PC, then console ones), then versions 1-6 (6 + 1 + 1 + 11 + 3
-/// + 13): 140 slots.
 const METHODS: [(usize, *const ()); 52] = [
     (0, list_query as *const ()),
     (2, list_release as *const ()),
@@ -2960,25 +2759,12 @@ const MORE_METHODS: [(usize, *const ()); 9] = [
 
 /// Newer titles' lists have two more methods in the console part of the
 /// base list, after the clears (0x198/0x1a0 as before) and before
-/// ExecuteIndirect, which moved from 0x1d8 to 0x1e8: every slot from 0x1d8
-/// on is two later (taken here as starting exactly at 0x1d8). Inferred from
-/// The title's call shapes: ExecuteIndirect 0x1e8, bottom-of-pipe
-/// writes 0x238/0x240, waits 0x248/0x250, depth bounds 0x230, shading rate
-/// 0x3f0/0x400, syncs 0x418/0x420, ResetX 0x458 (asserts on failure).
 const fn newer_slot(slot: usize) -> usize {
     if slot >= 59 { slot + 2 } else { slot }
 }
 
 /// Methods only newer titles' lists have. 0x490: the enhanced barrier
 /// `(group count, groups)`, with 16-byte groups `(type, count, barriers)`
-/// and 40-byte buffer barriers (title+0x95e0 builds them). 0x470 `(u64)`:
-/// the quad sample mask, sixteen bits of sample enables for each pixel of a
-/// 2 x 2 quad, in place of the pipeline's sample mask until the next
-/// pipeline set; the title sends it from its state flush before a draw, and
-/// fades entities and cross-fades levels of detail with it.
-/// Kept by the draw state
-/// (`crate::draw::State::set_quad_mask`), which draws with a pipeline's
-/// variant that kills the pixels it leaves out.
 const NEWER_METHODS: [(usize, *const ()); 3] = [
     (142, state::quad_mask as *const ()),
     (146, barrier_groups as *const ()),

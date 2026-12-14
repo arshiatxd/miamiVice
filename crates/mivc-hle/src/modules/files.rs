@@ -1,14 +1,5 @@
 //! Virtual drives over host folders: on the console, title storage is a
 //! drive of its own, and titles build paths on that assumption.
-//!
-//! Every title import that takes a path is bound here. A path on a virtual
-//! drive (`X:\..`, `X:/..`, `X:`, `\\?\X:\..`) is rewritten to the host
-//! folder behind it and handed to the host's own function; any other path
-//! goes to the host unchanged. A rewritten narrow path goes to the host's
-//! wide twin, so host folders outside the ANSI code page work; never to our
-//! wide wrapper, which would rewrite the host path a second time when its
-//! drive letter is mounted too. Letters are chosen among those the host
-//! does not use, so no host drive is hidden.
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 #![allow(clippy::too_many_arguments)]
@@ -311,11 +302,6 @@ pub(crate) fn warm_archive_sequential(path: &Path) {
 
 /// Whether an open of one of the title's archives drops
 /// `FILE_FLAG_NO_BUFFERING` in HDD mode, so its reads go through the OS
-/// cache. Not the audio archives: the title streams sound from them with
-/// overlapped reads, and through the cache a read that misses can complete
-/// synchronously, holding the title's streaming thread for a whole HDD
-/// seek behind the other reads. That was heard as noise and lag with HDD
-/// sequential order on, and not with it off.
 fn keeps_os_cache(in_game_dir: bool, is_archive: bool, read_only: bool, norm: &str, flags: u32) -> bool {
     if !(in_game_dir && is_archive && read_only) {
         return false;
@@ -906,13 +892,6 @@ pub extern "C" fn _wfsopen(path: *const u16, mode: *const u16, share: i32) -> Fi
 
 // Kernel reads into title memory. The GPU side leaves blocks of title GPU
 // buffers read-only to see the title's next write, and the kernel's writes
-// fail there instead of faulting into its handler; the title's
-// synchronous reads (title+0x313fc0) read straight into 4 KiB-aligned
-// destinations and retry a failed `ReadFile` forever. So the destination
-// is opened first. A block guarded again before the kernel writes it (the
-// guard over all the views of a page protects other views from other
-// threads) fails that `ReadFile`, and the title's retry opens it again;
-// `fread` has no such retry and reads beside instead (see there).
 
 pub extern "system" fn ReadFile(
     file: *mut c_void,
@@ -962,9 +941,6 @@ pub extern "system" fn ReadFile(
     let (done, error) = {
         // The kernel's write into a page that is not mapped fails the read
         // with no fault a handler could wait out: no change of the runtime's
-        // takes a view under these bytes away meanwhile (a view is taken
-        // away whole and mapped again to change one page of it, `xmem.rs`).
-        // A read that completes later (overlapped) is not held.
         let _held = mivc_gpu::title_memory_reading(buffer as usize, len as usize);
         let done = host!("kernel32.dll", "ReadFile": extern "system" fn(*mut c_void, *mut u8, u32, *mut u32, *mut c_void) -> i32)(
             file, buffer, len, read, overlapped,
@@ -1005,8 +981,6 @@ pub extern "system" fn ReadFile(
     }
     // An overlapped read still under way gets its bytes later, and nothing
     // here sees it end: its consumers are told now, before the bytes are in.
-    // The title's callers read synchronously, so any such read says that
-    // premise is wrong (said with their count, at each power of two).
     if done == 0 && error == ERROR_IO_PENDING {
         static PENDING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = PENDING.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -1034,17 +1008,10 @@ fn fread_total(size: usize, count: usize) -> Option<usize> {
 
 /// The host CRT reads large requests straight into the caller's buffer
 /// through the kernel, whose write fails on a guarded block instead of
-/// faulting into the guard. So the bytes are read beside, a chunk at a time
-/// (a caller may ask for far more than the file holds), and copied in from
-/// user mode, where a guarded block faults into the guard like the title's
-/// own writes. Returns the items read, as the CRT does; the bytes of a
-/// partial last item are copied too, as the CRT leaves them.
 pub extern "C" fn fread(buffer: *mut u8, size: usize, count: usize, stream: File) -> usize {
     let read = host!("ucrtbase.dll", "fread": extern "C" fn(*mut u8, usize, usize, File) -> usize);
     // An overflowing request goes to the CRT as-is, like the null-buffer
     // case below, never through the chunked copy with a saturated total:
-    // saturating to `usize::MAX` would stream the whole file past the
-    // caller's buffer where the CRT's own arithmetic wraps instead.
     let Some(total) = fread_total(size, count) else {
         return read(buffer, size, count, stream);
     };

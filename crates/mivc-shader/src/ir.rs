@@ -1,27 +1,10 @@
 //! One-to-one SSA form of a native program (decision 0003, step 1).
-//!
-//! Every machine instruction becomes one [`Inst`], except scheduling-only
-//! ones (`s_nop`, `s_waitcnt*`, `s_inst_prefetch`...), which are dropped.
-//! Each register dword is a variable: a read names the [`Value`] it sees, a
-//! write defines a new one, and [`Phi`]s merge values where control flow
-//! joins. Nothing is raised: an instruction keeps its opcode and decoded
-//! fields, so its exact semantics stay with it.
-//!
-//! Implicit operands are explicit: SCC, M0, and EXEC, which every vector
-//! instruction reads. A write to a VGPR also reads the register's old value,
-//! because lanes disabled in EXEC keep it.
-//!
-//! M0-relative VGPR access (`v_movrels/d/sd_b32`, `v_swaprel_b32`) names its
-//! operand's whole possible range: from the encoded register up to the
-//! program's VGPR count, all read (and all written, for a destination).
 
 use crate::ShaderError;
 use crate::gfx10::{self, Fields, Flow, Instruction, Operand};
 
 /// One register dword. Scalar codes as in [`Operand::Scalar`]: 0-105 SGPRs,
 /// 106/107 VCC, 108-123 trap temporaries, 124 M0, 126/127 EXEC. Codes from
-/// [`PARKED`] up are scalars the compiler parked in VGPR lanes (`unspill`):
-/// they name no machine register.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Reg {
     S(u8),
@@ -34,8 +17,6 @@ pub const M0: u8 = 124;
 pub const EXEC: u8 = 126;
 /// The first scalar code past the machine's (0-127): see [`Reg`]. Only
 /// scalar ALU instructions (`Fields::Sop`, where `build` writes parked codes
-/// into moves) may carry it and the codes above it; elsewhere the IR refuses
-/// them.
 pub const PARKED: u8 = 128;
 
 /// An SSA value: the content of one register dword (SCC: one bit).
@@ -230,25 +211,6 @@ pub fn build(code: &[u8], wave64: bool, vgprs: u16) -> Result<Program, ShaderErr
 }
 
 /// Scalar registers the compiler parked in lanes of a VGPR, as scalar moves.
-///
-/// When it runs out of SGPRs the console compiler saves one in a lane of a
-/// spare VGPR (`v_writelane_b32 vN, sX, K`) and takes it back later
-/// (`v_readlane_b32 sX, vN, K`). A VGPR whose every use in the program is one
-/// of those two forms with a constant lane is such a store: lane K of it is a
-/// scalar register by another name. Each (VGPR, lane) gets a register code
-/// the program does not use (the trap temporaries first, then SGPRs it never
-/// names, then codes from [`PARKED`] up, which name no machine register), and
-/// the save and the restore become `s_mov_b32` to and from it. Returns those
-/// moves (index in `list`, destination code, source code) in order, for
-/// `build` to put the codes into the decoded fields. They are then copies for
-/// every later stage: a parked descriptor is traced to its load, and nothing
-/// is left of a cross-lane operation, which a console wave run as two host
-/// waves could not do where not every lane runs (the lane may be in the other
-/// wave, or not running).
-/// A register pair parked in two neighbouring lanes (a lane mask, a 64-bit
-/// address) moves as a pair (`s_mov_b64`) when every save and every restore
-/// of the two lanes come together, so a parked lane mask comes back as the
-/// mask it is; otherwise its halves come back as two scalars.
 fn unspill(
     list: &mut [gfx10::Instruction],
     leaders: &[usize],
@@ -306,8 +268,6 @@ fn unspill(
             }
             // An M0-relative read (`v_movrels_b32`) names every VGPR from its
             // base up; the compiler indexes a small array with it, never the
-            // lanes it parks scalars in, so it does not make those VGPRs
-            // ordinary ones. (Relative writes still do.)
             let relative = name == "v_movrels_b32";
             let n_reads = reads.len();
             for (k, reg) in reads.into_iter().chain(writes).enumerate() {
@@ -338,13 +298,6 @@ fn unspill(
     let leader = |i: usize| leaders.binary_search(&list[i].offset).is_ok();
     // Lane pairs (register, lower lane) that always move together: each
     // save of the lower lane is followed, in the same block and before its
-    // register changes, by the save of the next register into the next
-    // lane; each restore of the lower lane is followed at once by the
-    // restore of the next lane into the next register.
-    // The second save may come any number of instructions after the first (the
-    // compiler puts loads and constants between the two: five instructions later
-    // in the ped mesh programs). Only wave64 programs have pairs: a wave32 mask
-    // is one dword, and a pair move of it with its neighbour would hide it.
     let mut slots: Vec<(u8, u32)> = parks.iter().flatten().map(|p| (p.1, p.3)).collect();
     slots.sort_unstable();
     slots.dedup();
@@ -369,8 +322,6 @@ fn unspill(
         } else {
             // The second restore may come a few instructions later (the
             // compiler schedules other work between the two): the pair is
-            // restored at the first, so nothing between may read or write
-            // the second register, write the first, or save into the lanes.
             let mut j = i + 1;
             while j < list.len() && !leader(j) {
                 if parks[j] == Some((false, reg, code + 1, lane + 1)) {
@@ -405,9 +356,6 @@ fn unspill(
     }
     // Codes for the parked scalars: the trap temporaries (108..=123), then
     // user SGPRs the program never names, from the top, then the codes past
-    // the machine's (`PARKED`..=254; 255 stays unused so that the code after a
-    // parked one always exists). A material resolve program parks up to 63
-    // scalars and leaves about 20 machine codes unused.
     let past = usize::from(PARKED);
     let mut free = [false; 256];
     for c in (0..105).chain(108..=123) {
@@ -552,8 +500,6 @@ fn rename(mut blocks: Vec<Block>, wave64: bool, vgprs: u16) -> Program {
 
 /// `p` with its blocks changed by `edit` (`crate::emit::sites`), in SSA form anew: `edit` sees
 /// the blocks without phis, their instructions' registers as before (the values are
-/// renamed afterwards) and may change instructions and exits; the predecessors are
-/// recomputed.
 pub(crate) fn rebuilt(
     p: &Program,
     edit: impl FnOnce(&mut Vec<Block>) -> Result<(), &'static str>,
@@ -629,20 +575,6 @@ pub(crate) fn thread_edges(
 
 /// The program without its early-outs: an `s_cbranch_execz` to a block that
 /// only ends the program (`if (!inBounds) return;`, the outermost branch of
-/// most compute programs) is left out, so the lanes that would have left
-/// walk the body with EXEC clear. The body is then code every lane runs,
-/// which a console wave run as two host waves needs for the barriers of its
-/// exchanges and LDS accesses.
-/// Vector instructions and every effect are masked by EXEC, as on the
-/// console. Scalar code is not: the console takes the branch when no lane of
-/// the wave is left and then runs none of the body, while here such a wave
-/// would walk the body's scalar loads and loops on whatever its registers
-/// hold. So the branch instruction stays where it was, as the last of a
-/// block that only goes on ([`left`]): the lowering asks there whether the
-/// wave has a lane left, and a wave that has none loads and stores nothing
-/// behind it and leaves every loop at its next test ([`ways`]). A branch
-/// whose region that cannot be done for is not left out ([`unfit`]).
-/// `None` if the program has no such branch.
 pub(crate) fn without_early_outs(p: &Program) -> Option<Program> {
     let ends = |b: usize| {
         p.blocks[b].exit == Exit::End
@@ -659,8 +591,6 @@ pub(crate) fn without_early_outs(p: &Program) -> Option<Program> {
 
 /// `p` with the branches closing the blocks of `which` (all `s_cbranch_execz`) left out:
 /// each block goes on to what followed the branch, and keeps the instruction as the mark
-/// of where a wave would have left ([`left`]). Branches that turn out [`unfit`] are put
-/// back, until none is. `None` if no branch is left out.
 fn strip(p: &Program, mut which: Vec<usize>) -> Option<Program> {
     loop {
         if which.is_empty() {
@@ -700,9 +630,6 @@ fn strip(p: &Program, mut which: Vec<usize>) -> Option<Program> {
 
 /// Whether the stripped forms of the program being translated keep the branches they leave
 /// out as marks and keep a wave with no lane left there from the region behind them: for the
-/// programs `emit::by_hash::STRIPPED_GONE` names ([`with_gone`]). The stripped forms of other
-/// programs leave such a wave to walk the region like any other (its scalar loads and loops on
-/// whatever its registers hold).
 pub(crate) fn gone_on() -> bool {
     GONE.get()
 }
@@ -721,9 +648,6 @@ thread_local! {
 
 /// Whether [`without_skips`] leaves out the cautious half of its stall guard (the skips kept
 /// in front of a region that reads lanes and has any loop): for a console wave64 compute
-/// program that the guard leaves at 64 lanes on a host of 32-lane waves, which refuses its
-/// pipeline, so the program would not run at all ([`without_stall_guard`]). A skip in front
-/// of a loop that provably never ends for a wave with no lane is kept either way.
 pub(crate) fn stall_guard_off() -> bool {
     STALL_GUARD_OFF.get()
 }
@@ -804,16 +728,6 @@ pub(crate) struct Way {
 
 /// Per block closed by a conditional branch inside a loop: the successor a lane takes that
 /// was out of EXEC at a branch a stripped form left out ([`left`]), whatever the branch
-/// tests - so that it leaves every loop of the region at the loop's next test, having run
-/// none of its body twice. Distances count blocks along edges that go on (a back edge
-/// never leads out):
-/// - a test of a lane mask (`execz`, `vccz`, ...): the way of a lane outside the mask, if
-///   that leads out of the loop; the other one if only that does ([`Way::against`]);
-/// - any other test (a scalar's; SCC of a mask operation): the way from which the loop's
-///   end is nearer.
-///
-/// `None` where neither way leads out without a back edge or both are as long (the lane
-/// may take either: it does nothing on the way), or the block is in no loop.
 pub(crate) fn ways(p: &Program) -> Vec<Option<Way>> {
     let n = p.blocks.len();
     let all = loops(&p.blocks);
@@ -873,12 +787,6 @@ pub(crate) fn ways(p: &Program) -> Vec<Option<Way>> {
 
 /// The branches a stripped form left out ([`left`], by the offset of the instruction) that
 /// must stay branches after all:
-/// - one whose region is not all behind it (some block of the region is reached by a way
-///   that does not pass the branch: the answer to "has the wave a lane left" taken at the
-///   branch would not be known there);
-/// - one whose region holds a loop a wave with no lane left could go round ([`ways`] sends
-///   it out of the region's loops at conditional branches; a way round a loop that passes
-///   none of those would be walked to the iteration limit).
 fn unfit(p: &Program) -> Vec<usize> {
     let n = p.blocks.len();
     let sites = left(p);
@@ -950,25 +858,6 @@ fn unfit(p: &Program) -> Vec<usize> {
 
 /// As [`without_early_outs`], and also without the branches that only skip a
 /// region when no lane is left for it: an `s_cbranch_execz` whose target is
-/// where the skipped code ends up anyway (`if (c) { ... }` with nothing
-/// else leaving the region). Every lane then walks the region with EXEC
-/// clear for those that would have skipped it, and LDS accesses and
-/// exchanges inside it are in code every lane runs.
-/// The console takes such a branch only when no lane of the wave is left,
-/// and then its scalar code does not run: a branch is kept if the code
-/// after it could see that (a scalar register or SCC that the region
-/// changes and the join merges with the value from before; EXEC aside,
-/// which is empty either way). What the region itself would do on such a
-/// wave's registers is kept from happening as for the early-outs: the
-/// instruction stays as the mark ([`left`]). `None` if nothing changes.
-///
-/// `deep` looks closer at what the code after the branch can see. A scalar the region moves
-/// away and back (the compiler parks scalars in VGPR lanes around a branch and takes them
-/// back before the join, `unspill`) is the value it copies; a join nothing reads shows no
-/// one the difference (a restore of EXEC that the next one overwrites reads nothing); and
-/// the join may have other ways in (an inner branch that ends together with an outer one).
-/// That leaves out most of the skips of the title's large lighting programs, whose bodies
-/// are then code every lane runs.
 pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
     let n = p.blocks.len();
     let ends = |b: usize| {
@@ -1031,8 +920,6 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
     };
     // Port of Darner water mosaic fix (`water_shading:CS_TransmissionVolumetrics_Tiled`):
     // keep `s_cbranch_execz` skips whose skipped region contains a loop that never ends
-    // when EXEC is empty (otherwise the watchdog aborts the tile and leaves dark 8x8
-    // mosaic slabs on the water surface, Issue #24).
     let stalls = |b: usize, target: usize, first: usize, inside: &[bool]| -> bool {
         use std::collections::{BTreeMap, BTreeSet, HashSet};
         type Facts = (BTreeSet<Value>, BTreeMap<Value, bool>);
@@ -1206,8 +1093,6 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
         let start: State = (first, b, facts);
         // A loop that provably never ends for a wave with no lane is always guarded. The
         // second test (a region that reads lanes and has any loop at all) is a cautious one
-        // that also holds for loops bounded by scalar counters, which end on any wave; it is
-        // left out under `stall_guard_off`.
         decided_cycle(start.clone()) || !stall_guard_off() && reads_lanes && any_cycle(start)
     };
     // The region a skip of `b` to `target` leaves out, if it is a pure skip.
@@ -1499,10 +1384,6 @@ pub(crate) fn idoms(blocks: &[Block], order: &[usize], index: &[usize]) -> Vec<u
 
 /// Node splitting, before SSA. While a loop is entered at several blocks
 /// (a compiler-rotated loop whose peeled first test jumps into its body),
-/// the entry first in reverse postorder stays the header, and another
-/// entry's outside predecessors move to a copy of everything that entry
-/// reaches in the loop before the header. The copies run the same
-/// instructions, so behaviour is unchanged.
 fn split_irreducible(blocks: &mut Vec<Block>) -> Result<(), ShaderError> {
     let limit = 4 * blocks.len() + 64;
     loop {
@@ -2103,8 +1984,6 @@ fn add_regs(op: &Operand, lanes: u8, allow_parked: bool, out: &mut Vec<Reg>) -> 
             let end = u16::from(code) + u16::from(dwords);
             // A machine operand ends within the machine's codes, a parked
             // scalar (`unspill`) within those past them. An 8-bit VALU scalar
-            // destination can encode a code past the machine's, which names
-            // no register.
             let limit = match code {
                 ..PARKED => 128,
                 _ if allow_parked => 256,

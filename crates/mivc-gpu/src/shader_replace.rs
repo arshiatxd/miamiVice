@@ -1,43 +1,5 @@
 //! Our own compiled shaders in place of the translator's output, chosen by
 //! the title program's hash (the binding contract: `shaders/replace/README.md`).
-//!
-//! The folder ([`folder`]) is `MIVC_SHADER_REPLACE=<folder>` when that is
-//! set, else the first that exists of `shader-replace` in the executable's
-//! folder (a distribution's layout) and `..\..\shader-replace` from it (the
-//! build tree: the executable is `target\<target>\<profile>\MiamiViceRuntime.exe`,
-//! and the build compiles the replacements into `target\shader-replace`).
-//! `MiamiViceRuntime run` and `translate` stop at their start, with the folders
-//! they looked for, when none is found or it cannot be read ([`open`]):
-//! the programs the layer runs are those with their replacements.
-//!
-//! The folder holds `<hash>.<stage>.dxil`: the 16 hex digits the layer
-//! prints for a program, and `vertex`, `pixel`, `compute` or `mesh`. Only
-//! the code is replaced: the translation still runs (or comes from the
-//! shader cache, which therefore never holds a replacement) and its
-//! [`HostShader`] is kept, its `dxil` swapped for the file's bytes. So a
-//! replacement binds a subset of what the translation binds; that is
-//! checked against the container's `PSV0` at the program's first use.
-//!
-//! The folder is read once per process, at [`open`]; every file is checked
-//! then and a file that is not a usable container is refused with one
-//! line. A refused file, or a replacement whose bindings the host does not
-//! declare, leaves the translation in place.
-//!
-//! Beside a container, `<hash>.<stage>.views` declares the structure views
-//! the replacement traces with ray queries ([`View`]): what the translation
-//! of a program in `sites::TABLE` declares when its walk is substituted, for
-//! a program whose walk is not. [`apply`] adds them to the translation's
-//! interface. A view declared with `positions` also has its top level's
-//! instance array and the pool of the triangles' positions (`crate::rt`) and
-//! the counters (`u252`) bound, for the replacement's position reads. A
-//! `heap` line says the replacement also traces structures it picks from the
-//! view heap by index, which the layer shows in their slots (`crate::rt`
-//! "heap slots").
-//!
-//! A program that does not translate has no interface to take. Its
-//! replacement comes with `<hash>.<stage>.interface` ([`Interface`]): the
-//! interface is made from the console's layout and that file
-//! ([`without_translation`]).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -90,17 +52,6 @@ const KIND_STRUCTURE: u32 = 16;
 
 /// A structure view a replacement declares: the host top level bound at
 /// `t<SLOT_RTAS + k> space1` is the one the title's view names that begins
-/// at dword `dword` of the descriptor table at root parameter `slot`, as the
-/// translation of a substituted walk declares it (`emit::sites`: root SRV
-/// `SLOT_RTAS + k` and a user-data dword of kind `USER_RTAS + k` naming the
-/// table and dword, which the shader does not read).
-///
-/// With `positions` (the word after the dword): also the root UAVs
-/// `u<SLOT_INSTANCES + k> space1`, the instance array of that top level,
-/// `u<SLOT_POOL> space1`, the pool of the bottom levels' copies of their
-/// triangles' positions, and `u<SLOT_RT_COUNTS> space1`, the counters the
-/// replacement adds to (`crate::rt::POSITION_COUNTS_AT`), all read only but
-/// the counters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct View {
     k: u8,
@@ -183,14 +134,6 @@ static HEAP: std::sync::Mutex<Vec<ReplacementHash>> = std::sync::Mutex::new(Vec:
 
 /// What `<hash>.<stage>.interface` declares, one per line (`#` begins a comment):
 /// - `user <index> group-base`: user-data dword `index` is the number of the first thread
-///   group in x (`USER_GROUP_BASE`), which a dispatch in parts sets;
-/// - `strides`: the root SRV `t<SLOT_STRIDES> space1`, the stride table of the view heap's
-///   buffer views, which also has those views made ready for the dispatch;
-/// - `sampler <n> <w0> <w1> <w2> <w3> [compare]`: the immediate sampler `s<n> space0`, the
-///   console's four sampler words in hex (a comparison sampler with `compare`), `n` from 0
-///   without gaps.
-///
-/// The rest of the interface is the console layout's (see [`without_translation`]).
 #[derive(Debug, Clone, Default)]
 struct Interface {
     group_base: Option<u32>,
@@ -260,8 +203,6 @@ pub(super) fn missing_wide_variants() -> usize {
 
 /// The replacements' folder: `MIVC_SHADER_REPLACE` when set (and not
 /// [`switched_off`]), else the
-/// first that exists of `<executable's folder>\shader-replace` and
-/// `<executable's folder>\..\..\shader-replace`.
 fn folder() -> Result<PathBuf, String> {
     if let Some(dir) = ["MIVC_SHADER_REPLACE", "MIAMIVICE_SHADER_REPLACE", "LARP_SHADER_REPLACE", "VICTORY_SHADER_REPLACE"]
         .into_iter()
@@ -481,10 +422,6 @@ fn key(name: &str, suffix: &str) -> Option<(String, &'static str, ShaderKind)> {
 
 /// The structure views a `.views` file declares: one per line, `<k> <root
 /// parameter> <dword>` (decimal; `#` begins a comment), `k` below
-/// `RTAS_VIEWS` and each at most once, the dword a multiple of 8 (a view
-/// descriptor is 32 bytes), optionally followed by the word `positions`
-/// ([`View`]); and a line `heap` for a replacement that also picks
-/// structures from the view heap. Whether it has that line.
 fn views(path: &Path) -> Result<(Vec<View>, bool), String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("unreadable: {e}"))?;
     let mut views: Vec<View> = Vec::new();
@@ -621,8 +558,6 @@ fn load(path: &Path) -> Result<((String, &'static str), File), String> {
 
 /// The resources a container binds by register (`PSV0`: the runtime
 /// info's size and the info, the resource count, the record size, the
-/// records, each starting type, space, lower and upper register, from
-/// version 1 (24-byte records) then the resource kind and flags).
 fn bindings(c: &Container) -> Result<Vec<Binding>, String> {
     let psv = c.part(FourCC::PSV0).ok_or("no PSV0 part: its bindings cannot be checked")?.data;
     let word = |at: usize| {
@@ -655,11 +590,6 @@ fn bindings(c: &Container) -> Result<Vec<Binding>, String> {
 
 /// Whether the host's root signature declares register `register` of
 /// binding `b`'s kind for a stage translated as `host`
-/// (`pipeline::host::HostPipeline::new`): user data as root constants at
-/// `b0 space0`, root views at `b/t/u<root parameter> space1` (SRVs and UAVs
-/// are raw views or, the layer's own, root descriptors), immediate samplers
-/// at `s<n> space0`. A structure binds only at a host structure's slot
-/// (`t<SLOT_RTAS + k>`), and nothing else does.
 fn declared(host: &HostShader, b: &Binding, register: u32) -> bool {
     let root = |slots: &[u8]| b.space == ROOT_CBV_SPACE && u8::try_from(register).is_ok_and(|r| slots.contains(&r));
     match b.kind {
@@ -730,10 +660,6 @@ fn fnv1(bytes: &[u8]) -> u64 {
 
 /// `host` with the structure views `views` declared as the translation of a
 /// substituted walk declares them (`emit::sites`): root SRV `SLOT_RTAS + k`,
-/// and a user-data dword of kind `USER_RTAS + k` naming the view's table and
-/// dword, at the first dword after the translation's last (so the root
-/// constants, `user_data_dwords`, cover it). A view the translation already
-/// declares must be declared at the same place; why not otherwise.
 fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
     let mut with = host.clone();
     for v in views {
@@ -953,19 +879,6 @@ pub fn untranslated(hash: &str, stage: &str) {
 
 /// For program `hash` of `stage`, which does not translate, the interface
 /// its replacement's `.interface` file asks for, if the folder has both: what
-/// [`apply`] then puts the replacement in. Made from the console layout
-/// `native`, as the translation binds the same parameters:
-/// - user data for each `Constants` and `Table` parameter: dword `d` of the
-///   parameter at index `user_data + d` (a parameter's ranges share it);
-/// - the table lists `t<SLOT_TABLES>` when a table holds views;
-/// - root descriptors (`Descriptor` parameters) as root views `b`, `t` or
-///   `u<root parameter> space1` by the kind the used-resource list gives (a
-///   root UAV gets no bias dword: the replacement reads it from its start);
-/// - what the file adds ([`Interface`]).
-///
-/// A program with a spilled user-data table is refused (its parameters'
-/// dwords are not where the layout says), as is a layout parameter of another
-/// kind.
 pub fn without_translation(hash: &str, stage: &str, native: &NativeProgram) -> Option<HostShader> {
     let file = file(hash, stage)?;
     let f = file.interface.as_ref()?;

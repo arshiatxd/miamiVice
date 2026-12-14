@@ -1,8 +1,4 @@
 //! The keyboard's stand-in gamepad: which key drives each gamepad control.
-//!
-//! Input reads the keys through it, and anything that shows a control to
-//! the player names the key from it, so both agree. It knows nothing of
-//! readings or devices.
 
 // --- Virtual Key Constants ---
 /// The Windows virtual key of Backspace.
@@ -111,9 +107,6 @@ pub const fn fallback_key(control: PadControl) -> u8 {
 
 // --- Keyboard Layout Mapping ---
 /// Where the stand-in pad's letters are on the keyboard: scan code (set 1) and the letter a
-/// US layout prints there. These letters are read by their place, not by what a layout
-/// prints on them, so the same keys are under the fingers on every layout (Z/Q/S/D on
-/// AZERTY); other letters are read as the layout prints them.
 pub const LETTER_POSITIONS: [(u32, u8); 17] = [
     (0x10, b'Q'),
     (0x11, b'W'),

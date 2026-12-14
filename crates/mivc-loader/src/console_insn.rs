@@ -1,27 +1,5 @@
 //! Instructions of the console's processor that the host's may lack, done in
 //! software.
-//!
-//! The title was compiled for the console's processor (Zen 2) and uses some
-//! of its instructions that other processors do not have: `clzero`, `rdpru`,
-//! `monitorx` and `mwaitx`, SSE4a's `extrq` and `insertq`, and `rdpid` and
-//! `clwb`, which older processors lack. On a host without one, the
-//! instruction raises an illegal-instruction exception; [`emulate`], called
-//! by the crate's vectored handler on the faulting thread, does its work on
-//! the thread's context and steps over it. Everything else is left to the
-//! caller (`ud2`, the title's own trap, among it).
-//!
-//! The handler runs very often: the title zeroes memory with a `clzero` loop
-//! all through a frame, one exception per 64-byte line. So that loop is
-//! recognised and done whole in one exception, and Windows is asked as little
-//! as possible. Whether memory may be written is asked once per region and
-//! remembered per thread ([`Regions`]): a `VirtualQuery` walks the pages of
-//! the region it answers for and takes milliseconds in the title's large
-//! heaps. Whether the page after the faulting instruction's may be read, once
-//! per instruction address ([`Answers`]). Nothing on the path of every
-//! exception allocates or blocks.
-//!
-//! The decoding, the bit-field arithmetic and the loop's arithmetic touch no
-//! Windows interface; the rest is compiled for Windows only.
 
 use iced_x86::{Code, Decoder, DecoderError, DecoderOptions, OpKind, Register};
 #[cfg(windows)]
@@ -112,8 +90,6 @@ enum Op {
     },
     /// A short jump where an instruction faulted: another thread put it over
     /// a `clwb` ([`jump_over`]) after this one faulted on it, so the thread
-    /// resumes at the same address. Only the jump that function writes
-    /// counts: two bytes, to the end of an instruction a `clwb` can be.
     Replaced,
 }
 
@@ -376,15 +352,11 @@ struct Run {
 
 /// The loop's next iterations from `rax`, `max` (1 or more) at most, as the
 /// processor runs them: iteration k zeroes the line of `rax + 64k`, then
-/// compares `rax + 64(k + 1)` with `limit`, going on while it is below. The
-/// lines zeroed are the `iterations` lines from `rax`'s.
 fn zero_loop_run(rax: u64, limit: u64, max: u64) -> Run {
     let start = u128::from(rax);
     let line = u128::from(LINE);
     // The iteration whose `cmp` first finds RAX not below, counted without
     // wrapping. RAX cannot wrap before it (a wrap passes every limit), only
-    // at it: then the wrapped value is compared, as the processor does, and
-    // the loop may go on from there.
     let until_end = (u128::from(limit).saturating_sub(start))
         .div_ceil(line)
         .max(1);
@@ -497,12 +469,6 @@ static REPLACING: AtomicBool = AtomicBool::new(false);
 
 /// Does the work of the instruction at `ctx.Rip` if it is one the console's
 /// processor has and this one may lack. Returns -1
-/// (`EXCEPTION_CONTINUE_EXECUTION`) when it did, `ctx` then holding the
-/// state the instruction would have left; 0 when it did not, `ctx`
-/// unchanged.
-///
-/// # Safety
-/// `ctx` is the faulting thread's context, from the exception being dispatched.
 #[cfg(windows)]
 pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
     let rip = ctx.Rip;
@@ -544,9 +510,6 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
 
 /// Does `op`'s work on `ctx`, `next` the address after it. False when it
 /// cannot be done (memory that may not be written), `ctx` then unchanged.
-///
-/// # Safety
-/// As [`emulate`].
 #[cfg(windows)]
 unsafe fn apply(ctx: &mut CONTEXT, op: Op, next: u64) -> bool {
     match op {
@@ -598,9 +561,6 @@ unsafe fn apply(ctx: &mut CONTEXT, op: Op, next: u64) -> bool {
             let replaced = unsafe { jump_over(ctx.Rip, len) };
             // One that stays faults at every execution, and the title
             // writes whole buffers back with a loop of them: the caller
-            // does such a loop in one exception, so it is left to the
-            // caller wherever the caller knows it: in its plain encoding,
-            // with enough of the page left for the caller to read.
             if !replaced && plain && PAGE - (ctx.Rip & (PAGE - 1)) >= CALLER_READS {
                 return false;
             }
@@ -647,12 +607,6 @@ unsafe fn apply(ctx: &mut CONTEXT, op: Op, next: u64) -> bool {
 
 /// The zeroing loop at `ctx.Rip`, `end` the address after its `jb`: runs
 /// it to its end, region by region, or until a line that may not be written
-/// or [`ZERO_BUDGET`]; then `Rip` stays at the `clzero` and the loop goes on
-/// from there (with a fault of the processor's own at a line it may not
-/// write). False when not even the first line may be written.
-///
-/// # Safety
-/// As [`emulate`].
 #[cfg(windows)]
 unsafe fn zero(ctx: &mut CONTEXT, limit: u64, end: u64) -> bool {
     let mut rax = ctx.Rax;
@@ -725,8 +679,6 @@ fn query(at: u64) -> Option<MEMORY_BASIC_INFORMATION> {
 
 /// The end of the writable region that holds `at`, or None if `at` may not
 /// be written. Writable: committed, read-write or execute-read-write (a
-/// caching modifier aside; a guard page is not). Asks Windows only when the
-/// thread remembers no such region.
 #[cfg(windows)]
 fn writable_end(at: u64) -> Option<u64> {
     let remembered = REGIONS.try_with(|r| {
@@ -791,16 +743,6 @@ fn next_page_readable(rip: u64) -> bool {
 
 /// Puts a short jump to the next instruction over the first two bytes of
 /// the `len`-byte instruction at `at`, so that a `clwb` there does not fault
-/// again. Another thread may be running the same code, so the two bytes
-/// change in one atomic store, which it sees whole or not at all (one that
-/// faulted before it finds the jump and resumes: [`Op::Replaced`]); that
-/// needs them inside one aligned 8-byte word, as they are at seven addresses
-/// of eight. One thread replaces at a time, so that each gives the page back
-/// the protection it found. False where any of this cannot be had: the
-/// instruction is as it was.
-///
-/// # Safety
-/// `len` bytes at `at` are code of the process.
 #[cfg(windows)]
 unsafe fn jump_over(at: u64, len: usize) -> bool {
     let word = at & !7;

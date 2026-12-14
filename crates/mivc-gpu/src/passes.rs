@@ -1,33 +1,4 @@
 //! What ends the host's render passes, counted (diagnostics).
-//!
-//! vkd3d-proton records a list's draws into a Vulkan render pass that it
-//! opens at the first draw and ends when a later call needs it ended: a
-//! barrier, a compute dispatch, a change of targets, a copy. An ended pass
-//! is begun again at the next draw. This module watches every call the
-//! process makes on a host command list (it replaces entries of the host
-//! list's method table, so no call site is missed, the layer's or anyone
-//! else's), keeps the state vkd3d-proton keeps (a pass open, suspended or
-//! not) by its rules, and counts per frame what ended the passes.
-//!
-//! The rules are the ones read in vkd3d-proton's `command.c`
-//! (`d3d12_command_list_end_current_render_pass`; its argument says whether
-//! the pass is ended or only suspended):
-//!
-//! - ended: `Barrier` (unless every entry's SyncBefore is NONE and no
-//!   texture group is in it), `ResourceBarrier`, `OMSetRenderTargets` with
-//!   other targets than the bound ones, every compute dispatch and ray
-//!   dispatch, `CopyResource`, `ResolveSubresource`, a clear of a bound
-//!   target, a clear of an unordered access view, `Close`;
-//! - suspended (ended and begun again with no change of the attachments'
-//!   layouts): `CopyBufferRegion`, `CopyTextureRegion`, `BeginQuery` /
-//!   `EndQuery` (for some query kinds), `ResolveQueryData`,
-//!   `WriteBufferImmediate`, an acceleration structure build.
-//!
-//! Not modelled: a pipeline whose depth layout differs from the open
-//! pass's ends it too (`d3d12_command_list_update_graphics_pipeline`);
-//! targets are compared by descriptor handle, vkd3d-proton compares the
-//! views behind them; a clear through another descriptor of a bound
-//! image.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -454,8 +425,6 @@ fn clear(list: *mut c_void, view: usize) {
 
 /// What the title's submissions held, by the title's queue and its kind:
 /// submissions, host lists, of them with nothing counted recorded, with
-/// no draw or dispatch but other counted calls, then their draws and
-/// their dispatches.
 static SUBMITTED: Mutex<Vec<((usize, u32), [u64; 6])>> = Mutex::new(Vec::new());
 
 /// The title submits host lists (by their addresses) on its queue `queue`
@@ -490,9 +459,6 @@ fn forget(list: *mut c_void) {
 
 /// vkd3d-proton's `d3d12_command_list_barrier_is_noop`: every global and
 /// buffer entry's SyncBefore is NONE, and there is no texture group.
-///
-/// # Safety
-/// `groups` is `count` barrier groups with their entries.
 unsafe fn no_op(count: u32, groups: *const D3D12_BARRIER_GROUP) -> bool {
     if count == 0 || groups.is_null() {
         return true;
@@ -529,8 +495,6 @@ unsafe fn no_op(count: u32, groups: *const D3D12_BARRIER_GROUP) -> bool {
 
 /// Counts the calls on `list` and on every host list sharing its method
 /// table (all of them, under vkd3d-proton): the table's entries for the
-/// calls above are replaced where the table is, so the host still knows its
-/// lists by the table's address.
 pub(crate) fn watch(list: &ID3D12GraphicsCommandList) {
     static INSTALL: Mutex<()> = Mutex::new(());
     // SAFETY: an interface pointer points at its method table's address.

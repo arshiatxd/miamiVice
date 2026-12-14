@@ -1,9 +1,5 @@
 //! Thread notices for title images. The prepared copies have no entry point
 //! and no TLS callbacks, so the Windows loader tells them nothing when a
-//! thread starts or ends. Our own TLS callback, which Windows calls on every
-//! thread of the process whoever created it (title, host CRT or our
-//! runtime), passes each notice on to every attached image: its TLS
-//! callbacks, then a DLL's `DllMain`.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -80,9 +76,6 @@ const DETACH_DEADLINE: Duration = Duration::from_secs(5);
 
 /// Process exit (the CRT's `exit`, which titles call), in `ExitProcess`'s
 /// order: the title's exit functions have run; every other thread ends
-/// (title threads and ours); every attached image gets
-/// `DLL_PROCESS_DETACH`, DLLs in reverse initialisation order, then the
-/// exe's TLS callbacks; then the CRT ends the process.
 extern "C" fn detach_all() {
     let attached: Vec<_> = images()
         .iter_mut()
@@ -101,11 +94,6 @@ extern "C" fn detach_all() {
     EXITING.store(true, Ordering::SeqCst);
     // As on Windows, a lock a thread held when it ended stays taken; detach
     // code that waits for one would hang the exit. The watchdog runs before
-    // the other threads end: a thread that ends can hold the heap lock or
-    // the loader lock, and a new thread needs both to start. After the
-    // deadline it only ends the process; it does not log, because logging
-    // needs the heap and the log writer's lock.
-    // Its thread id, set when it runs its own code; 0 until then.
     static WATCHDOG: AtomicU32 = AtomicU32::new(0);
     drop(std::thread::spawn(|| {
         // SAFETY: a plain query of the calling thread.
@@ -116,9 +104,6 @@ extern "C" fn detach_all() {
     }));
     // Its start (loader notices, Rust's thread set-up) is done only when
     // it runs its own code. The loader notices need the loader lock. This
-    // thread can hold it, or a thread that waits for this thread can hold
-    // it. Then the watchdog does not start, so this wait has the same
-    // deadline.
     let waiting = Instant::now();
     let watchdog = loop {
         match WATCHDOG.load(Ordering::SeqCst) {
@@ -155,9 +140,6 @@ fn end_process() {
 
 /// Ends every thread of the process but this one and those in `keep` (and
 /// the ones started while doing so), as `ExitProcess` does first; except
-/// the system's thread-pool workers, which `TerminateThread` refuses (the
-/// process fails fast) and which run no title code (no title image uses
-/// that pool).
 fn end_other_threads(keep: &[u32]) {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -255,8 +237,6 @@ unsafe extern "system" fn on_thread(_: *mut c_void, reason: u32, _: *mut c_void)
     }
     // Rust's std sets its threads up after this callback and aborts the
     // process if their per-thread state was touched first (the current
-    // thread's id, which our logging asks for when title code calls us).
-    // That state is put back as the thread started.
     let saved = (reason == DLL_THREAD_ATTACH && started_by_rust()).then(OwnTls::save);
     // Ahead of the title's notices, which may write the watched words.
     #[cfg(feature = "diagnostics")]

@@ -1,29 +1,4 @@
 //! Buffer shader resource views by byte offset.
-//!
-//! `ID3D12Device::CreateShaderResourceView` places a buffer view by element
-//! and, on Microsoft's runtime, takes none that ends past the buffer's
-//! first 4 GiB: it removes the device (DXGI_ERROR_INVALID_CALL), with or
-//! without the debug layer, for raw, typed and structured views alike
-//! (measured on D3D12Core 10.0.26100.9278 and on the Agility SDK's
-//! 1.620.2; a raw view ending at byte
-//! 0xFFFFFFC0 is taken, one ending at 0xFFFFFFF0 is not; unordered access
-//! views are not held to it; vkd3d-proton takes any). A view inside a
-//! host copy longer than 4 GiB needs a byte offset; the buffers of pieces
-//! (`crate::pieces`) are far shorter.
-//!
-//! `ID3D12Device15::TryCreateShaderResourceView` with
-//! `D3D12_SRV_DIMENSION_BUFFER_BYTE_OFFSET` places the view by a 64-bit
-//! byte offset and size (Microsoft's `D3D12RevisedCreateViews.md`), is
-//! taken anywhere in the buffer, and answers a view it refuses with an
-//! error in place of the removal. It needs the Agility SDK's runtime
-//! (`apps/mivc` names it to the loader) and a driver that reports
-//! `D3D12_OPTIONS22.CreateByteOffsetViewsSupported`. Where the device has
-//! it every buffer view is made that way; where it has not (vkd3d-proton),
-//! by element as before.
-//!
-//! `MIVC_BYTE_VIEWS=0` makes every buffer view by element, as on a device
-//! without them, so a device removal that goes with this path can be told
-//! from one that does not (a view ending past 4 GiB is then refused again).
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -113,9 +88,6 @@ fn by_offset(device: &ID3D12Device) -> Option<&'static ByOffset> {
 
 /// The buffer view `desc` (dimension BUFFER) of `buffer` into the slot `at`:
 /// by byte offset where the device has it, else by element. `element` is the
-/// bytes of one of its elements (4 for a raw view, the stride of a
-/// structured one, the format's size of a typed one). A view the runtime
-/// refuses by byte offset leaves the slot as it was, said once.
 pub(crate) fn srv(
     device: &ID3D12Device,
     buffer: &ID3D12Resource,

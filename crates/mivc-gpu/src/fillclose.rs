@@ -1,29 +1,11 @@
 //! Fills of table constant views done at the list's close, on the thread
 //! that records it, instead of by the submitting thread at submission.
-//! A fill the close does not take stays a step of the submission.
-//!
-//! A table's constant view reads its bytes from the list's scratch memory,
-//! filled from title memory (`draw.rs` `table_constants`). A fill whose
-//! source lies in the transient pool, the one reservation labelled GPU
-//! execute-read (`crate::regions::in_execute_read`), is done when the
-//! title closes the list (`HostList::close`, at the title's Close or at a
-//! cut): the GPU never writes that memory, so no title copy, shader or
-//! flight changes it and no step of a submission orders against it; its
-//! pages are reused only once the GPU passed the submission that released
-//! them; the title's upload functions write a range before they bind it;
-//! and what the title hands its callers to write is written by the
-//! recording context before it closes the list (the premise; the check
-//! below counts it).
 
 #[cfg(feature = "diagnostics")]
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// Since the last report: fills done at a close and their bytes, their
 /// microseconds summed over threads, the closes that did any; fills left
-/// to the submission with the source outside the transient pool, and the
-/// bytes of those left; fills held for a
-/// close that the submission did (no close came); the check's fills
-/// compared, different and their bytes that differ.
 #[cfg(feature = "diagnostics")]
 static COUNTS: [AtomicU64; 11] = [const { AtomicU64::new(0) }; 11];
 

@@ -1,9 +1,4 @@
 //! Scaleform GFx movies: the `GFX` container around a SWF tag stream.
-//!
-//! Reads an uncompressed movie's shapes, sprites, placements and class
-//! names, writes solid vector shapes, and builds a copy of a movie with some
-//! of its shapes replaced. It does not read compressed (`CFX`) movies, and it
-//! does not interpret scripts, fonts, bitmaps or placement matrices.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -492,8 +487,6 @@ fn delta(from: Point, to: Point) -> Option<[i32; 2]> {
 
 /// A `DefineShape3` body: `contours` filled with one solid colour, holes
 /// running the other way to the outer contours. Every edge carries the
-/// colour as fill style 0. `None` when a contour does not end where it
-/// starts, or a coordinate does not fit the record's fields.
 #[must_use]
 pub fn shape(id: u16, rgba: [u8; 4], contours: &[Contour]) -> Option<ShapeBody> {
     if !contours.iter().all(Contour::closed) {
@@ -641,8 +634,6 @@ mod tests {
 
     /// The flags of each style change record of a written shape, decoded
     /// apart from the writer: after the id, the bounds (`bounds_bytes` of
-    /// them) and 8 bytes of styles, records of one fill bit and no line
-    /// bits.
     fn record_flags(body: &ShapeBody, bounds_bytes: usize) -> Vec<u32> {
         let bytes = &body.bytes;
         let mut at = (2 + bounds_bytes + 8) * 8;

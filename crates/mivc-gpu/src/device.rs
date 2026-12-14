@@ -1,9 +1,5 @@
 //! The device titles get from device creation, laid out as their inlined
 //! code expects: the object header, then device fields. Its table starts
-//! like the PC device interface (IUnknown, the object methods, then the
-//! device methods in PC order); console additions follow. Methods we have
-//! not written log their table offset and fail, so a run shows what to
-//! write next.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::c_void;
@@ -158,10 +154,6 @@ pub extern "system" fn create(
 
 /// Set when the title creates the device as `ID3D12Device11`. Its lists and
 /// queues then have the newer layouts (two more methods each; see
-/// `list` and `queue`), although the interface version stays 2.4.
-/// shortcut: the creation interface is the only sign of the newer layouts
-/// we have (the title, April 2026, versus Minecraft, March 2022);
-/// look for a better one if a title breaks the rule.
 static NEWER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub(crate) fn newer() -> bool {
@@ -343,8 +335,6 @@ fn feature_levels(data: *mut c_void) -> HRESULT {
 
 /// Device methods 0x1c8 and 0x218 (`SLOT`): the title's fast path into its
 /// precompiled pipeline library, tried in one burst at the shader load.
-/// Both fail here with `out` null, and for each pipeline the title falls
-/// back to a creation method the layer implements.
 extern "system" fn unknown_pipeline<const SLOT: usize>(
     _: This,
     _desc: *const u8,
@@ -360,9 +350,6 @@ extern "system" fn unknown_pipeline<const SLOT: usize>(
 
 /// IUnknown 3, object methods 4, device methods 76 (0x18-0x290), then the
 /// methods `ID3D12Device1` to `ID3D12Device8` add, in order: 3, 1, 3, 6, 9,
-/// 1, 2, 9 (0x298-0x3a0, the console's own among them), then those of
-/// `ID3D12Device9` to `ID3D12Device11`, whose console layout is unknown.
-/// Every slot exists so that a call to one we have not written logs it.
 static FUNCTIONS: Table<160> = {
     let mut f = object::d3d12_object(object::missing_table::<{ object::DEVICE }, 160>());
     f[0] = query_interface as *const (); // 0x00
@@ -404,9 +391,6 @@ static FUNCTIONS: Table<160> = {
     f[73] = list::create_list_x as *const (); // 0x248
     // 0x250 `RegisterPagePoolX` and 0x258 its unregistering: the title's
     // streaming pager calls them, and it does not run (`crate::pager`); a
-    // call is said by the slot's report.
-    // CreateCommittedResourceX: its description is PC's plus DCC options,
-    // which we have no use for (the AMD upscaler's, on Series S).
     f[76] = resource::create_committed as *const (); // 0x260
     f[78] = frame::set_interval as *const (); // 0x270
     f[79] = frame::schedule as *const (); // 0x278

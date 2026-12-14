@@ -1,7 +1,4 @@
 //! Overrides of shared Windows APIs whose console meaning differs.
-//!
-//! Only the differences live here; everything else passes through to the
-//! host (see `HostPolicy`).
 #![allow(non_snake_case)]
 // Title code calls these through its import table, passing pointers the real
 // API would trust.
@@ -261,10 +258,6 @@ pub extern "C" fn _invalid_parameter_noinfo_noreturn() -> ! {
 
 /// Logs where the host C runtime's `abort` was called from: an exit with
 /// code 3 that the title's own hooks above never see, from inside a host
-/// DLL the title passes through to (its C++ runtime terminating on an
-/// exception nothing catches, a library's own fatal check) or from ours.
-/// Under Proton the title vanished this way during its first load with
-/// nothing in any log. The handler returns, and the abort goes on.
 pub fn report_host_aborts() {
     use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
     unsafe extern "C" {
@@ -330,8 +323,6 @@ fn handle(m: &HleModule) -> *mut c_void {
 
 /// The title's images and our console modules by name; `None` leaves the
 /// name to the host, which only DLLs `HostPolicy` passes through get (as at
-/// import binding); others fail. With `load`, a title DLL not mapped yet is
-/// mapped now.
 fn find_module(path: &str, load: bool) -> Option<*mut c_void> {
     let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
     // As the Windows loader does, a name without extension means a DLL.
@@ -397,8 +388,6 @@ static TITLE_ARGS: std::sync::OnceLock<TitleArgs> = std::sync::OnceLock::new();
 
 /// The title's executable and the arguments given for it. Set once, before
 /// the title starts; without it the title reads ours from the host's C
-/// runtime, where its first argument is our subcommand (the title compares
-/// `argv[1]` alone with `-skipToIIS`, title+0x2216220).
 pub fn set_title_args(exe: &std::path::Path, args: &[String]) {
     let strings: Vec<*mut std::ffi::c_char> = std::iter::once(exe.to_string_lossy().into_owned())
         .chain(args.iter().cloned())
@@ -440,12 +429,6 @@ pub extern "C" fn __p___argv() -> *mut *mut *mut std::ffi::c_char {
 
 /// `_register_thread_local_exe_atexit_callback`, which the title's C runtime
 /// calls at its start with what runs the destructors of its executable's
-/// thread-local objects: taken here and not handed to the host's C runtime.
-/// That one keeps a single callback for the process and ends the process
-/// at a second (`terminate`), and the host program's own start-up may have
-/// registered one first (the build with the Tracy client does). The
-/// title's is not called: it would run at the title's return from `main`,
-/// where the process ends.
 pub extern "C" fn _register_thread_local_exe_atexit_callback(_callback: usize) {}
 
 const ERROR_MOD_NOT_FOUND: u32 = 126;

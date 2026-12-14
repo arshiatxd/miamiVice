@@ -1,10 +1,5 @@
 //! Accessibility: speech synthesis for the title's narration. No voice is
 //! installed here, and every stream is valid WAVE audio of no length, so
-//! narration is silent.
-// shortcut: silent speech. The host's engine (SAPI through COM, or WinRT
-// speech synthesis) needs COM bindings this crate has only in diagnostics
-// builds, plus voice enumeration and SSML the title sends (slot 0xa8); the
-// title then plays the empty stream and goes on.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::{c_char, c_void};

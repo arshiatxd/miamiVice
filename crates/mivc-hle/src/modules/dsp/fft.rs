@@ -104,8 +104,6 @@ pub(super) fn fft_plan() -> &'static FftPlan {
 
 /// Packs `BLOCK_SIZE` real samples (followed by `BLOCK_SIZE` implicit zeros)
 /// into `z[j] = x[2j] + i * x[2j + 1]` in 10-bit bit-reversed order, with
-/// stage-0 (`half = 1`) butterflies pre-applied by duplicating each sample into
-/// its paired odd slot (`z[j + CFFT_HALF] == 0`).
 #[inline]
 pub(super) fn pack_zero_padded_input(
     input: &[f32; super::BLOCK_SIZE],

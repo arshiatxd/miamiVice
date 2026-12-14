@@ -1,17 +1,5 @@
 //! Counts of input's way through the layer, two debug lines per report
 //! (`mivc_gpu::on_every_report`): the title's reading calls per
-//! device and frame, what the gamepad readings it got were (age, how far
-//! behind the newest), the poll thread's interval and its host calls, the
-//! title's rumble calls, and the time from a change of pad state, as the
-//! poll thread reads it, to the title's first read of it and to the
-//! presents after.
-//!
-//! The title reads each pad device's
-//! current reading once per input update and walks no pad history, so a
-//! pad reading's age is the time since the pad last changed: it measures
-//! staleness only while the pad moves. The time since the poll thread last
-//! finished (`since poll`) is how old the host state behind any current
-//! reading is.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -175,9 +163,6 @@ struct Stats {
     pickup_to_second: Samples,
     /// Pad readings made per pad device, and those no longer followed
     /// because `UNREAD` newer ones of the device were not read yet; each one's recent active states
-    /// (a button held or a stick or trigger past a quarter) and when; for
-    /// each ordered pair, how long after one pad had a state the other
-    /// reached the same: two devices of one controller, one late.
     made: [u64; PAD_DEVICES],
     dropped: [u64; PAD_DEVICES],
     recent: [VecDeque<(PadState, u64)>; PAD_DEVICES],

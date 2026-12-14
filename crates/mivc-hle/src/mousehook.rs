@@ -1,22 +1,5 @@
 //! Direct 1:1 mouse camera (`MIVC_MOUSE_CAMERA=direct`, default on when MnK is
 //! active), for build 1.0.2.1 (RVAs from the preferred base `0x140000000`). Set
-//! `MIVC_MOUSE_CAMERA=stick` (or `0`/`off`) to restore emulated right-stick
-//! camera control (`gameinput::mouse`).
-//!
-//! Ported from Darner (`crates/darner-hle/src/mousehook.rs`, GPL-3.0,
-//! TrustNo1, git.gtahub.st/trustno1/Darner): the look hook and the radial
-//! wheel check.
-//!
-//! Hooks `look_pull` (`0x140e4e3d0`), the one consumer that fills the
-//! `LookInputBlock` `(dHeading, dPitch)` radian deltas for both of the
-//! title's look cameras. When it returns, the raw mouse motion since the last
-//! call, times the sensitivity and the title's own zoom scale (`[block +
-//! 0x30]`, `[block + 0x34]`), is added to the deltas `[block + 0x00]`
-//! (heading) and `[block + 0x04]` (pitch): no stick, no dead zone, no
-//! smoothing, no acceleration. While the weapon / radio wheel is open, or
-//! the title has not asked for the camera lately (menus, the map), the mouse
-//! goes to the right stick as before. Nothing is hooked unless the hook's
-//! prologue matches that build's bytes.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
@@ -415,9 +398,6 @@ pub fn is_shop_menu_active() -> bool {
 
 /// Places the look hook when `MIVC_MOUSE_CAMERA=direct` and the image is
 /// build 1.0.2.1 (its hook's prologue matches).
-///
-/// # Safety
-/// `base` is the mapped title image and no title thread runs yet.
 pub unsafe fn install(base: usize) {
     if !*WANTED {
         return;

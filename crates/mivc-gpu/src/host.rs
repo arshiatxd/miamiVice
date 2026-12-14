@@ -12272,11 +12272,22 @@ fn buffers() -> u32 {
 /// allowed (the system says it can: `DXGI_FEATURE_PRESENT_ALLOW_TEARING`).
 static TEARING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static OVERSIZED_SWAPCHAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WAITABLE_SWAPCHAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The swap chain's flags, at its making and at every resize (which must
 /// name them again).
 fn swap_chain_flags() -> DXGI_SWAP_CHAIN_FLAG {
-    if TEARING.load(Ordering::Relaxed) { DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING } else { DXGI_SWAP_CHAIN_FLAG(0) }
+    let tearing = if TEARING.load(Ordering::Relaxed) {
+        DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING.0
+    } else {
+        0
+    };
+    let waitable = if WAITABLE_SWAPCHAIN.load(Ordering::Relaxed) {
+        windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0
+    } else {
+        0
+    };
+    DXGI_SWAP_CHAIN_FLAG(tearing | waitable)
 }
 
 /// The flags of a present at interval 0 ([`TEARING`]).
@@ -12364,6 +12375,8 @@ struct Presenter {
     present_retiring: PresentRetiring<ID3D12Resource>,
     hwnd: HWND,
     meter: Meter,
+    latency: Option<crate::dxgi::SwapChainLatency>,
+    latency_max: u32,
 }
 
 /// The profiler's plots (`mivc_tracy`), at each present: the frame's time and its share of counters, some
@@ -13079,6 +13092,9 @@ impl Host {
                 Ok(()) => {
                     (p.width, p.height, p.format) = (width, height, format);
                     crate::hdr::apply_swap_chain(&p.swap_chain, format);
+                    if let Some(lat) = p.latency.as_ref() {
+                        let _ = lat.set_max_latency(&p.swap_chain, p.latency_max);
+                    }
                     tracing::info!(
                         width,
                         height,
@@ -13101,11 +13117,30 @@ impl Host {
         // Streamline's frame generation (`crate::slfg`): the swap chain is
         // its own and generates at our present; MiamiVice's own stays out.
         let streamline = crate::slfg::live();
+        let asked_fg = if streamline || crate::xefg::presents() || crate::fsrfg::proxy() {
+            0
+        } else {
+            crate::dlssfg::asked_count()
+        };
+        let want_latency = crate::dxgi::target_frame_latency(asked_fg > 0, asked_fg);
+        if let Some(lat) = p.latency.as_ref()
+            && want_latency != p.latency_max
+            && lat.set_max_latency(&p.swap_chain, want_latency)
+        {
+            p.latency_max = want_latency;
+        }
         if !streamline
             && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now)
         {
             p.meter.frame(p.hwnd);
             return Some(false);
+        }
+        if !streamline
+            && !crate::xefg::presents()
+            && !crate::fsrfg::proxy()
+            && let Some(lat) = p.latency.as_ref()
+        {
+            let _ = lat.wait(16);
         }
         // SAFETY: our swap chain, list and a live source texture.
         unsafe {
@@ -13495,6 +13530,9 @@ impl Host {
             };
             OVERSIZED_SWAPCHAIN.store(oversized, Ordering::Relaxed);
             TEARING.store(!no_tearing && !oversized && asked.is_ok() && tearing.as_bool(), Ordering::Relaxed);
+            let external_proxy_fg = crate::xefg::on() || crate::slfg::ready() || crate::fsrfg::proxy_asked();
+            let waitable_flag = crate::dxgi::swapchain_waitable_flag(external_proxy_fg);
+            WAITABLE_SWAPCHAIN.store(waitable_flag.0 != 0, Ordering::Relaxed);
             let desc = DXGI_SWAP_CHAIN_DESC1 {
                 Width: width,
                 Height: height,
@@ -13592,6 +13630,11 @@ impl Host {
                 }
                 _ => {}
             }
+            let proxy_owned = streamline || xess || crate::fsrfg::proxy();
+            let initial_fg_each = if proxy_owned { 0 } else { crate::dlssfg::asked_count() };
+            let initial_latency = crate::dxgi::target_frame_latency(initial_fg_each > 0, initial_fg_each);
+            let latency = (!proxy_owned && WAITABLE_SWAPCHAIN.load(Ordering::Relaxed))
+                .then(|| crate::dxgi::SwapChainLatency::configure(&swap_chain, initial_latency));
             let copy = self.new_list()?;
             copy.close();
             tracing::info!(
@@ -13599,6 +13642,7 @@ impl Host {
                 height,
                 format = format.0,
                 tearing = TEARING.load(Ordering::Relaxed),
+                waitable = latency.is_some(),
                 "swap chain: presenting to a window"
             );
             self.log_video_memory("right after the swap chain is made");
@@ -13613,6 +13657,8 @@ impl Host {
                 present_retiring: PresentRetiring::default(),
                 hwnd,
                 meter: Meter::new(),
+                latency,
+                latency_max: initial_latency,
             })
         }
     }

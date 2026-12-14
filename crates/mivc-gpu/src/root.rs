@@ -1,9 +1,4 @@
 //! Root signatures.
-//!
-//! Serializing goes to the host's `D3D12SerializeRootSignature` (or its
-//! versioned form): the description is laid out as on PC, and the blob it
-//! returns works as the console's, whose two methods sit in the same slots.
-//! The console's own flags (bit 24 and up) are dropped first.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::{CStr, c_void};
@@ -141,8 +136,6 @@ type Deserialize =
 
 /// `d3d12_xs!D3D12CreateRootSignatureDeserializer`: our blobs are the
 /// host's serialization, so the host's deserializer reads them, and its
-/// object (IUnknown, then the description getter) is laid out as the
-/// console's. The title's upscaler asks with the PC interface id.
 pub extern "system" fn create_deserializer(
     blob: *const u8,
     size: usize,

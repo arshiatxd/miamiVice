@@ -1,25 +1,5 @@
 //! Ported from Darner (crates/darner-loader/src/callhook.rs, GPL-3.0, TrustNo1,
 //! git.gtahub.st/trustno1/Darner, release v2026.12.04.01) for the native mouse camera
-//! (`mivc_hle::mousehook`). Unchanged but for this note.
-//!
-//! Small hooks in the title's code: a `call rel32` redirected to a thunk
-//! (call-site redirect), or a function entry turned into a jump to one
-//! (entry hook). Same mechanism as the static TLS redirect (`crate::tls`):
-//! generated code on a page within `rel32` reach of the image, the title's
-//! bytes rewritten while no title code runs, after checking them.
-//!
-//! The thunk saves every volatile register, the flags and xmm0-5, calls a
-//! routine of ours with a pointer to the saved general registers
-//! ([`Regs`]), restores everything, runs the bytes it replaced (an entry
-//! hook's prologue; nothing for a call site) and jumps on to the original
-//! code: the title sees the same registers, flags and stack as without it.
-//! The routine runs on a 16-byte aligned stack with its shadow space.
-//!
-//! A routine may replace [`Regs::ret`] (the return address of the call
-//! being made) with an [`after_stub`]: the function then returns there,
-//! the stub calls a second routine with the function's `rax` and a slot to
-//! put the real return address in, and returns there with `rax` and xmm0
-//! as the function left them.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -115,9 +95,6 @@ fn place(near_to: usize, code: &[u8]) -> Result<usize> {
 }
 
 /// Writes `bytes` over the code at `at`.
-///
-/// # Safety
-/// `at..at + bytes.len()` is mapped code no thread is running.
 unsafe fn write_code(at: usize, bytes: &[u8]) -> Result<()> {
     let mut old = 0;
     // SAFETY: the caller's range.
@@ -143,10 +120,6 @@ fn rel32(from_end: usize, to: usize) -> Result<[u8; 4]> {
 
 /// Redirects the `call target` at `site` to a thunk that runs `before`,
 /// then `target`. Refuses (and changes nothing) unless the 5 bytes there
-/// are that call.
-///
-/// # Safety
-/// `site` is mapped title code that no thread runs yet.
 pub unsafe fn redirect_call(site: usize, target: usize, before: Before) -> Result<()> {
     // SAFETY: the caller's mapped code.
     let found = unsafe { std::slice::from_raw_parts(site as *const u8, 5) };
@@ -162,13 +135,6 @@ pub unsafe fn redirect_call(site: usize, target: usize, before: Before) -> Resul
 
 /// Turns the function entry at `entry`, whose first bytes must be
 /// `prologue` (whole instructions, position independent, at least 5
-/// bytes), into a jump to a thunk that runs `before`, then the prologue,
-/// then the function from `entry + prologue.len()`. Refuses (and changes
-/// nothing) if the bytes differ.
-///
-/// # Safety
-/// `entry` is mapped title code that no thread runs yet, and no code jumps
-/// into the middle of the prologue.
 pub unsafe fn hook_entry(entry: usize, prologue: &[u8], before: Before) -> Result<()> {
     if prologue.len() < 5 {
         bail!("a prologue of {} bytes has no room for a jump", prologue.len());
@@ -188,9 +154,6 @@ pub unsafe fn hook_entry(entry: usize, prologue: &[u8], before: Before) -> Resul
 
 /// Writes `new` over the code at `at` if the bytes there are `expected`
 /// (refuses, changing nothing, otherwise; the error names what is there).
-///
-/// # Safety
-/// `at` is mapped title code that no thread runs yet.
 pub unsafe fn patch_bytes(at: usize, expected: &[u8], new: &[u8]) -> Result<()> {
     // SAFETY: the caller's mapped code.
     let found = unsafe { std::slice::from_raw_parts(at as *const u8, expected.len()) };

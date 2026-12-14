@@ -1,9 +1,5 @@
 //! The Mod Manager's catalog: script hooks and mods the launcher installs
 //! from their GitHub release, pinned to a version and its SHA-256, scanned
-//! with Windows Defender, and unpacked beside the runtime. Each one is
-//! switched off by renaming its switch files to `<name>.disabled`, which the
-//! runtime and the hooks do not load. A mod that needs a hook is greyed out
-//! while that hook is not installed and on.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

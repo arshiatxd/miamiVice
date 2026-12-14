@@ -1,33 +1,4 @@
 //! The small host copies of `crate::shadow` packed into heaps they share.
-//! Ported from a fork of this layer (GPL-3.0-or-later).
-//!
-//! A copy of memory the GPU owns and a buffer object's copy (`Shadow`'s
-//! `owned_copy` and `uploaded_copy`) are buffers of their bytes on 64 KiB,
-//! most of them 64 KiB. Made committed, each takes an allocation of its own
-//! on an AMD card of at least [`SLAB`] bytes: a Radeon Memory Visualizer
-//! trace of a 6-minute drive (RX 6600 XT, 8 GB, driver 26.11.2) had 5,770
-//! such copies alive in 256 KiB allocations each, 1.4 GB of the card's
-//! memory for 361 MB of copies. Their pool counts them at 64 KiB
-//! (`crate::hostmem`), so the rest was memory nothing named.
-//!
-//! Here a copy of up to [`MOST`] bytes is placed in a heap of [`SLAB`]
-//! bytes of the card's memory, buffers only, from the heap's first byte up:
-//! four copies of 64 KiB to a heap. A place is used once. The heap is new
-//! and made zeroed, so a copy placed in it is zeroed as a committed one is,
-//! with no clear. A heap a copy no longer fits into is let go here; each
-//! copy placed in it holds it (private data), so it goes with the last of
-//! them, and the pool counts it whole until then.
-//!
-//! Copies come and go by the thousand a minute, and a heap stays as long as
-//! any of its copies: replaying the trace's copies, heaps of 256 KiB held
-//! 421 MB at its end, of 1 MiB 530, of 16 MiB 1,264 (1,488 committed).
-//!
-//! Packing saves memory and nothing else, so it is for a card short of it
-//! (`crate::cardmem::pack_copies`); elsewhere every copy is made committed
-//! as before. A copy that cannot be placed is made committed too.
-//!
-//! Lock order: [`FILLING`] is taken with no lock of `crate::shadow`'s held,
-//! and under it only the host device is called, to make a heap.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -119,8 +90,6 @@ fn place(size: u64) -> Option<(ID3D12Heap, u64)> {
 
 /// The buffer of a copy of `size` bytes, placed by `make` in a heap shared
 /// with other copies at the offset given, where copies are packed
-/// (`crate::cardmem::pack_copies`) and it is small enough. `None` where it
-/// is not packed: the caller makes it committed.
 pub(crate) fn buffer(size: u64, make: impl FnOnce(&ID3D12Heap, u64) -> Option<ID3D12Resource>) -> Option<ID3D12Resource> {
     if !packed(size) || !crate::cardmem::pack_copies() {
         return None;

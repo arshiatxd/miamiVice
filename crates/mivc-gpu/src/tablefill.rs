@@ -1,30 +1,5 @@
 //! Descriptor tables as the title describes them: what a table bound by
 //! address holds, told where the title makes it.
-//!
-//! The title's unit is the fill. A flush that needs a table allocates it in
-//! the context's transient page, fills it whole in one call
-//! (`descriptor_table_fill`, `cctx_descriptor_table_fill_impl`: the table's
-//! address and its layout) and binds it in the same call, on the same
-//! thread. Nothing writes the table after the fill, and a table bound again
-//! with no fill is the same table: the title forgets its cached tables at
-//! every list begin and kick.
-//! The front end detours both fill functions; after the
-//! title's own fill each leaves a note for its thread ([`filled`]), which
-//! the bind call of that very address takes ([`noted`]).
-//!
-//! The persistent tables of the title's global blocks are bound by address
-//! with no fill before the bind. Each is a table object made once at the
-//! title's init with its address and its layout (the same layout type), and
-//! the objects stand in one array of the title's, read here once the title
-//! has made them ([`persistent`]). Their entries are written only through
-//! the device's `CopyDescriptorsSimple` (`crate::descriptor::copy_simple`),
-//! which tells each write here ([`written`]): a table's count of writes is
-//! what a list built from it stands under.
-//!
-//! A bind call's address is so described in one of two ways or not at all
-//! ([`Described`]); the lists made from a description are `crate::draw`'s
-//! (`State::table_lists`), which drops a draw that reads a table nothing
-//! described: there is no derivation from title memory to fall back on.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
@@ -46,8 +21,6 @@ pub(crate) enum Described {
 
 /// An entry's class in a layout: its run of words (shader resource views,
 /// unordered access views, constant buffer views), in the order the title
-/// lays them out. An entry of [`entries`] is its index in the table with
-/// the class at [`CLASS_SHIFT`].
 pub(crate) const SRV: u32 = 0;
 pub(crate) const UAV: u32 = 1;
 pub(crate) const CBV: u32 = 2;
@@ -63,16 +36,6 @@ thread_local! {
 
 /// The title has filled the table at `table` (its CPU address, which is the
 /// address its bind passes: the layer's heaps have one address for the CPU
-/// and the GPU) whole, as `layout` lays it out. Called by the front end's
-/// detour of each fill function after the function returned, on the thread
-/// that filled; a fill with no bind after it (a table of no slots on a
-/// compute flush) leaves a note the next fill replaces.
-///
-/// The transient fill reads the shader resource views' words by the count
-/// at +11 and the unordered access views' by +13; the persistent tables'
-/// writer adds +10 and +12 to those runs. A transient layout with either
-/// set would be read in the wrong words by the title's own fill: counted,
-/// and the first said.
 pub fn filled(table: u64, layout: u64) {
     add(N::Fills, 1);
     if layout != 0 {
@@ -200,17 +163,10 @@ pub(crate) fn entries(described: Described, out: &mut Vec<u32>) -> Option<u32> {
 
 /// The front end's place of the title's array of persistent table objects
 /// ([`persistent_tables`]): the array's address, its count, the address of
-/// the byte that says they are made, and in an object the offsets of the
-/// layout pointer and of the table's address.
 static OBJECTS: [AtomicUsize; 5] = [const { AtomicUsize::new(0) }; 5];
 
 /// Where the title keeps its persistent tables: `count` pointers from
 /// `array` to table objects, each with its layout pointer at `layout_at`
-/// (the low two bits the table's root index) and its table's address at
-/// `table_at`; an object is null for a block that has no layout. The title
-/// makes them all in one call at its init and then sets the byte at `made`:
-/// the array is read once that byte is set. Called by the front end before
-/// the title runs.
 pub fn persistent_tables(array: usize, count: usize, made: usize, layout_at: usize, table_at: usize) {
     for (slot, value) in OBJECTS.iter().zip([array, count, made, layout_at, table_at]) {
         slot.store(value, Relaxed);
@@ -327,10 +283,6 @@ pub(crate) enum N {
     Entries,
     /// Of those entries, the ones named by their bytes' place in the heap
     /// view (`crate::draw`'s `bytes_word`); and the views made of such
-    /// bytes at a bind, for a stage whose program takes the entry's word as
-    /// a slot alone, and those of them for a program that takes every entry
-    /// of the table so (a replacement shader, a table reached at a place
-    /// the code computes).
     Bytes,
     ByteViews,
     ByteViewsEvery,
@@ -345,9 +297,6 @@ pub(crate) enum N {
     WorkedEntries,
     /// Standing lists whose entries were taken again (a record's staged
     /// slot may have moved), whose entries' work became owed again (the
-    /// host list's bits of buffer views or of texture views emptied), and
-    /// whose entries of buffer objects' copies' work did (a write lock on
-    /// an object opened).
     Retaken,
     Emptied,
     Opened,
@@ -355,8 +304,6 @@ pub(crate) enum N {
     Copied,
     /// Transient lists built from the list of the fill before at their
     /// root slot (`crate::draw`'s `State::stand`): those lists, the entries
-    /// they carried from it, and the lists that kept its place (no word
-    /// changed).
     Carries,
     Carried,
     CarriesInPlace,
@@ -407,10 +354,6 @@ const TOGETHER: u32 = 256;
 
 /// Counts `by` of `n`. The recording threads count at every bind of every
 /// table, so each counts for itself and adds to the total [`TOGETHER`] at a
-/// time (a report is short of what its threads still hold: under that many
-/// additions each); and only where a report is printed (a diagnostics
-/// build, or with the card's time). What is rare and says a premise is
-/// wrong is counted at once, always.
 pub(crate) fn add(n: N, by: u64) {
     if matches!(n, N::Dropped | N::OddLayouts) {
         TOTAL[n as usize].fetch_add(by, Relaxed);

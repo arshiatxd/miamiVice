@@ -1,10 +1,4 @@
 //! NVIDIA shader heap check for the launcher.
-//!
-//! Reads the driver profile through `MiamiViceRuntime.exe nv-profile` (hidden,
-//! in the background) and, when asked, raises the heap to 2048 MiB by running
-//! `MiamiViceRuntime.exe nv-profile --mb 2048` as Administrator. The driver's
-//! default 512 MiB heap can end long sessions in a `0x887A0005` device lost
-//! crash.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

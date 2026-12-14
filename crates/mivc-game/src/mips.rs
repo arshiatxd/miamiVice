@@ -1,9 +1,5 @@
 //! Streamed textures' functions that name memory, by build: the title
 //! functions `apps/mivc` `mips.rs` replaces whole (each with its first
-//! instructions, compared before the replacement's jump is written), the
-//! title functions the replacements call and the title's globals they
-//! read. Offsets are for one exact executable. What each function does
-//! is said at the replacements.
 
 use crate::hooks::Function;
 
@@ -51,8 +47,6 @@ pub struct Mips {
     pub rows_from_memory: Function,
     /// The two calls inside `tex_colour_ramp_sample_cpu_q` 0x140779DA0 that
     /// are made to call the layer (the function stands: 4.3 KB of vector
-    /// math with these two in it): of `tex_cpu_address_of_q(memory,
-    /// resource)` and of `tex_xg_layout_create_q(description block)`.
     pub ramp_address: CallSite,
     pub ramp_layout: CallSite,
     pub calls: Calls,
@@ -68,8 +62,6 @@ pub struct CallSite {
 
 /// A CPU sampler view's fill: the view (its address: +8 the texels'
 /// address, +16 width | height << 32, +24 the layout object), where the fill
-/// finds its texture, and which of `g_tex_cpu_view_layouts_q` it gives the
-/// view.
 #[derive(Debug, Clone, Copy)]
 pub struct ViewFill {
     pub function: Function,
@@ -198,8 +190,6 @@ pub struct Calls {
     pub array_reserve: usize,
     /// The plain image's measures at a level: `tex_level_row_pitch_q(width,
     /// format, level)`, `tex_level_slice_pitch_q(rage_tex_desc, level)`,
-    /// `tex_level_extent_aligned_q(extent, format, level)`,
-    /// `tex_level_depth_q(depth, dimension, level)`.
     pub row_pitch: usize,
     pub slice_pitch: usize,
     pub level_extent: usize,
@@ -241,8 +231,6 @@ pub struct Globals {
     pub tls_index: usize,
     /// The loaded texture's vtable (`off_1461E0370`), the view parameters'
     /// 16 bytes that show every level and slice (`xmmword_14615C120`), the
-    /// import slot of `VirtualFree`, `g_tex_cpu_view_layouts_q` (20
-    /// pointers) and the XG layout object's vtable (`off_1461ECEF0`).
     pub loaded_vtable: usize,
     pub view_params_all: usize,
     pub virtual_free: usize,
@@ -253,8 +241,6 @@ pub struct Globals {
     pub default_view: usize,
     /// `g_tex_mip_files`: the registered mip files' records (56 bytes; +0
     /// the file's texinfos, 8 bytes each; +36 the hash of the file's path),
-    /// an array of pointers indexed by a texinfo's byte +4
-    /// (`tex_mip_file_object_q`, `tex_mip_texinfo_name_hash`).
     pub files: usize,
 }
 

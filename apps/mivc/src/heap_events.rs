@@ -1,9 +1,5 @@
 //! The title's statements that a range of its graphics heap is written,
 //! heard for the heap as a card buffer (`mivc_gpu::heapfeed`):
-//! each detour turns its function's
-//! arguments into byte ranges of title memory and tells the feed. The table
-//! for the build is `mivc_game::hooks::HeapEvents`. What the feed does
-//! with a range is its own.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -49,9 +45,6 @@ unsafe fn original<F: Copy>(row: usize) -> F {
 }
 
 /// A field of a title structure.
-///
-/// # Safety
-/// `address` is readable for a `T`.
 unsafe fn load<T: Copy>(address: usize) -> T {
     // SAFETY: by the contract.
     unsafe { (address as *const T).read_unaligned() }
@@ -59,9 +52,6 @@ unsafe fn load<T: Copy>(address: usize) -> T {
 
 /// A title global, which other threads may store meanwhile (a single
 /// aligned load).
-///
-/// # Safety
-/// `address` is a global of the title's image, aligned for a `T`.
 unsafe fn global<T: Copy>(address: usize) -> T {
     // SAFETY: by the contract.
     unsafe { (address as *const T).read_volatile() }
@@ -69,15 +59,6 @@ unsafe fn global<T: Copy>(address: usize) -> T {
 
 /// What the detours saw that the reading of the title's code says does not
 /// happen, since the start, by the indices below: a walk of a page chain longer than the
-/// pool has pages (stopped there); a page or a kept cursor outside the
-/// transient pool or its page (not marked); a page's mark below its
-/// cursor, so of an earlier lifetime of the page (ignored); the bytes by
-/// which a context's cursor at the nested enqueue of a kick and of an end
-/// of phase stood below its cursor at the outer entry less the trim; the
-/// transient bytes allocated inside an async kick. And how often a
-/// material's bind ended while a setter of material instances ran on
-/// another thread, and of those how often the setter was of the bound
-/// material, so that the bind waited for it ([`setters_done`]).
 static SEEN: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 const WALK_STOPPED: usize = 0;
 const OUTSIDE: usize = 1;
@@ -122,12 +103,6 @@ impl Pool {
 
 /// The detours' own state: how far each frame heap's write-back job went
 /// (per heap of `FrameHeapGlobals::written_back`, the base it wrote back
-/// from and the end of its range; (0, 0) none since the last flip), and the
-/// transient pages' marks. The job writes on its thread and the flip reads
-/// on the update thread; a page's mark is set by its context's thread at a
-/// kick and taken by the enqueuing or discarding thread at its release,
-/// which follows the page's retirement. The enqueues and the discard are
-/// the only releases of a page to the free list.
 struct Marks {
     heaps: Mutex<[(usize, usize); 3]>,
     pool: OnceLock<Pool>,
@@ -174,8 +149,6 @@ impl Marks {
 
 /// In place of `xmem_cache_writeback_range(address, len)`: the range is
 /// final; a range from the current base of a heap the job writes back is
-/// the job's (no other writer starts there), and its end is that heap's
-/// mark. Then the function.
 extern "system" fn written_back(address: usize, len: usize) -> u64 {
     // SAFETY: the function as it was.
     let original: extern "system" fn(usize, usize) -> u64 = unsafe { original(WRITEBACK) };
@@ -200,8 +173,6 @@ extern "system" fn written_back(address: usize, len: usize) -> u64 {
 
 /// In place of `frameheap_flip()`: before the function, the bottom-up
 /// ranges of heaps 1 to 3 that the job did not write back (from its mark,
-/// or from the base without one, to the bottom cursor), the buffers of
-/// heaps 4 and 5 as the card's own, the transient pool, and the flip.
 extern "system" fn flipping() -> u64 {
     // SAFETY: the function as it was.
     let original: extern "system" fn() -> u64 = unsafe { original(FLIP) };
@@ -320,11 +291,6 @@ fn print_seen() {
 
 /// Each page on the freed chains of a batch's entries, the pages the title
 /// releases with the batch: `each(pool, memory, page size)`.
-///
-/// # Safety
-/// `batch` is a submit batch the title passed to an enqueue or a discard,
-/// alive for the call, laid out as the table says; `t` is the table of the
-/// image at `image`.
 unsafe fn walk_freed(t: &HeapEvents, image: usize, batch: usize, each: impl FnMut(Option<&Pool>, usize, usize)) {
     let tp = &t.transient;
     // SAFETY: by the contract.
@@ -333,10 +299,6 @@ unsafe fn walk_freed(t: &HeapEvents, image: usize, batch: usize, each: impl FnMu
 
 /// Each page on one chain of a batch's entries: the chain whose head is at
 /// `head_at` of an entry and whose link is at `next_at` of a page record.
-///
-/// # Safety
-/// As [`walk_freed`]; the two offsets are those of one of an entry's page
-/// chains.
 unsafe fn walk_pages(
     t: &HeapEvents,
     image: usize,
@@ -382,10 +344,6 @@ unsafe fn walk_pages(
 
 /// The pages on the freed chains of a batch's entries are final: each goes
 /// up whole, or below its mark if it was kicked (the bytes above went up
-/// at the kicks), and its mark is forgotten.
-///
-/// # Safety
-/// As [`walk_freed`].
 unsafe fn release_freed(t: &HeapEvents, image: usize, batch: usize) {
     // SAFETY: by the contract.
     unsafe { walk_freed(t, image, batch, release_page) };
@@ -407,28 +365,6 @@ static LAST_KEPT: Mutex<BTreeMap<usize, (usize, usize)>> = Mutex::new(BTreeMap::
 
 /// The pages a batch of the graphics queue names, at its enqueue. Its freed
 /// pages are final ([`release_freed`]). So are the pages its context
-/// retired and still holds: a context changes page when the current one is
-/// full and drops only its own reference to the old one
-/// (`transient_alloc_new_page`), while every constants block bound from it
-/// keeps one until its slot is bound again or the context closes
-/// (`gctx_release_slot_page_refs`, which no kick calls). Such a page is on
-/// no freed chain and is not the kept page, and the lists a kick enqueues
-/// read it: with the map on screen the post-processing chain's constants
-/// lie at the top of a task's first page, the map's draws fill the pages
-/// after it, and the kick that follows posts the chain's lists, whose
-/// constants the card then read as the page's earlier lifetime had left
-/// them (one run: in 174 of 299 map frames, the title's bytes right at
-/// the bind and at the submission). The title names those pages at the
-/// enqueue: every page first taken since the context's enqueue before is
-/// on a chain of the batch's entries (`transient_page_take`), and the one
-/// other page written since then is the page kept there, which the layer
-/// knows by its mark. Each that is neither freed nor kept goes up, whole,
-/// or below its mark: nothing but the CPU writes a page of the pool, and
-/// below a retired page's last cursor lie bytes no list of this lifetime
-/// reads. Its release later sends it again.
-///
-/// # Safety
-/// As [`walk_freed`].
 unsafe fn enqueue_pages(t: &HeapEvents, image: usize, batch: usize, held: Held) {
     let tp = &t.transient;
     let mut freed = Vec::new();
@@ -517,10 +453,6 @@ fn trimmed(t: &HeapEvents, state: PageState) -> usize {
 
 /// The kept page of `cmdbuf` as it stands: from its cursor up to its mark,
 /// or to its end without one, is final, and the mark moves to the cursor.
-/// The state read, if the context has a page in the pool.
-///
-/// # Safety
-/// As [`page_state`]; `t` is the table of the image at `image`.
 unsafe fn kept(t: &HeapEvents, image: usize, cmdbuf: usize) -> Option<PageState> {
     // SAFETY: by the contract.
     let state = unsafe { page_state(t, cmdbuf) };
@@ -588,9 +520,6 @@ impl Drop for KeepNote {
 }
 
 /// The note for a keep-enqueue of `cmdbuf` at the outer function's entry.
-///
-/// # Safety
-/// As [`page_state`].
 unsafe fn keep_note(t: &HeapEvents, cmdbuf: usize, below_trim: usize) -> KeepNote {
     // SAFETY: by the contract.
     KeepNote::new(Keeping { cmdbuf, entry: unsafe { page_state(t, cmdbuf) }, below_trim })
@@ -598,13 +527,6 @@ unsafe fn keep_note(t: &HeapEvents, cmdbuf: usize, below_trim: usize) -> KeepNot
 
 /// At the nested enqueue of a keep-enqueue on this thread (after the list
 /// close and the trim, before anything is posted): the kept page from the
-/// cursor as it stands now, and how far the cursor fell beyond the trim
-/// since the outer entry, on the same page. What the context holds, for
-/// [`enqueue_pages`].
-///
-/// # Safety
-/// As [`kept`]; the note's page state is the title's, alive while the
-/// outer function runs.
 unsafe fn kept_at_enqueue(t: &HeapEvents, image: usize, keeping: Keeping) -> Held {
     // SAFETY: by the contract.
     let now = unsafe { kept(t, image, keeping.cmdbuf) };
@@ -626,8 +548,6 @@ unsafe fn kept_at_enqueue(t: &HeapEvents, image: usize, keeping: Keeping) -> Hel
 
 /// In place of `frame_gpuqueue_enqueue_lists(batch, ...)`: a keep-enqueue
 /// this thread is in reports its context's kept page; the batch's freed
-/// pages are final, and the pages its context retired and still holds
-/// ([`enqueue_pages`]); then the function.
 extern "system" fn enqueueing_lists(batch: usize, b: usize, c: usize) -> u64 {
     // SAFETY: the function as it was.
     let original: extern "system" fn(usize, usize, usize) -> u64 = unsafe { original(ENQUEUE_LISTS) };
@@ -661,8 +581,6 @@ extern "system" fn enqueueing_batch(queue: usize, batch: usize, c: usize) -> u64
 
 /// In place of `frame_gpuqueue_discard_batch_items_q(queue, batch)`: the
 /// pages on the batch's freed chains go back to the free list unexecuted;
-/// nothing goes up (no list reads them), and their marks are forgotten so
-/// that none outlives the release. Then the function.
 extern "system" fn discarding(queue: usize, batch: usize) -> u64 {
     // SAFETY: the function as it was.
     let original: extern "system" fn(usize, usize) -> u64 = unsafe { original(DISCARD_BATCH) };
@@ -719,9 +637,6 @@ extern "system" fn phase_submitting(ctx: usize) -> u64 {
 
 /// In place of `cctx_kick_async_q(cmdbuf, &token, cctx)`: the kept page
 /// from its cursor at entry is final (the batch may be enqueued on another
-/// thread before the function returns); then the function, and if the
-/// cursor fell beyond the trim meanwhile on the same page, those bytes too,
-/// counted, with the mark lowered to the cursor.
 extern "system" fn kicking_async(cmdbuf: usize, token: usize, cctx: usize) -> u64 {
     // SAFETY: the function as it was.
     let original: extern "system" fn(usize, usize, usize) -> u64 = unsafe { original(KICK_ASYNC) };
@@ -799,9 +714,6 @@ unsafe fn stamp(t: &HeapEvents, of: &Instances, i: usize) -> u64 {
 }
 
 /// Block `k`'s instance is final.
-///
-/// # Safety
-/// `of` was read by [`instances`] with handles.
 unsafe fn block_written(t: &HeapEvents, of: &Instances, k: usize) {
     if k >= of.blocks {
         return;
@@ -822,9 +734,6 @@ unsafe fn block_written(t: &HeapEvents, of: &Instances, k: usize) {
 }
 
 /// The texture-index table's instance is final.
-///
-/// # Safety
-/// `of` was read by [`instances`] with handles.
 unsafe fn table_written(t: &HeapEvents, of: &Instances) {
     if of.slots == 0 {
         return;
@@ -839,34 +748,6 @@ unsafe fn table_written(t: &HeapEvents, of: &Instances) {
 
 /// The setters of a material's instances in flight, which can be inside
 /// their function while another thread binds that material
-/// (`gbuf_material_set_cb_param_q`, `gbuf_material_set_texture_index_q`,
-/// `gbuf_material_rebuild_texture_indices_q`), by the material each was
-/// passed, one entry per setter. A setter that replaces a stamped instance
-/// stores the new handle before it fills the new instance
-/// (set_texture_index: handle @0x144F66A7D, copy of the old table
-/// @0x144F66A8E, the slot @0x144F66A2D; rebuild: handle @0x14249A909, the
-/// table @0x14249A929; set_cb_param: handle @0x144F969E6, the block
-/// @0x144F96A0A), and one that finds the instance unstamped writes it in
-/// place; neither holds anything against a bind. A bind in between binds
-/// and stamps the handle as it then stands, and the bytes the bind's detour
-/// took are of an instance still being written. The card reads them when
-/// the list that bound them executes, which can come before the setter's
-/// own announcement at its return; on the console the card reads memory at
-/// that moment, long after the setter is done. So a bind whose material has
-/// a setter in flight ends only when that setter's announcement is queued
-/// ([`setters_done`]): what was queued for the bind is then complete, the
-/// setter's copy taken after the bind's and applied after it. The setters
-/// take only the pool's free-list lock (`xmem_matcb_pool_free_deferred`,
-/// held by it and the deferred-free tick for a few stores, never across a
-/// wait) and the current thread's allocator, and their detours the feed's
-/// lock (never held across a wait); none of them waits for a recording
-/// thread, and none calls a bind, so a waiting bind cannot hold up what it
-/// waits for. The other two writers of the pool are not among them: every
-/// caller found of the instances' creation
-/// (`gbuf_material_cb_instances_create_q`) and of the copy of a parameter
-/// (`gbuf_material_copy_param_q`, which takes texture slot references
-/// before it runs the texture-index setter, itself counted) passes a
-/// material placed, cloned or made in the same call.
 struct Setters {
     materials: Mutex<Vec<usize>>,
     done: Condvar,
@@ -958,9 +839,6 @@ extern "system" fn material_created(material: usize) -> u64 {
 
 /// In place of `gbuf_material_set_cb_param_q(material, param, source,
 /// size)`: the function, then the parameter's block (its handle read after
-/// the function, which may have replaced it); parameter 0 writes nothing.
-/// A setter in flight ([`Setting`]) from before the function to after the
-/// block.
 extern "system" fn material_param_set(material: usize, param: usize, source: usize, size: usize) -> u64 {
     // SAFETY: the function as it was.
     let original: extern "system" fn(usize, usize, usize, usize) -> u64 = unsafe { original(MATERIAL_SET_PARAM) };
@@ -1059,17 +937,6 @@ extern "system" fn material_textures_rebuilt(material: usize) -> u64 {
 
 /// In place of `gbuf_material_bind_instances_q(material, ctx, descriptor)`:
 /// each handle the descriptor names whose stamp is 0 (bound for the first
-/// time since it was written; a later writer of a stamped handle replaces
-/// it) is final; then the function, which reads the handles again, binds
-/// and stamps them all; then, while a setter of the material is in flight,
-/// the wait for its announcement ([`setters_done`]). The function's stamps
-/// and the load of [`SETTING`] are kept in order by a full fence: a setter
-/// that the load does not see had not entered when the stamps were stored,
-/// so its stamp test finds them and it writes a new instance this bind did
-/// not name; one that published a handle this bind read had entered before
-/// (the title's stores and loads keep their order on x86-64, and the entry
-/// is a locked instruction). Once per draw: a load per named handle when
-/// there is nothing to copy, the fence, and a load of the count.
 extern "system" fn material_binding(material: usize, ctx: usize, descriptor: usize) -> u64 {
     // SAFETY: the function as it was.
     let original: extern "system" fn(usize, usize, usize) -> u64 = unsafe { original(MATERIAL_BIND) };
@@ -1114,10 +981,6 @@ extern "system" fn material_binding(material: usize, ctx: usize, descriptor: usi
 
 /// Diagnostics: the title names the texture-index table of `material` for
 /// the card at `place`; its slots as they stand are counted by what each
-/// names (`mivc_gpu` `tableslots`).
-///
-/// # Safety
-/// `of` was read by [`instances`] of `material` with handles.
 #[cfg(feature = "diagnostics")]
 unsafe fn table_looked(place: usize, material: usize, of: &Instances) {
     let Some((t, image)) = TABLE.get() else {
@@ -1227,11 +1090,6 @@ extern "system" fn drawpacket_built(item: usize, model: usize, a: u64, b: u64, e
 
 /// The drawpacket item of `entity` for `view` with sub-item 0, as the
 /// title's `pass_entity_view_item_find(entity, view, 0)` finds it; 0 if it
-/// has none.
-///
-/// # Safety
-/// `entity` is an entity the title's list for the view names, alive while
-/// the view's finish job runs, laid out as `t` says.
 unsafe fn view_item(t: &HeapEvents, entity: usize, view: u32) -> usize {
     let v = &t.view_items;
     // SAFETY: by the contract: the entity's count of items and their
@@ -1254,12 +1112,6 @@ unsafe fn view_item(t: &HeapEvents, entity: usize, view: u32) -> usize {
 
 /// The key of `object` in the frame's instance map as the finish job forms
 /// it, with the pool index `pool` (the object's own, or another for the
-/// test below); `None` when the pool has no descriptor (the job would fault
-/// there, it does not turn).
-///
-/// # Safety
-/// `object` is 0 or an object the view's list names, laid out as `v` says,
-/// in an image at `image`.
 unsafe fn instance_key(v: &ViewItems, image: usize, object: usize, pool: usize) -> Option<u32> {
     if object == 0 {
         return Some(0x1FFFF);
@@ -1285,9 +1137,6 @@ unsafe fn instance_key(v: &ViewItems, image: usize, object: usize, pool: usize) 
 
 /// Whether the frame's instance map holds `key`, probed as its inserter
 /// probes it (a group with an empty control byte ends the search).
-///
-/// # Safety
-/// The map's globals are the title's, as `v` says, in an image at `image`.
 unsafe fn map_holds(v: &ViewItems, image: usize, key: u32) -> bool {
     // SAFETY: by the contract: the map's count and groups, each group read
     // only inside the count.
@@ -1328,16 +1177,6 @@ static UNHELD: AtomicU64 = AtomicU64::new(0);
 
 /// Calls the finish job `original` for `vis`, but first asks the frame's
 /// instance map for every object of the view's list as the job will: the
-/// job's own probe has no end, so one object the map does not hold keeps it
-/// turning and the frame never begins (the stall reporter's "no frame
-/// begun", then the title's watchdog). Such entries are left out of the
-/// list the job reads (a list of our own, the title's put back at the
-/// return), so their objects are not drawn in this view this frame, and
-/// each case is told with what the map and the object say. Costs a hash
-/// probe per entry; the list is untouched when every object is held.
-///
-/// # Safety
-/// `vis` is the view the title passed to its finish job, at the job's entry.
 unsafe fn without_unheld(vis: usize, original: extern "system" fn(usize) -> u64) -> u64 {
     let Some(&(ref t, image)) = TABLE.get() else {
         return original(vis);
@@ -1420,8 +1259,6 @@ unsafe fn without_unheld(vis: usize, original: extern "system" fn(usize) -> u64)
 
 /// In place of `frameheap_view_finish_fill_items(vis)`: the function, then
 /// the per-LOD instance lists of the items it filled, final now: the items
-/// of the view's CPU-path entities, each list whole (as many entries as the
-/// item's draw record says; the function fills a part).
 extern "system" fn view_finished(vis: usize) -> u64 {
     // SAFETY: the function as it was.
     let original: extern "system" fn(usize) -> u64 = unsafe { original(VIEW_FINISH) };
@@ -1438,9 +1275,6 @@ extern "system" fn view_finished(vis: usize) -> u64 {
     }
     let v = &t.view_items;
     // SAFETY: the view the title passed, alive at the return (its finish
-    // job goes on with it); the view's list of CPU-path instances, which the
-    // function has just walked and no other thread changes while the view's
-    // job runs; each entity and item as the function read them.
     unsafe {
         let view = load::<i32>(vis + v.view_at);
         if view < 0 {
@@ -1487,9 +1321,6 @@ extern "system" fn view_finished(vis: usize) -> u64 {
 
 /// Detours the title's statements that a range of its graphics heap is
 /// written, in the image at `base`, if it is a build we have them for, and
-/// tells the feed when all are in (`mivc_gpu::heapfeed::hooked`):
-/// without all of them the heap is not fed (its buffers have host copies
-/// of their own). Call before the title runs.
 pub fn heap_events(blake3_hex: &str, base: usize) {
     let Some(events) = mivc_game::hooks::hooks(blake3_hex).and_then(|h| h.heap_events) else {
         tracing::warn!("hook: none for this build (heap events); the graphics heap is not fed");
@@ -1499,8 +1330,6 @@ pub fn heap_events(blake3_hex: &str, base: usize) {
     let e = &events;
     // The enqueues and the discard first, which take what the kicks note
     // and mark; the flip before the write-back, whose marks it takes. Until
-    // the feed is told the hooks are in, each placed hook only calls the
-    // function.
     let detours: [(&str, &Function, usize, usize); 17] = [
         ("frame_gpuqueue_enqueue_lists", &e.enqueue_lists, enqueueing_lists as *const () as usize, ENQUEUE_LISTS),
         ("frame_gpuqueue_enqueue_batch", &e.enqueue_batch, enqueueing_batch as *const () as usize, ENQUEUE_BATCH),

@@ -1,18 +1,5 @@
 //! The console's audio DSP (`chad.dll`): streams that convolve blocks of
 //! float samples with an impulse response (reverb), or run other block
-//! transforms, on a coprocessor.
-//!
-//! A title connects once with a memory block for the DSP, activates
-//! streams, and submits one command per block (gains, an input and an
-//! output buffer). Activation hands back a status block whose second word is
-//! the ticket of the last completed command and whose fourth is its result;
-//! the title checks it one block later and treats a late command as an
-//! overrun. Commands complete when submitted here.
-//!
-//! Mono 1024-sample convolution streams are computed on the CPU using
-//! partitioned frequency-domain convolution ([`convolution`]) with a 1024-point
-//! real-to-complex and complex-to-real FFT ([`fft`]). Unsupported stream kinds,
-//! channel counts, or block sizes output silence.
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 

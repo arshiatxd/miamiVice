@@ -1,28 +1,4 @@
 //! Static data of the title's moved out of its image, with room behind it.
-//!
-//! A table the title's code indexes has the size its build gave it, and its
-//! neighbours in `.data` begin where it ends. To give it more elements it
-//! is moved: a block of ours near the image takes its bytes, zeroes follow
-//! them, and every instruction that addresses the table is aimed at the
-//! block. The elements the title knows keep their places relative to each
-//! other, so code that names one of them by its own address (an unrolled
-//! loop over all of them) is as right as it was.
-//!
-//! What addresses a table is found in the code itself, not listed by the
-//! caller: x86-64 code reaches static data through a RIP-relative operand,
-//! so every 32-bit field of the code that, read as such a displacement,
-//! lands in a moved range is a candidate, and the instruction around it
-//! (decoded from the start of its function, which the image's function
-//! table gives) says whether it is one. The caller says how many
-//! references each range has in the build it was written for; with another
-//! count nothing is moved. The same holds if anything else could reach a
-//! range: an absolute pointer the image's relocations name, or an operand
-//! that carries the range's offset from the image base as a displacement.
-//!
-//! What this cannot see is a range reached from an address outside it (a
-//! member of a larger object, addressed from the object's start), and
-//! pointers the title computes at run time and keeps: the caller answers
-//! for those ([`Moved::extra`] takes the first kind, site by site).
 
 use std::ops::Range;
 
@@ -156,12 +132,6 @@ pub struct Site {
 
 /// Decodes `[begin, end)` of the image and calls `each` with every
 /// instruction. Padding between functions is skipped, and after bytes that
-/// are no instruction the decoding goes on one byte further (code outside
-/// the function table lies between its functions with nothing to say where
-/// it starts).
-///
-/// # Safety
-/// The range is mapped code of the image at `base`.
 unsafe fn decode(base: usize, begin: u32, end: u32, mut each: impl FnMut(&Instruction, &Decoder<'_>)) {
     // SAFETY: by contract.
     let bytes = unsafe { std::slice::from_raw_parts((base + begin as usize) as *const u8, (end - begin) as usize) };
@@ -188,10 +158,6 @@ unsafe fn decode(base: usize, begin: u32, end: u32, mut each: impl FnMut(&Instru
 
 /// Every reference of the image's code to the ranges of `moved`, checked
 /// against the counts `moved` gives, with the lowest and highest offset the
-/// ranges span and the image's executable sections.
-///
-/// # Safety
-/// `base` is a PE32+ image laid out as mapped.
 pub unsafe fn search(base: usize, moved: &[Moved]) -> Result<(Vec<Site>, u32, u32, Vec<Range<u32>>), MoveError> {
     // SAFETY: a mapped image, by contract.
     let layout = unsafe { layout(base) }.ok_or(MoveError::Headers)?;
@@ -327,13 +293,6 @@ pub unsafe fn search(base: usize, moved: &[Moved]) -> Result<(Vec<Site>, u32, u3
 
 /// Moves each range of `moved` to memory of ours near the image and aims
 /// the code that addresses it there. Returns where each range now is. On an
-/// error nothing was changed, but for `Protect`: a code section that cannot
-/// be made writable after others were, which leaves those aimed.
-///
-/// # Safety
-/// `base` is the title's image, mapped, of the build `moved` was written
-/// for; no title code runs yet, and none has run that could have kept an
-/// address inside a range.
 #[cfg(windows)]
 pub unsafe fn move_data(base: usize, moved: &[Moved]) -> Result<Vec<usize>, MoveError> {
     // SAFETY: by contract.
@@ -365,9 +324,6 @@ pub unsafe fn move_data(base: usize, moved: &[Moved]) -> Result<Vec<usize>, Move
         .collect::<Result<_, _>>()?;
 
     // SAFETY: the image's code, made writable section by section for the
-    // fields found in it and given its protection back; the ranges' bytes
-    // copied before any instruction can address the block; no title code
-    // runs, by contract.
     unsafe {
         for (m, &home) in moved.iter().zip(&homes) {
             std::ptr::copy_nonoverlapping((base + m.rva as usize) as *const u8, home as *mut u8, m.len as usize);
@@ -391,10 +347,6 @@ pub unsafe fn move_data(base: usize, moved: &[Moved]) -> Result<Vec<usize>, Move
 
 /// The end of each function of `starts` (offsets in the image), from the
 /// image's function table, or for a leaf function (which the table does
-/// not have) from its first `ret`; `None` where neither gives one.
-///
-/// # Safety
-/// `base` is a mapped PE32+ image.
 pub unsafe fn function_ends(base: usize, starts: &[u32]) -> Vec<Option<u32>> {
     // SAFETY: by contract.
     let Some(layout) = (unsafe { layout(base) }) else { return vec![None; starts.len()] };

@@ -1,15 +1,5 @@
 //! Whole-wave sections (decision 0003): code between `s_or_saveexec -1`
 //! (or `s_nand_saveexec 0`) and the restore of the saved mask runs in every lane of the console's
-//! wave, the inactive ones included, which is how the compiler expands
-//! HLSL wave reductions and prefix sums (an identity put into the inactive
-//! lanes with `v_cndmask`, then DPP, `v_permlanex16` and `v_readlane`
-//! steps). A host lane that is elsewhere cannot run that code, so each
-//! section is simulated on the console's lanes with symbolic values, and a
-//! value it leaves is lowered by what it turned out to be: the reduction or
-//! prefix of one operation over the lanes' (masked) inputs, which DXIL's
-//! wave operations compute over the host's active lanes. No instruction
-//! sequence is matched; any step the simulation does not model leaves the
-//! values it writes unknown.
 
 use std::collections::HashMap;
 
@@ -78,8 +68,6 @@ impl Op {
 
 /// Whether the lane sets `a` and `b` are the two halves of one aligned run of lanes: lanes
 /// 2k and 2k+1, then two such pairs side by side, and so on up to the two halves of the
-/// wave. Sums joined only that way form the balanced tree over the lanes in their order,
-/// whichever of the two a lane adds to the other (the addition is commutative).
 fn buddies(a: u64, b: u64) -> bool {
     let n = a.count_ones();
     if n != b.count_ones() || !n.is_power_of_two() || n == 64 {

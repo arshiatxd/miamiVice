@@ -1,19 +1,5 @@
 //! Diagnostics: our calls into the system's virtual-memory functions (the
 //! write watch, protection changes, queries, reads and writes of our own
-//! process) and the phases of a submission they are made in.
-//!
-//! Under Wine every one of these calls takes the process's one lock over
-//! its memory map, which the title's changes of mapping hold across their
-//! wineserver requests (2,400 changes a frame while the world streams, 1.9 s
-//! a frame "under way" in one run). A call that walks a handful of pages
-//! then waits a millisecond or more. What a submission costs is then the
-//! number of such calls rather than the bytes copied: in that run the process ran
-//! 1.5 s of processor time in a 3.6 s frame. These counters say how much of
-//! each phase of a submission is spent in those calls, and how many there
-//! are, so that what an engine hook would spare can be counted in calls.
-//!
-//! Without the `diagnostics` feature [`timed`] is the call alone and the
-//! phases are nothing.
 
 /// The calls counted.
 #[derive(Clone, Copy)]
@@ -159,8 +145,6 @@ mod stats {
     pub(super) static SPARED: [AtomicU64; PHASES] = [const { AtomicU64::new(0) }; PHASES];
     /// The runtime's reports of views mapped or unmapped
     /// (`crate::watch::title_memory_remapped`, one per view a change of
-    /// mapping takes away or maps): reports, bytes, microseconds of our
-    /// bookkeeping in them.
     pub(super) static REMAPPED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
     /// The runtime's scattered mappings: calls, pages, runs; pages mapped
     /// where they were shown already; splits not made as the range was a

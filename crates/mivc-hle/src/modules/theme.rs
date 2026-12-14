@@ -1,7 +1,4 @@
 //! A title bar that follows the Windows dark/light system theme.
-//!
-//! `MIVC_DARK_TITLE`: unset or `auto` follows the system theme, `1` is always
-//! dark, `0` leaves the window alone. Ported from Darner (`theme.rs`, GPL-3.0-or-later).
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {

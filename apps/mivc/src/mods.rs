@@ -1,17 +1,4 @@
 //! Native mod DLL/ASI loader and MFG Unlocker loader for `MiamiVice`.
-//!
-//! - `MIVC_MFG_UNLOCKER=1` (or `true`/`on`) or `MIVC_MFG_UNLOCKER_DLL=<path>`: enables the
-//!   built-in native MFG unlocker (`2x`–`6x` on RTX 40 Ada / RTX 50 Blackwell) and also loads
-//!   an external MFG Unlocker DLL (`winmm.dll` or `MFGUnlocker.dll`) before the D3D12 device or
-//!   Streamline initializes when present (picking Streamline automatically if external proxy +
-//!   Streamline files exist on RTX 30/20-series GPUs via `fg_choice`).
-//! - Built-in `mods\` loader: loads every `.dll` / `.asi` in `<install-root>\mods`, `<exe-dir>\mods`,
-//!   and `%LOCALAPPDATA%\miamivice\mods` (deduplicated by filename). Set `MIVC_NO_MODS=1` to disable.
-//! - A `winmm.dll` proxy beside `MiamiViceRuntime.exe`: `winmm.dll` is delay-loaded (`build.rs`), so it is
-//!   loaded here, first, by its full path, instead of while Windows starts the process (the
-//!   log and the run summary say which `winmm.dll` was loaded and from where).
-//! - `MIVC_HOST_NAME=<file name>` (`host_name`): the main module goes by that name while all of
-//!   the above load, for mods that only start in a host program they know.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -274,8 +261,6 @@ fn sm86_missing(dir: &Path) -> Option<&'static str> {
 
 /// Loads sdli1995's dlssg_sm86 proxy (DLSS frame generation on RTX 20/30)
 /// by its full path, before the device and NGX are made, so its
-/// `LoadLibrary` hook answers NGX's load of `nvngx_dlssg.dll` with its own
-/// runtime. Ported from ShyVortex's dlss-unlocked, which bundles it.
 pub fn load_dlssg_sm86() {
     let value = mivc_core::env("MIVC_DLSSG_SM86").ok();
     let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
@@ -538,8 +523,6 @@ mod host_tests {
 
 /// Loads MFG Unlocker, `winmm.dll` (a proxy beside `MiamiViceRuntime.exe`, else Windows'
 /// own), and `mods\`, in that order. `host` (from `host_name::apply`,
-/// called before anything else that can load a mod) is dropped, and the main
-/// module's real name back, when they are loaded.
 pub fn load_all(host: crate::host_name::Guard) {
     load_dlssg_sm86();
     load_mfg();

@@ -1,19 +1,4 @@
 //! Diagnostics: placed texture views that draws read as null.
-//!
-//! A placed texture view (device 0x230, no resource object) gets its host
-//! view from the registry of `crate::texevents`, or at an object's memory
-//! from the resource `crate::resource::texture_at` makes for it. Either can
-//! leave the host slot null. Counted here per stage bind (a draw's or a
-//! dispatch's stage whose tables are made): the table entries it reads
-//! that hold such a view made null, by why and by the stage's program
-//! (named by its hash, as the drop lines name them), the first few logged
-//! in full. Buffer views read as null are counted the same way, by their
-//! own reasons, on a line of their own, and so are the buffer views stages
-//! read through raw handles that are structured on the host ([`MISMATCH`]).
-//! Apart from the reads: the buffer views made, by how, and those made
-//! null, by the path that made them and why, on every path (the title
-//! slots as the title writes them, the title slots made for a draw, the
-//! views of a stage's lists, root views).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -23,14 +8,6 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use crate::descriptor::View;
 
 /// Why a placed texture view's host slot reads nothing (0: it does not).
-/// Registry: no entry at the address; an entry of another description;
-/// the view names address 0 (a mip slot's texture before its levels); the
-/// host refuses the view (levels, slices, format). Made, but its texture's
-/// first copy is not drained yet (it is before the list runs). At an
-/// object's memory: no resource made at the address; the resource has no host texture; the
-/// host refuses the view. Registry again: a view of a mip handle with no
-/// texture yet (its creation view, `crate::mips`), null until the title's
-/// next view write for it (no draw is to read it before then).
 pub(crate) const NO_ENTRY: u8 = 1;
 pub(crate) const OTHER_DESC: u8 = 2;
 pub(crate) const NO_MEMORY: u8 = 3;
@@ -44,10 +21,6 @@ pub(crate) const CREATION: u8 = 9;
 const BUF_FIRST: u8 = crate::descriptor::host::buffer_null::NO_COPY;
 /// Not null: a structured view whose bytes do not start on 16 of its host
 /// copy, made structured. Translated shaders read untyped buffers through
-/// raw handles, and D3D12 leaves a raw read through a structured view
-/// undefined. None is made so: such a view is made raw from
-/// the 16 bytes at or below its start (`crate::descriptor::host`
-/// `raw_window`); the count says so.
 pub(crate) const MISMATCH: u8 = crate::descriptor::host::buffer_null::STRUCTURED_OFF_16;
 const REASONS: usize = 21;
 const NAMES: [&str; REASONS] = [
@@ -76,9 +49,6 @@ const NAMES: [&str; REASONS] = [
 
 /// The path that makes a buffer view ([`path`]): a title slot as the title
 /// writes it (device calls, copies of descriptors); a title slot made for
-/// a draw (its tables, and the whole heap for programs that pick buffers
-/// by an index they compute); a view of a stage's lists (staged, or a
-/// list's single slot); a root view.
 pub(crate) const PATH_WRITTEN: u8 = 0;
 pub(crate) const PATH_DRAW: u8 = 1;
 pub(crate) const PATH_LIST: u8 = 2;
@@ -166,11 +136,6 @@ pub(crate) fn begin() {
 
 /// A table entry of the stage bind (root parameter `slot`, dword `offset`)
 /// holds `view`, whose host slot reads nothing for `why` (0: nothing to
-/// count).
-///
-/// A buffer view's why ([`BUF_FIRST`] and after) is counted apart from
-/// textures' ([`buffer_line`]), for buffer views of title slots and of
-/// lists alike.
 pub(crate) fn note(why: u8, slot: u8, offset: u32, view: &View) {
     if why == MISMATCH {
         MISMATCH_STAGE.set(MISMATCH_STAGE.get() + 1);
@@ -212,19 +177,12 @@ static ROOT_TOTALS: Mutex<Option<HashMap<String, [u64; REASONS]>>> = Mutex::new(
 
 /// Typed buffer views made, since the last line: not on an element of
 /// their copy, made on a buffer of the same bytes on the grid
-/// (`crate::shadow::Shadow::on_element`), all, then of 12-byte elements; typeless
-/// typed views made as their float format.
 pub(crate) static BUFFER_MADE: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 pub(crate) const MADE_ON_GRID: usize = 0;
 pub(crate) const MADE_ON_GRID_12: usize = 1;
 pub(crate) const MADE_AS_FLOAT: usize = 2;
 /// Buffer views made (not null) since the last line, shader views and
 /// unordered access views, by how: a structured view as a raw view from
-/// the 16 bytes at or below its bytes, by the bytes it begins early (0, 4,
-/// 8, 12: `crate::descriptor::host` `raw_window`), and the title's raw view
-/// likewise; a structured view left structured as its bytes do not start
-/// on 16 ([`MISMATCH`]; none is, any start on 4 is made raw); one left
-/// structured for its stride or size; a typed view.
 pub(crate) static BUFFER_HOW: [[AtomicU64; HOWS]; 2] = [const { [const { AtomicU64::new(0) }; HOWS] }; 2];
 /// The first of four, by shift / 4.
 pub(crate) const HOW_STRUCTURED_RAW: usize = 0;

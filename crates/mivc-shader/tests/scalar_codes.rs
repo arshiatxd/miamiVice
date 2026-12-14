@@ -1,11 +1,4 @@
 //! `ir::build` on scalar register codes past the machine's (128 and up).
-//!
-//! An 8-bit VALU field that names a scalar destination (`v_readlane_b32`,
-//! `v_readfirstlane_b32`, a VOP3 compare) can encode codes 128-255, which
-//! are not registers; the IR uses those codes for scalars the compiler
-//! parked in VGPR lanes. A program that encodes one is refused, and the
-//! parked codes still work. The disassembler names every code from 127 up
-//! `exec_hi`, so the listings below do not tell those codes apart.
 
 use mivc_shader::ShaderError;
 use mivc_shader::gfx10;

@@ -1,24 +1,5 @@
 //! The host's command allocators, shared by the lists a thread records one
 //! after another in a frame.
-//!
-//! D3D12's rules: an allocator backs any number of lists, but only one of
-//! them may be recording at a time; it may be reset only once the card
-//! runs no list recorded from it; a list may be reset onto any allocator of
-//! its type once it is closed, its earlier submission still running or
-//! not. Its memory grows with what is recorded and is reused, not given
-//! back, at its reset.
-//!
-//! So an allocator is taken by a thread for the frame (`crate::queue`'s
-//! presents) it is taken in, and every list that thread opens in that frame
-//! records from it while no other list is recording from it (a second list
-//! the thread has open at the same time takes a second allocator). Each
-//! list opened on it holds a [`Lease`] until its recording is done with:
-//! the list is opened again (its submission has finished by then), given
-//! back once its flight has landed, or dropped. When the frame has moved on
-//! and every lease is back, the allocator is reset and kept for the next
-//! thread that needs one. The lists the card may still run hold their
-//! leases, and only those: that is what keeps an allocator from being reset
-//! under them, whichever thread recorded, submitted or landed them.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -282,8 +263,6 @@ const SKIPPED: usize = 3;
 const ALIVE: usize = 4;
 /// Since the last report: allocators a list was opened on in a frame
 /// (counted once a frame each), allocator resets, lists opened on them,
-/// host lists a submission did not send as they held nothing
-/// ([`skipped`]); and allocators alive.
 static COUNTS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 
 /// A submission did not send a host list: it was given back with nothing

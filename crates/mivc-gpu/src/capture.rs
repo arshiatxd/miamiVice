@@ -1,10 +1,5 @@
 //! Presented frames written to PNG files, to see what reaches the screen:
 //! with `MIVC_CAPTURE=<folder>`, every frame whose number is a power of
-//! two (the frames the log reports) is saved as `frame-<n>.png`, at half
-//! size. The target dumps, the operations, cells and bytes are in builds
-//! with diagnostics only: for the frames `MIVC_CAPTURE_FRAMES` lists with
-//! `MIVC_DUMP_TARGETS` set, and for a frame asked for on demand
-//! ([`key`], F7; or a file named `now` in the folder).
 
 use std::path::PathBuf;
 
@@ -24,9 +19,6 @@ static NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64
 
 /// Whether `frame` is one asked for on demand: the frame of [`NOW`] and,
 /// with `MIVC_CAPTURE_FRAMES=<n>`, the `n - 1` after it. For an event
-/// no key press can be timed to (the first frames after a screen closes):
-/// the key is pressed ahead of it and the event falls inside the run of
-/// frames.
 fn on_demand(frame: u64) -> bool {
     static FRAMES: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     let frames = *FRAMES.get_or_init(|| {
@@ -38,15 +30,6 @@ fn on_demand(frame: u64) -> bool {
 
 /// The capture key was pressed (`mivc_hle`'s input: F7, in builds with
 /// diagnostics): a frame is captured whole: its picture, its operations
-/// and every target it writes ([`dump_targets`]; some thousand files,
-/// during which the title stands).
-///
-/// The capture is of two presents' stretches, dumped at the second
-/// ([`recorded`]): the title records a frame's lists up to a whole present
-/// ahead of the one that shows them (of the 142 lists a world frame sent
-/// between two presents, 93 were recorded before the first), so one
-/// stretch holds from a tenth of a frame's operations to nearly all. The
-/// stretch in hand is not taken: part of it is over.
 pub fn key() {
     if folder().is_none() {
         tracing::warn!("capture key: no capture folder (MIVC_CAPTURE; CAPTURE=1 at the launch); nothing captured");
@@ -59,8 +42,6 @@ pub fn key() {
 
 /// The capture that what is recorded now belongs to, `window` being the
 /// frame the next present shows: that frame if it is captured
-/// ([`listed`]), or the one after it when that one was asked for on demand
-/// ([`key`]: its capture begins a present early).
 #[cfg(feature = "diagnostics")]
 fn recorded(window: u64) -> Option<u64> {
     if listed(window) {
@@ -84,11 +65,6 @@ pub(crate) fn listed(n: u64) -> bool {
         .contains(&n);
     // `MIVC_CAPTURE_WORLD`: also the 2nd and the 6th frame after the first
     // one that ran 500 draws or more (a title's first 3D frames: their
-    // numbers depend on how long the menus were shown), and the 30th and
-    // the 80th (the title opens with a cutscene made in the
-    // engine: later shots of it, in case the first is dark by design).
-    // A file named `now` in the capture folder: a frame is captured (and
-    // the file removed), as at the capture key ([`key`]).
     static CHECKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
     use std::sync::atomic::Ordering::Relaxed;
     if CHECKED.swap(n, Relaxed) != n
@@ -105,10 +81,6 @@ pub(crate) fn listed(n: u64) -> bool {
 
 /// With a capture folder, for the frames [`listed`]: `what` is added to
 /// the frame's `frame-<n>-ops.txt`, one line per draw, dispatch, copy,
-/// clear or drop in the order recorded (the title records on several threads, so
-/// lines of different lists interleave; each names its list). The file
-/// says which pass writes which target, to find the pass whose output
-/// stays empty.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn op(list: usize, what: impl FnOnce() -> String) {
     use std::io::Write;
@@ -117,8 +89,6 @@ pub(crate) fn op(list: usize, what: impl FnOnce() -> String) {
     if recorded(window).is_none() {
         // Before the world: the last lines are kept, and written out when
         // it starts (`before-world-ops.txt`): what the title drew just
-        // before (the title shows a title card there, whose text
-        // did not show).
         if world_on() && WORLD.load(std::sync::atomic::Ordering::Relaxed) == u64::MAX {
             // At most 300 lines of a frame: the world's first frame alone
             // (thousands of operations, recorded before it is known to be
@@ -148,11 +118,6 @@ pub(crate) fn op(list: usize, what: impl FnOnce() -> String) {
     };
     // The newest frames' files, each with its count of lines. More than one
     // stays open: the title records on several threads, and one that took
-    // its frame before a present adds its line after another has begun the
-    // next frame's file. With one file, made anew whenever the frame
-    // changed, that late line emptied the file of the frame before: of
-    // frames captured in a row, every one but the first and the last kept
-    // a dozen lines.
     static FILES: std::sync::Mutex<Vec<(u64, u64, std::fs::File)>> = std::sync::Mutex::new(Vec::new());
     const OPEN: usize = 3;
     let what = what();
@@ -243,9 +208,6 @@ pub(crate) fn wanted(n: u64) -> bool {
     let before_world = world_on() && n.is_multiple_of(16) && WORLD.load(std::sync::atomic::Ordering::Relaxed) == u64::MAX;
     // In the world: every 8th frame's picture, a timeline of the opening
     // cutscene (its shots do not fall on the same frame numbers from run to
-    // run, so single frames cannot be compared between runs).
-    // `MIVC_CAPTURE_WORLD_EVERY=<n>`: every nth instead (a fault that
-    // shows for a few frames).
     static EVERY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     let every = *EVERY.get_or_init(|| {
         let n = mivc_core::env("MIVC_CAPTURE_WORLD_EVERY").ok().and_then(|v| v.trim().parse().ok());
@@ -263,8 +225,6 @@ pub(crate) fn save(n: u64, width: u32, height: u32, pitch: usize, bgra: bool, ro
 
 /// Saves 8-bit RGBA or BGRA rows as `<name>.png`, at half size. The rows
 /// are taken here; the picture is compressed and written by a thread of
-/// its own (on the submitting thread that was 18% of its time with every
-/// 8th frame saved: a run's profile).
 fn save_as(name: &str, width: u32, height: u32, pitch: usize, bgra: bool, rows: &[u8]) {
     let Some(folder) = folder() else { return };
     let (w, h) = ((width / 2).max(1), (height / 2).max(1));
@@ -442,18 +402,11 @@ pub(crate) fn save_read_back(
 #[cfg(feature = "diagnostics")]
 /// Title textures a dumped frame ([`dumped`]) renders to or writes, in
 /// first-use order, saved
-/// at that frame's present as `frame-<n>-<i>-<resource>-<w>x<h>-f<format>.png`
-/// (what each holds at the end of the frame; formats normalized to show
-/// structure: floats scaled by their largest value, depth by its range).
-/// The host copies are held: the title may release a target before the
-/// frame is presented.
 static TARGETS: std::sync::Mutex<Vec<(usize, std::sync::Arc<crate::resource::HostTexture>)>> =
     std::sync::Mutex::new(Vec::new());
 
 /// Whether the targets, cells and bytes of what is recorded now (`window`:
 /// the frame the next present shows) are dumped: a capture asked for on
-/// demand ([`key`], the file `now`), or with `MIVC_DUMP_TARGETS` set
-/// every captured frame ([`recorded`]).
 #[cfg(feature = "diagnostics")]
 fn dumped(window: u64) -> bool {
     static ALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -509,22 +462,6 @@ pub(crate) struct BytesWanted {
 
 /// `target@source.word[>>shift][&mask][*scale][#len][^count/stride]`: `len`
 /// bytes (64 unless given) of view `target` from byte `((value >> shift) &
-/// mask) * scale`, `value` being the 32-bit word number `word` of view
-/// `source` in title memory when the draw is recorded. Views are named as
-/// in the op record (`s1+8`, `root3`, `u8`). With `^count/stride`, the same
-/// for each of `count` elements of `source`, `stride` bytes apart (element
-/// `e`'s word at byte `e * stride + word * 4`).
-///
-/// Target `slot` (`slot@source.word...`, `#len` unused): instead of bytes,
-/// what the view heap's slot at that index holds on the host
-/// (`HostHeap::describe_pick`), each distinct index once with the elements
-/// that name it.
-///
-/// With `pick`, written `heap@u<index>&<slot mask>>><shift>&<element
-/// mask>*scale#len`: the buffer view at the view heap's slot `value & slot
-/// mask`, `value` being user data `index`, from byte `((value >> shift) &
-/// element mask) * scale` (a list a program picks from the heap by a
-/// packed word).
 #[cfg(feature = "diagnostics")]
 pub(crate) struct Follow {
     pub(crate) target: String,
@@ -686,9 +623,6 @@ const BYTES_SLOTS: u64 = 1 << 12;
 
 /// A view [`draw_bytes`] is to read: its name and kind (`s1+8 srv`), the
 /// title address and the bytes to read there (at most [`BYTES_SLOT`]),
-/// what else to say of it, and where the host holds the bytes (buffer,
-/// offset, what the buffer is, the bytes of the view's memory it holds
-/// from there) or why that is not read.
 #[cfg(feature = "diagnostics")]
 pub(crate) struct ByteView {
     pub(crate) label: String,
@@ -728,9 +662,6 @@ static BYTE_READS: std::sync::Mutex<Option<Bytes>> = std::sync::Mutex::new(None)
 
 /// With `MIVC_DUMP_DRAW_BYTES`, before a draw (line `op` of the frame's
 /// operations) of `stage`: reads each of `views` in title memory now, and
-/// records on `list` copies of the host's bytes into the readback buffer,
-/// for `frame-<n>-bytes.txt` ([`dump_bytes`]). `notes`: lines to print
-/// with the draw.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn draw_bytes(
     list: &crate::host::HostList,
@@ -813,8 +744,6 @@ pub(crate) fn draw_bytes(
 
 /// At the present of frame `frame`, every submission having run: writes
 /// `frame-<n>-bytes.txt`, per draw [`draw_bytes`] noted (by its line in
-/// `frame-<n>-ops.txt`) each view's bytes in title memory and in the host's
-/// copy, marked where the two differ, and logs the counts.
 #[cfg(feature = "diagnostics")]
 fn dump_bytes(frame: u64) {
     use std::fmt::Write as _;
@@ -969,10 +898,6 @@ static CELL_READS: std::sync::Mutex<Option<Cells>> = std::sync::Mutex::new(None)
 
 /// With `MIVC_DUMP_TARGETS`, in a listed frame: records copies of a grid
 /// of pixels of `texture` (a bound render target of 8-bit colour, level 0)
-/// into the readback buffer, and gives the grid's first slot. Called before
-/// and after a draw, the two say which of the grid's pixels the draw
-/// changed ([`cells_of_draw`]): the draw that put something where nothing
-/// should be is then named in `frame-<n>-cells.txt`.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn probe_cells(list: &ID3D12GraphicsCommandList, texture: &ID3D12Resource) -> Option<u64> {
     if !dumped(crate::queue::presented() + 1) {
@@ -1082,8 +1007,6 @@ pub(crate) fn cells_of_draw(op: u64, target: usize, before: u64, after: u64) {
 
 /// At the present of frame `frame`, every submission having run: writes
 /// `frame-<n>-cells.txt`, one line per draw that changed a pixel of the
-/// grid (its line in `frame-<n>-ops.txt`, the target, each changed cell as
-/// `cell:before>after`, bytes in memory order).
 #[cfg(feature = "diagnostics")]
 fn dump_cells(frame: u64) {
     use std::io::Write;
@@ -1151,8 +1074,6 @@ fn dump_one(
         let read = read_back(&host.device, &list.list, texture);
         // The stencil plane of a depth-stencil target, which the title's
         // lighting reads (material class in the low bits; 0x08 "inside a
-        // room", which the lamps of a room are multiplied by): the plane
-        // after the depth plane of a one-level, one-slice texture.
         let stencil = (matches!(d.Format.0, 19..=22 | 44..=47)
             && d.MipLevels == 1
             && d.DepthOrArraySize == 1)
@@ -1300,8 +1221,6 @@ fn small_float(bits: u32, man: u32) -> f32 {
 #[cfg(feature = "diagnostics")]
 /// Rows of a host format as 8-bit RGBA: 8-bit color as is, everything else
 /// as channel values scaled so the largest finite one is white (single
-/// channels: lowest black, highest white, as grey). `None` for formats not
-/// handled.
 fn to_rgba(format: u32, w: usize, h: usize, pitch: usize, rows: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(w * h * 4);
     let px = |x: usize, y: usize, n: usize| &rows[y * pitch + x * n..][..n];
@@ -1397,8 +1316,6 @@ fn to_rgba(format: u32, w: usize, h: usize, pitch: usize, rows: &[u8]) -> Option
     }
     // R32_UINT targets hold packed light (the title reads them back as
     // R9G9B9E5): as floats their low, high and share above the lowest say
-    // nothing. How many texels hold any bit, and the highest channel value
-    // of the packed reading.
     if format == 42 {
         let (mut set, mut packed_high) = (0usize, 0f32);
         for y in 0..h {
@@ -1415,9 +1332,6 @@ fn to_rgba(format: u32, w: usize, h: usize, pitch: usize, rows: &[u8]) -> Option
         tracing::debug!(format, nonzero_bits_percent, packed_high, "capture: a target's values as packed light");
         // The same words as plain numbers, by class. Tables of indices and
         // masks say nothing as floats or as packed light: in the title's
-        // shadow-mask table 0 is a block in full shadow, a word up to 255
-        // one value for the block, above that a block of the atlas, and all
-        // ones a texel never written.
         let mut classes = [0usize; 6];
         let mut highest_below_ones = 0u32;
         for y in 0..h {

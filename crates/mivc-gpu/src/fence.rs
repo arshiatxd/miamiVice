@@ -106,12 +106,6 @@ pub(crate) fn wake_address(addr: *const c_void) {
 }
 
 /// Wait for a value change, or the timeout if address waits are unavailable.
-///
-/// # Safety
-///
-/// `addr` and `cmp` must be valid, readable, and properly aligned for `size`
-/// bytes for the full duration of the call, and `size` must be one of the
-/// widths accepted by `WaitOnAddress` (1, 2, 4, or 8 bytes).
 pub unsafe fn wait_on_address(addr: *const c_void, cmp: *const c_void, size: usize, timeout_ms: u32) -> bool {
     if let Some(wait) = address_wait().wait {
         // SAFETY: the caller passes live equally sized values.
@@ -172,8 +166,6 @@ pub(crate) fn value(this: This) -> u64 {
 impl Fence {
     /// Blocks until `self.value` reaches at least `value` (`SetEventOnCompletion`
     /// with a null event handle). Invokes `settle` once without holding
-    /// `self.waiters` when `value` has not been reached yet, then waits on
-    /// `self.changed` under `self.waiters` so signals from [`set`] cannot be lost.
     fn wait_null_event_with(&self, value: u64, settle: impl FnOnce()) -> HRESULT {
         if self.value.load(Ordering::Acquire) >= value {
             return S_OK;
@@ -372,8 +364,6 @@ mod tests {
     fn null_event_does_not_lose_signal_between_initial_check_and_wait() {
         // Exercises the window between the initial unlocked check and entering
         // `Condvar::wait` (including confirming `settle` runs without holding
-        // `waiters`, so calling `set` inside or concurrently with `settle`
-        // cannot deadlock or lose the wakeup).
         let f = Arc::new(TestFence::new(0));
         let settle_calls = AtomicUsize::new(0);
         let ptr = f.ptr();

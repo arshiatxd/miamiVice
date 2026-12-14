@@ -1,100 +1,5 @@
 //! DXIL emission (decision 0003, step 3): a console vertex, pixel, compute
 //! or mesh shader as a PC DXIL container (SM 6.6) that host D3D12 accepts.
-//! Compute shaders keep the console's thread-group size; one that depends
-//! on the lane layout (cross-lane operations) declares the console's wave
-//! size (`WaveSize`), so the host device must support it.
-//!
-//! What the host binds for a translated shader ([`HostShader`]):
-//!
-//! * **User data** at `b0, space 0` (32-bit root constants or a constant
-//!   buffer, per stage): dword `index` holds a root parameter's value, as
-//!   [`UserData`] lists. A root-constant dword is the constant. A view
-//!   table (CBV/SRV/UAV) is the byte offset of its list in
-//!   `t<`[`SLOT_TABLES`]`>` times 8 (below); a sampler table is the byte
-//!   offset of its first descriptor in its heap, the descriptor index times
-//!   16 (the console's descriptor size). The code adds offsets in the
-//!   console's units (32 bytes a view descriptor, 16 a sampler). The heap
-//!   bases of dynamic resources are 0 and not listed.
-//! * **Descriptors** through SM 6.6 `ResourceDescriptorHeap[]` and
-//!   `SamplerDescriptorHeap[]`. The root signature needs
-//!   `CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED` and `SAMPLER_HEAP_DIRECTLY_INDEXED`.
-//!   - A view descriptor loaded through a root parameter of type `Table` is
-//!     the view at the heap slot the host wrote in dword (address / 32) of
-//!     the raw buffer `t<`[`SLOT_TABLES`]`>` in [`ROOT_CBV_SPACE`] (listed
-//!     in [`HostShader::root_srvs`]): the stage's lists of host view slots,
-//!     one per view table.
-//!   - A table's constant view is no descriptor of its own: the dword of
-//!     its list says where its constants lie, in the raw view of the title
-//!     memory the card reads in place ([`heap_view_slot`], by offset:
-//!     [`CONSTANTS_IN_HEAP`]) or at the start of a raw view the host made
-//!     for them, and the scalar loads of the console code read raw bytes
-//!     there.
-//!   - A sampler descriptor through a table, and any descriptor through the
-//!     heap itself (root types `ResourceHeap`, `SamplerHeap`: an index the
-//!     program computes), is at the index the console address gives: the
-//!     host heaps keep the title's order for the title's own slots. A
-//!     computed view index is clamped to [`view_title_limit`], the null
-//!     slot that ends the title's slots in the host heap.
-//! * **Immediate samplers** as static samplers `s<n>, space 0`, `n` the
-//!   position in [`HostShader::samplers`] (the console sampler words) and
-//!   [`HostShader::static_samplers`] (the same decoded into a D3D12 static
-//!   sampler description). Comparison sampling: an
-//!   immediate sampler it uses has a comparison filter there (bit 0x80);
-//!   a heap sampler it uses must be a comparison sampler on the host.
-//! * **Root CBVs and root SRVs** (raw buffers) as root descriptors
-//!   `b<i>` / `t<i>` in [`ROOT_CBV_SPACE`], `i` the title's root parameter
-//!   index ([`HostShader::root_cbvs`], [`HostShader::root_srvs`]); the
-//!   address the title sets is the buffer's.
-//! * **Vertex fetch**. The title's mesh and
-//!   vertex programs fetch vertices themselves with typed-format loads
-//!   (`tbuffer_load_format_*`): the format (8_8_8_8 unorm, 16_16 snorm,
-//!   2_10_10_10 unorm, 8_8_8_8 and 16_16_16_16 uint...) is in the
-//!   instruction, so the translation reads raw bytes and converts them
-//!   itself. Their descriptors are built around a root SRV (stride 1, no
-//!   record limit): the host binds the root SRV `t<slot>` above with the
-//!   address the title sets, nothing more. The vertex index, the stride
-//!   and the attribute offset are the shader's own arithmetic on data in
-//!   that buffer (per-stream headers), not descriptor fields.
-//! * **Buffer views in the heap** are declared by how the shader reads
-//!   them: raw (ByteAddressBuffer) for dword loads and stores, atomics and
-//!   typed-format loads without an index; structured with the used-resource
-//!   entry's stride when indexed; typed with four 32-bit float channels for
-//!   `buffer_load_format_*` and `buffer_store_format_*`. The host's view at
-//!   that index must be of that kind and start at the console descriptor's
-//!   base address (raw: `R32_TYPELESS` with the raw flag), whatever kind the
-//!   title's view description says. Typed-format loads from heap
-//!   descriptors (1,024 world compute programs, ray-tracing material
-//!   resolves) read raw views this way.
-//!
-//! * **Texture atomics** use a scalar integer UAV. The host binds R32_UINT
-//!   for 32-bit operations and R32G32_UINT for 64-bit operations. The latter
-//!   require SM 6.6 atomic support on typed and descriptor-heap resources.
-//!
-//! Entry points: [`translate`] (container bytes as the title passes them
-//! at pipeline creation â†’ [`HostShader`]), [`emit`] (the same with the
-//! earlier stages already run). The root constants of each stage must
-//! cover [`HostShader::user_data_dwords`]. Stability: these types and the
-//! binding scheme are what pipeline creation builds on; changes are
-//! announced.
-//! * **Signatures** as the console container has them (same semantics,
-//!   registers and masks), so the input layout and stage linking are the
-//!   title's; pixel outputs are plain 32-bit values.
-//! * **Mesh shaders** ([`HwStage::Ms`], `ms_6_6`): user data and
-//!   descriptors as above (the root constants visible to the mesh stage);
-//!   the pipeline is a mesh pipeline (pipeline-state stream, no input
-//!   layout) with the title's pixel shader. The thread group is the
-//!   console's in lanes (`[numthreads]` in the DXIL), the vertex and
-//!   primitive maxima its own, triangles only, no wave size required. The
-//!   console numbers groups in x only: the draw path passes the title's
-//!   count as `DispatchMesh(x, 1, 1)`. Per-primitive outputs (`PSG1`) are
-//!   the console's, without `SV_PrimitiveID` and `SV_CullPrimitive` (the
-//!   console never exports them).
-//! * **Rectangle lists** ([`rect_list_gs`], `gs_6_6`): the console draws a
-//!   rectangle from three vertices; the host has no such topology. A
-//!   pipeline the title makes for rectangles (topology type 19) gets a
-//!   geometry shader of ours between the translated vertex and pixel
-//!   shaders and draws triangle lists with the title's own vertex counts.
-//!   It binds nothing.
 
 mod alike;
 mod bitcode;
@@ -141,13 +46,6 @@ pub const DEFAULT_LOOP_LIMIT: u32 = lower::LOOP_LIMIT;
 
 /// The iteration count after which a translated loop is left, per lane and
 /// per entry into the loop: [`DEFAULT_LOOP_LIMIT`].
-///
-/// With the `diagnostics` feature, `MIVC_SHADER_LOOP_LIMIT` (decimal or
-/// `0x` hex, at least 1) sets it instead. A loop that hits the limit in
-/// every lane of a full-screen pass still runs for seconds (2^20 times a
-/// 4K screen is about 10^13 iterations); a much lower limit shows whether
-/// such loops are what makes a frame slow. The value is part of the
-/// translation, so the shader cache must key on it (`mivc-gpu`'s does).
 pub fn loop_limit() -> u32 {
     static LIMIT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *LIMIT.get_or_init(|| {
@@ -161,16 +59,6 @@ pub fn loop_limit() -> u32 {
 
 /// Whether a lane stopped by the iteration limit ([`loop_limit`]) says so:
 /// with the `diagnostics` feature and `MIVC_LOOP_REPORT` set (not `0`),
-/// the back edge that stops it stores the program's hash and the loop
-/// header's console offset into the host's report buffer
-/// ([`loop_report_slot`], `shader::Shader::report_loop`), and the host says
-/// each loop once (`mivc-gpu`'s `loopreport`). So one run names every
-/// program whose loop ends at the limit and not by its own test: a
-/// translation that does not end (a value two host waves do not share), or
-/// a count read from data the host has not got. The store changes the
-/// translation, so the switch is part of the shader cache's key
-/// ([`crate::SWITCHES`]); a pixel program with it writes a view, which the
-/// card may run without early depth tests.
 pub fn loop_report() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -180,8 +68,6 @@ pub fn loop_report() -> bool {
 
 /// Which programs have their loops closed by a jump tested against the iteration limit at a way out of their own
 /// (`lower`'s `fold_limits`) instead of at the jump, by a second way out to the program's end. `MIVC_LOOP_FOLD`:
-/// unset (or `lights`), only the light gather's programs ([`FOLDED_PROGRAMS`], where the second way out cost
-/// registers and time); `all`, every program; `0`, none. Part of the shader cache's key ([`crate::SWITCHES`]).
 pub fn loop_fold() -> bool {
     static ASKED: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
     let asked = *ASKED.get_or_init(|| match crate::env_var("MIVC_LOOP_FOLD").as_deref().map(str::trim) {
@@ -236,21 +122,6 @@ const FOLDED_PROGRAMS: &[u64] = &[
 
 /// The clean-up passes that run over a translated program before it is
 /// written (`bitcode::opt`): a set of that module's pass bits. Every pass
-/// is exact, so the switch is for telling a translator fault from a
-/// clean-up fault, and for measuring what the clean-up is worth.
-/// `MIVC_SHADER_OPT`:
-/// - unset: every pass.
-/// - `0`: none (the module as the lowering made it).
-/// - a number (decimal or `0x` hex): those passes; 1 dead code, 2 constants
-///   and identities, 4 one instruction for one value, 8 what a branch taken
-///   says about its condition, 16 one read for one place within a block,
-///   32 a first-lane read of two host waves without the round that asks
-///   which half has a lane (where every lane has one).
-///   64 one read for one place of a buffer the program cannot change,
-///   over the blocks above it.
-///
-/// Part of the translation: the shader cache keys on it (`mivc-gpu`'s
-/// does).
 pub fn shader_opt() -> u32 {
     static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *PASSES.get_or_init(|| parse_shader_opt(crate::env_var("MIVC_SHADER_OPT").as_deref()))
@@ -316,40 +187,17 @@ pub struct HostShader {
     pub root_indexed_views: Vec<crate::resource::RootIndexedView>,
     /// Table descriptors (root parameter, dword in the table), in order,
     /// whose buffer the shader moves sixteen bits a channel through as
-    /// unsigned integers, through an unsigned handle: every access through
-    /// the place is a d16
-    /// typed access (`buffer_load_format_d16_*`, `buffer_store_format_d16_*`)
-    /// or a format load whose result the code reads only as halves, and the
-    /// program picks nothing from that table at run time. On the console
-    /// those 16 bits move as they are through a 16-bit integer view (the
-    /// title's `R16G16B16A16_UINT` and `R16_UINT` buffers) and a 16-bit
-    /// float one alike; an unsigned view carries them unchanged, and the
-    /// host shows a 16-bit float or signed buffer view at these places as
-    /// the unsigned format of the same layout.
     pub half_views: Vec<(u8, u32)>,
     /// The accesses lowered so, for the log.
     pub half_accesses: u32,
     /// A console wave64 compute program run as two host waves of 32 that meet at a group
     /// barrier around its LDS accesses (`lower::Lower::split_lds`): the meetings made, and
-    /// those left out where no LDS write can lie since the halves last met
-    /// (`lower::lds_left_out`). Zero for every other program.
     pub lds_meetings: [u32; 2],
     /// The tables' constant views the program reads, each one it loads from
     /// a fixed place in a table ([`SLOT_TABLES`]): root parameter, dword of
-    /// the view in its table, the end of the bytes it reads there at
-    /// offsets fixed in its code, and the number of its reads at offsets
-    /// the code computes. For the host's diagnostics: the reads past a
-    /// view's size.
     pub constant_reads: Vec<(u8, u32, u32, u32)>,
     /// The table entries (root parameter, entry) whose dword the program
     /// takes as a view's heap slot alone: it reads the view's descriptor as
-    /// numbers (its size), or reads or writes the view through a handle that
-    /// is no raw shader view's. With
-    /// [`EVERY_ENTRY`] for the entry: any entry of the table (it reaches
-    /// the table for such a use at a place its code does not fix). At
-    /// every other entry the host may name a buffer view's bytes where they
-    /// lie in place of a view ([`BYTES_IN_HEAP`]): the program makes only
-    /// raw handles of it, which take the dword either way, or none.
     pub slot_views: Vec<(u8, u32)>,
 }
 
@@ -421,16 +269,12 @@ fn translate_for_host(container: &[u8]) -> Result<HostShader, ShaderError> {
 
 /// [`translate`] of a pixel program's container, as the variant that takes the
 /// quad sample mask: the program begins by killing every pixel whose bit of the
-/// [`USER_QUAD_MASK`] dword is clear, and is depth-tested after it runs
-/// (`lower::with_quad_mask`). Programs of other stages translate as by [`translate`].
 pub fn translate_quad_masked(container: &[u8]) -> Result<HostShader, ShaderError> {
     lower::with_quad_mask(|| translate(container))
 }
 
 /// The pixel stage of the quad mask variant of a pipeline that has none (depth or
 /// stencil only): it reads the position the first stage writes (`first`, its
-/// translation's container, at the same row of its signature), kills the pixels
-/// whose bit of the [`USER_QUAD_MASK`] dword is clear and writes no target.
 pub fn quad_mask_ps(first: &[u8]) -> Result<HostShader, ShaderError> {
     let c = Container::parse(first)?;
     let outputs = match c.part(FourCC::OSG1) {
@@ -493,36 +337,12 @@ fn translated_program(c: &Container) -> Result<NativeProgram, ShaderError> {
 
 /// Whether [`translate`] of `container` can differ between builds with and without the
 /// `diagnostics` feature: in a diagnostics build, for a program with a site with a candidate body
-/// in [`sites`]' table, which such a build counts ([`sites::counted`], for no other program).
-/// The translation reads the feature nowhere else but in [`loop_limit`], whose value is a setting
-/// of its own. The shader cache keys on it.
 pub fn differs_by_diagnostics(container: &[u8]) -> bool {
     sites::counted() && Container::parse(container).is_ok_and(|c| sites::has_bodies(by_hash::hash(&c)))
 }
 
 /// What `MIVC_NO_LIVE_QUADS` (or `LARP_NO_LIVE_QUADS`) says of the pixel programs whose killed lanes go on with their
 /// quad ([`structure::live_quad_sources`]): which of them are translated with those lanes
-/// leaving at the kill instead ([`structure::without_live_quads`]).
-///
-/// On AMD cards under Windows (RX 6800 XT, RX 6950 XT, RX 6600 and RX 9070 XT in the reports;
-/// driver 32.0.21045.29003) a pixel program in the first form removed the device seconds
-/// into the world (0x887A0006, a page fault at an address inside no allocation): its kill
-/// reads the live bit of the four lanes of the quad (`isHelperLane`, four `QuadReadLaneAt`),
-/// and the lanes of a quad without a live lane leave there (`discard`, `ret`). Several
-/// programs of that form each did it alone, and with every one in the other form the world
-/// ran on (#353: Dyll-Dot found the form and wrote the switch; #430: 88 minutes on the
-/// RX 6950 XT). Why the driver faults on it is not known.
-///
-/// The other form is the one a program falls back to when the first does not translate:
-/// a killed lane is no quad partner past the kill, so derivatives at the edge of an
-/// alpha-tested surface can differ.
-/// The pixel programs an AMD host translates with their killed lanes leaving at the kill
-/// when `MIVC_NO_LIVE_QUADS` (or `LARP_NO_LIVE_QUADS`) is not set: those device-removed reports name (two from
-/// larp's issue 353, one from larp-amd's issue 119 on an RX 6600; two each learned after a
-/// device removal on two players' PCs: 35dff73759428365 on RX 9000, larp-amd issues 476 and
-/// 479, b37565055f2f7d3b on RX 7000, issues 493 and 526), in order. Every such
-/// program (`all`) protects more, but its form makes AMD's driver compiler take hours on a
-/// first start (measured 6 December 2026: hours for all, under 5 minutes for this list).
 const DEFAULT_NO_LIVE_QUADS: [u64; 5] = [
     0x35df_f737_5942_8365,
     0x43fc_2af1_f709_20f1,
@@ -617,8 +437,6 @@ pub fn translate_leaving_at_kills(container: &[u8]) -> Result<HostShader, Shader
 
 /// [`translate`] of the program built. A pixel program whose killed lanes go on with their
 /// quad ([`structure::live_quad_sources`]) and does not translate so is translated with them
-/// leaving at the kill ([`structure::without_live_quads`]), as before they went on; so is
-/// one `MIVC_NO_LIVE_QUADS` takes ([`NoLiveQuads`]), without the first form being tried.
 fn translate_built(c: &Container, native: &NativeProgram, p: &ir::Program) -> Result<HostShader, ShaderError> {
     FELL_BACK.with(|f| f.set(None));
     if native.stage != HwStage::Ps {
@@ -759,12 +577,6 @@ fn emit_forms(
     let original = emit_program(c, native, p, st, io, res);
     // A console wave64 compute program on a host that runs the console's waves (64 lanes,
     // AMD) refused where not every lane runs: once more without its early-outs, then
-    // without its skips, as the 32-lane forms below do. Both forms are the program as it
-    // is (EXEC still masks every vector instruction and effect, and a wave with no lane
-    // left walks the region inert), so the cross-lane code then sits where every lane
-    // runs. Only for programs that do not translate otherwise; every other program's
-    // translation stays as it was. Without this, such programs (16-bit wave sums under a
-    // per-lane branch, lane masks read as data) were dropped on such a host.
     if !host_uses_wave32()
         && native.stage == HwStage::Cs
         && native.wave64
@@ -783,9 +595,6 @@ fn emit_forms(
     }
     // A console wave64 compute program on a host of 32-lane waves that
     // still needs 64 lanes, or whose cross-lane code sits where not every
-    // lane runs: once more with its early-outs left out
-    // ([`ir::without_early_outs`]), which is what usually keeps the whole
-    // body from being a block every lane runs.
     let stuck = match &original {
         Ok((_, wave)) => *wave == Some(64),
         Err(ShaderError::Unsupported { what, .. }) => lower::needs_every_lane(what),
@@ -806,10 +615,6 @@ fn emit_forms(
         }
         // Each host wave as a wave of its own (`lower::with_local_waves`),
         // for programs still stopped where not every lane runs. Where the
-        // wave operations are the allocation idiom ([`lower::wave_local`])
-        // that is exact. Other programs are taken the same way last of all,
-        // each half-wave giving its own results (approximate: a tile-wide
-        // result becomes two half-tile ones).
         let idiom = |p: &ir::Program, st: &structure::Structured| match lower::wave_local(p, st) {
             Ok(()) => true,
             Err(_) => false,
@@ -826,8 +631,6 @@ fn emit_forms(
         };
         // A program named in [`by_hash`]: as the console runs it. No skip is left out (a
         // lane the console keeps out of a region stays out of it), the per-lane branches
-        // around its cross-lane code are the whole wave's ([`widen`]), and the two host
-        // waves exchange there.
         if by_hash::rule(c) == Some(by_hash::Rule::WaveWide) {
             let again = widen(c, native, p, false);
             if done(&again) {
@@ -836,9 +639,6 @@ fn emit_forms(
         }
         // A program named in [`by_hash`]: as the console runs it. No skip is left out (a
         // lane the console keeps out of a region stays out of it), the per-lane branches
-        // around its cross-lane code are the whole wave's ([`widen`]), the two host waves
-        // exchange there, and first-lane reads of values made of scalars need no exchange
-        // ([`lower::with_made`]).
         if by_hash::rule(c) == Some(by_hash::Rule::WaveWideMade) {
             let again = lower::with_made(|| widen(c, native, p, false));
             if done(&again) {
@@ -859,9 +659,6 @@ fn emit_forms(
         for exact in [true, false] {
             if !exact {
                 // Before anything approximate, the exact forms that cost group barriers.
-                // Every skip left out that the code after it cannot see
-                // ([`ir::without_skips`], `deep`): most of the body is then code every
-                // lane runs, where the two host waves can exchange.
                 let deep = form(ir::without_skips(p, true));
                 if let Some((p, st, io, res)) = &deep {
                     let again = emit_program(c, native, p, st, io, res);
@@ -871,9 +668,6 @@ fn emit_forms(
                 }
                 // A program named in [`by_hash`]: as the console runs it. The branches around
                 // its wave-wide values are taken by the whole console wave ([`widen`], on the
-                // program as it is: no skip is left out, so a wave with no lane left for a
-                // region stays out of it as on the console), and the two host waves exchange
-                // those values there.
                 if by_hash::rule(c) == Some(by_hash::Rule::ConsoleBranches) {
                     let again = lower::with_console_branches(|| widen(c, native, p, true));
                     if done(&again) {
@@ -886,11 +680,6 @@ fn emit_forms(
             }
             // The program as it is before its other forms: a host wave on
             // its own may leave at an early-out as the console's wave does,
-            // so nothing is gained by leaving the early-outs out, and
-            // without them the lanes and groups the console drops after a
-            // few loads walk every loop on whatever their records hold
-            // (CS_Prop_BatchCull and CS_Tree_BatchCull: counts and offsets
-            // read from the heap, in loops nested three deep).
             if idiom(p, st) == exact {
                 let local = lower::with_local_waves(|| emit_program(c, native, p, st, io, res));
                 if done(&local) {
@@ -925,14 +714,6 @@ fn emit_forms(
         }
         // Last of all: the per-lane branches around the places still stopped taken as the
         // console takes them, by the whole wave at once ([`widen`]), at two group barriers per
-        // such branch, for a program every other form left at 64 lanes. It comes after every
-        // other form because it puts group barriers inside branches and loops, and four runs
-        // lost the card in a submission of two programs that had just moved to it
-        // (`ptfx_CS_lightAtlas_Sprite` and `_Trail`); those programs are taken by an earlier
-        // form and never get here. A program left at 64 lanes is refused by a host of 32-lane
-        // waves (its pipeline fails, E_INVALIDARG on an RTX 5070), so it never runs either
-        // way. On an RTX 5070 this brings `CS_Tiling_Generate_Opaque` and `CS_Visibility` to
-        // 32 lanes.
         let deep = form(ir::without_skips(p, true));
         let bases = [
             deep.as_ref().map(|f| &f.0),
@@ -948,12 +729,6 @@ fn emit_forms(
         }
         // Still at 64 lanes: the host refuses the pipeline (E_INVALIDARG) and the program
         // never runs. Once more without the cautious half of the stall guard of
-        // `ir::without_skips` (a skip kept in front of any region that reads lanes and has a
-        // loop; one in front of a loop that provably never ends for an empty wave stays): with
-        // it CS_CalcRasterClassificationListCounts (eae3498e6553afa8) and its two variants
-        // (67353810417f6c19, 4e9b58cc637d9272) keep the skip in front of the thread-0 prefix sum
-        // over the group's waves (0xfb8 in eae3...), whose two loops are bounded by scalar
-        // counters and end on any wave, and an RTX 4070 refused all three.
         if matches!(&original, Ok((_, Some(64)))) {
             if ir::stall_guard_off() {
                 ir::note_still_wide();
@@ -1000,20 +775,6 @@ fn emit_forms(
 
 /// `p` (a console wave64 compute program on a host of 32-lane waves) with the per-lane
 /// branches around its cross-lane code taken wave-wide ([`structure::structure_wide`]): the
-/// lowering names the blocks where the two host waves must meet and could not
-/// (`lower::take_needs`), the branches whose regions hold them are widened, and so on until
-/// it translates or a branch cannot be widened. Only where a thread group is one console
-/// wave: with several, the waves of a group would decide differently and a barrier inside
-/// such a branch would wait for threads that never come.
-///
-/// `per_lane_resources`: the resources are tracked on the per-lane form of the program
-/// instead of the widened one. A waterfall loop is proven on what a lane knows where it
-/// enters the loop ([`resource::track`]); inside a widened branch a lane knows nothing of
-/// its own EXEC bit, the proof fails, and the loop's first-lane read would be exchanged
-/// between the host waves inside a loop each lane leaves on its own. The loop is the same
-/// console code either way: a lane in EXEC is served on the pass that reads its own value,
-/// and a lane outside EXEC (which the per-lane form does not bring there) has every
-/// instruction of the loop masked off and leaves after one pass.
 fn widen(
     c: &Container,
     native: &NativeProgram,
@@ -1059,8 +820,6 @@ fn widen(
         if !stuck {
             // The console-wave form ([`lower::with_made`]) gives every thread the console
             // wave's scalars only if none written where some lanes run is read where the
-            // others run too (a thread that skipped the writer would hold another value):
-            // refused otherwise.
             if lower::made_on() && r.is_ok() {
                 let escapes = lower::scalar_escapes(p, &st);
                 if escapes.is_none_or(|e| !e.is_empty()) {
@@ -1086,9 +845,6 @@ fn widen(
 
 /// The bits of a corner's vertex index in a mesh primitive export. The hardware's export
 /// gives each corner ten bits: a 9-bit index and above it the corner's edge flag (bits 9,
-/// 19 and 29), which is no part of the index. `MIVC_MESH_EDGE_FLAGS=1` reads it so;
-/// without it all ten bits are taken as the index, and a primitive with an edge flag set
-/// names a vertex past the declared count and is culled.
 fn corner_index_mask() -> u32 {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if *ON.get_or_init(|| crate::env_var_os("MIVC_MESH_EDGE_FLAGS").is_some_and(|v| v == "1")) {
@@ -1100,19 +856,6 @@ fn corner_index_mask() -> u32 {
 
 /// A console wave64 compute program for a host of 32-lane waves, exact and without a group
 /// barrier in its body: the program as the console runs it, each host thread running two
-/// console lanes.
-///
-/// Every branch on a lane mask is taken by the whole wave ([`structure::structure_wide`]
-/// with all of them), so the lanes of a wave stay together from the first instruction to the
-/// last as on the console, EXEC is a guard on each vector instruction, and a scalar register
-/// holds the wave's one value. Lowered as for a host of 64-lane waves, that is the console's
-/// program lane for lane. [`lower::with_lane_pairs`] then gives each host thread lanes `n` and
-/// `n + 32` of a console wave: a host wave of 32 holds all 64, and a ballot, a reduction, a
-/// first-lane read is the console wave's without anything crossing between host waves.
-///
-/// For a thread group of whole console waves that uses no group memory (the console waves of
-/// a group then share nothing; each is a host wave of the group's `threads / 2` host
-/// threads).
 fn lane_pairs(c: &Container, native: &NativeProgram, p: &ir::Program) -> Result<(HostShader, Option<u32>), ShaderError> {
     let per_lane = structure::structure(p)?;
     let wide: std::collections::HashSet<usize> =
@@ -1190,9 +933,6 @@ fn emit_program(
     }
     // A mesh group's id arrives multiplied by max(threads, vertices,
     // primitives) (the code divides by that); the thread count is in PSV0
-    // from runtime info version 2 on.
-    // shortcut: older containers fall back to the group's lane count, right
-    // when the HLSL group fills its waves (the title's do).
     let mesh_stride = match &native.io {
         crate::native::StageIo::Ms(ms) => {
             let psv = c.part(FourCC::PSV0).map(|p| p.data);

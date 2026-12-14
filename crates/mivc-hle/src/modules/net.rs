@@ -1,20 +1,4 @@
 //! A console without a network cable: the title reaches loopback only.
-//!
-//! Every way out of Winsock and WinHTTP a title can import or look up by
-//! name is vetted here; the rest of both DLLs is the host's own.
-//!
-//! * Connects (also by name, by list, `ConnectEx` from `WSAIoctl`) and
-//!   datagram sends to anything but 127.0.0.0/8 and ::1 fail with
-//!   `WSAENETUNREACH`.
-//! * Forward lookups other than `localhost` and IP literals fail with
-//!   `WSAHOST_NOT_FOUND`; reverse lookups of other addresses come back
-//!   numeric, or fail if a name is required, as with no network.
-//! * `WinHttpConnect` to a host that is not loopback fails with
-//!   `ERROR_WINHTTP_CANNOT_CONNECT`, so no request (or WebSocket) handle can
-//!   exist for one. Proxies are off and proxy auto-detection (WPAD, PAC
-//!   downloads) fails with `ERROR_WINHTTP_AUTODETECTION_FAILED`.
-//! * A bind to all interfaces is narrowed to loopback, so nothing on the
-//!   network can connect in.
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 #![allow(clippy::too_many_arguments)]
@@ -511,8 +495,6 @@ pub extern "system" fn WSASendMsg(
 
 /// All interfaces become loopback, the only one an unplugged console has;
 /// any other address is not ours (`WSAEADDRNOTAVAIL`).
-// shortcut: `[::]` becomes `[::1]`, so a dual-stack listener no longer hears
-// 127.0.0.1; bind both families if a title relies on that.
 pub extern "system" fn bind(s: Socket, name: *const u8, len: i32) -> i32 {
     let host_bind = host!("ws2_32.dll", "bind": extern "system" fn(Socket, *const u8, i32) -> i32);
     match socket_addr(name, len) {
@@ -639,11 +621,6 @@ pub extern "system" fn WSAAsyncGetHostByName(
 
 /// Name-space queries (DNS, also network lists and Bluetooth) are refused
 /// as a console without a network answers them. The caller's handle slot
-/// is cleared, as a blocked forward lookup's result is ([`blocked_lookup`]):
-/// a caller that ends the lookup whatever the begin returned does not end
-/// a stale handle.
-// shortcut: local name spaces are refused too; pass those through if a title
-// needs one.
 pub extern "system" fn WSALookupServiceBeginA(
     _restrictions: *const c_void,
     _flags: u32,

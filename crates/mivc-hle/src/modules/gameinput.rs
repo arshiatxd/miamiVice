@@ -1,11 +1,5 @@
 //! `gameinput.dll`: input devices from the host. Gamepads (host slots 0-3)
 //! come from SDL3 when its DLL is there and starts (`sdl`: XInput's pads
-//! and the DualShock 4 and DualSense too), else from XInput (`host`);
-//! while none is connected, the keyboard drives one
-//! stand-in gamepad (`FALLBACK_BUTTONS`). The keyboard is a device of its own
-//! too. A poll thread turns host state into readings (a new one per change)
-//! and runs device callbacks on connect and disconnect. `MIVC_INPUT_SCRIPT`
-//! plays a script of presses on host slot 0 (`script`).
 #![allow(non_snake_case)]
 // Title code calls these through the objects, passing pointers the real API
 // would trust.
@@ -221,8 +215,6 @@ static HOST_PACKET_STEPS: [AtomicU64; PADS] = [const { AtomicU64::new(0) }; PADS
 
 /// What a read of a host slot with a pad feeds besides its state, for
 /// either host source: the counts of its packet number ([`HOST_PACKETS`],
-/// [`HOST_PACKET_STEPS`]), a debug line per press and release, and
-/// [`HOST_PAD_USED`].
 #[derive(Default)]
 struct Packets {
     /// The packet number last seen per slot.
@@ -353,8 +345,6 @@ fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
 
 /// Diagnostics: F7 captures the next frame with its targets
 /// (`mivc_gpu::capture::key`); F8, while the pass recorder is on
-/// (`mivc_gpu::passrec`), starts or stops its continuous recording. The
-/// title is not given a key taken here.
 #[cfg(feature = "diagnostics")]
 fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     const KEYS: [u8; 2] = [0x76, 0x77];
@@ -475,8 +465,6 @@ fn menu_poll_state_boundary_between_analog_drift_and_digital_close_button() {
 
     // Analog drift above the old 0.25 PadState::pressed() threshold (and up to
     // the 0.5 stick-to-direction boundary) must not hold title input after the
-    // digital close button releases, while the held digital close button itself
-    // remains swallowed until release (#1254).
     let drifting_close = PadState {
         buttons: B,
         left_x: 0.35,
@@ -953,9 +941,6 @@ impl State {
         for (slot, pad) in pads.into_iter().chain([fallback]).enumerate() {
             // The keyboard also presses every connected pad: hosts list
             // pads that press nothing (a keyboard's analog-joystick
-            // interface, a virtual copy of a pad), and with one listed the
-            // stand-in is gone, so a title waiting on "its" pad (at its
-            // start screen) never heard the keyboard.
             let keys = self.taps[slot].poll(typed, capture && pad.is_some(), now);
             let pad = pad.map(|p| with_keys(p, &keys));
             self.update(devices, slot, pad.map(Value::Pad), now, &mut events);
@@ -1257,9 +1242,6 @@ extern "system" fn register_reading(
 }
 
 /// Device callbacks run on our poll thread when a device comes or goes.
-/// Enumeration reports the devices already there: blocking on the caller's
-/// thread before we return (the title registers holding a lock its callback
-/// takes again), asynchronous on the next poll.
 extern "system" fn register_device(
     this: This,
     device: *const Device,
@@ -1460,8 +1442,6 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     let speed = |level: f32| (padcfg::scaled(level).clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
     // The call returns at once, as the API's does: the levels are left for
     // the rumble thread, which sets the newest on the host. The title calls
-    // this from its input update; the host's call can block, and under the
-    // source's lock it held up the readings as well.
     let asked = Instant::now();
     let wanted = RUMBLE_SET | u64::from(speed(low)) << 16 | u64::from(speed(high));
     device.hub().rumble[device.index].store(wanted, Ordering::Relaxed);
@@ -1868,11 +1848,6 @@ mod host {
 
 /// `MIVC_TRAINER=1` (off by default): a page shared with a mod menu running inside the title
 /// (the Z-ROX trainer). We publish the host pads' buttons there, and while the menu says it is
-/// open, the buttons that drive it (D-pad, A, B, LB, RB) are held back from the title, so they
-/// move the menu and not the game. The menu writes a heartbeat; one that stops (the menu gone)
-/// ends the hold within a second. Without the switch no page is mapped and nothing changes.
-///
-/// Ported from Darner / Zettrox's `cgbj-controller-hold.patch` (Z-ROX), GPL-3.0.
 mod menu_share {
     use super::{A, B, DOWN, LEFT, LEFT_SHOULDER, RIGHT, RIGHT_SHOULDER, UP};
     use std::sync::atomic::{AtomicU32, Ordering};

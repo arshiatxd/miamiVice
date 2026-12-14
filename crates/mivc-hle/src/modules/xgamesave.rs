@@ -1,22 +1,5 @@
 //! XGameSave: the user's game saves, kept on the host under the title's
 //! data directory, next to persistent local storage (`runtime::Title::
-//! saves`), never in the cache. A provider is a folder per user and
-//! service configuration, a container a folder in it.
-//!
-//! An update is all or nothing, as documented: each one writes a complete
-//! new version of the container (`v<N>.new/`, unchanged blobs hard-linked
-//! from the previous version), flushed to disk, and one directory rename
-//! commits it (`v<N>`); the highest committed version is the container.
-//! A crash leaves the old version or the new one, never a mix; leftovers
-//! are removed on sight. Deleting a container renames it away first.
-//!
-//! Names are exact: a version's `manifest` holds the container's name, its
-//! display name and the blob names (blob `i` is the file `i`), so case,
-//! characters the host forbids, reserved device names and length never
-//! reach a file name. A container's folder is its name made safe (and
-//! shortened) plus a hash of the exact name, so names differing only in
-//! case get different folders. Offline there is no cloud copy, so nothing
-//! ever needs a sync.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::{CString, c_char, c_void};
@@ -67,9 +50,6 @@ const MAX_UPDATE: usize = 16 << 20;
 const MANIFEST: &str = "manifest";
 /// The number of blob names in the version's manifest (u32 LE), written
 /// before it: a manifest cut at a string boundary still parses, with fewer
-/// names, and the count tells it from a whole one. Not a number, so no
-/// blob file has this name. Versions written before it have none and are
-/// read as before (port of larpcity/larp aa24b01).
 const BLOB_COUNT: &str = "blobs";
 /// Readable part of a container's folder name, at most.
 const READABLE: usize = 100;
@@ -414,8 +394,6 @@ fn take<T>(handle: *mut T) {
 impl Provider {
     /// The provider for the only user and `config` (the service
     /// configuration id), under `saves`. An empty id names no
-    /// configuration, like none: as a folder name it would be the user's
-    /// folder itself, where the other configurations' folders are.
     fn open(saves: &Path, config: Option<&str>) -> Result<Provider, HRESULT> {
         let config = config.filter(|c| !c.is_empty()).unwrap_or("default");
         let root = saves
@@ -449,9 +427,6 @@ fn remaining(root: &Path) -> u64 {
 
 /// Why an update writing `written` bytes, `replaced` of them over blobs it
 /// replaces, does not fit: past the per-user quota (`used` bytes kept), or
-/// past the host disk's `free` bytes, which is not the user's quota (the
-/// new version is written before the old one goes, so nothing it replaces
-/// counts there).
 fn no_room(written: u64, replaced: u64, used: u64, free: u64) -> Option<HRESULT> {
     if written > QUOTA.saturating_sub(used) + replaced {
         Some(QUOTA_EXCEEDED)
@@ -681,8 +656,6 @@ fn a_bad_newer_version_does_not_displace_the_last_complete_save() {
 
 /// A blob of the old layout that cannot be read now (another program
 /// holds it open) stops the move: the old folder stays as it is, and the
-/// move is made whole at a later open. Before, the blob was left out of the
-/// new version, and the next open deleted the old folder with it.
 #[cfg(all(test, windows))]
 #[test]
 fn a_blob_that_cannot_be_read_is_not_lost_when_the_old_layout_is_moved() {

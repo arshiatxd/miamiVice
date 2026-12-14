@@ -1,19 +1,4 @@
 //! D3D12.X on host D3D12.
-//!
-//! D3D12.X records commands from code inlined into the title, which writes
-//! packets into the command list while its put pointer is below a limit and
-//! calls the list's method otherwise. Our lists keep the limits at zero, so
-//! every command arrives here as a call, to be run on host D3D12. The
-//! title's GPU addresses are CPU addresses (console memory is unified).
-//!
-//! [`device`] is the device object titles create, [`dxgi`] its adapter side,
-//! [`resource`] heaps and resources, [`fence`] fences, [`queue`] command
-//! queues, [`list`] command allocators and lists, [`descriptor`]
-//! descriptor heaps, [`root`] root signatures, [`query`] query heaps,
-//! [`signature`] command signatures, [`pipeline`] pipeline states,
-//! [`frame`] frame pacing, [`object`] what all console graphics objects
-//! share, [`console`] which console model the title sees. Planned:
-//! `present` (swap chain).
 
 mod submitzones;
 pub mod framewaits;
@@ -187,9 +172,6 @@ pub fn mapping_call_of<T>(kind: MappingCall, f: impl FnOnce() -> T, ok: impl FnO
 }
 /// Diagnostics, for the runtime's changes of mapping: counts `n` under
 /// `what` (0 scattered mappings, 1 their pages, 2 their runs of addresses
-/// that follow one another, 3 pages mapped where they are shown already,
-/// 4 placeholder splits not made as the range was known to be one
-/// placeholder, 5 of those mappings failing all the same).
 pub fn mapping_note(what: usize, n: u64) {
     #[cfg(feature = "diagnostics")]
     vmcalls::mapping_note(what, n);

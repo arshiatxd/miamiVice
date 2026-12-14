@@ -1,20 +1,5 @@
 //! Diagnostics: what each host descriptor shows, and the descriptors that
 //! show a host object the host has destroyed.
-//!
-//! A descriptor holds no reference: a slot that shows a texture stays as
-//! it was written when the texture is destroyed, and a program that reads
-//! it then reads memory the card has unmapped, a page fault of the card.
-//! The layer keeps a slot's texture alive by a reference beside the slot
-//! (`crate::descriptor::host`, `HostHeap::kept`; a list's and a staged
-//! view's own). This record does not rest on those references: every
-//! write of a view descriptor tells it the object written ([`wrote`]), and
-//! the host tells it each such object's end (`crate::host::watch_shown`).
-//! A descriptor that shows the object then is one the references missed:
-//! it is said with the place that wrote it ([`gone`]), counted until it is
-//! written again, and said again when a stage's list of slots names it
-//! ([`listed`]): that stage's program reads the destroyed object.
-//!
-//! In a build without diagnostics the functions are empty.
 
 use windows::Win32::Graphics::Direct3D12::{D3D12_CPU_DESCRIPTOR_HANDLE, ID3D12Resource};
 
@@ -103,8 +88,6 @@ mod on {
 
     /// A host view heap was made: its first handle, the handles' step, and
     /// the ends of its title slots, single slots and staged views.
-    /// The heap starts null: what the record has of handles in its range
-    /// (a heap made before in the same memory) is dropped.
     pub(crate) fn heap(cpu: usize, step: u32, ends: [u32; 3]) {
         let mut guard = record();
         let r = guard.get_or_insert_with(Default::default);

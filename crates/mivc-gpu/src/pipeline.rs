@@ -1,19 +1,5 @@
 //! Pipeline states. Both descriptions start as on PC: the root signature,
 //! then the shader stages (five for graphics, one for compute); streams
-//! carry the rest of the graphics state as subobjects of the standard
-//! types.
-//!
-//! Host pipelines are made on a pipeline's first draw, not at creation:
-//! The title creates some 60,000 pipelines in its first 20
-//! seconds and draws with a few dozen (decision 0007, step 3). Shader
-//! containers are shared by content hash and translated once, on first
-//! use (decision 0003).
-//!
-//! shortcut: only vertex plus pixel pipelines from streams and compute
-//! pipelines get host pipelines; mesh, tessellation and geometry stages,
-//! and the plain graphics description, keep their containers only. The 32-byte
-//! packet after the header stays zero: titles only copy it inline, which
-//! our null command-list limits keep from running.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::collections::HashMap;
@@ -265,11 +251,6 @@ impl Shader {
 
     /// A pixel program's quad mask variant, made on first use: its translation
     /// that begins by killing the pixels the draw's quad sample mask leaves out
-    /// and is depth-tested after it runs
-    /// (`mivc_shader::emit::translate_quad_masked`). None for other stages, for
-    /// a program that does not translate, and for one whose code is a
-    /// replacement's (a replacement has no variant): its draws with a quad
-    /// sample mask are drawn whole. Each is said once.
     pub(crate) fn quad_translated(&self) -> Option<&Translated> {
         timed(
             &self.quad,
@@ -317,9 +298,6 @@ impl Shader {
 
 /// The time taken to have a shader's translation (or its quad mask
 /// variant's), in ns since the start: by the thread that made it (with the
-/// cache's read and the console program's parse; a variant's includes its
-/// program's translation where that was made for it), and by threads that
-/// waited for another's to be made. Read by the "host pipelines: all made" line.
 pub(crate) static TRANSLATION_NS: [std::sync::atomic::AtomicU64; 2] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
@@ -342,10 +320,6 @@ fn timed(cell: &OnceLock<Option<Translated>>, init: impl FnOnce() -> Option<Tran
 
 /// Whether the console depth-tests the pixel program of `container` before it
 /// runs (its depth control's test-before-the-program bit, 12, with no depth,
-/// stencil or coverage export, bits 0 to 2 and 8). For the diagnostics'
-/// counts: the translation declares such a program early depth and stencil
-/// to the host unless its outputs' kinds forbid it (`mivc_shader`
-/// `lower::early_depth`), and its quad mask variant does not.
 fn depth_first(container: &[u8]) -> bool {
     use mivc_shader::{Container, FourCC, HwStage, native::StageIo};
     let Some(programs) = Container::parse(container)
@@ -448,10 +422,6 @@ fn native_half(host: mivc_shader::emit::HostShader, programs: Vec<mivc_shader::N
 
 /// The console's ray-tracing structure builder (`XboxBvhBuilder.dll`; its programs are the
 /// ones with a spilled user-data table) never runs: its calls are answered by host structures
-/// (`crate::bvh`), so its stages are dispatched only when those calls are not hooked. Its
-/// pipelines are created by the DLL as any other; none gets a host pipeline, and a dispatch of
-/// one is dropped (`draw.rs`).
-/// Whether `shaders` are a pipeline of the structure builder.
 fn of_builder(shaders: &[Arc<Shader>]) -> bool {
     use mivc_shader::{Container, FourCC};
     let [shader] = shaders else { return false };
@@ -473,11 +443,6 @@ pub(crate) fn is_builder(this: This) -> bool {
 
 /// Whether a console program can store to buffer memory: it has a buffer,
 /// typed-buffer, scalar-memory, flat or global store or atomic, or code
-/// that is not all known (an instruction of those kinds outside our table,
-/// an indirect jump, code that does not decode). Stores to textures
-/// (image instructions) and to the program's own scratch memory do not
-/// count: neither reaches a buffer's host copy. After upstream #413,
-/// which leaves scalar-memory stores out and counts image stores.
 fn stores(program: &mivc_shader::NativeProgram) -> bool {
     use mivc_shader::gfx10::{Encoding, decode};
     let Ok(code) = decode(&program.code) else {
@@ -514,9 +479,6 @@ fn stores_images(program: &mivc_shader::NativeProgram) -> bool {
 
 /// Whether a console program can store through a raw address (title
 /// memory by address, `memory.rs`): a flat, global or scalar-memory store
-/// or atomic, or code that is not all known. A program that reads by
-/// address and stores only through its views writes no copy of title
-/// memory by address.
 fn stores_by_address(program: &mivc_shader::NativeProgram) -> bool {
     use mivc_shader::gfx10::{Encoding, decode};
     let Ok(code) = decode(&program.code) else {
@@ -592,9 +554,6 @@ pub(crate) fn host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
 
 /// The quad mask variant of a title pipeline's host pipeline: its pixel
 /// program's variant in place of the program (`Shader::quad_translated`), or a
-/// pixel stage that kills by the mask where it has none, and the sample mask
-/// all enabled (the quad mask takes the pipeline's place). Queued on first use;
-/// `None` while it is being made, or if it cannot be made.
 pub(crate) fn quad_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
     if this.is_null() {
         return None;
@@ -822,8 +781,6 @@ pub(crate) extern "system" fn create_compute(
 
 /// Device method 0x1f0: the plain compute description plus console
 /// extensions `(desc, extension count, extensions, iid, out)`.
-/// shortcut: the extensions (console shader settings) are ignored, as is
-/// the rest of the description.
 pub(crate) extern "system" fn create_compute_x(
     this: This,
     desc: *const ComputeHead,

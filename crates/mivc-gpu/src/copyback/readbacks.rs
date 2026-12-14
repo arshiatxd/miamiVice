@@ -1,31 +1,5 @@
 //! Readback objects: the buffers the title creates with the readback mark
 //! (bit 2 of the GPU's kind, `(mem_flags >> 3) & 2`) and a GPU-write bind,
-//! in either heap: the members of the readback rings `gbuf_readback_create`
-//! 0x141D40F90 makes. The GPU
-//! writes them
-//! (shaders through UAV views, copies into the ring's write slot), the
-//! title marks the write at its recording (`gbuf_readback_mark_written`,
-//! a frame stamp, no fence) and reads the member 2 to 3 frames later
-//! through `gbuf_readback_try_lock` (a `tex_lock` of mode 1, a Map for
-//! reading) [V].
-//!
-//! Each is the GPU's from its creation to its release (taken at
-//! `crate::wcheap::registering`): one card buffer, never refreshed from
-//! title memory, never asked about, snapshotted or compared. The ranges the
-//! lists of a submission declare written in it are copied behind the
-//! submission ([`copies`], in the list `super::behind` records) and land at
-//! the title's address once it has run ([`land`]), as the layer's own write.
-//! A read lock waits for nothing: it finds the newest copy landed, and is
-//! counted by what it finds ([`locked`]).
-//!
-//! The CPU writes one kind of them: the vfx triangle collection's members
-//! (`pass_vfx_triangle_collection_create_q`, 2000 x 4 B, GPU's kind 3),
-//! into which `sub_141F79B60` copies the CPU's records while it holds the
-//! read lock, before `sub_1401DB890` unlocks it; the next GPU use of the
-//! member reads them [V]. So at each lock's close title memory is compared
-//! with what the layer last left there (the last landing, or the last
-//! upload) and, where it differs, the whole member goes up to the card
-//! ahead of the next submission ([`closing`]).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, Ordering::Relaxed};
@@ -242,8 +216,6 @@ const READ_NEVER: usize = 24;
 const WRITE_LOCKS: usize = 25;
 /// At a lock's close: title memory as the layer left it; differing (a CPU
 /// write), sent up whole, and its bytes; of them with a copy in the air;
-/// of them before the copy was made (sent when it is); not judged (a
-/// landing under way, not readable).
 const CLOSES: usize = 26;
 const CLOSE_UNCHANGED: usize = 27;
 const CPU_WRITES: usize = 28;
@@ -420,9 +392,6 @@ pub(crate) struct Back {
 
 /// The ranges of readback objects the lists of `runs` declared written
 /// (`HostList::readback_writes`), joined per object generation, with one
-/// read-back buffer per object; with the check,
-/// the compares asked for at reads of objects this submission does not
-/// write.
 pub(super) fn copies(host: &Host, runs: &[&HostList], number: u64) -> Vec<Copy> {
     if !ANY.load(Ordering::Acquire) {
         return Vec::new();
@@ -688,8 +657,6 @@ pub(crate) fn closing(rb: &Readback) {
 
 /// The check at a read lock (diagnostics builds), once a frame per
 /// object: title memory against what the layer last left there; and every
-/// few frames, with no copy in the air, a copy behind the next submission
-/// that only compares the card's bytes with title memory at this read.
 #[cfg(feature = "diagnostics")]
 fn check(rb: &Readback, nothing_in_air: bool, frame: u64) {
     if rb.checked.swap(frame + 1, Relaxed) == frame + 1 {

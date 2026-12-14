@@ -1,14 +1,5 @@
 //! Host copies of the title's textures beside the statements that fill
 //! them (`crate::texevents`, `crate::mips`): what the host GPU writes into
-//! them by a copy or resolve ([`host_written`]), the copy that brings a
-//! view the title placed in another format up to date with the texture the
-//! host writes in its memory ([`alias`]), and the detiling the statements
-//! use ([`detile_into`]).
-//!
-//! A texture the title fills gets its bytes only at a statement of the
-//! title's or a copy on the card; until the first, its host copy holds
-//! zeros. Nothing reads title memory at a use. Diagnostics count a use of
-//! such a texture that neither has reached ([`used`]).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -27,9 +18,6 @@ macro_rules! once {
 
 /// The buffer a texture the host writes is copied through into the texture
 /// of a view the title placed in its memory in another format
-/// ([`alias`]): every level of every layer as each of the two formats lays
-/// it out for a copy (the same bytes: the texels are as wide), the written
-/// texture's layout first.
 struct Through {
     buffer: ID3D12Resource,
     parts: Vec<(
@@ -51,14 +39,6 @@ static THROUGH: Mutex<Option<HashMap<usize, Arc<Through>>>> = Mutex::new(None);
 
 /// Brings `placed`, the texture of a view the title placed in the memory
 /// of `source` in another format (`crate::resource::alias_of`), up to date
-/// with what the host wrote to `source`: the texels of every level and
-/// layer are copied as they are, through a buffer (the host copies between
-/// two formats of one texel width in no other way). Recorded the first time
-/// the list reads the view
-/// and again whenever the list used `source` in another way since (wrote
-/// it).
-/// False if the copy cannot be made: the view shows what `placed`'s own
-/// host copy holds.
 pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
     const COPY_DEST: u32 = 0x400;
     const COPY_SOURCE: u32 = 0x800;
@@ -158,10 +138,6 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
     let first = list.first_use(placed as usize);
     // Copied at the list's first use of the view and again after a write
     // of the source in the list (its last use is then another than this
-    // read). The copy stands where the title reads the view: the source in
-    // a layout shaders read it in, which holds a copy's read
-    // (`crate::barriers`); the view's own texture is one the title does
-    // not track, in the common layout, which holds the copy's write.
     let written = crate::resource::host_side(source).is_some_and(|(copy, _)| list.uses(source, &copy, COPY_SOURCE));
     if !first && !written {
         return true;
@@ -276,9 +252,6 @@ static HOST_WRITTEN_AT: std::sync::RwLock<std::collections::BTreeMap<u64, (u64, 
 
 /// A texture the title placed at `address` (description words `desc`) was
 /// made: says so (the first 200) if it lies in the memory of a texture the host
-/// copied into ([`host_written`]). Its own host copy is not where the copy
-/// wrote: the copied texels are on the card in the other texture, and only
-/// [`alias`] brings them to this view.
 pub(crate) fn placed_in_host_written(address: u64, desc: &[u32; 14]) {
     if !HAS_HOST_WRITTEN.load(std::sync::atomic::Ordering::Acquire) {
         return;
@@ -345,13 +318,6 @@ static UNFED: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::At
 
 /// Diagnostics: a use of title texture `resource`, one the title fills
 /// ([`title_written`]): a table's read, a copy's source, the upscaler's
-/// input (not the making of a slot). A host copy the title's events feed is
-/// counted by them (`crate::texevents::serves`, with its check); one no
-/// statement fed and no list wrote holds zeros, and is counted here and
-/// named once per description (the first 64): what it is, how it came to
-/// be and whether the title's events reach it
-/// (`crate::resource::describe_at`). A kind named here in the world is a
-/// kind of texture with no statement.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn used(resource: This) {
     if crate::texevents::serves(resource) || crate::resource::host_wrote(resource) {
@@ -413,8 +379,6 @@ pub(crate) struct Part {
 
 /// Detiles the subresources `parts` of a texture laid out as `layout` from
 /// `tiled` (its memory from the start, at least as far as the levels named
-/// reach) into upload memory at `data`. False if one could not be detiled
-/// (said once).
 pub(crate) fn detile_into(layout: &mivc_formats::texture::Layout, tiled: &[u8], data: *mut u8, parts: &[Part]) -> bool {
     let _zone = mivc_tracy::zone!("texture: detile");
     for p in parts {
@@ -443,20 +407,9 @@ pub(crate) fn committed(at: *const u8, len: usize) -> bool {
 
 // The two questions above and below are not put to `VirtualQuery`, which
 // answers with the length of the run of pages in the same state, found by
-// walking the page tables to the run's end: 8.8 ms for one question in the
-// title's 1.1 GB block (round 6). Asked three or more times for each of
-// 3,000 textures a frame, the walks took 208-264 ms a frame, and
-// the submitting thread's write-watch askings waited behind them (one run:
-// 8-22 askings a frame of 6-21 ms each, 46-172 ms).
 
 /// Of the kernel's pages that hold `[at, at + len)` (`len > 0`): how many
 /// can be read, and how many there are; with `all`, it stops at the first
-/// that cannot. One question to the kernel for up to 256 pages at once
-/// (`QueryWorkingSetEx`: the state of each page asked about, no walk); a
-/// page not in the working set may still be there (never touched, or
-/// trimmed), and a one-byte read through the kernel says.
-/// A page that is committed and may not be read counts as not there, which
-/// is what the callers ask for: they read or write the memory next.
 fn readable(at: usize, len: usize, all: bool) -> (usize, usize) {
     use windows_sys::Win32::System::ProcessStatus::{K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -498,9 +451,6 @@ fn readable(at: usize, len: usize, all: bool) -> (usize, usize) {
 
 /// How many bytes of `[at, at + len)` are committed memory: all of a
 /// texture that is there, some of one streaming in (its smaller mips lie
-/// at the start of its memory, and their pages are mapped first), none of
-/// one not there. With neither the first nor the last page committed the
-/// answer is none without a look at the pages between (two queries).
 #[cfg(feature = "diagnostics")]
 pub(crate) fn mapped_bytes(at: *const u8, len: usize) -> u64 {
     use windows_sys::Win32::System::ProcessStatus::{K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION};
@@ -515,11 +465,6 @@ pub(crate) fn mapped_bytes(at: *const u8, len: usize) -> u64 {
     }
     // By 64 KiB block, one page asked of each: the title's memory is
     // mapped in blocks of that size (the console's page), and the
-    // answer is a measure of how much of a texture has arrived, not a
-    // promise that every byte can be read. By page, a texture half there
-    // cost a failed kernel read for each of its missing pages at each
-    // asking: 1,663 textures "uploaded in part", asked every frame, took
-    // 90-160 ms a frame.
     const BLOCK: usize = 64 << 10;
     const KERNEL_PAGE: usize = 4096;
     let last_byte = start.saturating_add(len - 1);

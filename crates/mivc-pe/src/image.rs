@@ -374,8 +374,6 @@ fn parse_exports(file: &PeFile64<'_>, size_of_image: u32) -> Result<Vec<ExportIn
     let exports = table.exports()?;
     // Header values are untrusted: an export address is an RVA into the
     // image, so a target at or past `SizeOfImage` cannot be real. Checked
-    // before the map so a malformed table fails the parse instead of
-    // handing consumers an address no section backs.
     for export in &exports {
         if let ExportTarget::Address(rva) = export.target
             && rva >= size_of_image
@@ -612,8 +610,6 @@ mod tests {
 
     /// Builds a minimal PE32+ with one named export `f` whose address table
     /// slot is `target_rva`. The export directory (RVA `0x1000`, file
-    /// `0x200`) holds the name and ordinal tables, and `SizeOfImage` is
-    /// `0x2000`.
     fn build_pe_with_export(target_rva: u32) -> Vec<u8> {
         let mut data = vec![0u8; 0x400];
         data[0] = b'M';

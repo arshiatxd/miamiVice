@@ -1,9 +1,5 @@
 //! AMD Radeon Anti-Lag 2 (`MIVC_ANTILAG2=1`): the driver holds the game's frame start back so that input is read
 //! as late as the card allows, which shortens the time from a key to the frame showing it. Through the driver's
-//! own extension (`amdxc64.dll`, `AmdExtD3DCreateInterface`), as AMD's Anti-Lag 2 SDK does it
-//! (`ffx_antilag2_dx12.h`, MIT): created on the host device, then one update a frame, at the title's frame start
-//! (right before it reads its input). Nothing happens on a card or driver without it (said once in the log).
-//! Not used with frame generation (the launcher leaves it off there): that needs the SDK's frame-type signals.
 
 use std::ffi::c_void;
 use std::sync::OnceLock;

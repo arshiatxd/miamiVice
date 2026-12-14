@@ -1,36 +1,5 @@
 //! A write watch on three words of the title's thread-local block (the
 //! diagnostics build only). A title job frees a pointer it reads from one of
-//! them and has found a small value there that is no pointer, although the
-//! title's own code only stores allocation results in them. The watch names
-//! the code that writes such a value. It is a diagnostic, to be deleted once
-//! that writer is named.
-//!
-//! The words are the pointers of three per-thread lists, at +0x188, +0x198
-//! and +0x1A8 of the block. A thread watches its own block with debug
-//! registers DR0 to DR2 (break on write, 8 bytes, local enable), which it
-//! sets itself before title code runs on it ([`arm_this_thread`]): the
-//! title's main thread before the title's images attach, and every thread
-//! that starts once one is attached, from our TLS callback (`threads`).
-//! Threads that were running before the first attach are not watched. A
-//! write to this thread's block by another thread does not fire (the
-//! registers are per thread), nor does one the kernel makes during a system
-//! call (the registers are armed for user mode only).
-//!
-//! Arming is checked twice: the registers are read back, then each word is
-//! written with the value it holds, which must fire the watch once per word.
-//!
-//! A data breakpoint traps once the writing instruction is done, as a
-//! single-step exception whose DR6 names the register that fired. The
-//! handler, first in the vectored list, counts each hit; a value that is
-//! not zero and is below 0x10000 is no pointer, and the first 16 such writes
-//! are logged at once (the process may die soon after) with the instruction
-//! pointer and the stack's return addresses.
-//!
-//! Windows sets a thread's own debug registers through `NtSetContextThread`
-//! on the current thread. Wine's ntdll has wineserver write them through
-//! ptrace (`PTRACE_POKEUSER`), which ntdll permits for the server with
-//! `PR_SET_PTRACER`; that fails when the process is already traced, and the
-//! read-back then shows it.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -68,9 +37,6 @@ const EXCEPTION_CONTINUE_EXECUTION: i32 = -1;
 
 // A thread's state, in a dynamic TLS slot of its own: the low three bits
 // say how far arming got, bit 3 that a small value was written, and the
-// hits on each word are counted in 20 bits from `COUNT_SHIFT`. Not in a
-// Rust thread-local: our TLS callback puts Rust's static block back as it
-// was after a Rust thread's notices, which would undo what arming wrote.
 const STATE: usize = 0b111;
 const NONE: usize = 0;
 /// Armed; the test writes are running.

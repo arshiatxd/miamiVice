@@ -1,88 +1,5 @@
 //! Where the card's time goes: as zones in the profiler (builds that are
 //! its client, `mivc_tracy::ON`), and in any build with
-//! `MIVC_CARD_TIMES` set as sums by what ran, printed with the frame
-//! line ([`report`]). Nothing otherwise.
-//!
-//! A host list recorded while a profiler is connected, or with the sums
-//! on, takes a timestamp
-//! of the card's clock at its start ([`START`]) and wherever the work
-//! recorded into it becomes another kind ([`mark`]): draws into another set of targets, dispatches of
-//! another program, work of the layer's own, the title's next render
-//! phase ([`title_records`]). Each of these places ends the host's render
-//! pass anyway, or follows a call that did. The list's close takes the last
-//! one and copies them all into a buffer of the list's that stays mapped.
-//!
-//! Nothing waits for them. When the list's flight lands
-//! ([`landed`], the thread that lands flights) the values are there, and
-//! each stretch between two of them goes to the profiler as a zone on the
-//! row of the host queue that ran the list, inside a zone for the title's
-//! phase where one was named.
-//!
-//! What a zone's length is: the time between two timestamps on one queue.
-//! The card runs both queues at once, so a zone holds whatever the other
-//! queue's work took from it.
-//! A list holds at most [`limit`] marks; what it records past them is in
-//! the last zone.
-//!
-//! The layer's own lists, those no title list is recorded into, take
-//! timestamps the same way ([`layer`]): each is one kind of work under a
-//! name of its own, its first timestamp at its start, the last at its
-//! close ([`layer_close`]). They are the sends ahead of a submission's
-//! lists on the graphics queue (uploads into texture objects, the texture
-//! events' uploads, readback objects' bytes,
-//! card copies brought up to date, copies between card copies), and among
-//! its lists on its queue the title's waits recorded again, the state
-//! preludes, the copies back behind the lists, the compare of card copies,
-//! and the present's copy. Their marks are kept on the thread that
-//! prepares the submission ([`LAYERS`]) and go with its flight
-//! ([`layers_sent`]), whose landing lands them in the order the queues ran
-//! them ([`layers_landed`]). The time between two lists' zones on a queue
-//! is the card idle, or lists that take no timestamps: the copy queue's
-//! (below), those of the layer's that are no flight's (the relay's fetch of card
-//! copies' pieces, frame generation's), and every list of a submission
-//! that was waited for at once, which lands nothing.
-//!
-//! The copy queue's lists take none. Its timestamps are a query heap of
-//! their own kind, and under vkd3d-proton the copy queue is the card's
-//! transfer-only queue family where it has one (`device.c`,
-//! `VKD3D_QUEUE_FAMILY_TRANSFER`), while the runtime resets and reads a
-//! timestamp heap with `vkCmdResetQueryPool` and
-//! `vkCmdCopyQueryPoolResults` in the list's own command buffer
-//! (`command.c`, `d3d12_command_list_EndQuery`, `_ResolveQueryData`),
-//! commands Vulkan allows on graphics and compute queues only. With them
-//! on the copy queue's lists the card stopped at the third frame on the
-//! NVIDIA driver. What the copy queue costs the host queues is in the time
-//! their submissions stand behind a wait for it ([`behind`]).
-//!
-//! The sums (`MIVC_CARD_TIMES`, [`times`]): each stretch between two
-//! timestamps is added to its mark's name when the list lands, by queue, and
-//! the frame line is followed by the heaviest forty. Dispatches go under
-//! their program, and with the sums on so do draws, under their pipeline's
-//! programs (not their set of targets, the profiler's coarser zones): a
-//! timestamp wherever the draws change pipeline. Under vkd3d-proton that
-//! does not end its render pass: a timestamp whose index the list has not
-//! used yet is written inside the open pass, its reset moved to the list's
-//! start (`d3d12_command_list_EndQuery`). A stretch runs to the
-//! next mark, so it holds what the title recorded after the work it is
-//! named for (clears, copies, barriers) and the layer's own work there.
-//! Marks a full list could not take are counted ([`FULL`]): their work is
-//! in the stretch of the list's last mark. With the sums on, the time
-//! between the end of one list and the start of the next on a queue goes
-//! there too ([`BETWEEN`], [`between`]): what no timestamp accounts for.
-//! It is told apart by how the next list came to the queue ([`sending`]):
-//! between two lists of one submission, which the queue had together;
-//! before a submission's first list, the part before the submission was
-//! sent, where the queue had nothing to run, and the part after, where it
-//! had the list and did not begin it, by the waits the queue was told to
-//! make ahead of the submission ([`behind`]: for the copy queue's fence,
-//! the other queue's, the relay's fetch), with how long the submission
-//! had been sent when the list ahead of it ended: one sent long before
-//! did not stand for work that was sent just ahead of it. What else stands where the queue
-//! had the list: lists that take no timestamps, the host's own step from
-//! one list to the next, and the read-back of the list before, which is
-//! behind its last timestamp. That last is measured: one
-//! close in [`PROBE_EVERY`] reads its timestamps back twice with a
-//! timestamp between, and the report scales what the first took.
 
 use crate::host::HostList;
 use std::borrow::Cow;
@@ -150,8 +67,6 @@ thread_local! {
 
 /// Says what the title records on this thread from here on (`None`:
 /// nothing named), and what was said before: the name of a zone around
-/// the work recorded meanwhile. For a hook around a stretch of the
-/// title's recording, which puts back what it got.
 pub fn title_records(what: Option<&'static str>) -> Option<&'static str> {
     SCOPE.replace(what)
 }
@@ -394,9 +309,6 @@ static SPARE: Mutex<Vec<Layer>> = Mutex::new(Vec::new());
 
 /// At the start of `list`, a list of the layer's own, open and recorded
 /// while a submission is prepared on this thread (or, the present's copy,
-/// right before it): its first timestamp, under `name`. `ahead`: the list
-/// goes to the graphics queue at once, ahead of the submission's lists;
-/// else it runs among them. [`layer_close`] takes its last.
 pub(crate) fn layer(list: &ID3D12GraphicsCommandList, ahead: bool, name: &'static str) {
     if !on() || !(times() || mivc_tracy::connected()) {
         return;
@@ -476,8 +388,6 @@ fn behind_name(behind: u8) -> &'static str {
 
 /// How lists came to their queue: the submission they were sent as, by a
 /// number of its own (0: none taken); what the queue's clock read before
-/// the call that sent its first lists (0: not read); and the waits put on
-/// the queue ahead of them (`WAIT_` bits).
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Sending {
     submission: u64,
@@ -541,9 +451,6 @@ pub(crate) fn layers_before(run: usize, queue: usize) {
 
 /// At the end of a submission's preparing on host queue `queue`, with
 /// `runs` title lists: the lists of the layer's own it recorded, those not
-/// placed yet behind every title list, in the order the queues run them
-/// (the sends ahead first). For its flight, which lands them
-/// ([`layers_landed`]).
 pub(crate) fn layers_sent(runs: usize, queue: usize) -> Vec<Layer> {
     if !on() {
         return Vec::new();
@@ -568,8 +475,6 @@ pub(crate) fn layers_unread() {
 
 /// As a flight lands, before its title list of place `run` in the order
 /// they ran (`usize::MAX`: behind the last): its lists of the layer's own
-/// that ran before it ([`layers_sent`]), each as [`landed`] lands a list.
-/// `sent`: the flight's [`sent_at`].
 pub(crate) fn layers_landed(layers: &mut Vec<Layer>, run: usize, sent: Sending) {
     if layers.is_empty() {
         return;
@@ -775,11 +680,6 @@ const SENT_LATE_MS: u64 = 1;
 
 /// The time on host queue `queue` since the last report that no landed
 /// list's timestamps cover: each stretch from the end of one list to the
-/// start of the next, in the order of their timestamps, by how the next
-/// came to the queue ([`Gaps`]). The clock at a send is read on the
-/// sending thread before the call that sends, so what the host's own
-/// queueing of the call takes counts as time the queue had the list.
-/// `late`: [`SENT_LATE_MS`] in the queue's ticks.
 fn between(queue: usize, late: u64) -> Gaps {
     let mut spans = SPANS[queue].lock().unwrap_or_else(|e| e.into_inner());
     let mut landed = std::mem::take(&mut spans.spans);
@@ -824,15 +724,6 @@ fn between(queue: usize, late: u64) -> Gaps {
 
 /// With `MIVC_CARD_TIMES`, behind the frame line: the card's time since
 /// the last report by what ran, over the frames presented since. Per queue the sum of all
-/// stretches a frame and the marks full lists did not take; then the
-/// heaviest forty kinds of both queues with their milliseconds a frame,
-/// stretches a frame and longest stretch, the time between lists
-/// ([`between`]) among them but not in the queue's sum (all of it, its
-/// parts, what the lists' read-backs took by those measured, and on the
-/// graphics queue the three heaviest kinds of work that the time a list
-/// was the queue's and not begun followed); then the draws
-/// summed over all pipelines by the program of their last stage, the
-/// heaviest thirty.
 pub(crate) fn report() {
     if !times() {
         return;
@@ -961,8 +852,6 @@ pub(crate) fn pipeline(p: &crate::pipeline::host::HostPipeline) -> Cow<'static, 
 
 /// A program's name in a mark: the name the names file gives its hash
 /// (`MIVC_SHADER_NAMES`: a file of lines `hash<TAB>name`, read once),
-/// else its stage and hash. With the sums on, the stage and hash follow a
-/// name: the sums are read to find a program by.
 pub(crate) fn program(stage: &str, hash: &str) -> Cow<'static, str> {
     static NAMES: OnceLock<std::collections::HashMap<String, String>> = OnceLock::new();
     let names = NAMES.get_or_init(|| {

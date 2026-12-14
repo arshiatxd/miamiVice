@@ -1,42 +1,5 @@
 //! Every pipeline the title creates, kept on disk as the title described
 //! it with the containers of its shaders, so that the next start can make
-//! the host pipeline of each before the title creates it (`make::listed`).
-//!
-//! The title creates its whole set while it loads, the same in every run:
-//! some 60,000 in its first seconds, before its menu (54,474 vertex and
-//! pixel pipelines, its 2,682 compute, 2,829 with a mesh stage), and some
-//! 23,500 after the start is pressed, about 23 s before its world's first
-//! frame (21,984 of them with a mesh stage: the world's materials); tens
-//! more in minutes of play. It never says which of
-//! them a place in the world draws with: its own are precompiled, so it
-//! creates every permutation and binds what it needs. Compiled anew the
-//! second batch takes minutes (3.5 of them on 32 threads) and
-//! the title gives it 23 seconds; with this list they are compiled while
-//! the menu shows.
-//!
-//! A record is one creation: its shaders by stage and container hash, then
-//! the subobjects of its stream that the graphics state reads
-//! (`GraphicsState::read`), as the title passed them, with an input
-//! layout's elements and names written out in place of its pointers. A
-//! record replayed goes through the same reading as the title's call, so
-//! the list outlives a change to how those subobjects are read, and a
-//! change to the translator. A subobject type the reading newly takes is
-//! not in the records written before: the runs after such a change list
-//! those creations again, and the files are then to be deleted for a run
-//! to write anew.
-//!
-//! Three files beside the pipelines' blobs. [`FILE`]: [`TAG`], then each record
-//! behind its length. [`SHADERS_FILE`]: the containers the records name.
-//! [`QUADS_FILE`]: the keys of the pipelines a draw asked a quad mask
-//! variant of, which the title says only at the draw ([`note_quad`]). A
-//! run appends what the files lack; creations are told apart by the key a
-//! title pipeline has across runs (`make::key_of`: the title's bytes can
-//! differ in their padding). The creating thread only puts its record
-//! aside ([`note`]); the files are read and written by whoever saves
-//! ([`save`]: the blobs' writer, and the end). A run's first save scans the files
-//! and works out every record's key, on the saving thread. A file's
-//! reading ends at the first record that does not read (one a kill cut
-//! short), and the next append writes over it.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString};
@@ -96,9 +59,6 @@ impl Record {
     }
 
     /// Takes down a subobject the graphics state read.
-    ///
-    /// # Safety
-    /// `at` points at a whole subobject of type `kind`, `size` bytes long.
     pub(crate) unsafe fn subobject(&mut self, kind: u32, at: *const u8, size: usize) {
         let Some(state) = &mut self.state else { return };
         let mut data = Vec::new();
@@ -180,8 +140,6 @@ static NOTED: Mutex<Option<Noted>> = Mutex::new(None);
 
 /// The title created the pipeline with `key`, described by `record`, of
 /// `shaders`: put aside for the next save, with the containers of its
-/// shaders, if this run has not seen the key. Nothing is kept without a
-/// cache folder.
 pub(crate) fn note(key: &str, record: &Record, shaders: &[Arc<Shader>]) {
     if super::blobs::dir().is_none() {
         return;
@@ -242,8 +200,6 @@ pub(crate) fn waiting() -> bool {
 
 /// The files as the saves of this run know them: the keys of the list's
 /// records, the hashes of the stored containers, each file's length up to
-/// its last whole record, the pipelines with a quad mask variant, and the
-/// graphics/compute pipelines draws/dispatches asked for.
 struct Disk {
     keys: HashSet<String>,
     whole: u64,
@@ -336,9 +292,6 @@ fn append_shaders(path: &Path, whole: u64, shaders: &[Arc<Shader>]) -> io::Resul
 
 /// Appends what was put aside and the files lack: the containers first,
 /// so that the list names no shader the store has not. How many creations
-/// it wrote and how many the list holds then; `None` with no cache folder
-/// or nothing put aside. What a failed write leaves unwritten is put aside
-/// again.
 pub(crate) fn save() -> Option<io::Result<(usize, usize)>> {
     let dir = super::blobs::dir()?;
     // Held over the writes: one save at a time.
@@ -555,10 +508,6 @@ impl<'a> ListedShaders<'a> {
 
 /// Deduplicates identical raw graphics-state subobject slices across the
 /// pipeline catalog into shared `Arc<GraphicsState>` instances paired with
-/// their startup-scoped `GraphicsState::describe()` text. Both decoding and
-/// formatting run once per distinct render state, `Pending` objects share
-/// the immutable state in memory, and temporary description strings are freed
-/// as soon as catalog loading finishes.
 #[derive(Default)]
 pub(crate) struct GraphicsStates<'a>(HashMap<&'a [u8], (Arc<GraphicsState>, Described)>);
 
@@ -627,9 +576,6 @@ pub(crate) fn dispatched() -> HashSet<String> {
 
 /// The keys of `file` in the pipelines folder, or, where it has none (an empty cache), in the seed
 /// folder (`MIVC_PIPELINE_SEED_DIR`: a copy of `drawn-pipelines.txt` and `dispatched-pipelines.txt`
-/// of a cache that has played). With seed keys an empty cache makes the pipelines play drew
-/// before its menu instead of every one the title creates (about 60,000 on a cold run, 12-12);
-/// the others are made when first drawn.
 fn own_or_seed(file: &str) -> HashSet<String> {
     let own = super::blobs::dir().map_or_else(HashSet::new, |dir| read_key_file(dir, file));
     if !own.is_empty() {

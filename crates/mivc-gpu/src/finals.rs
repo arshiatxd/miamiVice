@@ -1,40 +1,5 @@
 //! Final ranges of title memory: bytes the title said, through one of its
 //! own calls, it will not write until a later call of its own says
-//! otherwise. Host copies take them once per generation and then neither
-//! ask the write watch or the guards about them nor copy them again.
-//!
-//! Each class of final range has its own title events (the front end's
-//! detours) and its own counts; the mechanism is this one:
-//!
-//! - [`Class::Streamed`] (`crate::streamed`): a streamed resource's
-//!   physical chunks, from their placement to their release.
-//! - [`Class::WcHeap`] (`crate::wcheap`): a buffer of the title's
-//!   write-combined heap, from the end of a write lock (or
-//!   its creation with initial data) to the next lock, its release, or a
-//!   fresh allocation over it.
-//!
-//! A final range has a generation no other range has had. A new event over
-//! a final range replaces it; the class's own ends end it. A host copy of
-//! title memory (`crate::shadow::Shadow`) takes the bytes of a final range
-//! from title memory once per generation, and from then on neither asks the
-//! write watch or the guards about them nor copies them again
-//! ([`refresh`]). Outside final ranges, and for a range that stopped being
-//! final, everything is as before.
-//!
-//! **The layer's own writes.** The title's statements are about its CPU.
-//! The layer writes title memory too: a storage read it performs, a title
-//! copy it carries out in title memory, what shaders wrote put back after a
-//! submission. A final range such a write touches stops being final before
-//! the write ([`written`]), and the write watch and the guards cover it as
-//! before.
-//!
-//! Diagnostics builds count all of it per class in the frame lines
-//! ([`report`]) and, with the class's check switch, check the title's
-//! statement: a checksum of each final range's title bytes is taken at its
-//! first copy, and each time a copy of it is passed over (once a frame per
-//! range), and when a lock of the title's opens over it, the title's bytes
-//! are checksummed again; a difference is counted and said once per range,
-//! with the title's callers of the event that made the range final.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release}, fence};
@@ -118,9 +83,6 @@ impl FinalsTable {
 
     /// Incrementally updates per-class bounds after removing `gone` from
     /// `self.map`. Uses range-limited `BTreeMap` searches anchored at the
-    /// removed boundary so updating one class never walks past entries of the
-    /// other class sitting outside its address span, for both single- and
-    /// multi-range removals.
     fn note_removed(&mut self, gone: &[Arc<Final>]) {
         let mut removed_count = [0usize; 2];
         let mut min_removed_start = [None::<usize>; 2];
@@ -221,11 +183,6 @@ impl FinalsTable {
 }
 
 /// Cache-line-aligned seqlock summary of per-class live bounds in [`FinalsTable`].
-///
-/// `Class::Streamed` (streaming arena) and `Class::WcHeap` (write-combined
-/// heap) occupy separate regions of virtual memory; tracking each class's live
-/// `[min, max)` separately lets `touches()` reject graphics-heap, coherent-heap,
-/// alias-pool, and inter-heap queries without taking `FINALS.read()`.
 #[repr(align(64))]
 struct FinalsFast {
     seq: AtomicU64,
@@ -252,8 +209,6 @@ impl FinalsFast {
 
     /// Marks a write in progress (odd `seq` + `fence(Release)`) *before* any
     /// `FinalsTable` mutation so lock-free readers cannot accept the stale
-    /// pre-mutation bounds snapshot while bounds are expanding or shrinking.
-    /// Caller MUST hold `FinalsIndex::table.write()`.
     fn begin_publish(&self) -> u64 {
         let s = self.seq.load(Relaxed);
         debug_assert_eq!(s & 1, 0);
@@ -282,8 +237,6 @@ impl FinalsFast {
         }
         // Payload loads stay `Relaxed` so hot probes avoid 6 acquire loads on
         // weak architectures; the trailing `fence(Acquire)` pairs with
-        // `begin_publish`'s `fence(Release)` (Boehm 2012 §4 / C++11
-        // `[atomics.fences]`) before the final `seq.load(Acquire)` re-check.
         let streamed = ClassBounds {
             count: self.streamed_count.load(Relaxed),
             min: self.streamed_min.load(Relaxed),
@@ -394,9 +347,6 @@ impl FinalsIndex {
         }
         // Allocator/contiguity invariant (unchanged from original `end_origin`):
         // each `(class, origin)` owns a disjoint chunk `[origin, origin + len)`,
-        // and the two classes occupy disjoint address spaces (`Streamed` arena
-        // vs `WcHeap`), so all live entries belonging to `(class, origin)` are
-        // strictly contiguous in `map` beginning at the first key `>= origin`.
         if !self
             .read()
             .map
@@ -578,10 +528,6 @@ pub(crate) fn make(class: Class, start: usize, end: usize, origin: usize, how: &
 
 /// A write of ours into title memory `[at, at + len)` is about to be made
 /// (`crate::watch`: `writing`, `our_write`, `opening`; `crate::host`'s
-/// title copies); `copy_back`: it puts what shaders wrote back. What is
-/// final there stops being so: the write watch and the guards see the
-/// write, as everywhere else. Addresses in the streaming pager's window A
-/// are found at their window-B address too.
 pub(crate) fn written(at: usize, len: usize, copy_back: bool) {
     if len == 0 {
         return;
@@ -596,9 +542,6 @@ pub(crate) fn written(at: usize, len: usize, copy_back: bool) {
 
 /// The runtime changed what title memory `[at, at + len)` shows. The pager
 /// unmaps a chunk's pages only after its release, and the runtime's own
-/// remapping of a view maps the same pages again at the same addresses:
-/// nothing final changes. Counted where it meets a final range (the
-/// premise is that no new bytes come of it; the check would see them).
 pub(crate) fn remapped(at: usize, len: usize) {
     #[cfg(feature = "diagnostics")]
     if touches(at, at.saturating_add(len)) {
@@ -718,12 +661,6 @@ pub(crate) enum Path {
 
 /// Brings `[from, to)` of a host copy up to date as far as final ranges
 /// go: the parts of final ranges the copy does not hold at their current
-/// generation are copied with `copy` (from title memory into the copy,
-/// returning the bytes it counts) and noted in `held`; the parts it holds
-/// are left alone, nothing asked. Returns the parts outside final ranges,
-/// in order, for the caller to bring up to date as before, and what `copy`
-/// returned in all. `None` if no final range meets `[from, to)`: nothing
-/// was done.
 pub(crate) fn refresh(
     held: &Held,
     from: usize,
@@ -1525,9 +1462,6 @@ mod tests {
         let idx = FinalsIndex::new();
         // Adjacent origins and both classes placed tightly in address order:
         // [0x1000..0x2000) Streamed origin=0x1000
-        // [0x2000..0x3000), [0x3000..0x4000), [0x4000..0x5000) WcHeap origin=0x2000 (contiguous chunk)
-        // [0x5000..0x6000) WcHeap origin=0x5000
-        // [0x6000..0x7000) Streamed origin=0x6000
         idx.insert_replacing(make_final(Class::Streamed, 0x1000, 0x2000, 0x1000, 1));
         idx.insert_replacing(make_final(Class::WcHeap, 0x2000, 0x3000, 0x2000, 2));
         idx.insert_replacing(make_final(Class::WcHeap, 0x3000, 0x4000, 0x2000, 3));

@@ -1,33 +1,5 @@
 //! Diagnostics, `MIVC_WATCH_PICKS`: what the view-heap slots a program
 //! picks by an index hold when its draws are recorded, said when it changes.
-//!
-//! A program that picks a texture by an index it reads from memory (a
-//! material's table of slot indices, reached through the view of the whole
-//! graphics heap at an offset a root constant gives) names no view the
-//! frame's listing shows, and a slot that is empty or shows another texture
-//! for one frame leaves no trace. With the switch, each draw of the named
-//! program reads the indices where the program reads them and asks the host
-//! heap what each slot holds (`HostHeap::pick_key`, `describe_pick`); a line
-//! is logged for a pick the first time it is seen and whenever its slot, the
-//! view the slot was made from, the resource it holds, the view the title
-//! has there or its texture's state changes. As at the recording of the
-//! draw: a slot that waits for its texture's host copy is made at the
-//! submission.
-//!
-//! `MIVC_WATCH_PICKS=<hash>:u<n>:s<slot>+<dword>:<offset>[,<offset>...][:s<slot>+<dword>@<byte>]`
-//! (numbers decimal):
-//! - `<hash>`: the program (a prefix of its hash);
-//! - `u<n>`: the user data whose value is the byte offset of the table of
-//!   slot indices in the heap view;
-//! - `s<slot>+<dword>`: the heap view, as the listing names it;
-//! - the byte offsets in the table of the indices the program picks with;
-//! - optionally a constant view or a buffer view and the byte in it of four
-//!   floats, said when one of them is below 1 (a stipple the program kills
-//!   pixels by).
-//!
-//! The glass, `b37565055f2f7d3b`: `b37565055f2f7d3b:u14:s0+672:0,4,20:s1+0@16`
-//! (its first kill is of the pixels of each 2 x 2 quad whose float, of the
-//! four at byte 16 of the buffer view at s1+0, is below 1).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};

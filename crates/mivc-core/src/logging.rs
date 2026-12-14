@@ -1,44 +1,4 @@
 //! One tracing setup for every binary.
-//!
-//! Filter with `MIVC_LOG` (falls back to `RUST_LOG`), e.g.
-//! `MIVC_LOG=mivc_loader=trace,info`. A plain release build logs info
-//! and above whatever the filter asks for; a build with the `diagnostics`
-//! feature can log every level and by default logs the layer's own debug
-//! lines too.
-//!
-//! # Levels
-//!
-//! - `error`: something failed and has consequences the layer cannot
-//!   cover (the device is removed, a call with no fallback fails).
-//! - `warn`: something went wrong or is not supported and the layer fell
-//!   back in a way that may show (a feature refused, a file missing, a view
-//!   left null). Once per kind, with a count if it repeats; never for an
-//!   expected event.
-//! - `info`, what a release build shows: what is running (build, console,
-//!   title, device, the settings and switches in effect, the upscaler),
-//!   milestones (the world is running, the title exited), and the periodic
-//!   frame line with the presents' timing. A few dozen lines at the start,
-//!   then a few lines each report.
-//! - `debug`, what a diagnostics build shows: the periodic reports of
-//!   counters, once-per-kind notes, the debugging switches' states, and
-//!   events that come at most a few hundred times a run.
-//! - `trace`: one line per object, call or frame beyond that; shown only
-//!   when `MIVC_LOG` asks for it.
-//!
-//! # Form
-//!
-//! - A message starts with its subject and a colon (`copy queue: ...`,
-//!   `pipelines: ...`): the thing it is about, in plain words, not the
-//!   module, which the target already names.
-//! - Then what happened, in plain words. A report says what it counts and
-//!   over what (`per frame`, `since the last line`).
-//! - Every number has a label and a unit (`sent 12.3 MB/frame`,
-//!   `waited 0.4 ms`); identifiers are fields (`hash=...`).
-//! - No history and no commentary: no "as before", run names, or why the
-//!   code is as it is. That is for comments.
-//! - A count that shows a wrong premise when it is not 0 says `expected 0`.
-//! - A long report continues on lines indented two spaces; no line much
-//!   past 200 characters.
 
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::LevelFilter;
@@ -75,9 +35,6 @@ pub fn init() {
 
 /// The filter `MIVC_LOG` (or `LARP_LOG`) asks for, else `RUST_LOG`'s, else
 /// [`DEFAULT`]. Surrounding whitespace goes, as cmd keeps it (`set
-/// MIVC_LOG=info && ...` stores `"info "`, which the filter would read as a
-/// target named `info `), and an empty value is as unset (the filter reads
-/// it as no level at all, not even errors).
 fn filter(mivc: Option<String>, rust: Option<String>) -> EnvFilter {
     [mivc, rust]
         .into_iter()

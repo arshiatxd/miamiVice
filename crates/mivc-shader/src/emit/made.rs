@@ -1,42 +1,4 @@
 //! First-lane reads of values made of scalars.
-//!
-//! The console compiler does a wave's scalar float arithmetic in VGPRs: it moves the scalars
-//! in, computes in every lane of EXEC, and takes the result back with `v_readfirstlane` (a
-//! light's direction normalised, a reciprocal, the bits of a mask still to walk kept across
-//! a loop). Every lane of EXEC holds the same result, a function of the scalars alone.
-//!
-//! A console wave64 program in two host waves of 32 cannot ask "the first lane of EXEC" of
-//! one host wave: the lane may be in the other one, and where EXEC is a guard (the wave took
-//! the branch together, [`crate::structure::structure_wide`]) a host wave may have no lane in
-//! EXEC at all. The lowering then makes the halves meet twice per read (who has a lane, then
-//! its value: four group barriers), and such reads stand inside the loops over lights.
-//!
-//! None of that is needed for these values. What the lanes of EXEC hold is what the
-//! instructions make of the scalars, so every thread can compute it for itself, whether its
-//! own lane is in EXEC or not: the same instructions on the thread's scalars, without the
-//! guards. [`find`] names the values for which that holds and the reads it serves; the
-//! lowering keeps "what the scalars make" beside the register's value for them
-//! (`Lower::free`) and gives a read that.
-//!
-//! What is proved, per value (nothing is taken from the shape of the code):
-//!
-//! - it is written by a plain vector instruction (no DPP, no SDWA, no lane operation, no
-//!   carry) whose operands are scalars that are not lane masks, constants, and such values
-//!   again; or by a select (`v_cndmask_b32`) between such operands on the result of a
-//!   compare of such operands, which is one answer for the wave; or it joins such values;
-//! - a lane that runs the instruction ran the instructions that made its operands (their
-//!   guards follow from this one's and from what holds in the block), so in a lane of EXEC
-//!   the operands are what the scalars made, not what the register held before;
-//! - at the read, a lane of EXEC ran the instruction that made the value, and the console
-//!   wave has a lane in EXEC: either the read has no guard (a thread that gets there is such
-//!   a lane), or it stands where every lane runs, behind the edge of a wave-wide branch
-//!   that is only taken with some lane of that EXEC. (With EXEC empty the console reads lane
-//!   0's old register; the read is left to the exchange then.)
-//!
-//! A condition that must still hold later is only compared with one made earlier where the
-//! lane bits it is built from cannot have been written again in between: both instructions
-//! are dominated by the writers of those bits, and for a value carried around a loop by a
-//! join the writers must dominate the join.
 
 use std::collections::{HashMap, HashSet};
 
@@ -168,18 +130,6 @@ const STEPS: usize = 256;
 
 /// The masks a joined mask's bit can be a copy of: `x` is a lane mask joined at a block's
 /// entry (EXEC put back after a branch's arms or around a loop: an [`Atom::Phi`]). A lane's
-/// bit of it is the bit of the mask that came over the edge the lane arrived by. Where that
-/// mask is again a joined mask's bare bit (loops that put EXEC back as they found it hand
-/// the same bit round: the inner loop's join, the join behind it, the outer loop's), the
-/// lane's bit is in the end a copy of a mask that came in from outside those joins.
-///
-/// Returns those masks with the blocks their edges leave, or `None` if there is none or the
-/// copies cannot be followed. A join is only followed into another whose block lies under
-/// `x`'s (dominated by it) and dominates the edge that brings its bit: from the moment the
-/// outside mask came in until the lane stands anywhere under `x`'s block, the lane then
-/// never left the blocks `x`'s block dominates (it would have had to come back in through
-/// that block, by an edge from outside). So an outside mask still says now what it said
-/// then if none of its lane bits is written under `x`'s block: the caller's check.
 fn copied_from(
     p: &Program,
     st: &Structured,
@@ -220,19 +170,6 @@ fn copied_from(
 }
 
 /// Whether `t` holds in every lane that is in block `at` with all of `facts` holding.
-///
-/// Where that does not follow from the conditions as they stand, a joined lane mask is
-/// taken apart ([`copied_from`]), up to `depth` of them one inside the other:
-/// - `t` itself a joined mask's bit holds if every mask it can be a copy of does;
-/// - with a joined mask's bit among the facts, `t` follows if it does with the bit clear
-///   and with the bit set together with each mask it can be a copy of.
-///
-/// That needs the lane to have come through the join's block (it dominates `at`; for a join
-/// found on an edge of another, the block that edge leaves), and the masks to be built from
-/// lane bits that are not written again between the join and where the facts are taken:
-/// none whose writer is dominated by the join's block or by one of `through`, the blocks of
-/// the joins already taken apart (a bit written in a loop the join heads would be the last
-/// round's on the edge and this round's in `facts`).
 #[allow(clippy::too_many_arguments)]
 fn implied(
     p: &Program,
@@ -540,15 +477,6 @@ pub(super) fn find(p: &Program, st: &Structured, all: &[bool]) -> Made {
 
 /// The values a first-lane read of `w` (in block `at`) is made of, and the compares among
 /// them a select reads, if every lane of the console wave that gets to the read with `w`
-/// holds the same value; else the block where that fails.
-///
-/// What a lane holds is what the scalars made along the lane's own path. That is one value
-/// for the wave where every choice of path the values depend on is the whole wave's: no
-/// value is made under a per-lane branch (in its region, [`super::lower::lane_regions`]) and
-/// used where lanes that did not take that path, or took it another number of times (a
-/// per-lane loop left at different rounds), stand too; and no join of them takes its value
-/// by an edge that a per-lane branch chose. Each thread of the two host waves then computes
-/// the value the console's first lane of EXEC holds, whichever lane that is.
 fn alike(
     p: &Program,
     def: &HashMap<Value, (usize, Option<usize>)>,

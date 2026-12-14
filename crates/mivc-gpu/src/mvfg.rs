@@ -1,24 +1,5 @@
 //! The layer's own frame generation from the title's motion vectors and depth: the third of [`crate::dlssfg`]'s
 //! generators, beside NVIDIA's and AMD's. It needs neither vendor's runtime, so it runs on any card, and it generates
-//! one to five frames to each of the title's (2x to 6x).
-//!
-//! Ported from the frame generator written for the PS5 version of the same title (`mvfg.hlsl` says where from). Its
-//! rules were tuned there against real frames: B's texels are carried to the time being generated (the nearest wins a
-//! place), the gaps that leaves get their motion from a pyramid fill checked against A's own motion, and each pixel of
-//! the generated frame is taken from A and B where both see it, from the one that does where only one does, and from
-//! the same place in both where the title's motion does not describe what is shown (shading that stays in place on
-//! screen, text outside the interface plane).
-//!
-//! It is given what FSR's generation is given ([`Frame`]) and keeps the rest itself: the frame before's picture,
-//! depth and motion vectors, copied at the end of each generation into textures of its own. The first frame after it
-//! is made, or after a reset, has no frame before: the generated frames are the title's picture.
-//!
-//! The passes are recorded on [`crate::dlssfg`]'s list, with a root signature, pipelines and a shader-visible heap of
-//! their own; the shaders are compiled by `D3DCompile` when the first context is made (`crate::host::compile`,
-//! cs_5_1). A failure there makes no context, and [`crate::dlssfg`] says why.
-//!
-//! [`interface`] is a pass of the same shader for any generator given the title's picture without its interface
-//! ([`crate::hudless`]): it puts the interface back, unmoved, over the frames generated from such pictures.
 
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
@@ -591,9 +572,6 @@ pub(crate) fn interface_ready() -> bool {
 
 /// Records on `list` the title's interface put back over `outputs`, frames generated from its pictures without it:
 /// where `picture` (the title's) and `hudless` (the same before the interface was drawn, [`crate::hudless`]) differ,
-/// `picture`'s, unmoved, so the interface does not move with the scene. `picture` and `hudless` of `size` and
-/// `format`, in the state of a shader's read outside the pixel stage; the outputs in that of unordered access; each
-/// left as it was. Err: what failed.
 pub(crate) fn interface(
     list: &ID3D12GraphicsCommandList,
     picture: &ID3D12Resource,

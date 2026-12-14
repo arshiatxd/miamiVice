@@ -1,10 +1,5 @@
 //! The title's `Sleep`, passed to the host with the call's place in the
 //! title noted for the frame's waits (`mivc_gpu::framewaits`): its
-//! polls sleep where its render thread ends a frame and where one of its
-//! pools has run out, and only the place tells those apart.
-//!
-//! The optional `MIVC_WAIT_SPIN_US` setting lets all title-imported non-alertable single-object waits poll briefly
-//! before blocking; it has no caller-RVA filter. It is off by default.
 #![allow(non_snake_case)]
 
 use std::hint::spin_loop;
@@ -84,14 +79,6 @@ fn wait_spin_us() -> u32 {
 }
 
 /// Poll a waitable object briefly before making the requested blocking wait.
-///
-/// A zero-timeout wait is not a peek: if the object is signaled, the call
-/// performs the normal acquisition/auto-reset and that result belongs to
-/// the caller. Only WAIT_TIMEOUT is safe to retry. If the object is signaled
-/// after the last poll, it remains signaled for the final blocking wait.
-///
-/// A finite timeout can be extended by the spin window plus one in-flight poll;
-/// INFINITE remains infinite because internal WAIT_TIMEOUT results are never returned.
 #[inline]
 fn wait_with_spin(timeout_ms: u32, spin_us: u32, mut wait: impl FnMut(u32) -> u32) -> u32 {
     if timeout_ms == 0 || spin_us == 0 {

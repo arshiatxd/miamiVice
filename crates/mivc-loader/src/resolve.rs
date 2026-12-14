@@ -25,9 +25,6 @@ pub enum Resolution {
 }
 
 /// Supplies an address for each `dll!symbol` the title imports.
-///
-/// `dll` is passed exactly as written in the image; implementations should
-/// compare case-insensitively.
 pub trait ImportResolver {
     fn resolve(&self, dll: &str, symbol: &ImportSymbol) -> Resolution;
 }

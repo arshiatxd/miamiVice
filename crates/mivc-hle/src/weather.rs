@@ -1,26 +1,4 @@
 //! Weather and the time of day in free roam (`MIVC_DYNAMIC_WEATHER`, F2 World page).
-//!
-//! The title keeps its weather in globals (`mivc_game::hooks::Weather`): the
-//! previous and the next type with the blend between them, a script's type
-//! and a persisted type that each pin both, and a transition of 60 s between
-//! two types that, at its end, starts the next one from the title's weather
-//! schedule. Its per-frame weather update is hooked at its entry, on the
-//! title's thread, and here:
-//!
-//! - every change of the type the weather goes to is logged once, with the
-//!   in-game time and its cause (natural, script, scheduler, F2);
-//! - the F2 World page's choices go through the title's own transition, so
-//!   the blend, rain and wetness look as the title's own changes do;
-//! - when the natural cycle shows no change in the first 30 in-game minutes
-//!   (Auto) or always (On), the next type is picked by weight every 20 to 40
-//!   in-game minutes;
-//! - a script's weather pauses the scheduler and the World page. One held for
-//!   longer than `MIVC_WEATHER_STALE_LOCK_MIN` in-game minutes (180 by
-//!   default, 0: never) is released through the title's own release, as the
-//!   World page's release item does.
-//!
-//! Nothing is written to saves or settings: a restart or a reload brings the
-//! title's own cycle back.
 
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Instant;

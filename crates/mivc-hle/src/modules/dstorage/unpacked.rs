@@ -1,21 +1,4 @@
 //! Unpacked archives (`MiamiViceRuntime zlib-unpack`).
-//!
-//! Every run records the zlib requests the title sends through DirectStorage,
-//! per archive (`<cache>/zlib-reads.bin`, merged across runs, with a summary
-//! for the launcher in `zlib-reads.txt`). `zlib-unpack build` inflates the
-//! recorded ranges of the archives picked in the launcher into a folder the
-//! user chose: per archive a data file (`.unz`) and an index (`.uzi`) that
-//! keeps the archive's size and write time. With `MIVC_ZLIB_UNPACK_DIR`
-//! naming that folder, a zlib request whose source range is in an index is
-//! served from the data file: no read of the archive and no inflate. The
-//! ranges of an archive that changed since the build are read as before.
-//!
-//! `--shaders <shaders.rpf>` also copies the shader archive into
-//! `<cache>/ssd-shaders` (the cache folder, normally on an SSD). The title's
-//! opens of `shaders.rpf` then read the copy, and the HDD warm-up of the
-//! original is skipped (`MIVC_SHADERS_COPY=0` turns that off).
-//!
-//! The game's files are never written. `delete` removes the unpacked files.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};

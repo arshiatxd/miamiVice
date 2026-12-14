@@ -1,12 +1,4 @@
 //! Intel XeSS in place of the title's FidelityFX upscaler: the third answer of [`crate::dlss`], beside DLSS and FSR.
-//! The title's FidelityFX descriptions are read for what XeSS needs (colour, depth, motion vectors, output, jitter,
-//! motion-vector scale, reset, render size) and handed to Intel's `libxess.dll` (`MIVC_XESS_PATH`, its folder),
-//! which records into the title's host list where the dispatch stands. XeSS runs on any card with Shader Model 6.4
-//! (its DP4a path off Intel cards).
-//!
-//! XeSS fixes its output size and quality mode at init: the quality is picked whose input range holds the title's
-//! largest render size, and a dispatch for another output size makes the context again. Inputs are stated and moved
-//! as FSR's are ([`crate::fsr`]): read by compute shaders, the output written as unordered access.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};

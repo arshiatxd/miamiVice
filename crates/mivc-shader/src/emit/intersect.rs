@@ -1,27 +1,5 @@
 //! The console's ray-tracing node test, `image_bvh_intersect_ray` and
 //! `image_bvh64_intersect_ray`, as inline DXIL: the host has no instruction
-//! that tests one ray against one node of the title's own structures.
-//!
-//! [`crate::bvh`] says what the instruction computes. The code made here
-//! does its float operations in a fixed order (DXIL float operations carry
-//! no fast-math flags, so the host may not reorder or fuse them).
-//!
-//! The title's nodes are in title memory, named by address: they are read
-//! through the host's copies of title memory ([`Lower::memory`]), one look
-//! in its directory per node (two for a 128-byte box node).
-//!
-//! Shape of the code, under the instruction's lane guard:
-//!
-//! ```text
-//! kind = pointer & 7
-//! box (4, 5):  4 child pointers; 24 box floats (kind 5) or 24 halves widened (kind 4);
-//!              four slab tests; the sorting network
-//! triangle (0-3): the id dword, three vertices at the bytes it names; the watertight test
-//! other (6, 7): a triangle miss
-//! ```
-//!
-//! Each lane reads only the dwords its node's kind needs: 28 for a 32-bit
-//! box node, 16 for a 16-bit one, 10 for a triangle.
 
 use super::{Attr, Bin, Fields, Inst, Lower, Operand, Reg, Term, V, Why, flags, pred};
 use crate::bvh;
@@ -218,8 +196,6 @@ impl<'a> Lower<'a> {
 
     /// `count` dwords of the node from its byte `base` + `offset` (`base`
     /// computed, `offset` fixed; none of the node's bytes past 127), read
-    /// four at a time. Bytes from 64 on end in another block
-    /// ([`Lower::memory`]): `self.cur` is where they are.
     fn bvh_node_words(&mut self, at: NodeAt, base: Option<V>, offset: u32, count: u32) -> Vec<V> {
         let (undef, align) = (self.s.m.undef(self.s.t.i32), self.s.m.i32(4));
         // The second half of a 128-byte node may lie in the next 64 KiB
@@ -285,9 +261,6 @@ impl<'a> Lower<'a> {
 
     /// The box test: four result dwords, the child pointers of the boxes the
     /// ray enters before its extent ([`bvh::NONE`] for the others), nearest
-    /// entry first when `sort`, in child order otherwise; a box whose
-    /// minimum x is NaN is switched off. Starts in the current block and
-    /// leaves `self.cur` at the block it ends in.
     fn bvh_boxes(&mut self, at: NodeAt, kind: V, ray: &Ray, sort: bool) -> [V; 4] {
         let children = self.bvh_node_words(at, None, 0, 4);
         let head = self.cur;
@@ -340,8 +313,6 @@ impl<'a> Lower<'a> {
         }
         // The inverse direction held finite: an infinite inverse (a
         // direction component of 0) would turn an origin exactly on a box's
-        // face into a NaN. (Maximum then minimum: a NaN becomes the lower
-        // bound, where a clamp would keep it.)
         let (most, least) = (
             self.s.m.f32(f32::MAX.to_bits()),
             self.s.m.f32((-f32::MAX).to_bits()),
@@ -401,11 +372,6 @@ impl<'a> Lower<'a> {
 
     /// The triangle test: four result dwords, made in the current block: the
     /// hit distance's numerator, the denominator, and the numerators of the
-    /// weights I and J; [`bvh::MISS`] otherwise. Watertight: the vertices
-    /// are sheared so the ray runs along its largest axis, and the signs of
-    /// the three edge functions decide, so a ray between two triangles that
-    /// share an edge cannot miss both. Any NaN misses, and so does a
-    /// triangle seen edge-on.
     fn bvh_triangle(&mut self, at: NodeAt, kind: V, ray: &Ray) -> [V; 4] {
         let c = self.cur;
         let k = |l: &mut Self, v: u32| l.s.m.i32(v);

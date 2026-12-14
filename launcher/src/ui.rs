@@ -223,13 +223,13 @@ impl MiamiViceApp {
                     if let Ok(mut st) = updater.lock() {
                         st.dismissed = false;
                         st.status = crate::updater::UpdateStatus::Available(crate::updater::UpdateRelease {
-                            version: "1.1.6".into(),
+                            version: "1.1.7".into(),
                             html_url: "https://github.com/arshiatxd/miamiVice/releases/latest".into(),
-                            download_url: Some("https://github.com/arshiatxd/miamiVice/releases/download/v1.1.6/MiamiVice-Setup-v1.1.6.exe".into()),
-                            asset_name: Some("MiamiVice-Setup-v1.1.6.exe".into()),
+                            download_url: Some("https://github.com/arshiatxd/miamiVice/releases/download/v1.1.7/MiamiVice-Setup-v1.1.7.exe".into()),
+                            asset_name: Some("MiamiVice-Setup-v1.1.7.exe".into()),
                             asset_size: 29_900_000,
                             sha256: None,
-                            notes: "What's New in v1.1.6\n\n- Removed legacy DRS and optimized CPU/GPU hot paths, PSO queues, and async texture upload pacing\n- Fixed DLSS Balanced/Performance pixelated shadows, interior exposure flashing, and D3D12 barrier states\n- Fixed HDD cutscene loading priority inversion, read-ahead coalescing, and audio contention\n- Added full KB+M hotwire/minigame controls, on-screen key-cap prompts, and client preflight warning banners\n- Overhauled Auto-Optimize hardware/storage classification and launcher Home preflight checks".into(),
+                            notes: "What's New in v1.1.7\n\n- Eliminated 6 GB VRAM/shared-memory 5-FPS cliffs and cut draw_desc/sweep CPU overhead\n- Fixed Frame Generation pacer slow-motion cadence, enabled waitable swapchain latency, and restored external-FG Reflex\n- Fixed Night PSO compilation stalls, prioritized texture mip streaming, and eliminated local-light RT shadow flicker\n- Overhauled Performance tab & Auto-Optimize for 6 GB laptops, hybrid P/E-core CPUs, and HDD/SSD streaming".into(),
                         });
                     }
                 }

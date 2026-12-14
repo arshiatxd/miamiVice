@@ -4,8 +4,6 @@
 {
 // PS_PedTexturedCutOutTint_Zero's entry into its ordered section with no earlier wave to
 // wait for: the stretch of the entries of its ten builds below, from the first read of
-// s18 (+0x00) to the last read of the exiting wave's id (+0x88). The words are those of
-// the title's code but the nine marked.
 const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
     0xBE81_0380, // +0x00 s_mov_b32 s1, 0 (s_bfe_u32 s1, s18, 28, 2 in the title's code: the packer)
     0xBF80_0000, // +0x04 s_nop 0 (the literal of the s_bfe_u32)
@@ -45,72 +43,6 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
 ];
 &[
     // CS_DefragHeap_ComputeRelocations: thread groups of 128, two console waves, LDS.
-    //
-    // What the program does, between its `s_barrier`s (LDS offsets in bytes):
-    //   0x000-0x0b0  thread 0 zeroes LDS[0], [4], [8] and copies six constants to [12]..[32].
-    //   0x0b4-0x5e4  the scan. Threads 0..63 (`v_cmpx_gt_u32 64, v0` at 0xcc: console wave 0)
-    //                walk the heap's blocks up from the first (LDS[20]) and list the free ones
-    //                of two units or more: tag word to LDS[0x2024 + 4n], footer offset to
-    //                LDS[0x3024 + 4n], count in LDS[4]. Threads 64..127 (the other lanes, 0x34c:
-    //                wave 1) walk down from the last block's footer (LDS[16]) and list the used
-    //                ones: tag word to LDS[0x24 + 4n], header offset to LDS[0x1024 + 4n], count
-    //                in LDS[0].
-    //   0x5e8-0x618  thread 0 clamps both counts to the lists' capacity (LDS[12]).
-    //   0x61c-0x8f4  every thread t takes the used blocks t, t + 128, ... and looks for room in
-    //                the free blocks in list order, claiming it with `ds_cmpst_rtn_b32` on the
-    //                free block's word (retried until it holds or the room is gone); a block
-    //                that found room takes a slot of the output with `ds_add_rtn_u32` on LDS[8].
-    //   0x8f8-0xa68  per thread: the lists' tags written back to the heap.
-    //   0xa6c-       thread 0 writes (LDS[8], 1, 1), the number of moves, to a buffer of its
-    //                own (by its shape the arguments of a later dispatch).
-    //
-    // What the two console waves of a group share through LDS. In the scan: nothing but the
-    // constants thread 0 wrote before the first barrier. Wave 0 reads and writes LDS[4] and the
-    // lists at 0x2024 and 0x3024 only; wave 1 LDS[0] and the lists at 0x24 and 0x1024 only.
-    // After the barrier at 0x5e4 they share everything, and the code is written for that: the
-    // counts and the lists are only read (0x624-0x6cc, 0x8cc, 0x900-0xa28) except the free
-    // blocks' words, which change by compare-and-store alone (0x7a4), and LDS[8], by atomic
-    // add alone (0x898). No lane relies on what another lane of its wave did an instruction
-    // earlier, so from 0x5e4 on the program is right a lane at a time, as every multi-wave
-    // program with LDS is translated; the order in which threads win a free block or an output
-    // slot is as open on the console (its two waves race) as on the host.
-    //
-    // The scan is the part that needs a wave of 64, and no exchange between host waves can
-    // give it one: the two console waves run different loops for different numbers of rounds,
-    // so a group barrier inside either would wait for threads that never come. But the scan is
-    // a serial walk that the console only spreads over a wave. Each round takes the next 64
-    // blocks: lane i walks i blocks on from the round's first (0x15c-0x1d0, the loop that ends
-    // for a lane when `s21 >= v0`) and holds block i, or -1 once the walk passes the heap's
-    // end (0x154, 0x1c8); the lanes whose block qualifies (0x214-0x234) take the list slots
-    // LDS[4] + `v_mbcnt` (0x24c-0x26c) and store while the slot is below the capacity
-    // (0x274-0x288); lane 63 adds `s_bcnt1_i32_b64` of them to LDS[4] (0x2b4-0x2c4) and, if
-    // it held a block, the list is not full and the heap not at its end, steps to block 64
-    // (0x2d8-0x31c), which `v_readlane_b32 ..., 63` hands the next round as its first
-    // (0x32c-0x348). So block n of the walk is lane n % 64 of round n / 64, its list slot is
-    // the number of qualifying blocks before it, and the walk goes on, round by round, to the
-    // heap's end or to the first round's end at which the count has reached the capacity
-    // (blocks that qualify past the capacity are counted and not stored; the clamp at 0x5e8
-    // takes the count back). Wave 1's scan (0x34c-0x5d8) is the same downwards with `v0 - 64`
-    // for the lane, a signed compare against the first block (0x3f4, 0x468, 0x578) and "used"
-    // (0x4b8) for the test.
-    //
-    // The replacement is that walk, done once by one lane for each console wave (thread 0
-    // for wave 0, thread 64 for wave 1; all other threads skip it): the same blocks' tags
-    // loaded (each once, where the console's lanes load it up to 64 times over) and no
-    // other dword of the heap, the same words to the same LDS dwords, the same final counts.
-    // It keeps the console's rounds (an inner loop of 64, an outer one), so no loop runs
-    // more often than the console's, which matters where the translation cuts loops short
-    // (`lower::LOOP_LIMIT`). It has no cross-lane instruction, and it is itself valid console
-    // code with the same result. Registers: it writes v5..v12 and s2, s3, which the code after
-    // 0x5dc sets before reading (the console's scan leaves v2, v5..v11, v14, v15 and
-    // s2..s7, s14, s18..s25 behind as scratch too); it reads v0, v4, v24, v25 and the heap's
-    // descriptor (s8..s11) and touches no other register.
-    //
-    // Checked outside the translator by interpreting both codes, the console's in waves of 64
-    // and the replacement a lane at a time, on well-formed and on arbitrary heaps: LDS after
-    // the scan and the heap dwords read are identical, and so are the program's final outputs
-    // wherever the order of the atomics is fixed.
-    // The program 02384a60fda6f2d0 (the first 16 hex digits of its container's BLAKE3).
     Code {
         len: 2880,
         fnv: 0xbb0a_7864_d480_5479,
@@ -121,10 +53,6 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
     },
     // The same program in another build, 22338086ea4c5364: 2880 bytes too, and outside
     // 0xcc..0x5dc its instruction words are those of 02384a60fda6f2d0 but for the payloads of the
-    // two `v_nop`s at 0x0 and 0xc. Inside, the compiler ordered independent instructions
-    // otherwise: the moves at 0x130/0x138, 0x208/0x20c and 0x3d4/0x3d8 swapped, the operands of
-    // `s_and_b64` at 0x230 commuted. So what the replacement reads (v0, v4, v24, v25, s8..s11,
-    // set before 0xcc) and what the code after 0x5dc reads of it are the same.
     Code {
         len: 2880,
         fnv: 0xd18d_1f34_9527_02ae,
@@ -134,25 +62,6 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
         words: DEFRAG_SCAN,
     },
     // CalcChunkOffsets (the tessellation's compute pass): the mesh dispatch record it writes.
-    //
-    // A mesh dispatch of the console has one dimension. Its indirect signature is a single
-    // mesh argument of 12 bytes (the title's descriptor at 0x1424794E8), its direct call is
-    // always (x, 1, 1) (`gctx_dispatch_mesh` 0x14555E640), and the console's mesh programs
-    // read the group's x alone: a record means x groups whatever its second and third
-    // dwords hold. On the host the same 12 bytes are the three counts of `DispatchMesh`, and
-    // the dispatch runs x * y * z groups. The host reads the record itself, so the rule
-    // "x groups" can be kept only where a record is written. Every writer of mesh records
-    // stores (x, 1, 1) (the batch cull's InitArgs; the frame heap's defaults, the title's
-    // constant at 0x14615D5E0) but this program: at 0x24c it stores v[4:7] = (the groups of
-    // the three chunk sizes summed at 0x224, 0, 0, 0), the record
-    // `pass_meshlet_tess_draw_groups_q` 0x14325B330 executes, which on the host is a dispatch
-    // of x * 0 * 0 groups: every tessellated draw empty.
-    //
-    // The replacement stores (x, 1, 1, 0): the two moves of 0 into v5 and v6 at 0x1c4 and
-    // 0x1c8 become moves of 1. Nothing reads v5 or v6 between them and the store at 0x24c
-    // (the stores at 0x230-0x240 take v[14:17], v[0:3] and v[10:13]), and v7, the record's
-    // fourth dword, stays 0. On the console the code is as valid and draws the same.
-    // The program 792af18f4ca4c474 (the first 16 hex digits of its container's BLAKE3).
     Code {
         len: 768,
         fnv: 0x89a2_528d_b866_59d0,
@@ -166,34 +75,6 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
     },
     // PS_PedTexturedCutOutTint_Zero, ten builds: the console's lowering of rasterizer-ordered
     // views (primitive-ordered pixel shading). Their stage word SPI_SHADER_PGM_RSRC2_PS (stage
-    // data +0x128) has LOAD_COLLISION_WAVEID (bit 25) set, the only ten of the title's pixel
-    // programs with it, so the hardware loads the collision wave id into s18, the register
-    // after the user registers. The stretch (`POPS_NOTHING_TO_WAIT_FOR`, at 0x2d3c in the
-    // builds of 12,544 bytes of code and at 0x2f94 in those of 13,120; the same words in all
-    // ten) decodes it: bits 28-29 the packer, written to HW_REG_POPS_PACKER (+0x50); bits 0-9
-    // the wave's own id; bits 16-25 the newest earlier wave that covers a pixel of this one;
-    // bit 31 whether there is one. With bit 31 clear, s[0:1] = EXEC (+0x54) and the branch at
-    // +0x80 skips the wait; else, unless the newest overlapped wave has already gone, the wave
-    // sleeps at +0x84 and reads src_pops_exiting_wave_id (operand 239) until it has. Behind
-    // the stretch the program reads and writes three UAVs at the pixel (the images of the
-    // table at 0x1de0, 0x1e00, 0x1e60: loads with glc dlc, stores with glc) and sends
-    // MSG_ORDERED_PS_DONE.
-    //
-    // The host has neither value, and the translator refuses both. The replacement decodes
-    // the collision wave id 1 (wave 1, packer 0, nothing overlapping: bit 31 clear) and reads
-    // 1 for the exiting wave. For a wave that has nothing to wait for, that is the title's own
-    // path: s[0:1] = EXEC, the branch skips the wait. What differs is only in values nothing
-    // reads behind the stretch: s1, s2, s4, s5, SCC and the packer's field (s[0:1], s[4:5] and
-    // VCC are written right after it, s[2:3] before any read on either way on, the fall-through
-    // and the branch to the end of the section). The exiting id is 1 and not 0 so that the
-    // loop, if it were entered, would leave after one round (1 + !1 = 0xffffffff is above
-    // s5 = 0 + !1); with 0 it would never leave.
-    //
-    // Every wave so runs the section at once, with no wait of its own: the ordering the
-    // console's wait gives comes from the three UAVs declared rasterizer ordered
-    // (`by_hash::ORDERED_VIEWS`), under which the host orders the accesses of overlapping
-    // fragments at one pixel in primitive order.
-    // The program 8c5ae9ea0f2158eb (the first 16 hex digits of its container's BLAKE3).
     Code {
         len: 12544,
         fnv: 0xc0b5_fee4_8189_eac6,
@@ -285,23 +166,6 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
     },
     // PS_VoxelizeVisiblity: v56 is a park for scalars, lanes 0-4 (`v_writelane_b32` /
     // `v_readlane_b32`, and no other instruction names v56). The lane mask s[34:35] is parked
-    // in lanes 3 and 4 at 0xa18/0xa38 and taken back at 0xe44/0xe4c; later, in the block
-    // 0x2dac-0x31f0, which only the fall-through enters and leaves (no branch from outside
-    // lands in 0x2dfc-0x3188 and none inside leaves it), s59 alone is parked in lane 3
-    // (0x2df8) and taken back (0x3184). Where the two ways meet behind that block (0x3378),
-    // the translator holds lane 3 as a mask on one edge and an opaque scalar on the other, and
-    // refuses the program at 0x1020 ("an opaque lane mask"), though nothing reads lane 3 after
-    // 0x3184 (the only later read of v56 is lane 0, at 0x3c6c, and no branch goes back to
-    // 0xe44).
-    //
-    // The replacement parks s59 in lane 5, which no instruction of the program writes or
-    // reads: the lane operand of the `v_writelane_b32` at 0x2df8 (its second word, 0x2dfc) and
-    // of the `v_readlane_b32` at 0x3184 (0x3188). The write dominates the read and nothing
-    // between writes lane 5, so s59 comes back the same, and lane 3 keeps the mask's low word,
-    // which nothing reads either. On the console the code is as valid and does the same. The
-    // stretch is every word from 0x2df8 to 0x3188 (whole instructions, from the
-    // `v_writelane_b32` to the `v_readlane_b32`), the title's but those two.
-    // The program 405bfb31f54125ae (the first 16 hex digits of its container's BLAKE3).
     Code {
         len: 17024,
         fnv: 0xa936_ffd2_ae90_59be,
@@ -542,32 +406,6 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
     },
     // CS_TV_Tiled (transmission volumetrics for water): thread groups of 8x8, one console
     // wave; v0, v1 the thread's x and y in the tile. The lanes taken out of EXEC on the way in
-    // (outside the image at 0x94; the dry pixels at 0x128, by the test of the two gathers at
-    // 0x118 with s6, which store nothing; and at 0x1f0 the lanes whose four texels picked at
-    // 0x130-0x148 are all zero, which have stored their defaults at 0x1d4-0x1e4) are never put
-    // back but for the wave sums of 0x570-0x6f0, which touch no LDS; each of those
-    // `s_cbranch_execz` goes to the `s_endpgm` at 0x3834. So
-    // from 0x1f0 (`s_andn2_b64 exec`) EXEC holds the tile's water lanes, or a part of them, at
-    // every LDS access below. The tile's shared words: at 0x21c-0x238 thread 0 alone
-    // (`v_or_b32 v19, v1, v0`, `v_cmpx_eq_u32 exec, 0, v19` at 0x224, EXEC put back from
-    // s[10:11] at 0x238) writes LDS[0] = 0 and LDS[4] = -1 (`ds_write2_b32` at 0x230): the
-    // identities of the `ds_max_u32` into LDS[0] at 0x440 and the `ds_min_u32` into LDS[4] at
-    // 0x408, whose values are the f16 of a depth over the lane's y and x bytes (0x39c,
-    // 0x3ec-0x3fc, 0x434-0x43c). The `ds_read2_b32` at 0x4c4 reads both words back, and
-    // 0x4fc-0x530 pick the max lane and the min lane by those coordinate bytes. Nothing else
-    // in the program touches LDS.
-    //
-    // When thread 0 of a tile is a dry pixel and other lanes are water, nothing writes the two
-    // words: the min, the max and the two lanes picked from them come from whatever the memory
-    // held, which on the host is undefined (a group's shared memory starts with no value). The
-    // replacement is the `v_cmpx` at 0x224, so that every water lane writes the same two
-    // constants to the same two dwords: the title's initial values in every tile that goes on
-    // to use them, since EXEC at 0x408, 0x440 and 0x4c4 is a part of EXEC at 0x230. Nothing
-    // between 0x224 and 0x238 reads EXEC but the store, v19 and v20 are written again at 0x24c
-    // and 0x254 before any read, and the `v_cmpx` writes no other register. Where thread 0 is
-    // water the words get the values they got before. On the console the code is as valid and
-    // gives the same words.
-    // The program 5dc3b25986622949 (the first 16 hex digits of its container's BLAKE3).
     Code {
         len: 14528,
         fnv: 0xdd96_a4a9_16a1_62b7,
@@ -580,13 +418,6 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
     },
     // TV_Tiled_LocalLights 6f225b641c5b0708: the same tile and the same words as
     // CS_TV_Tiled 5dc3b25986622949 above. EXEC holds the water lanes from 0x200
-    // (`s_andn2_b64 exec`; the lanes taken out on the way in are put back only for the wave
-    // sums of 0x580-0x700, which touch no LDS, and their `s_cbranch_execz` go to the
-    // `s_endpgm` at 0x5794); thread 0 alone (`v_cmpx_eq_u32 exec, 0, v19` at 0x238, EXEC put
-    // back at 0x24c) writes LDS[0] = 0 and LDS[4] = -1 (0x244); `ds_min_u32` at 0x41c,
-    // `ds_max_u32` at 0x454, `ds_read2_b32` at 0x4e4, the lanes picked by the coordinate bytes
-    // from 0x520. The replacement is the `v_cmpx` at 0x238, for the same reason; v19 and v20
-    // are written again at 0x260 and 0x268.
     Code {
         len: 22592,
         fnv: 0x8ea4_3934_218a_8a8f,
@@ -599,24 +430,6 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
     },
     // TV_Tiled_LocalLights 6f225b641c5b0708 again (a second stretch of the same code): the loop
     // over the light bits of one word, 0x3038-0x48bc, inside the loop over the words
-    // 0x2f50-0x48c4 ([`WHOLE`]). On entry s0 is the word's bits in range (0x301c: the
-    // exchanged first-lane read at 0x3018 ANDed with the wave OR at 0x2fe4), and the compiler
-    // carries the bits still to visit through a VGPR: `v_mov_b32 v105, s0` (0x3030) or
-    // `v_mov_b32 v105, s6` (0x3038, s6 = s89 ^ s88 from 0x48b4) and back with
-    // `v_readfirstlane_b32 s88, v105` (0x3040). The loop ends when one bit is left
-    // (`s_cmp_eq_u32 s88, s89`, 0x48b8; s89 = 1 << ff1(s88), 0x3048-0x3050), after at most 32
-    // rounds. EXEC at 0x3030 and 0x3038 is the lanes of the region at 0x2ea4 (none taken out
-    // until 0x3058; 0x48b0 puts back EXEC of 0x3044), never empty there, so the console's s88
-    // is s0, then s6: scalars of the wave. On a host of 32-lane waves the read at 0x3040 stands
-    // where not every lane runs and is the host wave's own first lane; a host wave with no lane
-    // of the region (the other one has them, or the region's lanes skip at 0x3028 when s0 is 0
-    // while the others go round) reads a thread whose v105 the v_movs never wrote. Its s88
-    // then never changes, and unless that stale number has one bit set the loop goes to the
-    // iteration limit and the wave leaves the program before its stores at 0x5774-0x578c.
-    // The replacement moves the scalar itself: s_mov_b32 s88, s0 and s88, s6 in place of the
-    // two v_movs, and no read at 0x3040. v105 is written again at 0x3054 under the same EXEC
-    // before any other read (0x3058; 0x4880 on), so no lane's v105 changes for anything that
-    // reads it. On the console the code gives the same s88.
     Code {
         len: 22592,
         fnv: 0x8ea4_3934_218a_8a8f,
@@ -632,33 +445,6 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
     },
     // CS_TransmissionVolumetrics 6871d6e4b3ac9a10, the transmission volumetrics for water
     // run over the whole half-size image (8x8 groups, one console wave, group ids x and y
-    // from s7 and s8), where CS_TV_Tiled 5dc3b25986622949 runs over a tile list: the title
-    // dispatches it directly at ceil(W/8) x ceil(H/8) of the half-size image (140x79 at a
-    // render size of 2227x1252). Each lane gathers two depths at 0xc0
-    // and 0xc8: table +0x160 (the water depth) and +0x100 (a 1x1 fallback texture in the
-    // runs looked at). At 0x100 the lanes whose first gather is all zero branch to 0x108; of them those
-    // whose second is all zero too store their defaults at 0x178-0x180 and leave, the rest
-    // run the first copy of the body (0x194 to 0x587c); the other lanes, those with water,
-    // run the second copy (from 0x5880, EXEC from `s_andn2_b64 exec, s[80:81]`). The two
-    // copies are the same code. Each begins as CS_TV_Tiled's tile does: thread 0 alone
-    // (`v_or_b32 v20, v1, v0`, `v_cmpx_eq_u32 exec, 0, v20`, EXEC put back from s[14:15]
-    // after the store) writes LDS[0] = 0 and LDS[4] = -1 (`ds_write2_b32`, 0x1cc and
-    // 0x58c4), the identities of the `ds_min_u32` into LDS[4] (0x3c0, 0x5ac0) and the
-    // `ds_max_u32` into LDS[0] (0x414, 0x5b18), and the `ds_read2_b32` (0x4b4, 0x5ba8)
-    // reads both back to pick the group's min and max lanes. Nothing else touches LDS.
-    //
-    // A group whose thread 0 is a dry pixel and whose other lanes are water runs the second
-    // copy with nothing having written the two words: the min, the max and the lanes picked
-    // come from undefined memory, and the group's texels of the transmission data are
-    // wrong (CS_Transmission cad2edef5ecea3ba then finds no weight at its taps and writes
-    // black 16x16 blocks of render pixels along the waterline). The replacement is each
-    // `v_cmpx`, as for CS_TV_Tiled: every lane of the copy writes the same two constants
-    // to the same two dwords before its `ds_min`/`ds_max`, since EXEC at those is a part of
-    // EXEC at the store. The first copy has no lanes where the second gather reads a zero
-    // texture, so no group runs both copies and inherits words from the other; where thread
-    // 0 runs the copy the words are those it wrote before. v19 and v20 are written again
-    // before any read (0x1d8 and 0x1e0; 0x5934 and 0x5a88), the `v_cmpx` writes no other
-    // register, and nothing between it and the EXEC restore reads EXEC but the store.
     Code {
         len: 44800,
         fnv: 0x19f9_5310_bb6c_3a94,
@@ -682,10 +468,6 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
     },
     // CS_TransmissionVolumetrics_VolumePortalsOnly a10179ab7eda0dc3: the same program with
     // the same two copies and the same words (first copy `v_cmpx_eq_u32 exec, 0, v19` at
-    // 0x1c0 before the `ds_write2_b32` at 0x1cc, v19 and v20 written again at 0x1e0 and
-    // 0x1e8; second copy from 0x5714, the `v_cmpx` at 0x5728 before the store at 0x5734, v19
-    // and v20 written again at 0x5748 and 0x57b8). The replacement is each `v_cmpx`, for the
-    // same reason.
     Code {
         len: 44032,
         fnv: 0x3167_8bb5_96b1_579e,
@@ -708,25 +490,6 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
     },
     // VS_WaterResolveTiled_Variant 24abbd85477b8da6, the vertex program of the four water surface
     // draws (PS_ResolveDeferred_0..3): six vertices for each 128x128 block of the screen, the
-    // block the vertex number / 6, two triangles that cover it. The corner comes from bits 1
-    // and 0 of the vertex number, after `v_cndmask_b32 v0, v0, v7, vcc` at 0x1d8 adds 2 to it
-    // (v7 = v0 + 2 at 0x1a4) for the vertices whose place in the block, v3 = v0 - 6 * block at
-    // 0x1c8, is above 2 (`v_cmp_lt_u32 vcc, 2, v3` at 0x1cc): places 0..5 take the corners of
-    // vertex numbers 0, 1, 2, 5, 6, 7 of the block's start, and the two triangles cover the
-    // block. The translation rebuilds vcc at 0x1cc from the mask tests whose results vcc held
-    // before (a chain of i1 selects over the block masks' bits and the user data flags, which
-    // reduces to the compare wherever a lane reaches it), and the host runs it as if the compare
-    // were false: in PIX's vertex outputs of a capture (frame at 2304x1296, the first of the four
-    // draws, 1188 vertices) places 3..5 take the corners of numbers 3, 4, 5, the second triangle
-    // of each block crosses the first, and half-blocks along a diagonal are never covered: the
-    // water's stencil and colour have diamond and rectangle holes there.
-    //
-    // The replacement computes the same number without vcc: v3 = ((place + 1) >> 1) & 2 (2 for
-    // places 3, 4, 5, 0 for 0, 1, 2) added to v0, with 6 * block as one `v_mul_u32_u24` (the
-    // block is below 2^24) in place of the shift and `v_lshl_add_u32`, so that the stretch keeps
-    // its length. The other instructions are the title's, in its order but the block product
-    // before the second `v_rcp_f32` that reuses v4. vcc and v7 are read nowhere after 0x1d8, and
-    // v3 and v4 are written again before any other read (0x1dc and 0x1d0).
     Code {
         len: 704,
         fnv: 0x38bf_6bf8_a176_2414,

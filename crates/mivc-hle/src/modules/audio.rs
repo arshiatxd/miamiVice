@@ -1,18 +1,5 @@
 //! The console's audio hardware (`AcpHal.dll`):
-//!
 //! * the APU heap: host memory with 32-bit device addresses;
-//! * SHAPE context arrays allocated from it;
-//! * the audio coprocessor's command and message queues, where every
-//!   command completes at once and is acknowledged as the hardware would;
-//! * the XMA decoder: enabled XMA contexts are decoded on a thread of ours
-//!   into their output rings, like the hardware does.
-//!
-//! SHAPE's other units (rate conversion, EQ, filters, mixing through
-//! flowgraphs) are not emulated, so voices that need them stay silent.
-//! Mixed audio leaves through the host's WASAPI, which titles and
-//! middleware reach through COM like on PC. fmod's console build sets up
-//! the coprocessor inside `System_Create` and waits there for its first
-//! command to be acknowledged; the title uses only XMA contexts.
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
@@ -241,10 +228,6 @@ fn env_switch_on_value(var: Option<&str>) -> bool {
 
 /// Whether APU heap blocks stay in the process's working set
 /// (`MIVC_AUDIO_LOCK=1`: yes). The title's XMA input and rings live on this
-/// heap; when a long session has paged most of MiamiVice's committed memory out,
-/// a burst of new voices (a camera move) waits on those pages and the mixer
-/// misses its deadline, which is heard as crackle. Locking the heap keeps
-/// those pages resident. Off until asked; at most 1 GiB is locked.
 fn audio_lock() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| env_switch_on("MIVC_AUDIO_LOCK"))
@@ -321,9 +304,6 @@ fn unlock_audio_pages(ptr: *mut u8, size: usize) {
 
 /// Sizes the heap once, before anything is allocated from it. The console
 /// reserves both parts up front; we allocate per block, so the sizes only
-/// decide whether the call is valid.
-// shortcut: the cached and non-cached sizes are not enforced as limits;
-// enforce them if a title relies on running out.
 pub extern "system" fn ApuCreateHeap(cached: u32, non_cached: u32) -> HRESULT {
     const ALREADY_ALLOCATED: HRESULT = 0x8ACA_0001_u32 as i32;
     if cached == 0 {
@@ -421,10 +401,6 @@ pub struct ApuHeapState {
 
 /// `ApuHeapGetState(state out, APU_ALLOC_CACHED or _NONCACHED)`: what the
 /// title allocated from that heap; free is what is left of the size it
-/// created the heap with (nothing for a heap made by the first
-/// allocation), lost what blocks were rounded up by.
-// shortcut: blocks are separate host allocations, so the free space is one
-// block, as large as all of it.
 pub extern "system" fn ApuHeapGetState(state: *mut ApuHeapState, flags: u32) -> HRESULT {
     const NOT_ALLOCATED: HRESULT = 0x8ACA_0002_u32 as i32;
     let non_cached = match flags {
@@ -535,34 +511,6 @@ pub extern "system" fn AcpHalReleaseShapeContexts() -> HRESULT {
 }
 
 // The XMA decoder.
-//
-// An XMA context (16 words in the shared context array) names up to two
-// input buffers of 2 KiB packets, a ring of 256-byte output blocks the
-// hardware fills with 16-bit PCM, and the read offset the title advances
-// by command. Words and bit fields, as titles write them:
-// 0: input 0 size in packets (0-11), loop count (12-19, 255 forever),
-//    valid inputs (20-21), output size in blocks (22-26), write block
-//    (27-31, hardware);
-// 1: input 1 size (0-11), loop end subframe (12-13), loop start subframes
-//    to skip (17-19), subframes to skip at the start (24-26), sample rate
-//    (27-28: 24, 32, 44.1, 48 kHz), stereo (29), output writable (31);
-// 2: read position in bits (0-25), error status (26-30), error (31);
-// 3: loop start in bits (0-25); 4: loop end in bits (0-25), current input
-//    (31); 5, 6: input addresses; 7: output address; 8: overlap buffer;
-//    9: read block (0-4).
-// Titles read back only the write block, "writable" and the read block,
-// and take whatever lies between read and write.
-//
-// The overlap buffer (word 8) is how one voice's consecutive contexts go
-// on from each other: the title copies it from one to the next. A context
-// with one keeps what its decoder carries there when its input runs out
-// (`Carry`, in a layout of ours: the title copies it as bytes), instead of
-// flushing it into the output; a context enabled with one written so goes
-// on from it, so the seam is not decoded from a cold state. Only inside
-// the heap block holding the buffer.
-// shortcut: a voice that ends on a context with an overlap buffer loses
-// its last half frame (5 ms at 48 kHz), which the next context would have
-// added to.
 
 use mivc_formats::xma;
 
@@ -670,13 +618,6 @@ struct Taken {
 
 /// The mixer's read command must not wait for decoding: it only takes
 /// `ring`, held only for live context snapshots and masked word updates.
-/// All Rust accesses to shared context words use it; volatile alone does
-/// not synchronize a read with the mixer's writes. Decoding uses a local
-/// snapshot. A decoder pass takes `voice` for one block before moving to
-/// the next context, so an empty voice gets a turn before another is filled.
-/// When both locks are needed, take `voice` before `ring`.
-/// Scheduling ported from the 67a25de source snapshot; decoder semantics,
-/// overlap carry, input refill and ring-boundary fixes remain ours.
 #[derive(Default)]
 struct Slot {
     voice: Mutex<Option<Voice>>,
@@ -771,8 +712,6 @@ impl ContextWords {
 
 /// Decode from a private snapshot without holding `ring`. Changes to
 /// cursor/error/input state are applied immediately, but only their bit
-/// fields are merged into the live words under the short ring lock.
-/// Never write back a whole stale snapshot over the mixer's updates.
 struct DecoderContext<'a> {
     live: Context,
     words: ContextWords,
@@ -1052,8 +991,6 @@ fn decode(context: &mut DecoderContext<'_>, voice: &mut Voice) -> bool {
         if valid & (1 << (1 - current)) == 0 {
             // Out of input: what the decoder carries goes to the overlap
             // buffer for the context after this one (the decoder keeps it
-            // too, should the title refill this one); without a buffer, the
-            // overlap tail, then nothing.
             if let Some(decoder) = &mut voice.decoder
                 && !save_carry(context.words, decoder)
             {
@@ -1173,8 +1110,6 @@ pub(crate) fn voice_log_ms() -> Option<u128> {
 
 /// `MIVC_VOICE_LOG=<ms>`: every `ms`, a line per enabled voice with the
 /// samples per channel decoded into its ring and taken from it by the title
-/// since it was enabled. A voice heard while these stand still would hold a
-/// lip sync clip that follows its play position.
 #[cfg(feature = "diagnostics")]
 fn voice_log(xma: &Xma) {
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
@@ -1217,13 +1152,6 @@ fn voice_log(xma: &Xma) {
 
 /// Starts the decoding thread on the first enabled voice, and has it fill
 /// rings now: a voice just enabled or read from. The thread runs at
-/// `MIVC_XMA_PRIORITY=<-2..2>` (not given: above normal). The GPU's
-/// helper and submission threads run above normal too
-/// (`MIVC_HELPER_PRIORITY=1`), and on a CPU of 8 cores their ten-odd
-/// threads starved the decoder: a voice's output ring ran dry under a
-/// submission's load and the audio lagged and stuttered (#1970). At the
-/// helpers' level it takes its turn again; a user of many cores who
-/// rather keeps the decoder out of the way of everything sets 0.
 pub(super) fn enable_mmcss_pro_audio() {
     #[cfg(windows)]
     {

@@ -1,22 +1,5 @@
 //! The layer's settings for the title (`mivc_game::settings`): the
 //! settings file beside the saves, the values it gives put into the
-//! title's settings blocks at the title's own points, and the menu over
-//! the game that changes them (F10, [`input`]).
-//!
-//! How a value reaches the title: at the entry of every
-//! `frame_settings_mgr_apply` ([`applying`]), the block the title is about
-//! to make current gets every value of ours, so the boot apply has them
-//! before anything reads them. What this run puts in is fixed at the start
-//! for an option that takes effect at the next start. An option that takes
-//! effect while the title runs is changed the way the title's menu pages
-//! change a setting: at the entry of the condition of the settings
-//! manager's update ([`asking`]), which the title asks every frame, a copy
-//! of the current block with the new value goes to the manager's set. The set keeps it as
-//! pending, which the update then commits through the apply, or, for a
-//! field of the title's restart list, as restart-pending with a frame
-//! reset asked for, which the render thread commits at its next frame
-//! boundary before it makes the renderer's resources again
-//! (`mivc_game::settings::When::Reset`).
 
 mod extra;
 mod file;
@@ -660,9 +643,6 @@ fn save(path: &Path, text: &str) -> std::io::Result<()> {
 
 /// Reads the settings file at `path`, writing it with its defaults first
 /// if there is none, and says in the log what it changes. Call before the
-/// title runs.
-/// Returns the explicitly requested output resolution `(width, height)` from
-/// `MIVC_RESOLUTION` or `settings.ini`, or `None` when left at default.
 pub fn requested_resolution() -> Option<(u32, u32)> {
     let guard = state();
     let s = guard.as_ref()?;
@@ -683,8 +663,6 @@ pub fn requested_resolution() -> Option<(u32, u32)> {
 
 /// `settings-options.txt` beside the settings file: every option of the
 /// file and the menu, one a line (key, section, when it applies, label,
-/// choices split by `|`, what it does; tab-separated), for the launcher's
-/// Advanced mode. Written at each start.
 fn write_catalog(settings: &Path) {
     let Some(dir) = settings.parent() else { return };
     let clean = |s: &str| s.replace(['\t', '\r', '\n'], " ");
@@ -871,8 +849,6 @@ pub fn hooked(manager: &'static SettingsManager, live: bool) {
 
 /// Diagnostics: what the hooks of the manager's update and of its condition
 /// saw since the last report, so a run's log says whether a change made in
-/// the menu was given, held by a flag of the manager ([`asking`] gives
-/// nothing while either is set), and committed by an update.
 #[cfg(feature = "diagnostics")]
 mod count {
     use std::sync::OnceLock;
@@ -897,9 +873,6 @@ mod count {
     static UNCHANGED: AtomicU64 = AtomicU64::new(0);
 
     /// At the update's entry.
-    ///
-    /// # Safety
-    /// As [`super::updating`].
     pub(super) unsafe fn entered(manager: usize) {
         CALLS.fetch_add(1, Relaxed);
         let Some(m) = TABLE.get() else { return };
@@ -953,9 +926,6 @@ mod count {
 }
 
 /// Reads a field of a settings block.
-///
-/// # Safety
-/// `block` must be a settings block of [`BLOCK_SIZE`] bytes.
 unsafe fn read(block: *const u8, at: usize, kind: Kind) -> f64 {
     // SAFETY: inside the block, by the caller and the table.
     unsafe {
@@ -970,9 +940,6 @@ unsafe fn read(block: *const u8, at: usize, kind: Kind) -> f64 {
 }
 
 /// Writes a field of a settings block.
-///
-/// # Safety
-/// As [`read`], and the block writable.
 unsafe fn write(block: *mut u8, at: usize, kind: Kind, v: f64) {
     // SAFETY: inside the block, by the caller and the table.
     unsafe {
@@ -988,9 +955,6 @@ unsafe fn write(block: *mut u8, at: usize, kind: Kind, v: f64) {
 
 /// The value an option has in a settings block; `None` for one of the
 /// layer's own options.
-///
-/// # Safety
-/// As [`read`].
 unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
     // SAFETY: the caller's block; the offsets lie inside it (the table).
     unsafe {
@@ -1022,9 +986,6 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
 
 /// Puts an option's value into a settings block; nothing for one of the
 /// layer's own options.
-///
-/// # Safety
-/// As [`write`].
 unsafe fn put(block: *mut u8, target: Target, v: f64) {
     // SAFETY: the caller's block; the offsets lie inside it (the table).
     unsafe {
@@ -1083,9 +1044,6 @@ fn draw_scale_value(opts: &[Opt]) -> Option<f64> {
 
 /// Scales un-overridden draw-distance fields (`lod_scale`, `grass_lod`, and inverse
 /// `small_cull_threshold` for `< 1.0`) from captured `o.title`, or restores `o.title` when `None`.
-///
-/// # Safety
-/// `block` must be a writable settings block of [`BLOCK_SIZE`] bytes.
 unsafe fn apply_draw_scale(block: *mut u8, opts: &[Opt], scale: Option<f64>) {
     for o in opts {
         if !is_draw_scale_controlled(o.def.key) || o.written().is_some() {
@@ -1135,11 +1093,6 @@ unsafe fn apply_draw_scale(block: *mut u8, opts: &[Opt], scale: Option<f64>) {
 
 /// At the entry of `frame_settings_mgr_apply(manager, block, flag)`: our
 /// values into `block`, which the title is about to make current; the
-/// title's own values read from it first where ours are not in it.
-///
-/// # Safety
-/// `block` must be the title's settings block, [`BLOCK_SIZE`] bytes,
-/// writable, and not read by another thread meanwhile.
 pub unsafe fn applying(block: *mut u8) {
     let mut guard = state();
     let Some(s) = guard.as_mut() else { return };
@@ -1207,9 +1160,6 @@ pub unsafe fn applying(block: *mut u8) {
 
 /// At the entry of `frame_settings_mgr_update(manager)`, in a diagnostics
 /// build: counted.
-///
-/// # Safety
-/// `manager` must be the title's settings manager.
 #[cfg(feature = "diagnostics")]
 pub unsafe fn updating(manager: usize) {
     // SAFETY: the caller's.
@@ -1218,23 +1168,6 @@ pub unsafe fn updating(manager: usize) {
 
 /// At the entry of `frame_settings_mgr_needs_update(manager)`: a change
 /// waiting to take effect in this run goes to the manager's set in a copy
-/// of its current block, unless the manager holds a pending or a
-/// restart-pending block of its own (then at a later frame).
-///
-/// The place is the title's: the manager's update is a node of a job
-/// graph the title begins every frame, and this function is the node's
-/// condition. With the settings file idle and nothing pending it answers
-/// no and the update is not entered, which is every frame of the world;
-/// the update itself is no place to hand a change over. The condition is
-/// asked every frame, after the frame before's run of the graph was waited
-/// for and before this one's update can be queued, so the set races with
-/// no update, and its answer then has the pending flag the set raised:
-/// the update commits the change in the same frame. A change of the
-/// restart list needs no update (`mivc_game::settings::When::Reset`).
-///
-/// # Safety
-/// `manager` must be the title's settings manager, at the entry of its
-/// update's condition.
 pub unsafe fn asking(manager: usize) {
     // SAFETY: per caller contract.
     unsafe { hand_over(manager) };
@@ -1242,9 +1175,6 @@ pub unsafe fn asking(manager: usize) {
 }
 
 /// Hands queued live option changes over to `manager`'s `set` when idle.
-///
-/// # Safety
-/// As [`asking`].
 unsafe fn hand_over(manager: usize) {
     #[cfg(feature = "diagnostics")]
     count::asked();
@@ -1336,9 +1266,6 @@ unsafe fn hand_over(manager: usize) {
 }
 
 /// Resolves the legacy UI surface size (`+0x63C/+0x640`) for sub-4K outputs.
-/// Only uses a virtual HUD layout when `ultrawide_output` actually installed one;
-/// standard sub-4K Series X/S outputs (`2560x1440`, `1920x1080`, `1664x936`, `1280x720`)
-/// use `(3840, 2160)` to match the patched UI memory pool.
 fn legacy_ui_size(active_virtual: Option<(u32, u32)>) -> (u32, u32) {
     active_virtual.unwrap_or((3840, 2160))
 }
@@ -1396,9 +1323,6 @@ mod tests {
 
     /// The title's first [`applying`] of a block holding its own `taa`:
     /// with `taa` at default the block keeps the title's value (nothing of
-    /// ours goes in); an explicit 0, 1 or 2 is written over it. Either way
-    /// the title's value is read first. The only test of this module that
-    /// sets [`super::STATE`].
     #[test]
     fn taa_at_default_leaves_the_titles_value_untouched() {
         let _globals = test_globals();

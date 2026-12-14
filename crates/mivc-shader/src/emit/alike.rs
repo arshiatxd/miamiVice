@@ -1,34 +1,4 @@
 //! What every lane of a console wave holds alike, and where the whole wave stands together.
-//!
-//! A console wave64 compute program run as two host waves of 32 is exact only if the two
-//! halves agree on everything the console has once per wave: its scalar registers, and the way
-//! it goes at every branch it takes as one. The halves can only give each other values where
-//! both stand (a group barrier must be reached by every thread), so the lowering has to know
-//!
-//! - which blocks every lane of the console wave runs together ([`Alike::all`]): no branch at
-//!   which lanes may part lies between the entry and the block;
-//! - which values are the same in every lane of the console wave ([`Alike::holds`]): a scalar
-//!   made of such values, a VGPR written lane by lane from them, a load at such an address, a
-//!   join of them where the lanes arrive together, a value the halves exchange. The compiler
-//!   keeps wave-uniform data in VGPRs and fetches it with `v_readfirstlane`; of such a value
-//!   each lane's own copy is the first lane's, and nothing needs exchanging.
-//!
-//! The two depend on each other (a branch on values alike in every lane is taken by the whole
-//! wave; a join is alike only where the lanes arrive together), so they are found together as
-//! the greatest fixed point: everything is taken to be alike and the wave to stay together,
-//! and whatever a rule does not carry is struck until nothing changes. That is sound because
-//! each rule only relies on what happened earlier in the wave's run: the first instruction to
-//! make two lanes differ, or the first branch at which lanes part, would have to be one whose
-//! rule holds, with everything before it alike.
-//!
-//! Scalars count too. Structurisation gives every lane its own copy of the scalar registers,
-//! and trusts a branch on SCC to go one way for the whole wave. That is not so for a scalar
-//! joined behind a branch lanes take differently, or carried out of a loop lanes leave at
-//! different rounds, or taken from one host wave only (a wave OR that steers a loop over own
-//! bits): a branch on such a scalar counts as one at which lanes may part, so no barrier is
-//! put behind it.
-//!
-//! Only used for the programs `by_hash` names (`by_hash::ALIKE`).
 
 use std::collections::{HashMap, HashSet};
 
@@ -87,9 +57,6 @@ impl Alike {
             if !self.together[*d] && needs.iter().any(|&b| region.get(b).copied().unwrap_or(false)) {
                 // A branch on a scalar the lanes do not hold alike is not one the halves can
                 // vote on. It may only be so because the wave does not stand together where
-                // the scalar is made (a wave OR that steers the loop the branch closes): the
-                // branches on lane masks are taken by the wave first, and it is looked at
-                // again.
                 if st.wave_any.get(*d).copied().flatten().is_some() {
                     out.push(*d);
                 }

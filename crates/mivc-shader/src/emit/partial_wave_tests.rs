@@ -1,10 +1,5 @@
 //! Console wave64 compute programs on a host of 64-lane waves where not every lane runs the
 //! code: the wave sum of 16-bit floats (`Lower::half_sum`) and a lane mask parked in VGPR
-//! lanes that hold other scalars elsewhere (`ir::unspill`, `ir::site_pairs`). Both stopped the
-//! translation of title programs before (b22a16a178976e1b and a26a38d61f256901, the sum;
-//! CS_TransmissionVolumetrics 6871d6e4b3ac9a10 and 926c46bab3b86bd6, the mask), and their
-//! dispatches were dropped. These tests run on any host: they translate the programs. On
-//! Windows the sum also runs, on a GPU whose waves can have 64 lanes (`buffer_tests`' runner).
 
 use super::{HostShader, lower};
 use crate::dxbc::{Container, FourCC};
@@ -85,9 +80,6 @@ const BOUND: u32 = vopc(0xD4, 0, 0);
 
 /// The title's wave sum of 16-bit floats (b22a16a178976e1b at 0x19c-0x1e8): the term in
 /// `v7`'s low half, +0 from every lane outside EXEC (`s_or_saveexec_b64 s[4:5], -1`,
-/// `v_cndmask_b32 v1, 0, v7, s[4:5]`), four DPP additions, `v_permlanex16_b32`, the halves of
-/// 32 lanes added through `v_readlane_b32` (lanes 32 and 0) into `s7`, and EXEC back from
-/// `s[4:5]`.
 const TITLE_HALF_SUM: [u32; 20] = [
     0xBE84_25C1,
     0xD501_0001,
@@ -113,9 +105,6 @@ const TITLE_HALF_SUM: [u32; 20] = [
 
 /// A console wave64 compute program in a group of 64 threads: root constants in `s0..s3`,
 /// the table of a raw buffer in `s4` (its descriptor loaded to `s[8:11]`), then `body`, then
-/// `v1` stored to the buffer (where the body ends with a wave sum: the sum in `s7`, as the
-/// title reads it, moved to `v1`). Through [`super::emit`] (its retries included), as on a host of
-/// 64-lane waves.
 fn translated(body: &[u32]) -> Result<HostShader, ShaderError> {
     translated_on(body, false)
 }
@@ -197,9 +186,6 @@ fn ops(dxil: &[u8]) -> Vec<String> {
 
 /// A model of the console's tree (`wave::buddies`: lanes 2k and 2k+1, then pairs of those,
 /// ... then the two halves) over 64 terms, the lanes outside `here` +0, and of the lowering:
-/// each lane here adds, step by step, the partial sum of the first lane here of its
-/// partner's run of 2^step lanes, +0 where that run has no lane here. `add` is commutative
-/// and not associative, as `v_add_f16` is: the order of the additions shows.
 #[test]
 fn a_sum_read_from_the_first_lane_here_of_each_run_is_the_console_tree() {
     let add = |a: f32, b: f32| a + b;
@@ -303,12 +289,6 @@ fn a_16_bit_wave_sum_where_not_every_lane_runs_translates_on_a_64_lane_host() {
 
 /// A lane mask with lanes outside EXEC where it is written (`s_not_b64` of the compare that
 /// made the region) parked in lanes 4 and 5 of `v10`, lane 4 holding another scalar later,
-/// restored and read as a mask (`v_cndmask_b32`). The pair moves as one 64-bit register on a
-/// host of 64-lane waves too, so no half of it is read as a number.
-///
-/// Ignored here: the pair move is #432's lane-pair webs (`ir::site_pairs`, upstream 2fb7dd3),
-/// which this tree has not ported; without them the mask moves as two scalars and the
-/// lowering refuses it ("a select on an untracked mask").
 #[test]
 #[ignore = "needs #432's lane-pair webs (ir::site_pairs), not ported to this tree"]
 fn a_mask_parked_in_lanes_that_hold_other_scalars_translates_on_a_64_lane_host() {
@@ -393,8 +373,6 @@ const fn vop2(op: u32, vdst: u32, vsrc1: u32, src0: u32) -> u32 {
 
 /// The title's wave sum behind a lane mask, run where the host's waves have 64 lanes. From the
 /// root constants: lane `l` runs where `l ^ s3 < s0`, and its term is a 16-bit float of
-/// magnitude 2 to 32 (sign, two exponent bits and the mantissa from a hash of `l`, `s1` and
-/// `s2`; its high half 0). The stored dword is [`console_sum`]'s sum.
 #[cfg(windows)]
 fn masked_half_sum() -> Vec<u32> {
     let mut body = vec![
@@ -425,8 +403,6 @@ fn lanes_here(c: [u32; 4]) -> u64 {
 
 /// The console's sum for [`masked_half_sum`] (`v_add_f16`, round to nearest even, over the
 /// tree of lanes 2k and 2k+1, then pairs of those, ... then the two halves), +0 from the
-/// lanes that do not run. Each sum of two terms is exact in `f32` (multiples of 2^-9 below
-/// 2^12) and then rounded to 11 significant bits once, as the 16-bit addition rounds it.
 #[cfg(windows)]
 fn console_sum(c: [u32; 4]) -> u16 {
     let term = |l: u32| {
@@ -464,8 +440,6 @@ fn console_sum(c: [u32; 4]) -> u16 {
 
 /// [`masked_half_sum`] on each SM 6.6 device (hardware, WARP) whose waves can have 64 lanes,
 /// against [`console_sum`]: masks with lanes 32 to 63 in part and none of lanes 0 to 31 (the
-/// upper ballot word alone), single lanes, every lane, and random ones. Skipped where no such
-/// device is (a host of 32-lane waves runs the 32-lane translation instead).
 #[cfg(windows)]
 #[test]
 fn a_16_bit_wave_sum_where_not_every_lane_runs_is_the_console_tree_on_a_64_lane_gpu() {

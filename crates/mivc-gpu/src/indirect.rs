@@ -1,38 +1,5 @@
 //! Indirect execution's arguments, bounded before the GPU reads them. The
 //! title's own compute passes write most of them; a pass we drop or
-//! translate wrongly leaves whatever the memory held, and a draw of four
-//! billion vertices or a dispatch past the host's limits runs until the
-//! host resets the display driver. So active records are copied and clamped
-//! on the GPU into a device-local scratch buffer, just before execution, by a
-//! compute shader of ours (HLSL compiled by the system's compiler; a 5.1
-//! shader with its root signature inside), leaving the title's argument and
-//! count buffers untouched.
-//!
-//! Each clamp of a recording writes a place of the list's scratch buffer
-//! of its own (`HostList::indirect_slot`), which stays in the common state
-//! as the host copies do: what orders the record's write before the
-//! clamp's read is the title's barrier to execute-indirect, widened to the
-//! clamp's compute read (`crate::barriers` `Read::widen`), and the clamp's
-//! write before the fetch one global barrier after it
-//! (`crate::barriers::Wait::ClampAfter`). The budget's words are touched
-//! by atomics only (in the source below), between clamps unordered. The
-//! executions that read the scratch record no barrier of their own.
-//!
-//! When a count buffer is given, threads at or past `min(max, count)` return
-//! immediately without charging the list's budget or reading uninitialized
-//! tail slots. Each list has a budget (2^27 vertex instances or threads,
-//! groups counted as 64 threads, mesh groups as 128): active records past it
-//! run empty, saturating without 32-bit wraparound so a list of thousands of
-//! garbage records cannot run for seconds either.
-//!
-//! A draw record of 2^23 or more vertices or indices an instance, and a
-//! mesh record over 65,535 groups, is a slot the title has not filled (it
-//! leaves all ones there): such a record runs empty and charges nothing.
-//!
-//! shortcut: the bounds (below 2^23 vertices an instance, 2^26 vertex
-//! instances, 65,535 groups per dimension and 2^20 per dispatch,
-//! one-dimensional mesh dispatches, the budget) cut legitimate work beyond them; raise them if
-//! the title needs more.
 
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
@@ -43,8 +10,6 @@ use crate::host::{HostList, host};
 
 // Written for both compilers `D3DCompile` may be: Microsoft's and, under
 // Wine, vkd3d-shader's, which lacks `ByteAddressBuffer`/`RWByteAddressBuffer`
-// methods, `[allow_uav_condition]`, and embedded `[RootSignature(...)]`.
-// Root SRVs/UAVs take structured word buffers identically.
 const SOURCE: &str = r#"
 cbuffer Record : register(b0) {
     uint kind;
@@ -450,15 +415,6 @@ pub(crate) const PART_BYTES: u64 = 12;
 
 /// Records, in `list`, the non-destructive clamp of the record at `src` of
 /// one dispatch that a program with a group base runs
-/// (`mivc_shader::emit::USER_GROUP_BASE`), one of [`OVER`], into a
-/// device-local scratch buffer ([`record_clamp_at`]): [`SPLIT`]
-/// records follow each
-/// other in the scratch buffer, of which the first has the first [`PART`]
-/// groups in x and the next the ones after (empty if there are none). The
-/// console runs 115,200 groups in one dispatch (the title's final
-/// gather of indirect light: 8 for each 16x16 tile of 2560x1440); clamped
-/// to what the host runs, the tiles at the bottom of the screen kept what
-/// they showed before. The scratch buffer, and where in it the records are.
 pub(crate) fn bound_split(list: &HostList, src: (&ID3D12Resource, u64)) -> Option<(ID3D12Resource, u64)> {
     let spec = (2, 12, 1);
     validate_layout(spec, src.1, None)?;
@@ -476,9 +432,6 @@ const CHECK: u32 = 8;
 
 /// Why an indirect dispatch of a program with a group base is executed as
 /// the title made it, not in parts ([`bounded`]): what keeps its record at
-/// or below [`PART`] groups in x at every render size the layer gives (at
-/// most 3840x2160: 240 x 136 tiles of 16 pixels), or that nothing read
-/// says it can pass them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Bound {
     /// The CPU writes the count and caps it: the batch cull's blocks
@@ -498,8 +451,6 @@ pub(crate) enum Bound {
 
 /// The programs whose indirect dispatches are executed in parts
 /// ([`bound_split`]): by their writer's arithmetic the record can pass
-/// [`PART`] groups in x at a render size the layer gives.
-/// By hash, in order.
 const OVER: &[&str] = &[
     "0ea6fac38d096770", // DenoiseShadowMaskLDSPacked: by content
     "1f1fbd86759b3da2", // ProjDecalReduceClassification_Scalarized: 129,600 at 2160p
@@ -613,13 +564,6 @@ pub(crate) fn bounded(hash: &str) -> Option<Bound> {
 
 /// Diagnostics: in `list`, before the execution of the record at `src` of a
 /// program [`bounded`] exempts, one group of the clamp's pipeline that reads
-/// the record and notes in the list's budget words whether a dimension
-/// passes [`PART`] (word 7) and the largest x (word 8). It writes no record
-/// and charges no budget: no barrier after it. The title's barrier that
-/// orders the clamp's read of a record (`crate::barriers` `Read::widen`)
-/// orders it. Replaces the list's compute root signature and pipeline
-/// (callers bind theirs after). False, with nothing recorded, if the
-/// record or the clamp is not there.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn record_check(list: &HostList, (src, src_offset): (&ID3D12Resource, u64), tag: u32) -> bool {
     let Some(bytes) = validate_layout((2, 12, 1), src_offset, None) else { return false };
@@ -655,17 +599,12 @@ pub(crate) fn record_check(list: &HostList, (src, src_offset): (&ID3D12Resource,
 
 /// Diagnostics, from the budget words of a list's last run (word 7: exempt
 /// records that asked more than [`PART`] groups in a dimension; word 8: the
-/// largest x one asked; word 9: the tag of a program one of them was of,
-/// its hash's first eight digits), since the last report.
 #[cfg(feature = "diagnostics")]
 pub(crate) static EXEMPT_ASKED: [std::sync::atomic::AtomicU64; 3] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
 /// The clamp into `list`'s scratch buffer `dst` from `at` bytes on, a place
 /// no earlier clamp of the recording wrote (`HostList::indirect_slot`):
-/// the scratch stays common, nothing orders the clamp's write after earlier
-/// work (the title's barrier, widened, orders the record it reads), and one
-/// global barrier orders it before the fetch.
 #[allow(clippy::too_many_arguments)]
 fn clamp_into_at(
     list: &HostList,
@@ -686,9 +625,6 @@ fn clamp_into_at(
 
 /// Records the clamp, the records written from `dst_at` bytes into `dst`,
 /// with no barrier and no transition ([`record_passes`]). `how`:
-/// [`IN_PARTS`], one dispatch in parts ([`bound_split`]); 0, not. False,
-/// with nothing recorded, if the layout or the addresses do not fit the
-/// clamp.
 #[allow(clippy::too_many_arguments)]
 fn record_clamp_at(
     c: &Clamp,
@@ -759,9 +695,6 @@ fn record_passes(c: &Clamp, l: &ID3D12GraphicsCommandList, budget: u64, passes: 
     #[cfg(feature = "diagnostics")]
     crate::copystat::add(crate::copystat::C::IndirectBounded, 1);
     // SAFETY: an open list; our root signature and pipeline; live source,
-    // count, scratch destination, and budget buffers. `src` and `count` stay
-    // in `COMMON` / `GENERIC_READ` via implicit buffer promotion, and the
-    // scratch destination stays `COMMON`, as the host copies do.
     unsafe {
         let mut bound = false;
         for &(src_gpu, count_gpu, dst_gpu, constants, records) in passes {
@@ -946,8 +879,6 @@ mod clamp_shader_tests {
 
         // 4. Upper-bound saturation stress test: 64 active draw records each at the
         // max per-record draw cost (vertex_count = 1, instance_count = 1 << 26 -> cost = 2^26).
-        // Combined with the source invariant check above, verifies that only the first 2
-        // records (2 * 2^26 == BUDGET == 2^27) pass and records 2..64 are clamped to 0.
         let (wrap_src, wrap_src_p) = make_shared(4096);
         let (wrap_dst, wrap_dst_p) = make_shared(4096);
         let (wrap_budget, wrap_budget_p) = make_shared(256);

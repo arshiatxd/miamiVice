@@ -1,28 +1,5 @@
 //! Control-flow structurisation (decision 0003): the program as one lane
 //! runs it, without EXEC.
-//!
-//! Lane masks (EXEC, compare and carry results, the SGPRs they are saved
-//! in) become per-lane booleans ([`Bools`]). A branch on a wave-wide test of
-//! a mask (`s_cbranch_execz`, `vccz`, SCC of a mask operation) becomes a
-//! branch on the lane's own bit: compiled code only skips work that lanes
-//! outside the mask would not change, or tests a value that is the same in
-//! every lane, so either way each lane can decide alone. A path-sensitive
-//! pass then proves, for each vector instruction, that EXEC holds in every
-//! lane that reaches it; what it cannot prove stays as the instruction's
-//! guard, a per-lane `if` around it.
-//!
-//! The control-flow graph keeps its shape and must be reducible (DXIL's
-//! only requirement). Helper lanes of a pixel shader count as live: on PC
-//! their side effects are dropped too, and what they compute is only read
-//! through derivatives and quad reads.
-//!
-//! A pixel program's kill is the exception to "each lane can decide alone"
-//! ([`live_quad_sources`]): the console clears the killed lanes from its live
-//! mask, leaves when no lane of the wave is live, and otherwise goes on in
-//! whole-quad mode (`s_wqm` of the live mask into EXEC), so a killed lane of a
-//! quad that still has a live lane runs on and its quad reads its values. The
-//! lane's condition for leaving is that no lane of its quad is live
-//! ([`Atom::QuadLive`]), not that its own bit is clear.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
@@ -54,16 +31,9 @@ pub enum Atom {
     Quad(Value),
     /// Some lane of the quad has its bit of this mask value set: a pixel program's live
     /// mask after a kill, which `s_wqm` widens into EXEC ([`live_quad_sources`]). The
-    /// branch that leaves where SCC of the kill says no lane is live is taken by the
-    /// lanes of the quads without a live lane.
     QuadLive(Value),
     /// A mask the pass cannot see into (loaded, built from scalars, an
     /// EXEC write it does not follow): the lane's bit of the register pair
-    /// as it is read where the mask is used, (low dword, high dword); in
-    /// wave32 both are the one dword. Lanes 32-63 take theirs from the high
-    /// dword, whichever instruction wrote it: the halves of a mask moved
-    /// apart (two `s_mov_b32`, a parked pair restored as two scalars) are
-    /// still the pair the use reads.
     Opaque(Value, Value),
     /// A constant mask other than all lanes or none.
     Constant(u64),
@@ -315,8 +285,6 @@ impl Bools {
 
     /// [`Self::meet`], which looks up in `seen` what earlier calls on these
     /// `Bools` found out and adds what it finds. Where `meet` answers that no
-    /// lane satisfies them, so does this; it can also answer so where `meet`
-    /// gives up.
     pub fn meet_seen(&self, all: &[(Bool, bool)], seen: &mut Meets) -> bool {
         self.meet_within(all, MAX_MEET, seen)
     }
@@ -332,19 +300,6 @@ impl Bools {
 
     /// The search of [`Self::meet`] for the conditions `work[at..]` (a node
     /// doubled, plus one where it must hold), which it takes off `work`.
-    ///
-    /// The search is a case split on the top variable, and the cofactors of
-    /// a few large functions come down to the same conditions over and over
-    /// (a block's reach under a mask and under its negation share most of
-    /// their nodes), so splitting each anew is exponential where the
-    /// distinct conditions are few. `seen` keeps the conditions that no lane
-    /// satisfies, and meeting one of them again costs nothing: the budget
-    /// counts the splits this search makes, and it gives up only when the
-    /// distinct conditions are that many. A search that splitting everything
-    /// anew gives up for the paths through one large condition (a block's
-    /// reach beside two small masks that exclude each other) finishes; and
-    /// where splitting anew finds that no lane satisfies the conditions,
-    /// this one finds the same.
     fn meet_in(
         &self,
         at: usize,
@@ -507,17 +462,6 @@ impl Bools {
 
 /// The lane booleans of a [`Bools`] in the opposite variable order, the latest atom at
 /// the root: the form they are lowered to code from.
-///
-/// The structurisation creates a branch's condition after the conditions it is nested
-/// in, and its table puts a later atom further from the root. A nested guard (its
-/// parent's and one atom more) then tests that atom at the bottom of every path: it
-/// shares no node with its parent's guard, and code made node by node repeats the whole
-/// parent for each nested guard and each test of one. In this order the nested guard is
-/// a node on the new atom whose other branch is the parent's guard itself, and its code
-/// is the parent's and one instruction. A reduced ordered decision diagram is the
-/// function under any variable order, so a guard imported here holds in the same lanes
-/// (in diagnostics builds, [`Self::import`] imports each result back and checks that it
-/// is the node it came from).
 pub(crate) struct Reordered {
     b: Bools,
     /// The nodes of the structurisation's table imported so far, and theirs here.
@@ -585,8 +529,6 @@ pub struct Structured {
     pub exits: Vec<LaneExit>,
     /// Per block and instruction: the condition, beyond reaching it, under
     /// which a lane runs a vector instruction; `None` when reaching it is
-    /// enough (lanes outside EXEC then never get there, so a VGPR write
-    /// needs no old value). Always `None` for scalar instructions.
     pub guards: Vec<Vec<Option<Bool>>>,
     /// Per block: what holds in every lane that enters it (over forward
     /// edges; a loop header forgets what its loop redefines).
@@ -599,8 +541,6 @@ pub struct Structured {
     pub highs: HashMap<Value, Value>,
     /// Masks (low dwords) set only in lanes whose EXEC bit is set where
     /// they are written: every such lane reaches the writing block, so a
-    /// ballot there gives the mask as data. No split low dword, as in
-    /// `masks`.
     pub active: HashSet<Value>,
     /// Incoming lane boolean per predecessor edge (in block predecessor order)
     /// for each [`Atom::Phi`] id.
@@ -640,11 +580,6 @@ impl Structured {
 
 /// The mask values an `s_wqm` reads (low and high dwords): a pixel program's live mask,
 /// whose quads go on in whole-quad mode. SCC of the mask operation that writes such a value
-/// (`s_andn2 live, live, exec`, the kill) is "some lane is live", and the branch on it that
-/// leaves when none is ([`Atom::QuadLive`]) is not the lane's own bit's to take: past it
-/// the console's EXEC is `wqm(live)`, which holds the killed lanes of every quad with a
-/// live lane. The quad reads (`ds_swizzle` and DPP quad permutations, derivatives) after
-/// it take those lanes' values.
 pub fn live_quad_sources(program: &Program) -> HashSet<Value> {
     let mut sources = HashSet::new();
     for inst in program.blocks.iter().flat_map(|b| &b.insts) {
@@ -677,12 +612,6 @@ pub fn structure(program: &Program) -> Result<Structured, ShaderError> {
 
 /// [`structure`], with the branches that close the blocks of `wide` kept as the console has
 /// them: one decision for the whole wave (`s_cbranch_execz` and `vccz`: taken when no lane's
-/// bit is set; `execnz` and `vccnz`: when some lane's is; SCC of a mask operation likewise,
-/// [`Structured::wave_any`]), which every lane follows. A lane
-/// then learns nothing about its own bit from the way it went, so past such a branch EXEC
-/// stays a guard on every vector instruction, as it is on the console. For a console wave
-/// run as two host waves, which exchange that decision and can then meet (a group barrier)
-/// inside the branch.
 pub fn structure_wide(program: &Program, wide: &HashSet<usize>) -> Result<Structured, ShaderError> {
     let _zone = mivc_tracy::zone!("shader: structurise");
     let mut l = Lanes::new(program)?;
@@ -1072,9 +1001,6 @@ impl<'a> Lanes<'a> {
         }
         // Exports go by low dword. A low dword read with two high dwords
         // (one rewritten alone) names no one mask: it is left out, so
-        // lowering refuses what reads it instead of taking the other
-        // pair's lanes 32-63. Not where the low dword holds a number: see
-        // the shortcut in `mask`.
         let (mut high, mut split) = (Map::default(), HashSet::new());
         let keys = self.masks.keys().chain(self.other.keys());
         for &(lo, hi) in keys.chain(&self.seen) {
@@ -1092,8 +1018,6 @@ impl<'a> Lanes<'a> {
             let stayed = self.b.not(gone);
             // Masks joined inside the region (the lanes still in a loop, the lanes of
             // either arm of a branch) hold only lanes that stayed if every edge brings
-            // only such lanes, taking the same of the other joins: the largest set of
-            // joins for which that holds, found by dropping the ones that fail.
             let mut tame: Vec<usize> =
                 (0..joined.len()).filter(|&j| site.region[joined[j].1]).collect();
             let mut known;
@@ -1267,8 +1191,6 @@ impl<'a> Lanes<'a> {
 
     /// A mask joined by phis at a block entry, and whether a mask coming in
     /// on a forward edge derives from EXEC or a VALU result. Where every
-    /// lane arriving so far has the incoming mask set (or clear), the join
-    /// is that constant, for a lane can only read it after arriving.
     fn join(&mut self, k: Key) -> Option<(Bool, bool)> {
         let p = self.p;
         let (lo, hi) = (self.phis.get(&k.0).copied(), self.phis.get(&k.1).copied());
@@ -1444,9 +1366,6 @@ impl<'a> Lanes<'a> {
 
     /// Whether SCC value `scc` is clear wherever it is read: the instruction before an
     /// `s_cbranch_execnz` that closes a loop wrote it as "the EXEC it leaves is not
-    /// empty" (`s_andn2_wrexec`, say), and the wave leaves `do { .. } while (EXEC)`
-    /// with EXEC empty. A read inside the loop or behind another way out of it sees a
-    /// join of this value, not the value itself.
     fn clear_after_loop(&self, scc: Value) -> bool {
         let Some(&(b, i)) = self.defs.get(&scc) else {
             return false;
@@ -1600,8 +1519,6 @@ impl<'a> Lanes<'a> {
                 };
                 // A select reads a mask nothing else may: a join of compare
                 // results is resolved here, as for EXEC. A carry-in is only
-                // recorded for `finish`: resolving its join would turn a
-                // refusal into a per-lane phi, wrong after a divergent branch.
                 if (name == "v_cndmask_b32" || name.contains("_co_ci_"))
                     && let Some(&Operand::Scalar { code, .. }) = v.src.get(2)
                     && code != NULL
@@ -1638,12 +1555,6 @@ impl<'a> Lanes<'a> {
     }
 
     /// The per-lane condition under which a block's closing branch is taken.
-    /// How the console decides the branch `inst` on a lane mask, in terms of the lanes' own
-    /// `when` ([`Self::branch`]): taken when some lane's holds (`true`) or when every lane's
-    /// does (`false`). `execnz`/`vccnz` ask for some set bit, `execz`/`vccz` for none; SCC
-    /// of a mask operation is "some lane's bit is set", SCC of `s_cmp_eq` of two masks is
-    /// "every lane's is" ([`Self::scc_every`]), and `scc0` branches on the opposite. None
-    /// for a branch on a scalar condition.
     fn wave_kind(&self, inst: &Inst) -> Option<bool> {
         match inst.name() {
             "s_cbranch_execnz" | "s_cbranch_vccnz" => Some(true),

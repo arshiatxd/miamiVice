@@ -1,55 +1,5 @@
 //! The title's graphics heap as one buffer in the card's memory, fed from
 //! title memory at the moments the title states a range of it written.
-//!
-//! Title memory stays what the title reads and writes. The heap's title
-//! buffer (the title's resource over its transient pool, frame heaps and
-//! pools) gets one buffer in the card's memory, which shaders bind and
-//! which is the layer's only copy of it (`crate::shadow`, the fed heap).
-//! Its whole range goes up once when it is made ([`fill`]). After that the
-//! title-side hooks call [`written`] with each range the title announces:
-//! the bytes are taken from title memory into upload memory at once, on the
-//! caller's thread, and a copy of them into the card buffer is queued.
-//! Ahead of every host submission the copies queued so far go to the copy
-//! queue (`crate::host`, `Host::copy_send`), and the submission's queue
-//! waits for them (`Host::behind_copies`). Nothing comes back from the card
-//! and nothing is compared: the card's own writes live in the card buffer
-//! alone, and the ranges the card alone writes (the title's frame heaps 4
-//! and 5, [`cards_own`]) are never a copy's destination.
-//!
-//! The feed knows nothing of the title's structures: the hooks turn the
-//! title's calls into byte ranges.
-//!
-//! The feed's lock protects what the feed holds; upload memory is made with
-//! no lock held, since every submission takes the lock, and the range it
-//! was made for is worked out again under the lock before it is cut
-//! (`Feed`).
-//!
-//! Diagnostics builds, `MIVC_HEAP_CHECK=1`: the feed keeps a model in
-//! the PC's memory of every byte it queued, the first fill's included, and
-//! at each flip ([`flipped`]) compares title memory with it over the heap's
-//! range but the transient pool ([`transient_pool`]), whose pages of
-//! contexts still recording differ rightly. A difference is a CPU write no
-//! announcement carried; one in the card's own ranges is a CPU write where
-//! the design has the CPU write nothing. And at each list's submission
-//! ([`Reads`]) it compares title memory with the model over the ranges of
-//! the heap the list's binds read, the transient pool's included: a
-//! difference there is bytes a list is sent to read that had not gone up
-//! as they are, announced after the list or written after their
-//! announcement.
-//!
-//! Such a difference is one of three things, which the submission alone
-//! cannot tell apart: bytes the title wrote for the list's frame and
-//! announced only after the submission (the card is stale for the list);
-//! bytes inside a wide view that no shader of the list reads; bytes the
-//! title already wrote for a later frame, or a list submitted late (a part
-//! a queue held behind a wait). So each differing range is said with the
-//! list's host queue, whether it is a released part, how many frame-heap
-//! flips lie between the recording of its binds and its submission, the
-//! program whose bind asked and the runs of differing bytes in it (where in
-//! a view they lie); and it is followed ([`Follow`]) to the announcements
-//! that cover its runs afterwards: which announcement, before the list's
-//! flight landed or by which flip, and whether it carried the bytes the
-//! list was sent beside, or never within [`FOLLOW_FLIPS`] flips.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -292,9 +242,6 @@ static QUEUED: AtomicBool = AtomicBool::new(false);
 
 /// Since the last frame line: per [`Event`], copies queued and their bytes;
 /// then ranges refused (in the card's own memory) and their bytes; ranges
-/// dropped before the card buffer was made and their bytes; reads of title
-/// memory that faulted and went through the kernel; microseconds the
-/// feed's lock was held by announcements.
 static COUNTS: [AtomicU64; 2 * EVENTS + 6] = [const { AtomicU64::new(0) }; 2 * EVENTS + 6];
 const REFUSED: usize = 2 * EVENTS;
 const DROPPED: usize = 2 * EVENTS + 2;
@@ -318,9 +265,6 @@ fn uploads_made(arena: bool, bytes: u64) {
 
 /// Copies `len` bytes of title memory at `src` into `dst` (upload memory
 /// of ours). The source lies in the heap's range, which the runtime's views
-/// showed whole when the card buffer was made and which stays reserved for
-/// the run, so it is read where it is; a fault all the same goes to the
-/// kernel's read, and a range the kernel cannot read either is zeros.
 fn take(src: usize, dst: *mut u8, len: usize) {
     if crate::safecopy::copy_known(src as *const u8, dst, len) {
         return;
@@ -598,18 +542,6 @@ fn outside(from: usize, to: usize, skip: &[(usize, usize)]) -> OutsidePieces {
 
 /// These bytes of title memory, `[address, address + len)`, are final now
 /// (`event`: what the title's announcement was). Cut to the heap's range:
-/// their copy into the card buffer is queued, with the bytes as they are
-/// now, ahead of the next host submission; what lies in the card's own
-/// ranges ([`cards_own`]) is refused (counted). Before the card buffer is
-/// made they are dropped (counted): its first fill carries them. Called
-/// from any title thread.
-///
-/// Where a range needs upload memory not yet made, the feed's lock is let
-/// go while it is made ([`Feed`]) and the announcement goes on from that
-/// range with the lock taken again, the ranges worked out again with the
-/// card's own ranges as they are then. Each range's bytes are taken and
-/// its copy queued in one section of the lock, so a later copy of the same
-/// bytes holds later bytes.
 pub fn written(address: usize, len: usize, event: Event) {
     if len == 0 || !on() {
         return;
@@ -684,10 +616,6 @@ pub fn written(address: usize, len: usize, event: Event) {
 
 /// The layer itself wrote title memory `[at, at + len)` on the CPU (a value
 /// a title list writes when it has run, what a card wrote put back, a title
-/// copy carried out in memory: `crate::watch::our_write`,
-/// `crate::queue::Written`): what of it lies in the fed heap goes up to the
-/// card buffer as an announcement does, since title memory is the truth of
-/// every byte the CPU writes there.
 pub(crate) fn layer_wrote(at: usize, len: usize) {
     let (start, end) = (RANGE[0].load(Ordering::Acquire) as usize, RANGE[1].load(Ordering::Acquire) as usize);
     if end != 0 && at < end && at.saturating_add(len) > start {
@@ -728,8 +656,6 @@ pub fn regions(named: &[Region]) {
 
 /// The title's frame heaps flipped (after the flip's own [`written`]
 /// calls): with the check, title memory is compared with what went up, the
-/// flip is counted ([`FLIPS`]), and the differing ranges of lists' reads
-/// that are followed far enough are settled ([`Follow::flipped`]).
 pub fn flipped() {
     #[cfg(feature = "diagnostics")]
     crate::passrec::flip();
@@ -752,9 +678,6 @@ static CHECKED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 /// At a flip, with the check: title memory over the heap's range but the
 /// transient pool against the model, under the feed's lock (no announcement
-/// changes either meanwhile). One line when something differs: the bytes,
-/// the 4 KiB pages they lie in, those in the card's own ranges, and the
-/// first sixteen differing bytes with what went up and what is there now.
 #[cfg(feature = "diagnostics")]
 fn check() {
     const CHUNK: usize = 1 << 20;
@@ -833,9 +756,6 @@ fn check() {
 
 /// The frame heaps' flips since the check began ([`flipped`]): the clock
 /// the check measures lists and announcements by. The title records the
-/// lists of frame k between the flip that begins k and the next one, and
-/// states frame k's frame-heap bytes final at its write-back job (after
-/// the first flip) and at the next flip's ranges.
 #[cfg(feature = "diagnostics")]
 static FLIPS: AtomicU64 = AtomicU64::new(0);
 
@@ -956,13 +876,6 @@ type Asker = (&'static str, Option<Program>);
 
 /// With the check: the ranges of the fed heap a list's binds read (each
 /// ask of the fed heap's copy, `Shadow::refresh`), each once, compared with
-/// the model at the list's submission ([`Reads::check`]). Left out: asks
-/// that declare no size, asks of what the card writes (unordered views, a
-/// copy's destination), asks spanning a whole copy, and asks of more than
-/// [`reads::WIDEST`] bytes (a view of a pool, a frame heap or the heap
-/// itself that its stage reads a part of by an index: most of it is other
-/// lists' memory, some still being written), each counted. A range asked
-/// for twice in a list is its first asker's.
 #[cfg(feature = "diagnostics")]
 #[derive(Default)]
 pub(crate) struct Reads {
@@ -976,9 +889,6 @@ pub(crate) struct Reads {
 
 /// The reads' counts since the last report: ranges compared and their
 /// bytes; ranges that differed, their differing bytes, and of the ranges
-/// those in the transient pool; asks left out for no size, for their kind;
-/// ranges cut for the card's own memory; ranges that could not be read;
-/// asks left out for their width.
 #[cfg(feature = "diagnostics")]
 static READS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
 #[cfg(feature = "diagnostics")]
@@ -1008,8 +918,6 @@ mod reads {
 
 /// The list being submitted, for the check ([`Reads::check`]): its host
 /// queue (`usize::MAX`: not known), whether it is a part a queue held and
-/// released, its submission's number (`crate::host::started`), and
-/// [`FLIPS`] when its binds were recorded.
 #[cfg(feature = "diagnostics")]
 #[derive(Clone, Copy)]
 struct Sent {
@@ -1221,8 +1129,6 @@ impl Followed {
 
 /// The outcome of a settled range, by its first run: stated before the
 /// list's flight landed (the same bytes, other bytes), after it landed and
-/// before the next flip (same, other), by flip [`FOLLOW_FLIPS`] (same,
-/// other), or not by then.
 #[cfg(feature = "diagnostics")]
 const OUTCOMES: usize = 7;
 
@@ -1238,8 +1144,6 @@ fn outcome(stated: Option<Stated>) -> usize {
 
 /// The ranges settled since the last report, by the heap's part, whether
 /// the list was submitted after a flip that followed its recording, and
-/// whether it was a released part ([`outcome`]); and the differing ranges
-/// not followed ([`FOLLOW_MOST`]).
 #[cfg(feature = "diagnostics")]
 type OutcomeKey = (&'static str, bool, bool);
 #[cfg(feature = "diagnostics")]
@@ -1249,9 +1153,6 @@ static UNFOLLOWED: AtomicU64 = AtomicU64::new(0);
 
 /// The differing ranges being followed, under the feed's lock: a range is
 /// added at its list's submission ([`compare`]), every announcement queued
-/// marks the runs whose first byte it covers ([`Follow::stated`]), and at
-/// each flip the ranges whose runs are all stated, or whose
-/// [`FOLLOW_FLIPS`] flips have passed, are settled ([`Follow::flipped`]).
 #[cfg(feature = "diagnostics")]
 struct Follow {
     ranges: Vec<Followed>,
@@ -1271,8 +1172,6 @@ impl Follow {
 
     /// A differing range `[at, at + now.len())` of a list's reads at its
     /// submission: `runs` its first runs of differing bytes (offsets from
-    /// `at`), `more` the others, `now` title memory over it. Its number,
-    /// unless [`FOLLOW_MOST`] are followed already.
     #[allow(clippy::too_many_arguments)]
     fn add(
         &mut self,
@@ -1390,13 +1289,6 @@ impl Follow {
 
 /// The ranges a list being submitted reads in the fed heap (the first
 /// address, the bytes, who asked), outside the card's own: title memory now
-/// against the model, under the feed's lock (every announcement so far is
-/// in the model, and its copy goes ahead of the submission). A range that
-/// differs is counted by its reader ([`ReaderKey`]), followed ([`Follow`]),
-/// and the first [`reads::SAID_MOST`] apart ones of each part since the
-/// last report are said with
-/// the list's submission, the runs of differing bytes, and sixteen bytes of
-/// both from the first that differs.
 #[cfg(feature = "diagnostics")]
 fn compare(ranges: &[(u64, u64, Asker)], sent: Sent) {
     let add = |at: usize, n: u64| {
@@ -1595,9 +1487,6 @@ pub(crate) fn report(frames: f64) {
 
 /// For the frame line, when the heap is fed: per frame, the copies queued
 /// and their megabytes by [`Event`], the ranges refused and dropped, and
-/// the microseconds announcements held the feed's lock. (What the copy
-/// queue was sent, and the submissions put behind it: `crate::host`
-/// `copy_line`.)
 pub(crate) fn line(frames: f64) {
     let c: [u64; 2 * EVENTS + 6] = std::array::from_fn(|i| COUNTS[i].swap(0, Ordering::Relaxed));
     if !made() {
@@ -1656,11 +1545,6 @@ pub(crate) fn line(frames: f64) {
 
 /// How the copies of the sends since the last line lie in the card buffer
 /// ([`lie`]): sends, their copies; of the copies, sorted by where they go
-/// in their send and each held against the furthest byte those before it
-/// reach, those that begin before it, at it (and of these, those whose
-/// upload piece also begins where that copy's ends), within [`LIE_NEAR`]
-/// bytes behind it and those bytes, within [`LIE_CLOSE`] and those bytes,
-/// and further.
 static LIE: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
 const LIE_NEAR: u64 = 64;
 const LIE_CLOSE: u64 = 4096;
@@ -1675,8 +1559,6 @@ fn same_upload(a: &Queued, b: &Queued) -> bool {
 
 /// Counts how the copies of one send lie in the card buffer ([`LIE`]), for
 /// what fewer and larger copies could be: copies that touch are one copy
-/// if their upload pieces touch as well; copies with a gap between are one
-/// only by a copy that writes the gap too.
 fn lie(queued: &[Queued]) {
     let mut order: Vec<&Queued> = queued.iter().collect();
     order.sort_unstable_by_key(|q| q.at);
@@ -1802,8 +1684,6 @@ pub(crate) fn take_for_send(number: u64) -> Option<HeapBatch> {
 
 /// Ahead of host submission `number`'s lists: every copy queued so far goes
 /// to the copy queue (`Host::copy_send`), in the order queued, the staging
-/// pieces taken by `number`. The submission's queue goes behind them where
-/// its lists are sent (`Host::behind_copies`).
 pub(crate) fn send(host: &crate::host::Host, number: u64) {
     let Some(batch) = drain_for_send(number) else {
         return;
@@ -2037,9 +1917,6 @@ mod tests {
 
         // Mirrors the exact `FEED` + `QUEUED` protocol:
         // - Producers hold mutex, either coalesce into `last_mut()` or push and
-        //   set `flag.store(true, Release)` only when transitioning empty -> non-empty.
-        // - Drainers gate on `flag.load(Acquire)`, take mutex, store `flag.store(false, Release)`,
-        //   and drain via `mem::take`.
         struct MockFeed {
             flag: AtomicBool,
             queue: Mutex<Vec<(u64, u64, u32)>>, // (at, len, pieces)

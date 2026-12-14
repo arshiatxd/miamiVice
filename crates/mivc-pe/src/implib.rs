@@ -1,8 +1,4 @@
 //! COFF import libraries (`.lib`).
-//!
-//! An umbrella import library tells us which DLL provides each API that a
-//! console title may link against. That is the map the runtime needs to
-//! decide which of our implementations answers which import.
 
 use object::read::archive::ArchiveFile;
 use object::read::coff::{ImportFile, ImportName, ImportType};

@@ -1,13 +1,4 @@
 //! The DXIL program inside a container's `DXIL` (or `STAT`) part.
-//!
-//! ```text
-//! 0x00  program version u32   (kind << 16 | major << 4 | minor)
-//! 0x04  size in dwords u32
-//! 0x08  "DXIL"                <- bitcode offset is relative to here
-//! 0x0C  dxil version u32
-//! 0x10  bitcode offset u32    (16 in standard PC DXIL)
-//! 0x14  bitcode size u32
-//! ```
 
 use crate::ShaderError;
 use crate::dxbc::u32_at;

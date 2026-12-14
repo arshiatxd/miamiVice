@@ -1,10 +1,5 @@
 //! Descriptor heaps: zeroed memory, with handles that are plain addresses
 //! (CPU and GPU alike, as on the console).
-//!
-//! Descriptor sizes: views 32 bytes and samplers 16, the size of RDNA 2's
-//! image and sampler descriptors, so a title that copies descriptors itself
-//! moves whole ones. Render target and depth views are ours alone; 128 bytes
-//! leaves room for whatever stride a title assumes.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use crate::object::{self, DESCRIPTOR_HEAP, E_INVALIDARG, HRESULT, Iid, Object, Table, This, guid};
@@ -17,8 +12,6 @@ pub(crate) mod stage;
 
 /// Offline translation as on a host whose view heap ends in the null slot
 /// `null_slot`: the translator gets the two clamps the game sets from its
-/// heap (`host::probe_view_limit`), the heap's null slot and the end of the
-/// title's slots.
 pub fn translate_as_host(null_slot: u32) {
     mivc_shader::emit::set_view_heap_limit(null_slot);
     mivc_shader::emit::set_view_title_limit(host::title_end(null_slot.saturating_add(1)));
@@ -47,8 +40,6 @@ pub(crate) struct HeapDesc {
 
 /// Newer titles (the title) pass the description followed by
 /// memory of their own for the descriptors: an address and its size in
-/// bytes, or a null address to have the heap allocate (inferred from the
-/// title's call sites; older titles pass the plain description).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 struct Placement {
@@ -160,12 +151,6 @@ static SHADER_HEAPS: std::sync::RwLock<Vec<(u64, u64, usize)>> = std::sync::RwLo
 
 /// [`SHADER_HEAPS`] as of its last change, for [`shader_slot`]: every
 /// recording thread asks at every descriptor the title writes, and a lock's
-/// count, even one only read, is a line of memory they pass between them. A
-/// list is published whole and stays for the run (a reader may be in it):
-/// one for each heap made or dropped, a few a run. A reader in an older
-/// list may find a heap dropped since, where the lock had the drop wait for
-/// it: only for a descriptor the title writes into a heap it is releasing,
-/// whose callers used the heap past the lock as well.
 static SHADER_HEAPS_READ: std::sync::atomic::AtomicPtr<Vec<(u64, u64, usize)>> =
     std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
@@ -219,33 +204,18 @@ fn mirror(handle: u64, by: host::By) {
 
 /// Makes the host slot for the record at `handle` now, inside a
 /// submission's drain (`crate::texevents`: after the copy of what it shows
-/// is submitted, or once a slot held on what it showed may show it, or its
-/// hold ended), or, on the thread that does it, as `crate::slotfree` gives
-/// a freed slot back to the title's pool
-/// (`crate::texevents::slot_returning`: its record names no view, and the
-/// slot is made null).
 pub(crate) fn mirror_now(handle: u64) {
     mirror(handle, host::By::Drain);
 }
 
 /// The title is about to give the view slot at `handle` back to its pool
 /// of single views (`desc_view_pool_free`), which has not run yet: what the
-/// slot showed of the texture registry is over (`crate::texevents`
-/// `slot_freed`), told before the free because the pool gives the slot to
-/// the next view made on any thread.
 pub fn view_slot_freeing(handle: u64) {
     crate::texevents::slot_freed(handle);
 }
 
 /// The title gave the view slot at `handle` back to its pool of single
 /// views (`desc_view_pool_free`), with no device call, and the first word
-/// of the slot's record, where our tag is, was cleared for it
-/// (`crate::slotfree`, which holds the slot back from the pool and lets the
-/// title's function store the free list's link there later). The record
-/// names no view from there on ([`view`]), and this is the only word of
-/// it: what keeps, from pass to pass, what a slot
-/// holding a buffer view reads (`crate::draw`'s pass over the buffer views
-/// shaders pick by index) is told the slot changed.
 pub fn view_slot_freed(handle: u64) {
     if let Some((heap, index)) = shader_slot(handle)
         && let Some(Some(host)) = heap.host.get()
@@ -256,16 +226,6 @@ pub fn view_slot_freed(handle: u64) {
 
 /// `crate::slotfree` is about to give the view slot at `handle` back to
 /// the title's pool: a host slot that still holds a host resource is made
-/// from its record, which names no view (null), and lets the resource go.
-/// The lists that could pick the slot by an index have run by then, which
-/// is all the slot held the resource for, and no view is written in it
-/// until the pool has it again. A slot that showed a texture of
-/// `crate::texevents`' registry was made so just before
-/// (`crate::texevents::slot_returning`); this is for every other: without
-/// it a slot that showed a texture object held it until the pool handed the
-/// slot out again. The title releases every render-size target at a change
-/// of its settings and makes the new ones while the old slots still wait
-/// here, so in other slots, and the old targets' memory stayed.
 pub(crate) fn view_slot_returning(handle: u64) {
     if let Some((heap, index)) = shader_slot(handle)
         && let Some(Some(host)) = heap.host.get()
@@ -277,8 +237,6 @@ pub(crate) fn view_slot_returning(handle: u64) {
 
 /// Makes the host slot for the record at `handle` again, whatever it was
 /// made from (`crate::rt`: a structure view whose top level was built
-/// since; a submission's drain: a slot that shows a loaded handle whose
-/// levels it sent), as `by` makes it.
 pub(crate) fn remake(handle: u64, by: host::By) {
     let Some((heap, index)) = shader_slot(handle) else {
         return;
@@ -324,8 +282,6 @@ pub(crate) fn structure_address(view: &View) -> Option<u64> {
 
 /// Makes the host slot behind `handle` null if it shows `texture`, a
 /// texture whose memory the title released, at the end of the slot's
-/// linger (`crate::texevents::lingered`), and the linger is still over
-/// (`host::HostHeap::unmake_shown`). True if it did.
 pub(crate) fn unmake_shown(handle: u64, texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource) -> bool {
     let Some((heap, index)) = shader_slot(handle) else {
         return false;
@@ -491,17 +447,11 @@ pub(crate) enum View {
 impl View {
     /// Whether the view reads buffer memory (constant buffers, buffer views
     /// of resources or of memory): such views get host slots only for
-    /// draws. So does an unordered-access view of a texture the title
-    /// placed, which gets no host view on any path (`host::make`).
     pub(crate) fn is_buffer(&self) -> bool {
         const BUFFER: u32 = 1;
         match self {
             // A shader view of a texture the title placed has its host
             // texture whenever its record is there: the registry's
-            // (`crate::texevents`), or the texture of the object at its
-            // memory (`host::placed_texture`), whose bytes come at that
-            // object's statements or from the card. Its slot is made at
-            // the write.
             View::Placed(unordered, resource, _) => *unordered || resource[0] == BUFFER,
             View::Constant(..) => true,
             View::Shader(r, _) | View::Unordered(r, _, _) => {
@@ -514,25 +464,6 @@ impl View {
 
 /// Every distinct view in use; a descriptor holds a tag, an index into it
 /// and the entry's generation, which survive titles copying descriptors as
-/// bytes. A view of a resource lives as long as the resource: when the
-/// title releases it, its entries are freed for reuse under a new
-/// generation, so descriptors (and host slots made from them) naming the
-/// old one go stale instead of naming whatever is made at the same address
-/// next.
-///
-/// Views without a resource object have nothing that releases them, and a
-/// title copies descriptors as bytes, so nothing says when the last
-/// descriptor naming an entry is gone: such entries were kept for the run.
-/// The title writes some 14,000 constant buffer views a frame,
-/// each at the address its constants have that frame: 2,450,139 entries
-/// after four minutes of play, 1,047 MB with the index, and 11,000 more
-/// every second. So the two kinds that carry an address are not
-/// entries any more: their records name them whole ([`constant_words`],
-/// [`placed_words`]), and the table holds only what is bounded: views of
-/// resource objects (freed with the resource), samplers (as many as there
-/// are sampler states), and the shapes of placed views (their descriptions
-/// without the address: as many as the title has kinds of textures and
-/// sizes of buffers, however often it moves them).
 struct Views {
     /// Each entry's view and generation.
     list: Vec<(View, u32)>,
@@ -561,12 +492,6 @@ const VIEW_TAG: u32 = u32::from_le_bytes(*b"vVIE");
 
 /// A record is the tag and two words, `i` and `generation` (the host keeps
 /// them as one 64-bit key per slot). The top two bits of `generation` say
-/// what the other 62 bits are: 0, entry `i` of the table at that
-/// generation; [`CONSTANT`], a constant buffer view, whole; [`PLACED`], a
-/// view of placed memory: its address and the number of its shape; [`MIP`],
-/// a view of a mip handle (`crate::mips`): the handle's generation and
-/// index ([`crate::mips::RECORD_BITS`], in the place of the address) and
-/// the number of its shape.
 const KIND_SHIFT: u32 = 30;
 /// Table generations stay below the kind bits (and above 0).
 const GENERATIONS: u32 = (1 << KIND_SHIFT) - 1;
@@ -600,12 +525,6 @@ fn shape_at(n: usize) -> Option<&'static Shape> {
 
 /// The shapes' numbers by their words' hash ([`shape_hash`]), read with no
 /// lock: at the place a hash begins and the places after it, a shape's
-/// number and one; 0 ends the search. A place is stored once, under
-/// [`VIEWS`]' lock, after its shape is in its page. Twice as many places as
-/// shapes, so a search ends. (The shapes are as many as the title has sizes
-/// of buffers bound by address, hundreds of thousands in a session, and a
-/// thread's own list holds few of them: what it does not hold is found
-/// here, without the lock every recording thread would wait for.)
 static SHAPE_INDEX: [std::sync::atomic::AtomicU32; SHAPES * 2] =
     [const { std::sync::atomic::AtomicU32::new(0) }; SHAPES * 2];
 
@@ -700,9 +619,6 @@ fn shape_number(shape: Shape) -> Option<u32> {
 
 /// Views named whole in their records since the start: constant buffer
 /// views, views of placed memory (for the memory line of a diagnostics
-/// build; the title's recording threads name tens of thousands a frame,
-/// and a count all of them write is a line of memory they pass between
-/// them).
 #[cfg(feature = "diagnostics")]
 static NAMED_WHOLE: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
@@ -718,9 +634,6 @@ fn payload(i: u32, generation: u32) -> u64 {
 
 /// The record words that name the constant buffer view of `size` bytes at
 /// `address` whole; `None` if they cannot: an address past 47 bits, or a
-/// size of 16 KiB or more that is no multiple of 256 or reaches 4 MiB (the
-/// size has 15 bits: bytes below 16 KiB, else units of 256 bytes). Such a
-/// view is a table entry.
 fn constant_words(address: u64, size: u32) -> Option<[u32; 2]> {
     if address >> CONSTANT_ADDRESS_BITS != 0 {
         return None;
@@ -828,14 +741,6 @@ fn mip_words(shape: u32, handle: u64) -> [u32; 2] {
 
 /// How many table entries of views without a resource are kept
 /// ([`Views::ownerless`]). Once the shapes of placed views are full (the
-/// title makes far more of them than it has kinds of textures when their
-/// padding is left as the stack held it: 4,194,304 after half an hour),
-/// every placed view it writes becomes such an entry, some 15,000 a second.
-/// Kept for the run they took 16.7 GB after 70 minutes and the frame time
-/// doubled, which is the slowdown and the stuttering sound after long play.
-/// A descriptor names the view it was written with for a frame or a few, so
-/// the oldest of a million are long out of use. `MIVC_OWNERLESS_VIEWS=<n>`
-/// keeps `n` (0: all, as before).
 fn ownerless_cap() -> usize {
     static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *CAP.get_or_init(|| {
@@ -890,11 +795,6 @@ impl Views {
 
     /// Frees entry `i` if it still holds the view it had at `generation`
     /// (it may have been freed and made again for another view since).
-    /// A slot still naming that generation reads as no view. The host
-    /// descriptor stays until the title writes the slot again: these are
-    /// the oldest of a million, and a placed view is rewritten within a
-    /// frame, so telling the heap pass to remake them would null a slot
-    /// the title has not replaced yet.
     fn free_ownerless(&mut self, i: u32, generation: u32) {
         let Some((view, current)) = self.list.get(i as usize).cloned() else {
             return;
@@ -967,12 +867,6 @@ fn words_for(view: View) -> [u32; 2] {
 
 /// For the memory line: the distinct views kept ([`Views`]), those of them
 /// free for reuse, and the bytes the table and its index hold for them (an
-/// estimate: an entry of the table, and one of the index with its share of
-/// a tree node; the shapes, and the pages of their index); then the entries that are constant
-/// buffer views and views of placed memory (those that did not fit a
-/// record), the shapes of
-/// placed views kept, and the views named whole in their records since the
-/// start: constant buffer views, views of placed memory.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn views_kept() -> [u64; 8] {
     use std::sync::atomic::Ordering::Relaxed;
@@ -1030,16 +924,6 @@ impl View {
 
 /// Title slots (their handles) written with a view of a texture object
 /// that had no host copy then, by texture. A title texture gets its host
-/// copy on first use (`resource.rs` `Hosted`), and the title
-/// writes each texture's views into its view heap when it creates the
-/// texture: making those host slots would make every host copy at once.
-/// They are made when the texture is: translated shaders index the heap
-/// directly, so a slot is not always made again by the draw that reads it.
-/// A texture the title fills gets its copy for them when it has both a
-/// statement of the title's and a slot here, whichever comes second: at the
-/// view's write if the statement stands (`host::HostHeap::mirror_by`), at
-/// the statement if slots wait (`crate::texevents` `feed`). With no
-/// statement its slots stay null, which read the zeros its copy would hold.
 static WAITING: std::sync::Mutex<std::collections::BTreeMap<usize, Vec<u64>>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
@@ -1055,13 +939,6 @@ static HAS_STATED_LATE: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 
 /// A slot made inside a submission's drain holds a view of `resource`, a
 /// texture the title fills and has stated written, which has no host copy.
-/// Made there, the copy's fill (`crate::texevents` `object_made`) would be
-/// sent with the next submission, behind the lists this one sends: the slot
-/// waits ([`wait_for`]) and the next submission makes the copy, then the
-/// slot, then sends the fill ([`make_waiting`], `Host::object_send`).
-/// So does a slot whose write found no statement and whose texture was
-/// stated written before the slot was waiting: that statement found no slot
-/// (`host::HostHeap::mirror_by`).
 pub(crate) fn stated_late(resource: usize) {
     STATED_LATE.lock().unwrap_or_else(|e| e.into_inner()).push(resource);
     HAS_STATED_LATE.store(true, std::sync::atomic::Ordering::Release);
@@ -1073,13 +950,6 @@ pub(crate) fn waits(resource: usize) -> bool {
 }
 
 /// Diagnostics, since the start: what the title's statements made.
-/// Slots made at
-/// the write of a shader view the title placed at an object's memory, and
-/// those of them the host made no view for; host copies of textures the
-/// title fills made at a view's write because the title had stated them
-/// written, and such views found by a slot made inside a drain (left to
-/// the next submission); host copies made at a statement because slots
-/// waited for them.
 #[cfg(feature = "diagnostics")]
 pub(crate) static MAKINGS: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
 #[cfg(feature = "diagnostics")]
@@ -1174,9 +1044,6 @@ pub(crate) fn make_waiting() {
         for handle in handles.into_iter().flatten() {
             // Only if the slot still holds a view of that texture: the
             // title may have written it since (and a view of another
-            // texture without a host copy must go on waiting).
-            // (Looked up first: the handle is read only while its heap is
-            // there.)
             let Some((heap, index)) = shader_slot(handle) else {
                 continue;
             };
@@ -1228,30 +1095,6 @@ fn write_words(handle: u64, i: u32, generation: u32, carried: Option<[u32; 5]>) 
 
 /// A slot's record is read by threads other than the one that writes it:
 /// the title writes records on its threads (view creation, descriptor
-/// copies) while recording threads make host slots from them at binds and
-/// the submitting thread at its drain ([`read_record`]). A record is
-/// several words, and a read that met a write half done would take the
-/// index of one record with the generation of another: a lookup that
-/// misses, or names another view.
-///
-/// So every write of a record the layer makes is counted in a stripe of
-/// record addresses ([`writing`]): the low bits of the stripe's word count
-/// the writes under way, the bits above ([`STRIPE_DONE`]) the writes done.
-/// A reader reads the stripe's word, the record, and the word again, and
-/// keeps what it read only if no write was under way and none finished
-/// meanwhile; else it reads again. The reader pays two loads and takes no
-/// lock; writers in a stripe count with no lock either, and the stripes
-/// are a line of memory each, so writers of slots apart do not share one
-/// (slots in a row lie in stripes in a row).
-///
-/// The title's own stores into records are not counted: the pool's push
-/// of a freed slot (`crate::slotfree`) stores one word, the free list's
-/// link, over the tag, and the transient tables' fill
-/// (`descriptor_table_fill`) copies each record as one 32-byte store. A
-/// reader reads a record's first 16 bytes, which hold the tag, index and
-/// generation, as one aligned 16-byte load ([`read_words`]), which the
-/// processors with AVX the title needs carry out whole; against those
-/// stores it reads the record before or after, never a mix.
 #[repr(align(128))]
 struct Stripe(std::sync::atomic::AtomicU64);
 const STRIPES: usize = 64;
@@ -1277,8 +1120,6 @@ impl Drop for Writing {
 
 /// The layer is about to write the record at `handle` (its stores follow,
 /// and end when the guard goes): readers of the stripe read again until it
-/// is done ([`Stripe`]). Holds no lock; nothing is to be waited for while
-/// a guard is held.
 pub(crate) fn writing(handle: u64) -> Writing {
     use std::sync::atomic::{Ordering, fence};
     let stripe = stripe(handle);
@@ -1289,12 +1130,6 @@ pub(crate) fn writing(handle: u64) -> Writing {
 }
 
 /// Spin iterations in [`read_record`] before sleeping 1 ms.
-///
-/// 32 spins (~1 us) caused command-list recording threads to hit 1 ms sleeps
-/// on ordinary, unpreempted writes to other slots in the same stripe, producing
-/// periodic 50-100 ms frame-time spikes on Windows (first measured in #923).
-/// 2048 spins (~tens of us) lets normal writers finish without sleeping while
-/// still backing off to 1 ms when a writer is genuinely preempted.
 const READ_SPINS: u32 = 2048;
 
 /// The first `N` words of the record at `handle` (3: tag, index,
@@ -1361,11 +1196,6 @@ fn read_words<const N: usize>(handle: u64) -> [u32; N] {
 
 /// Diagnostics, per frame: record reads that read again for a write of the
 /// layer's under way in their stripe ([`read_record`]); records of texture
-/// events written ([`event_record`]), and of them those that waited for a
-/// making of their slot; ends of a linger refused at the null because the
-/// slot was held, shown or made again since (`host::HostHeap::unmake_shown`);
-/// slots made again whatever their record ([`remake`]), and of them those
-/// kept on what they showed (`host::HostHeap::remake`).
 #[cfg(feature = "diagnostics")]
 pub(crate) static RECORDS: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
 #[cfg(feature = "diagnostics")]
@@ -1396,10 +1226,6 @@ pub(crate) fn records_line(frames: f64) {
 
 /// Table entries whose view a release ended ([`forget`]): the last
 /// [`ENDED_LOG`] of them as (count after it, entry), and in [`ENDED_COUNT`]
-/// how many there were. For what keeps, from one frame to the next, what a
-/// slot's view reads without a draw naming the slot (`crate::draw`'s pass
-/// over the buffer views shaders pick by index): it hears of a release
-/// here. A table's entry hears of it at once (`stage::forgot`).
 static ENDED: std::sync::Mutex<std::collections::VecDeque<(u64, u32)>> =
     std::sync::Mutex::new(std::collections::VecDeque::new());
 static ENDED_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1619,13 +1445,6 @@ pub(crate) fn placed_address(i: u32, generation: u32) -> Option<u64> {
 
 /// A view's record as [`write_words`] wrote it into its 32-byte slot: the
 /// words `i` and `generation`, and the five after them. Those carry the
-/// staging slot of the host view of a view of per-frame memory, made when
-/// the title made the view, or the address and length of the bytes of the
-/// fed heap such a view reads (no host view made), or the entry of a shader
-/// view of a placed texture or a mip handle (`stage::carry`), for a bind to
-/// name without a lookup; zero for any other view. The title's table fill copies a slot's
-/// 32 bytes whole (`descriptor_table_fill`) and its device calls copy slots
-/// whole ([`copy_simple`]); bytes 12 to 32 are the layer's alone.
 #[derive(Clone, Copy)]
 pub(crate) struct Record {
     pub(crate) i: u32,
@@ -1741,18 +1560,6 @@ pub(crate) fn write_mip_view(handle: u64, view: View) {
 
 /// The record of a texture event's `view` (a placed texture of
 /// `crate::texevents`, [`create_placed_srv`], or a view of a mip handle,
-/// [`write_mip_view`]) written at the title slot `handle`, its slot made at
-/// the next drain after the texture's copies.
-///
-/// The record is the slot's own (`crate::texevents::slot_writing`): a
-/// making judges a record of the registry by whether it is the slot's own
-/// or copied into it (`crate::texevents::hold`), and so the record it reads
-/// and the slot's own record it compares with must be of one time. Every
-/// making holds its host heap's lock over the slot's records
-/// (`host::HostHeap::mirror_by`) from its read of the record to the end of
-/// its judgement; the record and its note as the slot's own are written
-/// under that lock ([`apart_from_makings`]), so a making reads both before
-/// the write or both after it.
 fn event_record(handle: u64, view: View) {
     let host = view.clone();
     let [i, generation] = words_for(view);
@@ -1768,10 +1575,6 @@ fn event_record(handle: u64, view: View) {
 
 /// Runs `f`, a write at `handle`, while no making of the slot's host slot
 /// runs: under its host heap's lock over the slots' records
-/// (`host::HostHeap::apart`), or, before the host heap is made, under the
-/// lock its making replays the slots written by then under ([`Heap::host`]).
-/// `f` may take the texture registry's lock (after those, as every making
-/// does) and no lock of this module's.
 fn apart_from_makings<R>(handle: u64, f: impl FnOnce() -> R) -> R {
     let Some((heap, index)) = shader_slot(handle) else {
         return f();
@@ -1808,8 +1611,6 @@ pub(crate) extern "system" fn create_placed_uav(
 
 /// [`record`] of a view of placed memory: a view of per-frame memory has
 /// its host view made now, by the calling thread, and its record carries
-/// the slot, or it reads bytes of the fed heap and its record carries their
-/// place ([`Record::carried`], `stage::carry`).
 fn placed_record(handle: u64, view: View) {
     if handle == 0 {
         return;
@@ -1820,11 +1621,6 @@ fn placed_record(handle: u64, view: View) {
     write_words(handle, i, generation, Some(carried));
     // With the padding normalized ([`normalize_placed_desc`]) a view of a
     // texture placed where one of the same shape was gets the record that
-    // view had, so the slot would be taken for unchanged and keep the old
-    // texture's copy, which the old texture's release then makes null (black
-    // squares until something makes the slot again, seen at load-in). The
-    // title's create always makes the slot, as every create did when the
-    // padding made each record new.
     if let Some((heap, index)) = shader_slot(handle)
         && let Some(Some(host)) = heap.host.get()
     {
@@ -1965,8 +1761,6 @@ pub(crate) extern "system" fn create_heap(
     let placement = unsafe { desc_ptr.add(1).cast::<Placement>().read_unaligned() };
     // shortcut: a placement is recognised by its size matching the count,
     // since the plain and extended descriptions share the slot and the
-    // interface version; find the flag that tells them apart if a title
-    // trips over this.
     let placed = placement.address != 0 && placement.size == size;
     tracing::debug!(?desc, placed, "descriptor heap: created");
     let (start, memory) = if placed {

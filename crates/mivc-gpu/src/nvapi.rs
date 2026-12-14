@@ -1,14 +1,4 @@
 //! NVIDIA NVAPI CPU-Visible VRAM (CVV) heaps for cards without D3D12 GPU upload heaps.
-//!
-//! `D3D12_FEATURE_DATA_D3D12_OPTIONS16::GPUUploadHeapSupported` requires WDDM 3.2 (Windows 11 24H2)
-//! on Ampere+ (RTX 30/40/50) and is always reported as `false` on Turing (RTX 20), even when the
-//! PCIe BAR1 / Resizable BAR aperture exceeds 256 MiB. NVAPI CVV (`NvAPI_D3D12_CreateHeap2` with
-//! `NV_D3D12_HEAP_FLAG_CPUVISIBLE_VIDMEM = 1`, available since driver R465) provides an
-//! independent CPU-visible VRAM path for those NVIDIA configurations.
-//!
-//! Opt-in via the F10 menu (`nvapi_cvv = on` in `settings.ini`, takes effect on next start) or
-//! `MIVC_CVV=1` (off by default; when off, `nvapi64.dll` is not loaded and default behaviour is
-//! unchanged).
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
