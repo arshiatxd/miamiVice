@@ -218,6 +218,23 @@ pub(crate) fn host_lists_of<'a>(this: This) -> Vec<&'a crate::host::HostList> {
     list.earlier.iter().map(|p| &p.host).chain(list.host.as_ref()).collect()
 }
 
+/// Lightweight RAII nanosecond accumulator flushed into `RecordList` sub-buckets once per close.
+struct RecordTimer(usize, std::time::Instant);
+
+impl RecordTimer {
+    #[inline]
+    fn start(bucket: usize) -> Self {
+        Self(bucket, std::time::Instant::now())
+    }
+}
+
+impl Drop for RecordTimer {
+    #[inline]
+    fn drop(&mut self) {
+        crate::host::add_record_ns(self.0, self.1.elapsed().as_nanos() as u64);
+    }
+}
+
 /// Runs `f` on the host list and draw state of the title's list `this`, if it is one of
 /// ours (its function table is ours) and has a host list: for work of the layer's that a
 /// hooked call of the title records in the middle of the list (`crate::rt`).
@@ -225,6 +242,7 @@ pub(crate) fn with_recording<R>(
     this: This,
     f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State) -> R,
 ) -> Option<R> {
+    let _rt = RecordTimer::start(crate::host::RL_DISPATCH_RT);
     if this.is_null() {
         return None;
     }
@@ -922,6 +940,7 @@ extern "system" fn close(this: This) -> HRESULT {
             crate::host::note_list_record_us(crate::host::now_us().saturating_sub(started - 1));
         }
     }
+    crate::host::flush_record_buckets();
     if let Some(host) = host_list(this) {
         host.close();
     }
@@ -1127,25 +1146,43 @@ const UAV_BARRIER: Barrier = Barrier {
 /// Returns the console's barrier "actions" (none).
 extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> u32 {
     let _zone = mivc_tracy::zone_fine!("list: barrier");
+    let _bt = RecordTimer::start(crate::host::RL_DRAW_BARRIER);
     if let Some(list) = host_list(this)
         && !barriers.is_null()
     {
         // SAFETY: the title passes `count` barriers.
         let barriers = unsafe { std::slice::from_raw_parts(barriers, count as usize) };
-        let mut host: Vec<Barrier> = barriers
-            .iter()
-            .filter_map(|b| host_barrier(list, b))
-            .collect();
+        let mut inline = [UAV_BARRIER; 16];
+        let mut inline_len = 0usize;
+        let mut spilled: Vec<Barrier> = Vec::new();
+        let mut push_host = |b: Barrier| {
+            if spilled.is_empty() && inline_len < inline.len() {
+                inline[inline_len] = b;
+                inline_len += 1;
+            } else {
+                if spilled.is_empty() {
+                    spilled.reserve(inline_len + 8);
+                    spilled.extend_from_slice(&inline[..inline_len]);
+                }
+                spilled.push(b);
+            }
+        };
+        for b in barriers {
+            if let Some(mapped) = host_barrier(list, b) {
+                push_host(mapped);
+            }
+        }
         // Buffers have host copies, not resources the barrier can name:
         // a barrier on one waits for every shader write before it.
         if barriers.iter().any(|b| {
             b.kind != 1 && !b.first.is_null() && crate::resource::buffer_bytes(b.first).is_some()
         }) {
-            host.push(UAV_BARRIER);
+            push_host(UAV_BARRIER);
             #[cfg(feature = "diagnostics")]
             crate::copystat::add(crate::copystat::C::WaitsForBuffers, 1);
         }
-        if !host.is_empty() {
+        let host_slice: &[Barrier] = if spilled.is_empty() { &inline[..inline_len] } else { &spilled };
+        if !host_slice.is_empty() {
             list.noted_barrier();
             #[cfg(feature = "diagnostics")]
             crate::barriers::other_barrier(list);
@@ -1155,8 +1192,8 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
             // released through this slice.
             let host = unsafe {
                 std::slice::from_raw_parts(
-                    host.as_ptr().cast::<D3D12_RESOURCE_BARRIER>(),
-                    host.len(),
+                    host_slice.as_ptr().cast::<D3D12_RESOURCE_BARRIER>(),
+                    host_slice.len(),
                 )
             };
             // SAFETY: an open list and live resources.
@@ -1296,6 +1333,7 @@ extern "system" fn copy_buffer_region(
     len: u64,
 ) {
     let _zone = mivc_tracy::zone_fine!("list: copy buffer region");
+    let _bt = RecordTimer::start(crate::host::RL_COPY_OPS);
     if let Some(list) = host_list(this)
         && let Some(to) = buffer_range(dst, dst_offset, len)
         && let Some(from) = buffer_range(src, src_offset, len)
@@ -1322,6 +1360,7 @@ fn unlike(dst: This, src: This) -> bool {
 
 extern "system" fn copy_resource(this: This, dst: This, src: This) {
     let _zone = mivc_tracy::zone_fine!("list: copy resource");
+    let _bt = RecordTimer::start(crate::host::RL_COPY_OPS);
     let Some(list) = host_list(this) else {
         return;
     };
@@ -1381,6 +1420,7 @@ extern "system" fn copy_texture_region(
     source_box: *const [u32; 6],
 ) {
     let _zone = mivc_tracy::zone_fine!("list: copy texture region");
+    let _bt = RecordTimer::start(crate::host::RL_COPY_OPS);
     use windows::Win32::Graphics::Direct3D12::{D3D12_BOX, D3D12_TEXTURE_COPY_LOCATION};
     use windows::core::Interface;
     const FOOTPRINT: u32 = 1;
@@ -1789,6 +1829,7 @@ extern "system" fn resolve(
     format: u32,
 ) {
     let _zone = mivc_tracy::zone_fine!("list: resolve");
+    let _bt = RecordTimer::start(crate::host::RL_COPY_OPS);
     if let Some(list) = host_list(this)
         && let (Some(to), Some(from)) = (
             crate::resource::host_resource(dst),
@@ -1855,6 +1896,7 @@ extern "system" fn clear_rtv(
     rects: *const Rect,
 ) {
     let _zone = mivc_tracy::zone_fine!("list: clear");
+    let _bt = RecordTimer::start(crate::host::RL_COPY_OPS);
     let (Some(list), Some(record)) = (host_list(this), crate::descriptor::rtv_record(handle))
     else {
         return;
@@ -1905,6 +1947,7 @@ extern "system" fn clear_dsv(
     rects: *const Rect,
 ) {
     let _zone = mivc_tracy::zone_fine!("list: clear");
+    let _bt = RecordTimer::start(crate::host::RL_COPY_OPS);
     use windows::Win32::Graphics::Direct3D12::D3D12_CLEAR_FLAGS;
     let (Some(list), Some(record)) = (host_list(this), crate::descriptor::dsv_record(handle))
     else {
@@ -1950,6 +1993,7 @@ extern "system" fn clear_dsv(
 /// are title memory, copied at submission like buffer copies (if mapped).
 extern "system" fn copy_memory(this: This, dst: u64, src: u64, len: u64, _flags: u32) {
     let _zone = mivc_tracy::zone_fine!("list: copy memory");
+    let _bt = RecordTimer::start(crate::host::RL_COPY_OPS);
     if let Some(list) = host_list(this)
         && dst != 0
         && src != 0
@@ -2209,6 +2253,7 @@ mod state {
     }
 
     pub(super) extern "system" fn topology(this: This, topology: u32) {
+        let _bt = super::RecordTimer::start(crate::host::RL_STATE_SET);
         with_state(this, |list, s| s.set_topology(list, topology));
     }
     pub(super) extern "system" fn viewports(
@@ -2216,40 +2261,50 @@ mod state {
         count: u32,
         viewports: *const D3D12_VIEWPORT,
     ) {
+        let _bt = super::RecordTimer::start(crate::host::RL_STATE_SET);
         // (Through the draw state, which keeps them for the host list
         // that continues this one after a cut: `State::replay`.)
         with_state(this, |list, s| s.set_viewports(list, items(viewports, count)));
     }
     pub(super) extern "system" fn scissors(this: This, count: u32, rects: *const RECT) {
+        let _bt = super::RecordTimer::start(crate::host::RL_STATE_SET);
         with_state(this, |list, s| s.set_scissors(list, items(rects, count)));
     }
     pub(super) extern "system" fn blend_factor(this: This, factor: *const [f32; 4]) {
+        let _bt = super::RecordTimer::start(crate::host::RL_STATE_SET);
         with_state(this, |list, s| {
             // SAFETY: the title passes four floats or null.
             s.set_blend_factor(list, unsafe { factor.as_ref() })
         });
     }
     pub(super) extern "system" fn stencil_ref(this: This, reference: u32) {
+        let _bt = super::RecordTimer::start(crate::host::RL_STATE_SET);
         with_state(this, |list, s| s.set_stencil_ref(list, reference));
     }
     pub(super) extern "system" fn depth_bounds(this: This, min: f32, max: f32) {
+        let _bt = super::RecordTimer::start(crate::host::RL_STATE_SET);
         with_state(this, |list, s| s.set_depth_bounds(list, min, max));
     }
     pub(super) extern "system" fn quad_mask(this: This, mask: u64) {
+        let _bt = super::RecordTimer::start(crate::host::RL_STATE_SET);
         with_state(this, |_, s| s.set_quad_mask(mask));
     }
     pub(super) extern "system" fn heaps(this: This, count: u32, heaps: *const This) {
+        let _bt = super::RecordTimer::start(crate::host::RL_STATE_SET);
         with_state(this, |_, s| s.set_heaps(items(heaps, count)));
     }
     pub(super) extern "system" fn compute_table(this: This, slot: u32, handle: u64) {
         let _zone = mivc_tracy::zone_fine!("list: table");
+        let _bt = super::RecordTimer::start(crate::host::RL_STATE_SET);
         with_state(this, |_, s| s.set_table(true, slot, handle));
     }
     pub(super) extern "system" fn graphics_table(this: This, slot: u32, handle: u64) {
         let _zone = mivc_tracy::zone_fine!("list: table");
+        let _bt = super::RecordTimer::start(crate::host::RL_STATE_SET);
         with_state(this, |_, s| s.set_table(false, slot, handle));
     }
     pub(super) extern "system" fn compute_constant(this: This, slot: u32, value: u32, offset: u32) {
+        let _bt = super::RecordTimer::start(crate::host::RL_STATE_SET);
         with_state(this, |_, s| s.set_constants(true, slot, &[value], offset));
     }
     pub(super) extern "system" fn graphics_constant(
@@ -2258,6 +2313,7 @@ mod state {
         value: u32,
         offset: u32,
     ) {
+        let _bt = super::RecordTimer::start(crate::host::RL_STATE_SET);
         with_state(this, |_, s| s.set_constants(false, slot, &[value], offset));
     }
     pub(super) extern "system" fn compute_constants(
@@ -2268,6 +2324,7 @@ mod state {
         offset: u32,
     ) {
         let _zone = mivc_tracy::zone_fine!("list: constants");
+        let _bt = super::RecordTimer::start(crate::host::RL_STATE_SET);
         with_state(this, |_, s| {
             s.set_constants(true, slot, items(values, count), offset)
         });
@@ -2280,6 +2337,7 @@ mod state {
         offset: u32,
     ) {
         let _zone = mivc_tracy::zone_fine!("list: constants");
+        let _bt = super::RecordTimer::start(crate::host::RL_STATE_SET);
         with_state(this, |_, s| {
             s.set_constants(false, slot, items(values, count), offset)
         });
@@ -2287,12 +2345,14 @@ mod state {
     /// Root constant buffer, shader resource and unordered access views.
     pub(super) extern "system" fn compute_view(this: This, slot: u32, address: u64) {
         let _zone = mivc_tracy::zone_fine!("list: root view");
+        let _bt = super::RecordTimer::start(crate::host::RL_STATE_SET);
         #[cfg(feature = "diagnostics")]
         crate::writers::view(true, slot, address, false);
         with_state(this, |_, s| s.set_view(true, slot, address, 0));
     }
     pub(super) extern "system" fn graphics_view(this: This, slot: u32, address: u64) {
         let _zone = mivc_tracy::zone_fine!("list: root view");
+        let _bt = super::RecordTimer::start(crate::host::RL_STATE_SET);
         #[cfg(feature = "diagnostics")]
         crate::writers::view(false, slot, address, false);
         with_state(this, |_, s| s.set_view(false, slot, address, 0));
@@ -2317,26 +2377,31 @@ mod state {
     /// for a shader resource view (`crate::rootsize`).
     pub(super) extern "system" fn compute_srv(this: This, slot: u32, address: u64) {
         let _zone = mivc_tracy::zone_fine!("list: root view");
+        let _bt = super::RecordTimer::start(crate::host::RL_STATE_SET);
         let size = root_size(true, false, slot, address);
         with_state(this, |_, s| s.set_view(true, slot, address, size));
     }
     pub(super) extern "system" fn graphics_srv(this: This, slot: u32, address: u64) {
         let _zone = mivc_tracy::zone_fine!("list: root view");
+        let _bt = super::RecordTimer::start(crate::host::RL_STATE_SET);
         let size = root_size(false, false, slot, address);
         with_state(this, |_, s| s.set_view(false, slot, address, size));
     }
     pub(super) extern "system" fn compute_uav(this: This, slot: u32, address: u64) {
         let _zone = mivc_tracy::zone_fine!("list: root view");
+        let _bt = super::RecordTimer::start(crate::host::RL_STATE_SET);
         let size = root_size(true, true, slot, address);
         with_state(this, |_, s| s.set_view(true, slot, address, size));
     }
     pub(super) extern "system" fn graphics_uav(this: This, slot: u32, address: u64) {
         let _zone = mivc_tracy::zone_fine!("list: root view");
+        let _bt = super::RecordTimer::start(crate::host::RL_STATE_SET);
         let size = root_size(false, true, slot, address);
         with_state(this, |_, s| s.set_view(false, slot, address, size));
     }
     pub(super) extern "system" fn index_buffer(this: This, view: *const IndexView) {
         let _zone = mivc_tracy::zone_fine!("list: index buffer");
+        let _bt = super::RecordTimer::start(crate::host::RL_STATE_SET);
         // SAFETY: the title passes a view or null.
         with_state(this, |_, s| s.set_index_buffer(unsafe { view.as_ref() }));
     }
@@ -2347,6 +2412,7 @@ mod state {
         views: *const VertexView,
     ) {
         let _zone = mivc_tracy::zone_fine!("list: vertex buffers");
+        let _bt = super::RecordTimer::start(crate::host::RL_STATE_SET);
         with_state(this, |_, s| {
             if views.is_null() {
                 s.clear_vertex_buffers(start, count);
@@ -2703,6 +2769,7 @@ extern "system" fn wait_value64(
 /// which are in the layouts the title states (`crate::barriers`).
 extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
     let _zone = mivc_tracy::zone_fine!("list: barrier groups");
+    let _bt = RecordTimer::start(crate::host::RL_DRAW_BARRIER);
     // Diagnostics: counted.
     #[cfg(feature = "diagnostics")]
     if count > 0 {

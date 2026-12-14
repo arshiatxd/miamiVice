@@ -406,6 +406,7 @@ pub(crate) struct State {
     /// descriptors since.
     target_views: Vec<crate::descriptor::RtvRecord>,
     depth_view: Option<crate::descriptor::RtvRecord>,
+    depth_unordered: bool,
     host_targets_valid: bool,
     host_target_ptrs: Vec<usize>,
     host_depth_ptr: usize,
@@ -2289,6 +2290,7 @@ impl State {
             targets_set,
             target_views,
             depth_view,
+            depth_unordered,
             host_targets_valid,
             host_target_ptrs,
             host_depth_ptr,
@@ -2361,6 +2363,7 @@ impl State {
         *targets_set = false;
         target_views.reuse();
         *depth_view = None;
+        *depth_unordered = false;
         *host_targets_valid = false;
         host_target_ptrs.reuse();
         *host_depth_ptr = 0;
@@ -2771,23 +2774,27 @@ impl State {
         if crate::host::host().is_none() {
             return;
         }
-        let new_depth_view = crate::descriptor::dsv_record(depth);
-        let unordered_depth = new_depth_view
-            .is_some_and(|record| crate::resource::depth_and_unordered(record.resource));
-        if !cfg!(feature = "diagnostics")
+        let t_targets = std::time::Instant::now();
+        let same_handles = !cfg!(feature = "diagnostics")
             && crate::perf_flags::opt_state_dedup()
             && self.targets_set
             && self.host_targets_valid
             && self.target_handles.as_slice() == handles
-            && self.depth_handle == depth
+            && self.depth_handle == depth;
+        let new_depth_view = crate::descriptor::dsv_record(depth);
+        if same_handles
             && self.depth_view == new_depth_view
             && self.targets_match(handles, new_depth_view.as_ref())
         {
-            if unordered_depth {
+            if self.depth_unordered {
                 crate::resource::DEPTH_UNORDERED[1].fetch_add(1, Ordering::Relaxed);
             }
+            crate::host::add_record_ns(crate::host::RL_DRAW_TARGETS, t_targets.elapsed().as_nanos() as u64);
             return;
         }
+        let unordered_depth = new_depth_view
+            .is_some_and(|record| crate::resource::depth_and_unordered(record.resource));
+        self.depth_unordered = unordered_depth;
         self.target_handles.clear();
         self.target_handles.extend_from_slice(handles);
         self.depth_handle = depth;
@@ -2807,6 +2814,7 @@ impl State {
             crate::resource::DEPTH_UNORDERED[1].fetch_add(1, Ordering::Relaxed);
         }
         self.targets_viewed(list);
+        crate::host::add_record_ns(crate::host::RL_DRAW_TARGETS, t_targets.elapsed().as_nanos() as u64);
     }
 
     /// The targets the title set last, set on `list`: host views of the
@@ -3193,14 +3201,18 @@ impl State {
 
     /// As [`State::prepare`], for draws (`mesh` false) or mesh dispatches.
     fn prepare_for(&mut self, list: &HostList, indexed: bool, mesh: bool) -> bool {
+        let t_pipe = std::time::Instant::now();
         if crate::pipeline::is_skipped(self.pipeline as This) {
+            crate::host::add_record_ns(crate::host::RL_DRAW_PIPE, t_pipe.elapsed().as_nanos() as u64);
             return false;
         }
         let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+            crate::host::add_record_ns(crate::host::RL_DRAW_PIPE, t_pipe.elapsed().as_nanos() as u64);
             return false;
         };
         if p.compute || p.mesh != mesh {
             once!(mesh, "draw: a draw or mesh dispatch with another kind of pipeline is dropped");
+            crate::host::add_record_ns(crate::host::RL_DRAW_PIPE, t_pipe.elapsed().as_nanos() as u64);
             return false;
         }
         if p.rects && self.topology != RECTANGLES {
@@ -3208,13 +3220,19 @@ impl State {
             once!("rectangle pipeline: drawn with another topology");
         }
         let p = self.quad_pipeline(p);
+        crate::host::add_record_ns(crate::host::RL_DRAW_PIPE, t_pipe.elapsed().as_nanos() as u64);
         if !self.bind(list, p, false) {
             return false;
         }
-        if !self.input_buffers(list, p.slots, indexed) {
+        let t_vb = std::time::Instant::now();
+        let ib_ok = self.input_buffers(list, p.slots, indexed);
+        crate::host::add_record_ns(crate::host::RL_DRAW_VB_IB, t_vb.elapsed().as_nanos() as u64);
+        if !ib_ok {
             return false;
         }
+        let t_targets = std::time::Instant::now();
         self.targets_used(list);
+        crate::host::add_record_ns(crate::host::RL_DRAW_TARGETS, t_targets.elapsed().as_nanos() as u64);
         #[cfg(feature = "diagnostics")]
         {
             use std::hash::{Hash, Hasher};
@@ -3419,6 +3437,7 @@ impl State {
     /// could not be given a view.
     pub(crate) fn bind(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
         let _zone = mivc_tracy::zone_fine!("draw: bind (pipeline, roots, tables)");
+        let t_pipe = std::time::Instant::now();
         // The pass that gave a depth plane what shaders wrote to its twin
         // (`HostList::twin_out`) left the list with state of its own.
         if list.pass_state_left() {
@@ -3477,6 +3496,19 @@ impl State {
                 list.used_pipeline(&p.name);
             }
         }
+        crate::host::add_record_ns(crate::host::RL_DRAW_PIPE, t_pipe.elapsed().as_nanos() as u64);
+        struct DescStagesTimer {
+            start: std::time::Instant,
+            rt_ns: u64,
+        }
+        impl Drop for DescStagesTimer {
+            fn drop(&mut self) {
+                let total = self.start.elapsed().as_nanos() as u64;
+                crate::host::add_record_ns(crate::host::RL_DRAW_DESC, total.saturating_sub(self.rt_ns));
+                crate::host::add_record_ns(crate::host::RL_DISPATCH_RT, self.rt_ns);
+            }
+        }
+        let mut _desc_timer = DescStagesTimer { start: std::time::Instant::now(), rt_ns: 0 };
         for stage in &p.stages {
             let t = stage.translated();
             let plan = &stage.plan;
@@ -3493,8 +3525,13 @@ impl State {
             }
             // Structures it picks from the view heap: kept for the list, or the dispatch is
             // dropped before the host side is ready.
-            if stage.heap_structures && !crate::rt::heap_structures(list, &stage.shader.hash) {
-                return false;
+            if stage.heap_structures {
+                let t_rt = std::time::Instant::now();
+                let ok = crate::rt::heap_structures(list, &stage.shader.hash);
+                _desc_timer.rt_ns += t_rt.elapsed().as_nanos() as u64;
+                if !ok {
+                    return false;
+                }
             }
             // A program that reads title memory by address and traces no host structure walks
             // the console's structures, which nothing builds.
@@ -3598,10 +3635,13 @@ impl State {
                     if srv && mivc_shader::emit::sites::is_rtas_slot(slot) {
                         // Ours: the host top level of the structure view the shader's
                         // query traces (`crate::rt`).
+                        let t_rt = std::time::Instant::now();
                         let k = u32::from(slot - mivc_shader::emit::sites::SLOT_RTAS);
                         let title = plan.structure_user[k as usize]
                             .and_then(|(slot, dword)| self.structure_view_address(compute, slot, dword));
-                        let Some((gpu, array)) = crate::rt::structure(list, title, &stage.shader.hash, k) else {
+                        let got = crate::rt::structure(list, title, &stage.shader.hash, k);
+                        _desc_timer.rt_ns += t_rt.elapsed().as_nanos() as u64;
+                        let Some((gpu, array)) = got else {
                             return false;
                         };
                         // (its instance array, from the same look-up, for `u<SLOT_INSTANCES + k>`)
@@ -4356,7 +4396,9 @@ impl State {
     /// (`DispatchX` with the hardware's `USE_THREAD_DIMENSIONS`), else
     /// thread groups.
     pub(crate) fn dispatch(&mut self, list: &HostList, x: u32, y: u32, z: u32, threads: bool) {
+        let t_pipe = std::time::Instant::now();
         if crate::pipeline::is_skipped(self.pipeline as This) {
+            crate::host::add_record_ns(crate::host::RL_DRAW_PIPE, t_pipe.elapsed().as_nanos() as u64);
             DROPPED.fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "diagnostics")]
             crate::pipeline::note_drop(self.pipeline as This);
@@ -4365,6 +4407,7 @@ impl State {
         // The console's structure builder never runs (`crate::bvh`): reached only with its
         // calls not hooked.
         if crate::pipeline::is_builder(self.pipeline as This) {
+            crate::host::add_record_ns(crate::host::RL_DRAW_PIPE, t_pipe.elapsed().as_nanos() as u64);
             DROPPED.fetch_add(1, Ordering::Relaxed);
             once!("ray-tracing structure builder: a stage of the console's is dispatched (its calls are not hooked), not run");
             #[cfg(feature = "diagnostics")]
@@ -4375,6 +4418,7 @@ impl State {
             return;
         }
         let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+            crate::host::add_record_ns(crate::host::RL_DRAW_PIPE, t_pipe.elapsed().as_nanos() as u64);
             once!(
                 pipeline = format_args!("{:#x}", self.pipeline),
                 "dispatch: dropped, no host pipeline"
@@ -4388,9 +4432,11 @@ impl State {
             return;
         };
         if !p.compute {
+            crate::host::add_record_ns(crate::host::RL_DRAW_PIPE, t_pipe.elapsed().as_nanos() as u64);
             once!("dispatch: dropped, with a graphics pipeline");
             return;
         }
+        crate::host::add_record_ns(crate::host::RL_DRAW_PIPE, t_pipe.elapsed().as_nanos() as u64);
         if !self.bind(list, p, true) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             return;
@@ -4408,6 +4454,7 @@ impl State {
         list.note_program(|| self.program_text("dispatch"));
         #[cfg(feature = "diagnostics")]
         let recorded = self.record_before(list, true, || format!("dispatch {x}x{y}x{z}"));
+        let t_d3d = std::time::Instant::now();
         match group_base(p) {
             Some((param, dword)) if x > crate::indirect::PART => {
                 // More than the host runs in one dimension: in parts.
@@ -4427,6 +4474,7 @@ impl State {
             // SAFETY: an open list with everything set.
             _ => unsafe { list.list.Dispatch(x, y, z) },
         }
+        crate::host::add_record_ns(crate::host::RL_DRAW_D3D, t_d3d.elapsed().as_nanos() as u64);
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
@@ -5241,8 +5289,10 @@ impl State {
             let cells = self.cells_before(list);
             #[cfg(feature = "diagnostics")]
             let recorded = self.record_before(list, false, || format!("mesh {x}"));
+            let t_d3d = std::time::Instant::now();
             // SAFETY: `list7` inherits `ID3D12GraphicsCommandList6` on an open list.
             unsafe { list.list7.DispatchMesh(x, 1, 1) };
+            crate::host::add_record_ns(crate::host::RL_DRAW_D3D, t_d3d.elapsed().as_nanos() as u64);
             #[cfg(feature = "diagnostics")]
             crate::passrec::after(list, recorded);
             #[cfg(feature = "diagnostics")]
@@ -6601,7 +6651,14 @@ impl State {
         // A pipeline with the rectangle geometry stage draws the title's
         // vertices as they are; any other gets its rectangles expanded.
         let rects = self.topology == RECTANGLES && !self.completes_rects();
-        let ran = ready && (!rects || self.rectangles(list, vertices, first));
+        let ran = if ready && rects {
+            let t_vb = std::time::Instant::now();
+            let ok = self.rectangles(list, vertices, first);
+            crate::host::add_record_ns(crate::host::RL_DRAW_VB_IB, t_vb.elapsed().as_nanos() as u64);
+            ok
+        } else {
+            ready
+        };
         if rects {
             // (the expansion set vertex buffers of its own on the host list)
             self.input_vertex = None;
@@ -6624,6 +6681,7 @@ impl State {
             #[cfg(feature = "diagnostics")]
             let recorded =
                 self.record_before(list, false, || format!("draw {count}x{instances} from {from} instance {first_instance}"));
+            let t_d3d = std::time::Instant::now();
             let hud = self.hud_viewport();
             let frontend = hud.or_else(|| if count == 3 && instances == 1 { self.native_frontend_viewport() } else { None });
             if let Some(viewport) = hud { self.set_hud_scissors(list, viewport); }
@@ -6639,6 +6697,7 @@ impl State {
             if frontend.is_some() {
                 viewports(list, &self.viewports);
             }
+            crate::host::add_record_ns(crate::host::RL_DRAW_D3D, t_d3d.elapsed().as_nanos() as u64);
             #[cfg(feature = "diagnostics")]
             crate::passrec::after(list, recorded);
             #[cfg(feature = "diagnostics")]
@@ -6956,6 +7015,7 @@ impl State {
             let recorded = self.record_before(list, false, || {
                 format!("indexed {indices}x{instances} from {first} base {base} instance {first_instance}")
             });
+            let t_d3d = std::time::Instant::now();
             let hud = self.hud_viewport();
             if let Some(viewport) = hud {
                 self.set_hud_scissors(list, viewport);
@@ -6970,6 +7030,7 @@ impl State {
                 scissors(list, &self.scissors);
                 viewports(list, &self.viewports);
             }
+            crate::host::add_record_ns(crate::host::RL_DRAW_D3D, t_d3d.elapsed().as_nanos() as u64);
             #[cfg(feature = "diagnostics")]
             crate::passrec::after(list, recorded);
             #[cfg(feature = "diagnostics")]
@@ -7179,6 +7240,7 @@ impl State {
         let recorded = self.record_before(list, kind == DISPATCH, || {
             format!("indirect kind {kind} max {max} stride {stride} at {arguments:#x}{}", if parts.is_some() { " in parts" } else { "" })
         });
+        let t_d3d = std::time::Instant::now();
         // SAFETY: an open list with everything set; the scratch buffer and
         // host copies are kept alive by the list, and the signature is cached.
         unsafe {
@@ -7201,6 +7263,7 @@ impl State {
                 )
             }
         };
+        crate::host::add_record_ns(crate::host::RL_DRAW_D3D, t_d3d.elapsed().as_nanos() as u64);
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]

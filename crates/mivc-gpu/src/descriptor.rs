@@ -285,6 +285,23 @@ pub(crate) fn structure_view_at(handle: u64) -> Option<u64> {
     view(handle).as_ref().and_then(structure_address)
 }
 
+/// Seqlock counter bumped around any view invalidation in `VIEWS`.
+#[inline]
+pub(crate) fn view_epoch() -> u64 {
+    VIEW_EPOCH.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Reads the 3-word descriptor record header `[tag, i, generation]` at `handle`
+/// (`None` if `tag != VIEW_TAG` or not a non-constant view entry).
+#[inline]
+pub(crate) fn structure_record_key(handle: u64) -> Option<[u32; 2]> {
+    if handle == 0 {
+        return None;
+    }
+    let [tag, i, generation] = read_record::<3>(handle);
+    (tag == VIEW_TAG && generation >> KIND_SHIFT == 0).then_some([i, generation])
+}
+
 /// The title address of the top level a structure view (a shader view of
 /// dimension 11, `D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE`)
 /// names: description words 4 and 5.
@@ -875,7 +892,7 @@ impl Views {
         if current != generation || self.index.get(&view) != Some(&i) {
             return;
         }
-        VIEW_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Release);
+        VIEW_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         self.index.remove(&view);
         self.list[i as usize].1 = ((generation + 1) & GENERATIONS).max(1);
         self.free.push(i);
@@ -1422,7 +1439,7 @@ pub(crate) fn forget(resource: usize) {
     };
     // Under the views' lock, after the generation is changed: a record read
     // after a count names no view this release ended at or before it.
-    VIEW_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Release);
+    VIEW_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     let mut ended = ENDED.lock().unwrap_or_else(|e| e.into_inner());
     for i in entries {
         let (view, generation) = views.list[i as usize].clone();

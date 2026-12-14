@@ -1709,6 +1709,9 @@ struct Shown {
 #[derive(Default)]
 struct Slots {
     by_handle: HashMap<u64, (u64, Option<Shown>)>,
+    /// Verified `(record_key, view_epoch)` per handle so steady RT dispatches
+    /// validate slots lock-free without scanning `SHADER_HEAPS`/`VIEWS`.
+    verified: HashMap<u64, ([u32; 2], u64)>,
     /// By title address, the newest top level whose build has finished: what a slot shows.
     built: HashMap<u64, Shown>,
 }
@@ -1749,6 +1752,7 @@ pub(crate) fn show(handle: u64, title: u64, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> 
     });
     let Some(shown) = shown else {
         H[H_UNREADY].fetch_add(1, Ordering::Relaxed);
+        s.verified.remove(&handle);
         s.by_handle.insert(handle, (title, None));
         return None;
     };
@@ -1766,6 +1770,7 @@ pub(crate) fn show(handle: u64, title: u64, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> 
     crate::shows::wrote(at, None, "as a structure's view");
     let resource = shown.resource.clone();
     // What it showed before goes once the submissions running now have finished.
+    s.verified.remove(&handle);
     if let Some((_, Some(old))) = s.by_handle.insert(handle, (title, Some(shown))) {
         crate::host::retire(old);
     }
@@ -1844,6 +1849,7 @@ impl Drop for Remake {
             let mut s = heap_slots();
             if let Some(s) = s.as_mut() {
                 for h in &stale {
+                    s.verified.remove(h);
                     if let Some((_, Some(old))) = s.by_handle.remove(h) {
                         crate::host::retire(old);
                     }
@@ -1854,6 +1860,44 @@ impl Drop for Remake {
             crate::descriptor::remake(handle, crate::descriptor::host::By::Write);
         }
     }
+}
+
+#[derive(Default)]
+struct HeapStructScratch {
+    verify: Vec<(u64, u64)>,
+    stale: Vec<u64>,
+    unmade: Vec<u64>,
+    titles: Vec<u64>,
+    newly_ok: Vec<(u64, [u32; 2], u64)>,
+}
+
+impl HeapStructScratch {
+    fn clear(&mut self) {
+        self.verify.clear();
+        self.stale.clear();
+        self.unmade.clear();
+        self.titles.clear();
+        self.newly_ok.clear();
+    }
+}
+
+/// Records `s.by_handle` shown structures onto `list` and deduplicates `titles`.
+fn collect_shown_and_titles(list: &HostList, s: &Slots, titles: &mut Vec<u64>) -> usize {
+    let mut shown = 0usize;
+    for (title, now) in s.by_handle.values() {
+        if let Some(now) = now {
+            shown += 1;
+            list.keep(&now.resource);
+            keep_span(list, &now.span);
+            if let Some(holds) = &now.holds {
+                keep_holds(list, holds);
+            }
+        }
+        if !titles.contains(title) {
+            titles.push(*title);
+        }
+    }
+    shown
 }
 
 /// At a bind of a program that picks structures from the view heap (`shader_replace`, a
@@ -1867,57 +1911,98 @@ pub(crate) fn heap_structures(list: &HostList, hash: &str) -> bool {
         return false;
     }
     H[H_DISPATCHES].fetch_add(1, Ordering::Relaxed);
-    // A slot the title wrote with another view since is let go of here.
-    let entries: Vec<(u64, u64)> = heap_slots()
-        .as_ref()
-        .map(|s| s.by_handle.iter().map(|(&h, &(t, _))| (h, t)).collect())
-        .unwrap_or_default();
-    let stale: Vec<u64> = entries
-        .iter()
-        .filter(|&&(h, t)| crate::descriptor::structure_view_at(h) != Some(t))
-        .map(|&(h, _)| h)
-        .collect();
-    let unmade: Vec<u64> = {
-        let mut s = heap_slots();
-        let s = s.get_or_insert_with(Slots::default);
-        for h in &stale {
-            if let Some((_, Some(old))) = s.by_handle.remove(h) {
-                crate::host::retire(old);
-            }
-        }
-        s.by_handle.iter().filter(|(_, (_, now))| now.is_none()).map(|(&h, _)| h).collect()
-    };
-    for handle in unmade {
-        crate::descriptor::remake(handle, crate::descriptor::host::By::Write);
+    thread_local! {
+        static SCRATCH: std::cell::RefCell<HeapStructScratch> = Default::default();
     }
-    let mut titles: Vec<u64> = Vec::new();
     let mut shown = 0usize;
-    if let Some(s) = heap_slots().as_ref() {
-        for (title, now) in s.by_handle.values() {
-            if let Some(now) = now {
-                shown += 1;
-                list.keep(&now.resource);
-                keep_span(list, &now.span);
-                if let Some(holds) = &now.holds {
-                    keep_holds(list, holds);
+    let empty_titles = SCRATCH.with_borrow_mut(|sc| {
+        sc.clear();
+        let epoch_before = crate::descriptor::view_epoch();
+        let fast_epoch_ok = (epoch_before & 1) == 0;
+        let mut fast_done = false;
+        {
+            let slots_guard = heap_slots();
+            if let Some(s) = slots_guard.as_ref() {
+                for (&h, &(t, ref now)) in &s.by_handle {
+                    if now.is_none() {
+                        sc.unmade.push(h);
+                    }
+                    let verified = fast_epoch_ok
+                        && s.verified.get(&h).is_some_and(|&(k, e)| {
+                            e == epoch_before
+                                && crate::descriptor::structure_record_key(h) == Some(k)
+                                && crate::descriptor::view_epoch() == epoch_before
+                        });
+                    if !verified {
+                        sc.verify.push((h, t));
+                    }
                 }
-            }
-            if !titles.contains(title) {
-                titles.push(*title);
+                if sc.verify.is_empty() && sc.unmade.is_empty() {
+                    shown = collect_shown_and_titles(list, s, &mut sc.titles);
+                    fast_done = true;
+                }
+            } else {
+                fast_done = true;
             }
         }
-    }
-    if let Some(m) = map_read().as_ref() {
-        for title in &titles {
-            if let Some(s) = m.get(title).filter(|s| s.top) {
-                list.keep(&s.resource);
-                keep_span(list, &s.span);
-                if let Some(holds) = &s.holds {
-                    keep_holds(list, holds);
+        if !fast_done {
+            // Check descriptor view state outside `HEAP_SLOTS` to preserve lock ordering.
+            let check_epoch = crate::descriptor::view_epoch();
+            let can_cache = (check_epoch & 1) == 0;
+            for &(h, t) in &sc.verify {
+                if crate::descriptor::structure_view_at(h) != Some(t) {
+                    sc.stale.push(h);
+                } else if can_cache
+                    && let Some(key) = crate::descriptor::structure_record_key(h)
+                    && crate::descriptor::view_epoch() == check_epoch
+                {
+                    sc.newly_ok.push((h, key, check_epoch));
+                }
+            }
+            if !sc.stale.is_empty() || !sc.newly_ok.is_empty() {
+                let mut slots_guard = heap_slots();
+                let s = slots_guard.get_or_insert_with(Slots::default);
+                for h in &sc.stale {
+                    s.verified.remove(h);
+                    if let Some((_, Some(old))) = s.by_handle.remove(h) {
+                        crate::host::retire(old);
+                    }
+                }
+                for &(h, key, epoch) in &sc.newly_ok {
+                    if s.by_handle.contains_key(&h) {
+                        s.verified.insert(h, (key, epoch));
+                    }
+                }
+                if sc.unmade.is_empty() {
+                    shown = collect_shown_and_titles(list, s, &mut sc.titles);
+                    fast_done = true;
+                }
+            }
+            if !fast_done {
+                for &handle in &sc.unmade {
+                    crate::descriptor::remake(handle, crate::descriptor::host::By::Write);
+                }
+                if let Some(s) = heap_slots().as_ref() {
+                    shown = collect_shown_and_titles(list, s, &mut sc.titles);
                 }
             }
         }
-    }
+        if !sc.titles.is_empty()
+            && let Some(m) = map_read().as_ref()
+        {
+            for title in &sc.titles {
+                if let Some(s) = m.get(title).filter(|s| s.top) {
+                    list.keep(&s.resource);
+                    keep_span(list, &s.span);
+                    if let Some(holds) = &s.holds {
+                        keep_holds(list, holds);
+                    }
+                }
+            }
+        }
+        false
+    });
+    let _ = empty_titles;
     if shown == 0 {
         H[H_NONE_SHOWN].fetch_add(1, Ordering::Relaxed);
         static ONCE: std::sync::Once = std::sync::Once::new();
