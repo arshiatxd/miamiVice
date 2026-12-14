@@ -54,7 +54,7 @@ MiamiVice is a Windows / DirectX 12 compatibility runtime (`MiamiViceRuntime.exe
 
 ## Quick Start
 
-1. Download `MiamiVice-Setup-v1.1.6.exe` or `MiamiVice-v1.1.6-win64.zip` from [Releases](https://github.com/arshiatxd/miamiVice/releases) and install it, preferably on an SSD.
+1. Download `MiamiVice-Setup-v1.1.7.exe` or `MiamiVice-v1.1.7-win64.zip` from [Releases](https://github.com/arshiatxd/miamiVice/releases) and install it, preferably on an SSD.
 2. Start `MiamiVice.exe`. A short tour shows where everything is.
 3. Click **Play** and pick the folder with `game_scarlett_master.exe`. Cache and save folders go to your fastest SSD unless you choose others.
 4. *(Optional)* In **Performance > Upscaler SDKs**, fetch NVIDIA DLSS, AMD FSR, the Intel XeSS SDK or, on RTX 20/30, dlssg_sm86.
@@ -137,15 +137,16 @@ Windows 10/11 64-bit and a DirectX 12 graphics card are needed on every tier. Th
 
 ## Release Notes
 
-Patch notes for each version are on the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (latest: [v1.1.6 release notes](docs/release-notes/v1.1.6.md), archive in [docs/release-notes](docs/release-notes)).
+Patch notes for each version are on the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (latest: [v1.1.7 release notes](docs/release-notes/v1.1.7.md), archive in [docs/release-notes](docs/release-notes)).
 
-### Verified v1.1.6 Hardware Benchmark (Ryzen 5 3600X 6C/12T · 16 GB RAM · RTX 3080 10 GB · 7200 RPM HDD, 1440p + 4x DLSS FG)
+### Verified v1.1.7 Hardware Benchmark (Ryzen 5 3600X 6C/12T · 16 GB RAM · RTX 3080 10 GB · 7200 RPM HDD, 1440p + 4x DLSS FG)
 
-| Mode (Scale / Preset) | Raw FPS (Median / Mean / Peak) | Prepare Median | Draws / Frame | Visual / Stability Checks |
+| Mode (Scale / Scene) | HUD FPS (Real / Shown · Ratio) | Prepare / `draw_desc` | `p95 delta` / VRAM | Visual / Stability Checks |
 |---|---|---|---|---|
-| DLSS Quality (`0.67`, `1712x960`, Preset K) | `16.75` / `19.03` (peak `31.80`) | `9.80 ms` | `3636 - 3965` | Crisp shadows, zero banding |
-| DLSS Balanced (`0.58`, `1488x832`, Preset K) | `17.10` / `18.94` (peak `32.90`) | `8.80 ms` | `4234 - 4443` | Zero pixelated shadows, stable night & interior |
-| DLSS Performance (`0.50`, `1280x720`, Preset M) | `17.10` / `19.27` (peak `34.80`) | `9.60 ms` | `3645 - 3970` | Clean shadow edges, zero oil-painting banding |
+| DLSS Quality (`0.67`, Daylight) | `17 (66) FPS` (`3.88x`) | `7.3–8.1 ms` / `51.6–54.3 ms` | `33.6–40.8 ms` / `7.36 GB` | Zero stalls (`PipelineWait=0`), clean shadows |
+| DLSS Balanced (`0.58`, Daylight) | `15 (53) FPS` (`3.53x`) | `8.0–9.5 ms` / `55.4–57.5 ms` | `24.4–44.8 ms` / `6.84 GB` | Smooth 4x cadence, zero banding |
+| DLSS Performance (`0.50`, Daylight) | `17 (66) FPS` (`3.88x`) | `7.3–8.5 ms` / `52.4–54.8 ms` | `34.8–41.2 ms` / `7.02 GB` | Crisp edges, `0` errors / `0` spilling |
+| DLSS Quality (`0.67`, Night `23:15` + RT ON) | `17 (65)` / `17 (64) FPS` (`3.76–3.82x`) | `7.8–8.4 ms` / `59.7–61.3 ms` | `44.4–48.3 ms` / `7.01 GB` | Zero Night `20s` stalls, zero RT shadow flicker across 80 frames |
 
 ---
 
