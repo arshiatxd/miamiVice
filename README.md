@@ -156,7 +156,6 @@ MiamiVice builds on the work of these projects and their authors:
 
 **Runtime**
 - [Marvisak/VIctory](https://github.com/Marvisak/VIctory): the original Xbox Series compatibility layer MiamiVice comes from.
-- [larpcity/larp](https://github.com/larpcity/larp): the larp runtime and its fixes.
 - [iceboerg00/larp-amd](https://github.com/iceboerg00/larp-amd): AMD Radeon support and Intel XeSS frame generation.
 - [arshiatxd/Drift-Lift](https://github.com/arshiatxd/Drift-Lift).
 
