@@ -256,364 +256,23 @@ pub(crate) struct CopyRef<'a> {
     pub(crate) len: u64,
 }
 
-#[derive(Default)]
-struct Spans(std::collections::BTreeMap<u64, u64>);
-
-impl Spans {
-    /// Whether one range holds all of `[from, to)`.
-    fn covers(&self, from: u64, to: u64) -> bool {
-        self.0.range(..=from).next_back().is_some_and(|(_, &end)| end >= to)
-    }
-
-    /// Whether a range shares a byte with `[from, to)`.
-    fn meets(&self, from: u64, to: u64) -> bool {
-        self.0.range(..to).next_back().is_some_and(|(_, &end)| end > from)
-    }
-
-    fn add(&mut self, mut from: u64, mut to: u64, scratch: &mut Vec<u64>) {
-        if let Some((&a, &b)) = self.0.range(..=from).next_back()
-            && b >= from
-        {
-            from = a;
-            to = to.max(b);
-        }
-        scratch.clear();
-        scratch.extend(self.0.range(from..=to).map(|(&a, _)| a));
-        for &a in scratch.iter() {
-            if let Some(b) = self.0.remove(&a) {
-                to = to.max(b);
-            }
-        }
-        self.0.insert(from, to);
-    }
-}
-
+mod copy_runs;
 mod copy_stream;
+mod telemetry;
 
-/// The copies `copies` in the order they were taken, as the copy
-/// queue's runs: indices into `copies`, in order. The same bytes are the
-/// same offsets of the same buffer (the destinations are buffers of their
-/// own: no two alias). A copy all of whose bytes later copies write is left
-/// out (those hold later bytes); a copy that writes a byte an earlier copy
-/// of the run writes begins the next run, which the queue runs after it.
-fn copy_runs(copies: &[CopyRef<'_>]) -> Vec<Vec<usize>> {
-    copy_runs_core(copies.len(), |i| {
-        let c = &copies[i];
-        (c.to.as_raw() as usize, c.at, c.len)
-    })
-}
-
-#[derive(Default)]
-struct GenSpans {
-    gen_id: u32,
-    spans: Spans,
-}
-
-// Adapted from CNF-Larp (72dadfb). Prove that each destination is written
-// in ascending, disjoint spans. Different buffers may be interleaved.
-// Bound the scan's per-item work and keep the existing planner for all
-// other cases, including empty and overflowing spans.
-fn ordered_copies(items: &[(usize, u64, u64, u32)]) -> bool {
-    let mut ends = [(0usize, 0u64); 8];
-    let mut used = 0;
-    for &(id, at, end, _) in items {
-        if end <= at || end == u64::MAX {
-            return false;
-        }
-        if let Some((_, last)) = ends[..used].iter_mut().find(|(key, _)| *key == id) {
-            if at < *last {
-                return false;
-            }
-            *last = end;
-        } else {
-            if used == ends.len() {
-                return false;
-            }
-            ends[used] = (id, end);
-            used += 1;
-        }
-    }
-    true
-}
-
-fn copy_runs_core(n: usize, get: impl Fn(usize) -> (usize, u64, u64)) -> Vec<Vec<usize>> {
-    if n == 0 {
-        return Vec::new();
-    }
-    if n == 1 {
-        return vec![vec![0]];
-    }
-    thread_local! {
-        static COPY_RUNS_SCRATCH: std::cell::RefCell<(
-            Vec<(usize, u64, u64, u32)>,
-            Vec<u8>,
-            Spans,
-            FastMap<usize, GenSpans>,
-            Vec<u64>,
-            u32,
-        )> = std::cell::RefCell::new((
-            Vec::new(),
-            Vec::new(),
-            Spans::default(),
-            FastMap::default(),
-            Vec::new(),
-            0,
-        ));
-    }
-    COPY_RUNS_SCRATCH.with(|cell| {
-        let (items, state, cluster_spans, run_map, scratch, gen_ctr) = &mut *cell.borrow_mut();
-        items.clear();
-        if items.capacity() < n {
-            items.reserve(n - items.capacity());
-        }
-        let mut any_zero = false;
-        for i in 0..n {
-            let (to, at, len) = get(i);
-            if len == 0 {
-                any_zero = true;
-            }
-            items.push((to, at, at.saturating_add(len), i as u32));
-        }
-        if n >= 16 && ordered_copies(items) {
-            return vec![(0..n).collect()];
-        }
-        // Sort by (buffer, start offset) so overlapping intervals on the same
-        // buffer are contiguous connected components.
-        items.sort_unstable_by_key(|&(to, at, _, _)| (to, at));
-
-        // 0 = dropped (covered by later copies), 1 = kept & disjoint, 2 = kept & clustered.
-        state.clear();
-        state.resize(n, 1);
-        let mut any_clustered = false;
-        let mut kept_count = n;
-
-        let mut start = 0usize;
-        while start < n {
-            let to = items[start].0;
-            let mut max_end = items[start].2;
-            let mut end = start + 1;
-            while end < n && items[end].0 == to {
-                let cur_at = items[end].1;
-                if cur_at < max_end || (any_zero && cur_at <= max_end) {
-                    if items[end].2 > max_end {
-                        max_end = items[end].2;
-                    }
-                    end += 1;
-                } else {
-                    break;
-                }
-            }
-            let clen = end - start;
-            if clen == 1 {
-                // Singleton: cannot be covered by or conflict with any other copy.
-            } else if clen == 2 && !any_zero {
-                let mut a = items[start];
-                let mut b = items[start + 1];
-                if a.3 > b.3 {
-                    std::mem::swap(&mut a, &mut b);
-                }
-                // `a` is earlier than `b`.
-                if b.1 <= a.1 && b.2 >= a.2 {
-                    state[a.3 as usize] = 0;
-                    kept_count -= 1;
-                    // `b` is now alone in this component; stays `1` (disjoint).
-                } else {
-                    state[a.3 as usize] = 2;
-                    state[b.3 as usize] = 2;
-                    any_clustered = true;
-                }
-            } else {
-                let cluster = &mut items[start..end];
-                cluster.sort_unstable_by(|a, b| b.3.cmp(&a.3));
-                cluster_spans.0.clear();
-                let mut survivors = 0usize;
-                let mut last_survivor = 0usize;
-                for &(_, at, end_at, idx) in cluster.iter() {
-                    if !cluster_spans.covers(at, end_at) {
-                        cluster_spans.add(at, end_at, scratch);
-                        survivors += 1;
-                        last_survivor = idx as usize;
-                    } else {
-                        state[idx as usize] = 0;
-                        kept_count -= 1;
-                    }
-                }
-                if survivors >= 2 {
-                    for &(_, _, _, idx) in cluster.iter() {
-                        if state[idx as usize] != 0 {
-                            state[idx as usize] = 2;
-                        }
-                    }
-                    any_clustered = true;
-                } else if survivors == 1 {
-                    // Only one copy survived in this component: disjoint in pass 2.
-                    state[last_survivor] = 1;
-                }
-            }
-            start = end;
-        }
-
-        if kept_count == 0 {
-            return Vec::new();
-        }
-        if !any_clustered {
-            let mut only = Vec::with_capacity(kept_count);
-            for (i, &st) in state.iter().enumerate() {
-                if st != 0 {
-                    only.push(i);
-                }
-            }
-            return vec![only];
-        }
-
-        // General pass 2: only clustered copies (`state == 2`) touch `run_map`.
-        // Generation tagging avoids freeing `BTreeMap`s on every run split.
-        *gen_ctr = gen_ctr.wrapping_add(1);
-        if *gen_ctr == 0 {
-            run_map.clear();
-            *gen_ctr = 1;
-        }
-        let mut cur_gen = *gen_ctr;
-        let mut runs: Vec<Vec<usize>> = Vec::new();
-        for i in 0..n {
-            let st = state[i];
-            if st == 0 {
-                continue;
-            }
-            if st == 1 {
-                if runs.is_empty() {
-                    runs.push(Vec::new());
-                }
-                runs.last_mut().unwrap().push(i);
-                continue;
-            }
-            let (to, at, len) = get(i);
-            let end_at = at + len;
-            let conflict = runs.is_empty()
-                || run_map
-                    .get(&to)
-                    .is_some_and(|g| g.gen_id == cur_gen && g.spans.meets(at, end_at));
-            if conflict {
-                runs.push(Vec::new());
-                *gen_ctr = gen_ctr.wrapping_add(1);
-                if *gen_ctr == 0 {
-                    run_map.clear();
-                    *gen_ctr = 1;
-                }
-                cur_gen = *gen_ctr;
-            }
-            let entry = run_map.entry(to).or_default();
-            if entry.gen_id != cur_gen {
-                entry.spans.0.clear();
-                entry.gen_id = cur_gen;
-            }
-            entry.spans.add(at, end_at, scratch);
-            runs.last_mut().unwrap().push(i);
-        }
-        if run_map.capacity().saturating_mul(std::mem::size_of::<(usize, GenSpans)>()) > KEEP_BYTES {
-            run_map.clear();
-            run_map.shrink_to_fit();
-        }
-        runs
-    })
-}
-
+use copy_runs::copy_runs;
 #[cfg(test)]
-mod copy_runs_tests {
-    use super::*;
-
-    fn copy_runs_ref(copies: &[(usize, u64, u64)]) -> Vec<Vec<usize>> {
-        if copies.is_empty() {
-            return Vec::new();
-        }
-        if copies.len() == 1 {
-            return vec![vec![0]];
-        }
-        let mut later: std::collections::HashMap<usize, Spans> = std::collections::HashMap::new();
-        let mut kept = vec![false; copies.len()];
-        let mut scratch = Vec::new();
-        for (i, &(to, at, len)) in copies.iter().enumerate().rev() {
-            let later = later.entry(to).or_default();
-            if !later.covers(at, at + len) {
-                kept[i] = true;
-                later.add(at, at + len, &mut scratch);
-            }
-        }
-        let mut runs: Vec<Vec<usize>> = Vec::new();
-        let mut run: std::collections::HashMap<usize, Spans> = std::collections::HashMap::new();
-        for (i, &(to, at, len)) in copies.iter().enumerate().filter(|(i, _)| kept[*i]) {
-            if runs.is_empty() || run.get(&to).is_some_and(|s| s.meets(at, at + len)) {
-                runs.push(Vec::new());
-                run.clear();
-            }
-            run.entry(to).or_default().add(at, at + len, &mut scratch);
-            if let Some(last) = runs.last_mut() {
-                last.push(i);
-            }
-        }
-        runs
-    }
-
-    #[test]
-    fn ordered_copies_preserve_interleaved_destinations_and_reject_ambiguity() {
-        let mut batch: Vec<_> = (0..128u64).map(|i| ((i % 8) as usize, i / 8 * 4, 4)).collect();
-        let check = |batch: &[(usize, u64, u64)], ordered| {
-            let items: Vec<_> = batch.iter().enumerate()
-                .map(|(i, &(id, at, len))| (id, at, at.saturating_add(len), i as u32))
-                .collect();
-            assert_eq!(ordered_copies(&items), ordered);
-            assert_eq!(copy_runs_core(batch.len(), |i| batch[i]), copy_runs_ref(batch));
-        };
-        check(&batch, true);
-        for tail in [(0, 63, 4), (0, 0, 4), (8, 64, 4), (0, 64, 0)] {
-            batch.push(tail);
-            check(&batch, false);
-            batch.pop();
-        }
-        assert!(!ordered_copies(&[(0, u64::MAX - 1, u64::MAX, 0)]));
-    }
-
-    #[test]
-    fn copy_runs_matches_reference_fuzz() {
-        let mut seed: u64 = 0x1234_5678_9ABC_DEF0;
-        let mut next = || -> u64 {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed
-        };
-        let fixed: Vec<Vec<(usize, u64, u64)>> = vec![
-            vec![],
-            vec![(1, 0, 16)],
-            vec![(1, 0, 20), (1, 0, 10), (1, 10, 10)],
-            vec![(1, 5, 10), (1, 0, 10), (1, 10, 10)],
-            vec![(1, 0, 10), (1, 10, 10), (1, 5, 10)],
-            vec![(1, 5, 0), (1, 0, 5), (1, 5, 10)],
-            vec![(1, 0, 5), (1, 5, 0), (1, 5, 10)],
-            vec![(1, 0, 10), (2, 0, 10), (1, 0, 10), (3, 0, 10)],
-        ];
-        for case in &fixed {
-            let expected = copy_runs_ref(case);
-            let actual = copy_runs_core(case.len(), |i| case[i]);
-            assert_eq!(actual, expected, "fixed case failed: {case:?}");
-        }
-        for _ in 0..2000 {
-            let n = (next() % 40) as usize;
-            let bufs = 1 + (next() % 5) as usize;
-            let max_off = 1 + (next() % 64);
-            let mut case = Vec::with_capacity(n);
-            for _ in 0..n {
-                let to = 1 + (next() as usize % bufs);
-                let at = next() % max_off;
-                let len = if next() % 20 == 0 { 0 } else { 1 + (next() % 16) };
-                case.push((to, at, len));
-            }
-            let expected = copy_runs_ref(&case);
-            let actual = copy_runs_core(case.len(), |i| case[i]);
-            assert_eq!(actual, expected, "fuzz case failed: {case:?}");
-        }
-    }
-}
+pub(super) use copy_runs::copy_runs_core;
+pub(crate) use telemetry::{
+    note_list_record_us, note_present_split_us, note_queue_execute_us, note_queue_signal_us,
+    note_queue_wait_us, note_subrender_phases_us, note_title_fence_wait_us, note_title_sleep0,
+    note_title_sleep_us,
+};
+use telemetry::{
+    FRAME_BREAKDOWN_US, SH_BEHIND_Q_US, SH_EXEC_US, SH_PREP_US, SH_READBACK_US,
+    SH_RETIRE_US, SH_SPARSE_US, SH_TAKE_US, SMALL_HEAP_COUNTS, SMALL_HEAP_STAGES, SUBMIT_STAGES,
+    report_submit_stages,
+};
 
 /// The report's line of the copy queue, per frame: copies and
 /// megabytes by [`CopyClass`], lists and fence signals, and the host
@@ -1458,17 +1117,6 @@ pub(crate) fn log_removal_context() {
 static SUBMISSION_US: [std::sync::atomic::AtomicU64; 2] =
     [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
 
-/// Per-stage microsecond accumulators inside [`Host::submit`] plus submission
-/// count (`[14]`) and presented frame count (`[15]`) over the frame window.
-/// Always active with minimal CPU-only overhead (zero GPU queries).
-static SUBMIT_STAGES: [std::sync::atomic::AtomicU64; 16] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 16];
-
-/// Additional CPU frame breakdown accumulators in microseconds:
-/// `[0]` `Host::present` total CPU time (including `dlssfg::present` setup).
-static FRAME_BREAKDOWN_US: [std::sync::atomic::AtomicU64; 2] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
-
 /// Raises the current thread to `THREAD_PRIORITY_HIGHEST` once per thread when
 /// `MIVC_OPT_RECORD_PRIORITY` is enabled, so critical host submission, relay,
 /// and FG pacer threads are never starved by title recording threads.
@@ -1499,60 +1147,6 @@ pub(crate) fn raise_critical_thread_priority() {
             }
         });
     }
-}
-
-fn report_submit_stages(draws: f64) {
-    let timed_card = crate::cardzones::times();
-    if !timed_card && draws < 100.0 {
-        // Drain accumulators between menu windows so spikes don't leak into world play.
-        for s in &SUBMIT_STAGES {
-            s.store(0, Ordering::Relaxed);
-        }
-        for b in &FRAME_BREAKDOWN_US {
-            b.store(0, Ordering::Relaxed);
-        }
-        return;
-    }
-    let frames = SUBMIT_STAGES[15].swap(0, Ordering::Relaxed);
-    let subs = SUBMIT_STAGES[14].swap(0, Ordering::Relaxed);
-    let s: [u64; 14] = std::array::from_fn(|i| SUBMIT_STAGES[i].swap(0, Ordering::Relaxed));
-    let present_us = FRAME_BREAKDOWN_US[0].swap(0, Ordering::Relaxed);
-    let exec_us = FRAME_BREAKDOWN_US[1].swap(0, Ordering::Relaxed);
-    if frames == 0 {
-        return;
-    }
-    let f = frames as f64;
-    let ms = |i: usize| s[i] as f64 / 1000.0 / f;
-    let label = if timed_card { "MIVC_CARD_TIMES" } else { "cpu" };
-    tracing::info!(
-        "submissions in detail ({label}), per frame ({subs:.1} submissions/frame): \
-         lock {s0:.2} ms, plan_blocked {s1:.2}, sweep_begin {s2:.2}, ask_once {s3:.2}, \
-         steps {s4:.2}, preludes {s5:.2}, copyback {s6:.2}, flush {s7:.2}, snapshots {s8:.2}, \
-         texture_send {s9:.2}, small_heap_send {s10:.2}, card_before {s11:.2}, \
-         touch_order {s12:.2}, execute_after {s13:.2}; queue_exec {exec:.2} ms, present {pres:.2} ms",
-        subs = subs as f64 / f,
-        s0 = ms(0),
-        s1 = ms(1),
-        s2 = ms(2),
-        s3 = ms(3),
-        s4 = ms(4),
-        s5 = ms(5),
-        s6 = ms(6),
-        s7 = ms(7),
-        s8 = ms(8),
-        s9 = ms(9),
-        s10 = ms(10),
-        s11 = ms(11),
-        s12 = ms(12),
-        s13 = ms(13),
-        exec = exec_us as f64 / 1000.0 / f,
-        pres = present_us as f64 / 1000.0 / f,
-    );
-}
-
-/// Records `elapsed` into the queue-execute breakdown counter (called from `queue.rs`).
-pub(crate) fn note_queue_execute_us(us: u64) {
-    FRAME_BREAKDOWN_US[1].fetch_add(us, Ordering::Relaxed);
 }
 
 /// After submissions: shader-written ranges compared and copied back into
@@ -7402,9 +6996,11 @@ impl Host {
     /// orders a CPU write into it against that.
     /// Unified path (`MIVC_OPT_COPY_BATCH`): drains disjoint `pieces_send`,
     /// `small_send` (non-readback), and `heapfeed` copies into a single
-    /// `copy_send_refs` submission with zero per-copy COM clones and batched retirement.
-    fn small_and_heap_send(&self, number: u64) {
+    /// `copy_send_refs` submission (or an inlined `DIRECT` command list on `GRAPHICS`
+    /// when `MIVC_OPT_INLINE_COPY` is active and no `Pieces` are present).
+    fn small_and_heap_send(&self, number: u64, allow_inline: bool) -> Option<ID3D12CommandList> {
         let _zone = mivc_tracy::zone!("small_and_heap_send");
+        let t_take = std::time::Instant::now();
         let pieces = crate::pieces::take();
         let owned_all = if crate::shadow::owned_sends_waiting() {
             crate::shadow::owned_sends(number)
@@ -7423,14 +7019,27 @@ impl Host {
         } else {
             None
         };
-        let total = pieces.len() + up.len() + heap.as_ref().map_or(0, |b| b.queued.len());
+        let take_us = t_take.elapsed().as_micros() as u64;
+        if take_us > 0 {
+            SMALL_HEAP_STAGES[SH_TAKE_US].fetch_add(take_us, Ordering::Relaxed);
+        }
+        let heap_len = heap.as_ref().map_or(0, |b| b.queued.len());
+        let total = pieces.len() + up.len() + heap_len;
+        let mut inline_list: Option<ID3D12CommandList> = None;
         if total > 0 {
+            SMALL_HEAP_COUNTS[0].fetch_add(pieces.len() as u64, Ordering::Relaxed);
+            SMALL_HEAP_COUNTS[1].fetch_add(up.len() as u64, Ordering::Relaxed);
+            SMALL_HEAP_COUNTS[2].fetch_add(heap_len as u64, Ordering::Relaxed);
             if !pieces.is_empty() {
+                let t_b = std::time::Instant::now();
                 crate::sparse::send(self);
                 self.copies_behind_tiles();
+                SMALL_HEAP_STAGES[SH_BEHIND_Q_US].fetch_add(t_b.elapsed().as_micros() as u64, Ordering::Relaxed);
             }
             let mut copies: Vec<CopyRef<'_>> = Vec::with_capacity(total);
+            let mut total_bytes: u64 = 0;
             for c in &pieces {
+                total_bytes = total_bytes.saturating_add(c.len);
                 copies.push(CopyRef {
                     class: c.class,
                     to: &c.to,
@@ -7441,6 +7050,7 @@ impl Host {
                 });
             }
             for send in &up {
+                total_bytes = total_bytes.saturating_add(send.len);
                 copies.push(CopyRef {
                     class: if send.copy.uploaded() { CopyClass::Object } else { CopyClass::Taken },
                     to: &send.copy.buffer,
@@ -7452,6 +7062,7 @@ impl Host {
             }
             if let Some(ref heap) = heap {
                 for q in &heap.queued {
+                    total_bytes = total_bytes.saturating_add(q.len);
                     copies.push(CopyRef {
                         class: CopyClass::Heap,
                         to: &heap.buffer,
@@ -7462,8 +7073,19 @@ impl Host {
                     });
                 }
             }
-            self.copy_send_refs(number, &copies);
+            SMALL_HEAP_COUNTS[3].fetch_add(total_bytes, Ordering::Relaxed);
+            let can_inline = allow_inline
+                && pieces.is_empty()
+                && owned.is_empty()
+                && crate::perf_flags::opt_inline_copy();
+            if can_inline {
+                inline_list = self.try_inline_copy_send(number, &copies, &up);
+            }
+            if inline_list.is_none() {
+                self.copy_send_refs(number, &copies);
+            }
             drop(copies);
+            let t_retire = std::time::Instant::now();
             if !pieces.is_empty() {
                 crate::pieces::sent(&pieces);
             }
@@ -7488,13 +7110,21 @@ impl Host {
                     }
                 }
             }
-            if !pieces.is_empty() || !retired_up.is_empty() || !retired_shadows.is_empty() {
+            if inline_list.is_some() {
+                // `keep_small` in `try_inline_copy_send` already holds `retired_shadows` for `number`;
+                // only upload buffers/pieces still need `retire_release`.
+                if !pieces.is_empty() || !retired_up.is_empty() {
+                    retire_release(retired_bytes, (pieces, retired_up));
+                }
+            } else if !pieces.is_empty() || !retired_up.is_empty() || !retired_shadows.is_empty() {
                 retire_release(retired_bytes, (pieces, retired_up, retired_shadows));
             }
+            SMALL_HEAP_STAGES[SH_RETIRE_US].fetch_add(t_retire.elapsed().as_micros() as u64, Ordering::Relaxed);
         }
         if owned.is_empty() {
-            return;
+            return inline_list;
         }
+        let t_rb = std::time::Instant::now();
         self.graphics_send(crate::queues::SEND_READBACK, |t| {
             owned
                 .iter()
@@ -7542,6 +7172,90 @@ impl Host {
             retire_release(retired_bytes, retired_up);
         }
         keep_small(number, (lease, list), held);
+        SMALL_HEAP_STAGES[SH_READBACK_US].fetch_add(t_rb.elapsed().as_micros() as u64, Ordering::Relaxed);
+        inline_list
+    }
+
+    /// Records disjoint non-piece buffer copies (`Object`, `Taken`, `Heap`) into a
+    /// `DIRECT` [`small_list`] and returns the closed list to prepend onto the
+    /// `GRAPHICS` submission, eliminating cross-queue `COPY` fences and WDDM submits.
+    fn try_inline_copy_send(
+        &self,
+        number: u64,
+        copies: &[CopyRef<'_>],
+        up: &[crate::shadow::OwnedSend],
+    ) -> Option<ID3D12CommandList> {
+        let opt = crate::perf_flags::opt_copy_batch();
+        let info = |i: usize| {
+            let c = &copies[i];
+            (c.to.as_raw() as usize, c.from.as_raw() as usize, c.at, c.offset, c.len, c.class as usize)
+        };
+        let t_prep = std::time::Instant::now();
+        let mut runs = copy_stream::prepare(copies.len(), info, || copy_runs(copies));
+        SMALL_HEAP_STAGES[SH_PREP_US].fetch_add(t_prep.elapsed().as_micros() as u64, Ordering::Relaxed);
+        if runs.len() != 1 {
+            return None;
+        }
+        let t_bq = std::time::Instant::now();
+        if !up.is_empty() {
+            self.graphics_send(crate::queues::SEND_READBACK, |t| {
+                up.iter().any(|send| t.names(std::sync::Arc::as_ptr(&send.copy) as usize))
+            });
+        } else {
+            self.sends_made.store(true, Ordering::Relaxed);
+        }
+        SMALL_HEAP_STAGES[SH_BEHIND_Q_US].fetch_add(t_bq.elapsed().as_micros() as u64, Ordering::Relaxed);
+        let t_exec = std::time::Instant::now();
+        let (lease, list) = self.small_list()?;
+        crate::cardzones::layer(&list, true, "layer: inline small & heap buffer copies");
+        let mut local = [0u64; 2 * COPY_CLASSES];
+        let mut seen_dsts: Vec<usize> = Vec::with_capacity(8);
+        let mut barriers: Vec<D3D12_RESOURCE_BARRIER> = Vec::with_capacity(8);
+        // SAFETY: `list` is open on this thread's direct allocator; buffers start in
+        // `COMMON` at this `ExecuteCommandLists` boundary and are explicitly transitioned
+        // back from `COPY_DEST` to `COMMON` before subsequent lists in the batch run.
+        let recorded = unsafe {
+            (|| -> windows::core::Result<ID3D12CommandList> {
+                runs.emit(0, info, opt, |i, len| {
+                    let c = &copies[i];
+                    list.CopyBufferRegion(c.to, c.at, c.from, c.offset, len);
+                    local[2 * c.class as usize] += 1;
+                    local[2 * c.class as usize + 1] += len;
+                    let raw = c.to.as_raw() as usize;
+                    if !seen_dsts.contains(&raw) {
+                        seen_dsts.push(raw);
+                        barriers.push(transition(
+                            c.to,
+                            D3D12_RESOURCE_STATE_COPY_DEST,
+                            D3D12_RESOURCE_STATE_COMMON,
+                        ));
+                    }
+                });
+                if !barriers.is_empty() {
+                    list.ResourceBarrier(&barriers);
+                }
+                crate::cardzones::layer_close(&list);
+                list.Close()?;
+                list.cast()
+            })()
+        };
+        let cmd = match recorded {
+            Ok(cmd) => cmd,
+            Err(e) => {
+                tracing::warn!(error = %e, "inline copy list could not record; falling back to copy queue");
+                return None;
+            }
+        };
+        let held: Vec<_> = up.iter().map(|s| s.copy.clone()).collect();
+        keep_small(number, (lease, list), held);
+        for (idx, val) in local.into_iter().enumerate() {
+            if val != 0 {
+                COPY_COUNTS[idx].fetch_add(val, Ordering::Relaxed);
+            }
+        }
+        SMALL_HEAP_COUNTS[4].fetch_add(1, Ordering::Relaxed);
+        SMALL_HEAP_STAGES[SH_EXEC_US].fetch_add(t_exec.elapsed().as_micros() as u64, Ordering::Relaxed);
+        Some(cmd)
     }
 
     fn small_send(&self, number: u64) {
@@ -7694,16 +7408,21 @@ impl Host {
             let c = &copies[i];
             (c.to.as_raw() as usize, c.from.as_raw() as usize, c.at, c.offset, c.len, c.class as usize)
         };
+        let t_prep = std::time::Instant::now();
         let mut runs = copy_stream::prepare(copies.len(), info, || copy_runs(copies));
+        SMALL_HEAP_STAGES[SH_PREP_US].fetch_add(t_prep.elapsed().as_micros() as u64, Ordering::Relaxed);
         let count = runs.len();
         if count == 0 {
             return;
         }
-        // Behind the host queues' writes (1047): every class but the fed heap,
-        // which no host queue writes ([`Host::copies_behind_queues`]).
-        if copies.iter().any(|c| !matches!(c.class, CopyClass::Heap)) {
+        // Only `Pieces` reserved buffers can have concurrent host-queue shader writes
+        // requiring cross-queue `Signal`/`Wait` before the copy queue writes them.
+        if copies.iter().any(|c| matches!(c.class, CopyClass::Pieces)) {
+            let t_bq = std::time::Instant::now();
             self.copies_behind_queues();
+            SMALL_HEAP_STAGES[SH_BEHIND_Q_US].fetch_add(t_bq.elapsed().as_micros() as u64, Ordering::Relaxed);
         }
+        let t_exec = std::time::Instant::now();
         let mut emit_run = |list: &ID3D12GraphicsCommandList, k: usize, local: &mut [u64; 2 * COPY_CLASSES]| {
             runs.emit(k, info, opt, |i, len| {
                 let c = &copies[i];
@@ -7758,7 +7477,9 @@ impl Host {
                     }
                 }
                 COPY_COUNTS[COPY_LIST_COUNT].fetch_add(1, Ordering::Relaxed);
+                SMALL_HEAP_COUNTS[5].fetch_add(1, Ordering::Relaxed);
                 COPIES_UNSIGNALLED.store(true, Ordering::Relaxed);
+                SMALL_HEAP_STAGES[SH_EXEC_US].fetch_add(t_exec.elapsed().as_micros() as u64, Ordering::Relaxed);
                 return;
             }
             // Reuse the already-open base list for the first fallback run.
@@ -7789,8 +7510,10 @@ impl Host {
                 }
             }
             COPY_COUNTS[COPY_LIST_COUNT].fetch_add(1, Ordering::Relaxed);
+            SMALL_HEAP_COUNTS[5].fetch_add(1, Ordering::Relaxed);
             COPIES_UNSIGNALLED.store(true, Ordering::Relaxed);
         }
+        SMALL_HEAP_STAGES[SH_EXEC_US].fetch_add(t_exec.elapsed().as_micros() as u64, Ordering::Relaxed);
     }
 
     /// Signals [`Host::copy_fence`] once behind any unsignalled copy-queue
@@ -10714,7 +10437,17 @@ impl Host {
         // (`crate::shadow::owned_sends`): up ahead of everything.
         crate::submitzones::to(crate::submitzones::Place::SmallSend);
         if crate::perf_flags::opt_copy_batch() {
-            self.small_and_heap_send(this_submission);
+            if let Some(inline_copy) =
+                self.small_and_heap_send(this_submission, late && queue == crate::queues::GRAPHICS)
+            {
+                lists.insert(0, Some(inline_copy));
+                for f in &mut firsts {
+                    *f += 1;
+                }
+                for e in &mut ends {
+                    *e += 1;
+                }
+            }
         } else {
             if crate::shadow::owned_sends_waiting() {
                 self.small_send(this_submission);
@@ -10729,11 +10462,15 @@ impl Host {
         // Signal the copy fence immediately after all copy uploads for this
         // submission are sent so the copy queue completes and signals
         // concurrently with sparse/card_before/Touch::of prep work.
+        let t_sig = std::time::Instant::now();
         self.signal_copies();
+        SMALL_HEAP_STAGES[SH_EXEC_US].fetch_add(t_sig.elapsed().as_micros() as u64, Ordering::Relaxed);
         // Tile mappings of reserved buffers (`crate::sparse`): the memory of
         // what the lists of this submission and later ones use, on the
         // graphics queue ahead of them.
+        let t_sp = std::time::Instant::now();
         crate::sparse::send(self);
+        SMALL_HEAP_STAGES[SH_SPARSE_US].fetch_add(t_sp.elapsed().as_micros() as u64, Ordering::Relaxed);
         if let Some(prev) = stage_mark.as_mut() {
             let now = std::time::Instant::now();
             SUBMIT_STAGES[10].fetch_add(now.saturating_duration_since(*prev).as_micros() as u64, Ordering::Relaxed);

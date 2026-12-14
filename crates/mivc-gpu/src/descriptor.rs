@@ -875,9 +875,11 @@ impl Views {
         if current != generation || self.index.get(&view) != Some(&i) {
             return;
         }
+        VIEW_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Release);
         self.index.remove(&view);
         self.list[i as usize].1 = ((generation + 1) & GENERATIONS).max(1);
         self.free.push(i);
+        VIEW_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 
     fn entry_made(&mut self, view: View) -> [u32; 2] {
@@ -1016,11 +1018,13 @@ static WAITING: std::sync::Mutex<std::collections::BTreeMap<usize, Vec<u64>>> =
 
 /// Textures given their host copy since [`make_waiting`] last ran.
 static MADE_LATE: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+static HAS_MADE_LATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Textures the title fills and has stated written whose view a slot made
 /// inside a submission's drain was found to hold, with no host copy
 /// ([`stated_late`]): the next submission makes their copies.
 static STATED_LATE: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+static HAS_STATED_LATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// A slot made inside a submission's drain holds a view of `resource`, a
 /// texture the title fills and has stated written, which has no host copy.
@@ -1033,6 +1037,7 @@ static STATED_LATE: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::ne
 /// (`host::HostHeap::mirror_by`).
 pub(crate) fn stated_late(resource: usize) {
     STATED_LATE.lock().unwrap_or_else(|e| e.into_inner()).push(resource);
+    HAS_STATED_LATE.store(true, std::sync::atomic::Ordering::Release);
 }
 
 /// Whether slots wait for the host copy of texture `resource` ([`WAITING`]).
@@ -1081,6 +1086,7 @@ pub(crate) fn texture_made(resource: usize) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push(resource);
+    HAS_MADE_LATE.store(true, std::sync::atomic::Ordering::Release);
 }
 
 /// [`texture_made`] for a copy being made: `publish` (which makes the copy
@@ -1090,6 +1096,7 @@ pub(crate) fn publish_texture_made(resource: usize, publish: impl FnOnce()) {
     let mut made = MADE_LATE.lock().unwrap_or_else(|e| e.into_inner());
     publish();
     made.push(resource);
+    HAS_MADE_LATE.store(true, std::sync::atomic::Ordering::Release);
 }
 
 /// The slot at `handle` was written with a view of texture `resource`,
@@ -1122,9 +1129,14 @@ fn wait_for(resource: usize, handle: u64) {
 pub(crate) fn make_waiting() {
     // The copies a drain left to this submission ([`stated_late`]), first:
     // each making notes its texture made, for the slots below.
-    let stated = std::mem::take(&mut *STATED_LATE.lock().unwrap_or_else(|e| e.into_inner()));
-    for resource in stated {
-        crate::resource::host_copy_stated(resource as This);
+    if HAS_STATED_LATE.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        let stated = std::mem::take(&mut *STATED_LATE.lock().unwrap_or_else(|e| e.into_inner()));
+        for resource in stated {
+            crate::resource::host_copy_stated(resource as This);
+        }
+    }
+    if !HAS_MADE_LATE.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        return;
     }
     let made = std::mem::take(&mut *MADE_LATE.lock().unwrap_or_else(|e| e.into_inner()));
     for resource in made {
@@ -1410,6 +1422,7 @@ pub(crate) fn forget(resource: usize) {
     };
     // Under the views' lock, after the generation is changed: a record read
     // after a count names no view this release ended at or before it.
+    VIEW_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Release);
     let mut ended = ENDED.lock().unwrap_or_else(|e| e.into_inner());
     for i in entries {
         let (view, generation) = views.list[i as usize].clone();
@@ -1433,6 +1446,49 @@ pub(crate) fn forget(resource: usize) {
         // for its generation and finds the new one.
         stage::forgot(i, generation);
     }
+    VIEW_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Release);
+}
+
+// --- Lock-Free Per-Thread View Cache ---
+
+const VIEW_CACHE_SLOTS: usize = 512;
+const VIEW_CACHE_MASK: usize = VIEW_CACHE_SLOTS - 1;
+/// Even when quiescent; odd while `forget()` or `free_ownerless()` is updating `VIEWS.list`.
+static VIEW_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[derive(Clone)]
+struct ViewCacheSlot {
+    stamp: u32,
+    key: u64,
+    view: Option<View>,
+}
+
+struct ViewCache {
+    epoch: u64,
+    stamp: u32,
+    slots: Vec<ViewCacheSlot>,
+}
+
+impl ViewCache {
+    const fn new() -> Self {
+        Self { epoch: u64::MAX, stamp: 1, slots: Vec::new() }
+    }
+
+    fn reset(&mut self, epoch: u64) {
+        self.epoch = epoch;
+        self.stamp = self.stamp.wrapping_add(1);
+        if self.stamp == 0 {
+            self.stamp = 1;
+            for slot in &mut self.slots {
+                slot.stamp = 0;
+                slot.view = None;
+            }
+        }
+    }
+}
+
+thread_local! {
+    static VIEW_CACHE: std::cell::RefCell<ViewCache> = const { std::cell::RefCell::new(ViewCache::new()) };
 }
 
 /// The view the record words `i` and `generation` name: the one they hold
@@ -1440,9 +1496,48 @@ pub(crate) fn forget(resource: usize) {
 fn view_at(i: u32, generation: u32) -> Option<View> {
     match generation >> KIND_SHIFT {
         0 => {
+            use std::sync::atomic::Ordering::{Acquire, Relaxed};
+            let key = u64::from(generation) << 32 | u64::from(i);
+            let idx = (i as usize) & VIEW_CACHE_MASK;
+            let epoch = VIEW_EPOCH.load(Acquire);
+            if (epoch & 1) == 0 {
+                let hit = VIEW_CACHE.with_borrow_mut(|cache| {
+                    if cache.epoch != epoch {
+                        cache.reset(epoch);
+                    }
+                    if cache.slots.is_empty() {
+                        return None;
+                    }
+                    let slot = &cache.slots[idx];
+                    (slot.stamp == cache.stamp && slot.key == key).then(|| slot.view.clone())?
+                });
+                if let Some(view) = hit {
+                    std::sync::atomic::fence(Acquire);
+                    if VIEW_EPOCH.load(Relaxed) == epoch {
+                        return Some(view);
+                    }
+                }
+            }
             let views = VIEWS.read().unwrap_or_else(|e| e.into_inner());
             let (view, current) = views.list.get(i as usize)?;
-            (*current == generation).then(|| view.clone())
+            if *current != generation {
+                return None;
+            }
+            let found = view.clone();
+            let stable_epoch = VIEW_EPOCH.load(Acquire);
+            drop(views);
+            if (stable_epoch & 1) == 0 {
+                VIEW_CACHE.with_borrow_mut(|cache| {
+                    if cache.epoch != stable_epoch {
+                        cache.reset(stable_epoch);
+                    }
+                    if cache.slots.is_empty() {
+                        cache.slots.resize(VIEW_CACHE_SLOTS, ViewCacheSlot { stamp: 0, key: 0, view: None });
+                    }
+                    cache.slots[idx] = ViewCacheSlot { stamp: cache.stamp, key, view: Some(found.clone()) };
+                });
+            }
+            Some(found)
         }
         CONSTANT => Some(constant_of(i, generation)),
         PLACED | MIP => placed_of(i, generation),
@@ -1968,5 +2063,22 @@ mod tests {
         assert_eq!(norm_uav[10], uav[10]);
         assert_eq!(norm_uav[11], uav[11]);
         assert_eq!(&norm_uav[12..], &[0; 4]);
+    }
+
+    #[test]
+    fn view_at_tls_cache_hits_and_invalidates_on_forget() {
+        use super::{KIND_SHIFT, View, forget, view_at, words_for};
+        let resource = 0x5555_0000usize;
+        let view = View::Shader(resource, None);
+        let [i, generation] = words_for(view.clone());
+        assert_eq!(generation >> KIND_SHIFT, 0);
+
+        // First call populates TLS cache; second call hits TLS cache without VIEWS.read().
+        assert_eq!(view_at(i, generation), Some(view.clone()));
+        assert_eq!(view_at(i, generation), Some(view));
+
+        // Releasing the resource bumps VIEW_EPOCH and advances generation -> stale lookup returns None.
+        forget(resource);
+        assert_eq!(view_at(i, generation), None);
     }
 }

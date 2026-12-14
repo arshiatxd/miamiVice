@@ -95,14 +95,17 @@ extern "system" fn fence_wait_detour(obj: *const c_void, expected: u64, desc: *c
             return;
         }
     }
+    let wait_t0 = std::time::Instant::now();
     loop {
         // SAFETY: `addr` is an aligned live fence qword and `observed` is a local u64.
         let woken = unsafe { mivc_hle::wait_on_address(addr as *const c_void, (&raw const observed).cast(), 8, 1) };
         observed = value.load(Ordering::Acquire);
         if observed == u64::MAX {
+            mivc_gpu::framewaits::note_title_fence_wait_us(wait_t0.elapsed().as_micros() as u64);
             return fallback();
         }
         if fence_reached(observed, expected) {
+            mivc_gpu::framewaits::note_title_fence_wait_us(wait_t0.elapsed().as_micros() as u64);
             let hit = if woken { &WAKE_HITS } else { &TIMEOUT_HITS };
             let hits = hit.fetch_add(1, Ordering::Relaxed) + 1;
             if hits == 1 || (hits >= 64 && hits.is_power_of_two()) || hits.is_multiple_of(4096) {

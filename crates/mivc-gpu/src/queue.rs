@@ -791,6 +791,13 @@ extern "system" fn signal(this: This, fence: This, value: u64) -> HRESULT {
     if fence.is_null() {
         return E_INVALIDARG;
     }
+    struct SignalTimer(std::time::Instant);
+    impl Drop for SignalTimer {
+        fn drop(&mut self) {
+            crate::host::note_queue_signal_us(self.0.elapsed().as_micros() as u64);
+        }
+    }
+    let _sig_timer = SignalTimer(std::time::Instant::now());
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Signal);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Signal);
     crate::framewaits::signalled(fence as usize, value);
@@ -817,6 +824,13 @@ extern "system" fn wait(this: This, fence: This, value: u64) -> HRESULT {
     if fence.is_null() {
         return E_INVALIDARG;
     }
+    struct WaitTimer(std::time::Instant);
+    impl Drop for WaitTimer {
+        fn drop(&mut self) {
+            crate::host::note_queue_wait_us(self.0.elapsed().as_micros() as u64);
+        }
+    }
+    let _wait_timer = WaitTimer(std::time::Instant::now());
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Wait);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Wait);
     if !this.is_null() {
@@ -1010,6 +1024,7 @@ extern "system" fn present(
     _parameters: *const u8,
 ) -> HRESULT {
     crate::host::raise_critical_thread_priority();
+    let present_t0 = std::time::Instant::now();
     mivc_tracy::title_thread_name("title: presents");
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Present);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Present);
@@ -1040,7 +1055,9 @@ extern "system" fn present(
     // run's log shows when it happens: "a wait for a memory value was not
     // met at a present" (each wait passed so, the first 16) and "a queue
     // still held a submission at a present" (once).
+    let rel_t0 = std::time::Instant::now();
     release_held_at_present(crate::host::late());
+    let release_us = rel_t0.elapsed().as_micros() as u64;
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
     if cfg!(feature = "diagnostics") && frame.is_power_of_two() {
         let (draws, dispatches) = crate::list::take_counts();
@@ -1125,6 +1142,7 @@ extern "system" fn present(
     }
     // The profiler's frame: from present to present.
     mivc_tracy::frame_mark();
+    crate::host::note_present_split_us(release_us, present_t0.elapsed().as_micros() as u64);
     S_OK
 }
 /// Diagnostics: logs a presented frame that is black after one that was

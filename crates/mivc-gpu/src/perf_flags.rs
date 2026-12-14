@@ -93,6 +93,16 @@ pub(crate) fn opt_shadow_cache() -> bool {
     )
 }
 
+#[inline]
+pub(crate) fn opt_inline_copy() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "MIVC_OPT_INLINE_COPY",
+        "inline non-piece buffer uploads on graphics queue",
+    )
+}
+
 // --- Recording Thread Priority ---
 
 /// `MIVC_OPT_RECORD_PRIORITY` (opt-in, Windows-only): `1`/`on` raises title

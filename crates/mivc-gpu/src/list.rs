@@ -131,6 +131,8 @@ struct List {
     /// The title's waits for earlier work (pipeline sync 0x420) recorded
     /// since its last reset ([`sync_wait`]).
     syncs: std::sync::atomic::AtomicU32,
+    /// `now_us() + 1` when opened (`create` / `reset`), `0` once closed.
+    record_start_us: std::sync::atomic::AtomicU64,
 }
 
 impl Drop for List {
@@ -884,6 +886,7 @@ fn new_list(
         taken: std::sync::atomic::AtomicBool::new(false),
         worked: std::sync::atomic::AtomicBool::new(false),
         syncs: std::sync::atomic::AtomicU32::new(0),
+        record_start_us: std::sync::atomic::AtomicU64::new(crate::host::now_us() + 1),
     });
     object::hand_out(LIST, list, iid, &LIST_IIDS, out)
 }
@@ -912,6 +915,13 @@ extern "system" fn list_type(this: This) -> u32 {
 }
 extern "system" fn close(this: This) -> HRESULT {
     let _zone = mivc_tracy::zone!("list: close");
+    if !this.is_null() {
+        // SAFETY: the title passes one of our lists.
+        let started = unsafe { (*this.cast::<List>()).record_start_us.swap(0, std::sync::atomic::Ordering::Relaxed) };
+        if started != 0 {
+            crate::host::note_list_record_us(crate::host::now_us().saturating_sub(started - 1));
+        }
+    }
     if let Some(host) = host_list(this) {
         host.close();
     }
@@ -940,6 +950,8 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
         list.taken.store(false, std::sync::atomic::Ordering::Relaxed);
         list.worked.store(false, std::sync::atomic::Ordering::Relaxed);
         list.syncs.store(0, std::sync::atomic::Ordering::Relaxed);
+        list.record_start_us
+            .store(crate::host::now_us() + 1, std::sync::atomic::Ordering::Relaxed);
     }
     with_state(this, |host, state| {
         host.reset();

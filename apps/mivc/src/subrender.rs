@@ -497,7 +497,10 @@ extern "system" fn run_phases(list: usize, b: usize, c: usize, d: usize) -> u64 
     });
     // SAFETY: the address the detour stored, of the function's moved start.
     let original: extern "system" fn(usize, usize, usize, usize) -> u64 = unsafe { std::mem::transmute(RUN_PHASES.load(Ordering::Acquire)) };
-    original(list, b, c, d)
+    let t0 = std::time::Instant::now();
+    let result = original(list, b, c, d);
+    mivc_gpu::framewaits::note_subrender_phases_us(t0.elapsed().as_micros() as u64);
+    result
 }
 
 /// The function of `reset` as it was.

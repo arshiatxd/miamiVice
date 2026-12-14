@@ -245,11 +245,26 @@ thread_local! {
     static LAST_SLEEP: Cell<Option<(usize, Instant)>> = const { Cell::new(None) };
 }
 
+pub fn note_subrender_phases_us(us: u64) {
+    crate::host::note_subrender_phases_us(us);
+}
+
+pub fn note_title_fence_wait_us(us: u64) {
+    crate::host::note_title_fence_wait_us(us);
+}
+
 /// The title called `Sleep(ms)` from `at` (the return address's offset in
 /// its image; 0: from below it), and `sleep` makes the call.
 pub fn title_sleep(at: usize, ms: u32, sleep: impl FnOnce()) {
     if !crate::cardzones::times() {
-        return sleep();
+        if ms == 0 {
+            crate::host::note_title_sleep0();
+            return sleep();
+        }
+        let t0 = Instant::now();
+        sleep();
+        crate::host::note_title_sleep_us(t0.elapsed().as_micros() as u64);
+        return;
     }
     let key = at + 1;
     let sums = place(key);
