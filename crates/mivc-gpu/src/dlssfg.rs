@@ -1116,7 +1116,8 @@ fn late_pacer_skips_only_superseded_generated_pictures() {
 }
 
 const MAX_QUEUED_FRAMES: usize = 2;
-const BACKPRESSURE_PRESENT_US: u64 = 4_000;
+const MAX_STALLED_FRAMES: usize = 4;
+const BACKPRESSURE_STALL_US: u64 = 25_000;
 
 /// One generated title frame waiting to be shown by `pacer` on `present_queue`.
 struct PendingFrame {
@@ -2543,21 +2544,32 @@ pub(crate) fn present(
         show_on_swap_presenter(host, swap_chain, &pictures, win, Shown::Kept, Some(gen_value));
         return true;
     }
-    let mut evicted = Vec::new();
-    while p.frames.len() >= MAX_QUEUED_FRAMES {
-        if let Some(oldest) = p.frames.pop_front() {
-            let skipped = if oldest.started {
-                oldest.waiting.iter().filter(|(_, s)| matches!(s, Shown::Generated(_))).count() as u64
+    if p.frames.len() >= MAX_QUEUED_FRAMES {
+        let now = Instant::now();
+        for frame in &mut p.frames {
+            if !frame.started {
+                if frame.each != 0 {
+                    DROPPED.fetch_add(u64::from(frame.each), Relaxed);
+                    LATE.fetch_add(1, Relaxed);
+                    frame.each = 0;
+                }
             } else {
-                u64::from(oldest.each)
-            };
-            if skipped != 0 {
-                DROPPED.fetch_add(skipped, Relaxed);
+                let before = frame.waiting.len();
+                frame.waiting.retain(|(_, s)| *s == Shown::Kept);
+                let skipped = before.saturating_sub(frame.waiting.len()) as u64;
+                if skipped != 0 {
+                    DROPPED.fetch_add(skipped, Relaxed);
+                }
+                if let Some((due, _)) = frame.waiting.front_mut()
+                    && *due > now
+                {
+                    *due = now;
+                    LATE.fetch_add(1, Relaxed);
+                }
             }
-            if !oldest.started || oldest.waiting.iter().any(|(_, s)| *s == Shown::Kept) {
-                LATE.fetch_add(1, Relaxed);
-                evicted.push((oldest.swap_chain, oldest.pictures, oldest.window, oldest.gen_value));
-            }
+        }
+        while p.frames.len() >= MAX_STALLED_FRAMES {
+            let _ = p.frames.pop_front();
         }
     }
     p.frames.push_back(PendingFrame {
@@ -2572,7 +2584,6 @@ pub(crate) fn present(
     drop(presenting);
     wake_pacer();
     WAITING.notify_all();
-    flush_kept_on_swap_presenter(host, evicted);
     true
 }
 
@@ -2631,10 +2642,29 @@ fn smooth_gpu_interval(current: Duration, last_ready: Option<Instant>, now: Inst
     }
 }
 
-/// Returns true when non-tearing `Present` blocked long enough that emitting generated frames would stall gameplay.
-fn should_skip_generated_for_backpressure(last_present_us: u64) -> bool {
-    !crate::host::present_flags().0.eq(&DXGI_PRESENT_ALLOW_TEARING.0)
-        && last_present_us >= BACKPRESSURE_PRESENT_US
+fn should_skip_generated_for_backpressure_with(
+    tearing: bool,
+    last_present_us: u64,
+    queued_frames: usize,
+    gpu_interval: Duration,
+    each: u32,
+) -> bool {
+    if tearing {
+        return false;
+    }
+    let slot_us = (gpu_interval.as_micros() as u64 / u64::from(each.max(1) + 1)).max(8_000);
+    (queued_frames > 1 && last_present_us >= slot_us) || last_present_us >= BACKPRESSURE_STALL_US
+}
+
+/// True when non-tearing swapchain saturation (not a single vblank wait) backs up `Present`.
+fn should_skip_generated_for_backpressure(
+    last_present_us: u64,
+    queued_frames: usize,
+    gpu_interval: Duration,
+    each: u32,
+) -> bool {
+    let tearing = crate::host::present_flags().0 == DXGI_PRESENT_ALLOW_TEARING.0;
+    should_skip_generated_for_backpressure_with(tearing, last_present_us, queued_frames, gpu_interval, each)
 }
 
 /// Builds `Generated(1..each)` + `Kept` schedule spaced by `gpu_interval / (each + 1)`.
@@ -2709,9 +2739,19 @@ fn pacer() {
             let gpu_now = Instant::now();
             p.gpu_interval = smooth_gpu_interval(p.gpu_interval, p.last_gpu_ready.replace(gpu_now), gpu_now);
             let interval = p.gpu_interval;
-            if should_skip_generated_for_backpressure(LAST_PRESENT_US.load(Acquire)) {
+            let queued_frames = p.frames.len();
+            if front.each == 0
+                || should_skip_generated_for_backpressure(
+                    LAST_PRESENT_US.load(Acquire),
+                    queued_frames,
+                    interval,
+                    front.each,
+                )
+            {
                 let done = p.frames.pop_front().unwrap();
-                DROPPED.fetch_add(u64::from(done.each), Relaxed);
+                if done.each != 0 {
+                    DROPPED.fetch_add(u64::from(done.each), Relaxed);
+                }
                 WAITING.notify_all();
                 PACER_SHOWING.store(true, Release);
                 drop(presenting);
@@ -3040,8 +3080,8 @@ impl ForStreamline {
 #[cfg(test)]
 mod pacing_tests {
     use super::{
-        BACKPRESSURE_PRESENT_US, Duration, Instant, Shown, anchor_wait_cap, build_frame_schedule, clamp_step,
-        fence_reached, should_skip_generated_for_backpressure, smooth_gpu_interval,
+        BACKPRESSURE_STALL_US, Duration, Instant, Shown, anchor_wait_cap, build_frame_schedule, clamp_step,
+        fence_reached, should_skip_generated_for_backpressure_with, smooth_gpu_interval,
     };
 
     #[test]
@@ -3130,8 +3170,15 @@ mod pacing_tests {
     }
 
     #[test]
-    fn backpressure_helper_flags_slow_present_without_tearing() {
-        assert!(!should_skip_generated_for_backpressure(BACKPRESSURE_PRESENT_US - 1));
-        assert!(should_skip_generated_for_backpressure(BACKPRESSURE_PRESENT_US));
+    fn backpressure_helper_ignores_normal_vblank_and_flags_saturation() {
+        let interval = Duration::from_micros(33_333);
+        // Normal non-tearing vblank waits (240/144/120/60 Hz) with no backlog stay active.
+        for us in [4_200, 6_950, 8_350, 16_700] {
+            assert!(!should_skip_generated_for_backpressure_with(false, us, 1, interval, 1));
+        }
+        // Queue backlog + slot-exceeding Present or multi-vblank stall triggers skip; tearing stays off.
+        assert!(should_skip_generated_for_backpressure_with(false, 16_700, 2, interval, 1));
+        assert!(should_skip_generated_for_backpressure_with(false, BACKPRESSURE_STALL_US, 1, interval, 1));
+        assert!(!should_skip_generated_for_backpressure_with(true, BACKPRESSURE_STALL_US, 2, interval, 1));
     }
 }
