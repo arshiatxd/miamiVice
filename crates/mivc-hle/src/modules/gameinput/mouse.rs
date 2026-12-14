@@ -2448,6 +2448,7 @@ fn eval_buttons(
     eval_buttons_with_opts(cfg, keys, mb, driving, cinematic, direct_active, false)
 }
 
+#[cfg(test)]
 fn eval_buttons_with_opts(
     cfg: &Bindings,
     keys: &[KeyState],
