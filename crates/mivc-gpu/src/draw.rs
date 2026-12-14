@@ -532,6 +532,45 @@ struct StageTableKey {
     slot: u8,
     table: u64,
     persistent: Option<(u32, u64)>,
+    place: (usize, u64),
+    build_seq: u64,
+}
+
+impl StageTableKey {
+    fn matches(
+        &self,
+        root: Option<&Root>,
+        st: Option<&SlotTable>,
+        persistent: Option<&Built>,
+        writes_now: u64,
+    ) -> bool {
+        if !matches!(root, Some(&Root::Table(t)) if t == self.table) {
+            return false;
+        }
+        let Some(st) = st else {
+            return false;
+        };
+        if st.table != self.table {
+            return false;
+        }
+        match self.persistent {
+            Some((idx, writes)) => {
+                writes_now == writes
+                    && matches!(st.described, Described::Persistent(i) if i == idx)
+                    && persistent.is_some_and(|b| {
+                        b.made && b.owed == 0 && b.build_seq == self.build_seq && (b.chunk, b.offset) == self.place
+                    })
+            }
+            None => {
+                matches!(st.described, Described::Transient(_))
+                    && st.built.made
+                    && !st.built.prior
+                    && st.built.owed == 0
+                    && st.built.build_seq == self.build_seq
+                    && (st.built.chunk, st.built.offset) == self.place
+            }
+        }
+    }
 }
 
 struct CachedStage {
@@ -983,6 +1022,7 @@ struct Built {
     /// the byte offset there.
     chunk: usize,
     offset: u64,
+    build_seq: u64,
     /// A transient table's, for a build from the list of the fill before at this root slot ([`State::stand`]):
     /// whether a list stood here when the fill now bound was bound ([`State::set_ta
     prior: bool,
@@ -1055,6 +1095,7 @@ impl Built {
         self.made = false;
         self.prior = false;
         self.owed = 0;
+        self.build_seq = self.build_seq.wrapping_add(1);
         self.has_buf_lasts = false;
         self.has_tex_lasts = false;
         self.has_obj_lasts = false;
@@ -2503,8 +2544,10 @@ impl State {
         if let Some(layout) = crate::tablefill::noted(handle) {
             // (Whether the list of the fill before stands: a build from it.)
             at.built.prior = at.built.made;
+            at.built.build_seq = at.built.build_seq.wrapping_add(1);
             (at.table, at.described, at.built.made) = (handle, Described::Transient(layout), false);
         } else if at.table != handle || at.described == Described::None {
+            at.built.build_seq = at.built.build_seq.wrapping_add(1);
             (at.table, at.described, at.built.made) = (handle, crate::tablefill::unfilled(handle), false);
         }
         set(self.roots(compute), slot, Root::Table(handle));
@@ -5261,33 +5304,13 @@ impl State {
                         continue;
                     }
                     let tables_ok = cached.tables.iter().all(|tk| {
-                        if !matches!(
-                            self.roots_ref(compute).get(usize::from(tk.slot)),
-                            Some(&Root::Table(t)) if t == tk.table
-                        ) {
-                            return false;
-                        }
-                        match tk.persistent {
-                            Some((idx, writes)) => {
-                                crate::tablefill::writes(idx) == writes
-                                    && self.table_slots[usize::from(compute)]
-                                        .get(usize::from(tk.slot))
-                                        .is_some_and(|st| {
-                                            st.table == tk.table
-                                                && matches!(st.described, Described::Persistent(i) if i == idx)
-                                        })
-                                    && self.persistent.get(&idx).is_some_and(|b| b.made && b.owed == 0)
-                            }
-                            None => self.table_slots[usize::from(compute)]
-                                .get(usize::from(tk.slot))
-                                .is_some_and(|st| {
-                                    st.table == tk.table
-                                        && matches!(st.described, Described::Transient(_))
-                                        && st.built.made
-                                        && !st.built.prior
-                                        && st.built.owed == 0
-                                }),
-                        }
+                        let root = self.roots_ref(compute).get(usize::from(tk.slot));
+                        let st = self.table_slots[usize::from(compute)].get(usize::from(tk.slot));
+                        let (persistent, writes_now) = match tk.persistent {
+                            Some((idx, _)) => (self.persistent.get(&idx), crate::tablefill::writes(idx)),
+                            None => (None, 0),
+                        };
+                        tk.matches(root, st, persistent.map(|v| &**v), writes_now)
                     });
                     let mut indexed_ok = tables_ok;
                     if indexed_ok && !cached.indexed.is_empty() {
@@ -5441,7 +5464,13 @@ impl State {
                             Described::Persistent(i) => Some((i, built.writes)),
                             _ => None,
                         };
-                        cache_tables.push(StageTableKey { slot, table, persistent });
+                        cache_tables.push(StageTableKey {
+                            slot,
+                            table,
+                            persistent,
+                            place: (built.chunk, built.offset),
+                            build_seq: built.build_seq,
+                        });
                     }
                 }
             } else {
@@ -5546,6 +5575,10 @@ impl State {
                 if let Source::Table(table) = p.source {
                     let built = self.built_mut(compute, table);
                     (built.chunk, built.offset) = (p.chunk, p.offset);
+                    #[cfg(not(feature = "diagnostics"))]
+                    if let Some(tk) = cache_tables.iter_mut().find(|tk| tk.slot == p.slot) {
+                        tk.place = (p.chunk, p.offset);
+                    }
                     crate::tablefill::add(crate::tablefill::N::Copied, 1);
                 }
                 at += p.len;
@@ -5770,6 +5803,7 @@ impl State {
             }
             if changed {
                 (built.chunk, built.offset) = self.put(list, heap_key, host, &built.words)?;
+                built.build_seq = built.build_seq.wrapping_add(1);
             }
             (built.part, built.list, built.live, built.heap, built.writes) =
                 (self.part, list.id(), self.live.serial(), heap_key, writes);
@@ -5867,6 +5901,7 @@ impl State {
                     return None;
                 };
                 (built.chunk, built.offset) = place;
+                built.build_seq = built.build_seq.wrapping_add(1);
             }
             built.counts = now;
             return Some(());
@@ -8045,7 +8080,7 @@ mod state_dedup_tests {
                     tex_req: Some(7),
                     opened_req: None,
                     made: vec![(0, 32)],
-                    tables: vec![StageTableKey { slot: 0, table: tbl, persistent: None }],
+                    tables: vec![StageTableKey { slot: 0, table: tbl, persistent: None, place: (1, 64), build_seq: 1 }],
                     indexed: Vec::new(),
                 },
             );
@@ -8071,5 +8106,46 @@ mod state_dedup_tests {
         built.owe();
         assert!(built.has_buf_lasts);
         assert_eq!(built.owed, 1);
+    }
+
+    #[test]
+    fn stage_table_key_rejects_refilled_transient_and_relocated_tables() {
+        let root = Root::Table(0xA000);
+        let mut st = SlotTable {
+            table: 0xA000,
+            described: Described::Transient(0x1234),
+            built: Box::new(Built { made: true, chunk: 2, offset: 128, build_seq: 7, ..Built::default() }),
+        };
+        let key = StageTableKey { slot: 0, table: 0xA000, persistent: None, place: (2, 128), build_seq: 7 };
+        assert!(key.matches(Some(&root), Some(&st), None, 0));
+
+        // Simulate transient refill at identical table address (`set_table` + `stand` rebuild).
+        st.built.build_seq = st.built.build_seq.wrapping_add(1);
+        st.built.chunk = 3;
+        st.built.offset = 256;
+        assert!(!key.matches(Some(&root), Some(&st), None, 0));
+
+        // Even if chunk/offset coincide on reuse, monotonic `build_seq` rejects stale cached entry.
+        st.built.chunk = 2;
+        st.built.offset = 128;
+        assert!(!key.matches(Some(&root), Some(&st), None, 0));
+
+        // Persistent table relocation at the same `writes` count also invalidates stale hit.
+        let p_st = SlotTable {
+            table: 0xB000,
+            described: Described::Persistent(9),
+            built: Box::new(Built::default()),
+        };
+        let mut p_built = Built { made: true, chunk: 4, offset: 512, build_seq: 3, ..Built::default() };
+        let p_key = StageTableKey {
+            slot: 1,
+            table: 0xB000,
+            persistent: Some((9, 42)),
+            place: (4, 512),
+            build_seq: 3,
+        };
+        assert!(p_key.matches(Some(&Root::Table(0xB000)), Some(&p_st), Some(&p_built), 42));
+        p_built.offset = 640;
+        assert!(!p_key.matches(Some(&Root::Table(0xB000)), Some(&p_st), Some(&p_built), 42));
     }
 }

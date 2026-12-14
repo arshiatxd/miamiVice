@@ -6282,9 +6282,7 @@ impl Host {
         let mut runs = copy_stream::prepare(copies.len(), info, || copy_runs(copies));
         SMALL_HEAP_STAGES[SH_PREP_US].fetch_add(t_prep.elapsed().as_micros() as u64, Ordering::Relaxed);
         let run_count = runs.len();
-        if run_count == 0 {
-            return None;
-        }
+        inline_copy_mode(run_count, opt, true)?;
         let t_bq = std::time::Instant::now();
         if !up.is_empty() {
             self.graphics_send(crate::queues::SEND_READBACK, |t| {
@@ -6296,61 +6294,84 @@ impl Host {
         SMALL_HEAP_STAGES[SH_BEHIND_Q_US].fetch_add(t_bq.elapsed().as_micros() as u64, Ordering::Relaxed);
         let t_exec = std::time::Instant::now();
         let (lease, list) = self.small_list()?;
-        let list7 = if run_count > 1 {
-            list.cast::<ID3D12GraphicsCommandList7>().ok()
-        } else {
-            None
-        };
-        if run_count > 1 && list7.is_none() {
+        let list7 = if run_count > 1 { list.cast::<ID3D12GraphicsCommandList7>().ok() } else { None };
+        let Some(mode) = inline_copy_mode(run_count, opt, list7.is_some()) else {
+            // SAFETY: `list` was opened by `small_list`; close it before returning to `SMALL_LISTS`.
+            unsafe {
+                let _ = list.Close();
+            }
             keep_small(number, (lease, list), Vec::new());
             return None;
-        }
+        };
         crate::cardzones::layer(&list, true, "layer: inline small & heap buffer copies");
         let mut local = [0u64; 2 * COPY_CLASSES];
-        let mut seen_dsts: Vec<usize> = Vec::with_capacity(8);
-        let mut barriers: Vec<D3D12_RESOURCE_BARRIER> = Vec::with_capacity(8);
+        let mut seen_dsts: Vec<usize> = if mode == InlineCopyMode::Legacy { Vec::with_capacity(8) } else { Vec::new() };
+        let mut barriers: Vec<D3D12_RESOURCE_BARRIER> =
+            if mode == InlineCopyMode::Legacy { Vec::with_capacity(8) } else { Vec::new() };
         let mut last_dst: usize = 0;
-        let global = D3D12_GLOBAL_BARRIER {
+        let inter_global = D3D12_GLOBAL_BARRIER {
             SyncBefore: D3D12_BARRIER_SYNC_COPY,
             SyncAfter: D3D12_BARRIER_SYNC_COPY,
             AccessBefore: D3D12_BARRIER_ACCESS_COPY_DEST,
             AccessAfter: D3D12_BARRIER_ACCESS_COPY_DEST,
         };
-        let group = D3D12_BARRIER_GROUP {
+        let inter_group = D3D12_BARRIER_GROUP {
             Type: D3D12_BARRIER_TYPE_GLOBAL,
             NumBarriers: 1,
-            Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: &global },
+            Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: &inter_global },
         };
-        // SAFETY: `list` is open; buffers start `COMMON` and transition back before later lists run.
+        let end_global = D3D12_GLOBAL_BARRIER {
+            SyncBefore: D3D12_BARRIER_SYNC_COPY,
+            SyncAfter: D3D12_BARRIER_SYNC_ALL,
+            AccessBefore: D3D12_BARRIER_ACCESS_COPY_DEST,
+            AccessAfter: D3D12_BARRIER_ACCESS_COMMON,
+        };
+        let end_group = D3D12_BARRIER_GROUP {
+            Type: D3D12_BARRIER_TYPE_GLOBAL,
+            NumBarriers: 1,
+            Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: &end_global },
+        };
+        // SAFETY: `list` is open; enhanced and legacy barriers are never mixed on the same list.
         let recorded = unsafe {
             (|| -> windows::core::Result<ID3D12CommandList> {
                 for r_idx in 0..run_count {
                     if r_idx > 0
                         && let Some(ref l7) = list7
                     {
-                        l7.Barrier(&[group]);
+                        l7.Barrier(&[inter_group]);
                     }
                     runs.emit(r_idx, info, opt, |i, len| {
                         let c = &copies[i];
                         list.CopyBufferRegion(c.to, c.at, c.from, c.offset, len);
                         local[2 * c.class as usize] += 1;
                         local[2 * c.class as usize + 1] += len;
-                        let raw = c.to.as_raw() as usize;
-                        if raw != last_dst {
-                            last_dst = raw;
-                            if !seen_dsts.contains(&raw) {
-                                seen_dsts.push(raw);
-                                barriers.push(transition(
-                                    c.to,
-                                    D3D12_RESOURCE_STATE_COPY_DEST,
-                                    D3D12_RESOURCE_STATE_COMMON,
-                                ));
+                        if mode == InlineCopyMode::Legacy {
+                            let raw = c.to.as_raw() as usize;
+                            if raw != last_dst {
+                                last_dst = raw;
+                                if !seen_dsts.contains(&raw) {
+                                    seen_dsts.push(raw);
+                                    barriers.push(transition(
+                                        c.to,
+                                        D3D12_RESOURCE_STATE_COPY_DEST,
+                                        D3D12_RESOURCE_STATE_COMMON,
+                                    ));
+                                }
                             }
                         }
                     });
                 }
-                if !barriers.is_empty() {
-                    list.ResourceBarrier(&barriers);
+                match mode {
+                    InlineCopyMode::Enhanced => {
+                        if let Some(ref l7) = list7 {
+                            l7.Barrier(&[end_group]);
+                        }
+                    }
+                    InlineCopyMode::Legacy => {
+                        if !barriers.is_empty() {
+                            list.ResourceBarrier(&barriers);
+                        }
+                    }
                 }
                 crate::cardzones::layer_close(&list);
                 list.Close()?;
@@ -6360,6 +6381,11 @@ impl Host {
         let cmd = match recorded {
             Ok(cmd) => cmd,
             Err(e) => {
+                // SAFETY: ensure `list` is closed before returning it to `SMALL_LISTS`.
+                unsafe {
+                    let _ = list.Close();
+                }
+                keep_small(number, (lease, list), Vec::new());
                 tracing::warn!(error = %e, "inline copy list could not record; falling back to copy queue");
                 return None;
             }
@@ -14963,9 +14989,40 @@ mod fault_and_late_signal_tests {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InlineCopyMode {
+    Legacy,
+    Enhanced,
+}
+
+#[inline]
+fn inline_copy_mode(run_count: usize, opt: bool, has_list7: bool) -> Option<InlineCopyMode> {
+    if run_count == 0 || (!opt && run_count > 1) {
+        return None;
+    }
+    if run_count == 1 {
+        Some(InlineCopyMode::Legacy)
+    } else if has_list7 {
+        Some(InlineCopyMode::Enhanced)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod perf_tests {
-    use super::take_ready_entries;
+    use super::{InlineCopyMode, inline_copy_mode, take_ready_entries};
+
+    #[test]
+    fn inline_copy_mode_separates_legacy_and_enhanced_barriers() {
+        assert_eq!(inline_copy_mode(0, true, true), None);
+        assert_eq!(inline_copy_mode(0, false, true), None);
+        assert_eq!(inline_copy_mode(2, false, true), None);
+        assert_eq!(inline_copy_mode(1, false, false), Some(InlineCopyMode::Legacy));
+        assert_eq!(inline_copy_mode(1, true, true), Some(InlineCopyMode::Legacy));
+        assert_eq!(inline_copy_mode(3, true, false), None);
+        assert_eq!(inline_copy_mode(3, true, true), Some(InlineCopyMode::Enhanced));
+    }
 
     #[test]
     fn take_ready_entries_handles_empty_all_none_and_mixed_batches() {

@@ -445,6 +445,7 @@ fn loan(used: u64, asked: u64, budget: u64, ceiling: u64) -> Option<u64> {
     (need <= ceiling).then(|| (need.saturating_add(LOAN_STEP).min(ceiling).max(budget)) & !0xFFFF)
 }
 
+#[cfg(test)]
 fn loan_ceiling(used: u64, lowered: u64, own: u64, room: Option<u64>) -> u64 {
     loan_ceiling_checked(used, lowered, own, room, false)
 }
