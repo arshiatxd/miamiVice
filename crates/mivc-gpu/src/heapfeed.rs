@@ -243,11 +243,7 @@ struct DrainScratch {
     spans: Vec<(u64, usize, u64)>,
 }
 
-/// What the feed holds, under one lock: an announcement takes its bytes into
-/// cached CPU scratch memory and records its range under it (`cpu_bytes`,
-/// `cpu_writes`), while upload arena cuts happen outside `FEED` during
-/// `drain_for_send` so announcements never stall on D3D12 upload allocations or
-/// write-combined memory scatter.
+/// Feed state under lock: stages bytes into CPU scratch (`cpu_writes`) so upload arena cuts happen outside `FEED`.
 struct Feed {
     heap: Option<Heap>,
     queued: Vec<Queued>,
@@ -444,10 +440,7 @@ impl Feed {
     }
 }
 
-/// Coalesces captured `writes` (sorted by `(at, seq)`) into strictly
-/// non-overlapping, sorted `(at, out_off, len)` spans inside `out`, resolving
-/// any overlapping writes in ascending `seq` arrival order so final bytes are
-/// 100% identical to applying each write sequentially.
+/// Coalesces `writes` by `(at, seq)` into disjoint sorted `(at, out_off, len)` spans in `out`, preserving last-writer-wins order.
 fn coalesce_writes_into(writes: &mut [CpuWrite], src: &[u8], out: &mut Vec<u8>, spans: &mut Vec<(u64, usize, u64)>) {
     out.clear();
     spans.clear();

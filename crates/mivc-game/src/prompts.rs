@@ -1,16 +1,5 @@
-//! Keyboard key caps or PlayStation symbols in place of the title's Xbox
-//! button pictures.
-//!
-//! The title draws a control's prompt as an icon of one UI movie, picked by
-//! an icon number, and has icons for gamepad controls only. [`key_caps`]
-//! redraws that movie: each icon becomes the key that the keyboard's stand-in
-//! gamepad (or active KB+M `controls.ini` bindings via [`use_bound_keys`])
-//! binds to the icon's control. [`playstation`] redraws the letters of the
-//! buttons as a PlayStation pad's symbols. [`hook`] hands the redrawn movie
-//! to the title. The movie is recognised by its structure, and nothing of it
-//! is kept here. Key-cap labels follow [`use_bound_keys`] and
-//! [`use_printed_letters`] configured at startup; the title's animated
-//! prompts keep their own pictures.
+//! Keyboard key caps or PlayStation symbols in place of the title's Xbox button icons.
+//! Redraws the prompt UI movie at load (`use_bound_keys`, `use_printed_letters`); animated prompts stay untouched.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;

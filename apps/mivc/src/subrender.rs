@@ -683,10 +683,7 @@ fn tag_stub(s: &Subrender) -> Vec<u8> {
     stub
 }
 
-/// Default recording worker count from hardware thread count: caps at 6 only
-/// on 4-core/8-thread CPUs (and lower); on 6C/12T and above allows full 8
-/// recording workers at ABOVE_NORMAL priority (while submit/pacer/present stay
-/// at HIGHEST) so multi-threaded `subrender_phases` uses full SMT throughput.
+/// Default recording workers: caps at 6 on <=8 threads, allows full workers on 6C/12T+.
 fn default_workers(most: usize, hw_threads: usize) -> usize {
     if hw_threads <= 8 { most.min(6) } else { most }
 }

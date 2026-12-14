@@ -42,10 +42,7 @@ struct GenSpans {
     spans: Spans,
 }
 
-// Adapted from CNF-Larp (72dadfb). Prove that each destination is written
-// in ascending, disjoint spans. Different buffers may be interleaved.
-// Bound the scan's per-item work and keep the existing planner for all
-// other cases, including empty and overflowing spans.
+// Fast-check that each destination buffer (up to 8) is written in ascending disjoint spans.
 fn ordered_copies(items: &[(usize, u64, u64, u32)]) -> bool {
     let mut ends = [(0usize, 0u64); 8];
     let mut used = 0;
@@ -69,12 +66,7 @@ fn ordered_copies(items: &[(usize, u64, u64, u32)]) -> bool {
     true
 }
 
-/// The copies `copies` in the order they were taken, as the copy
-/// queue's runs: indices into `copies`, in order. The same bytes are the
-/// same offsets of the same buffer (the destinations are buffers of their
-/// own: no two alias). A copy all of whose bytes later copies write is left
-/// out (those hold later bytes); a copy that writes a byte an earlier copy
-/// of the run writes begins the next run, which the queue runs after it.
+/// Partitions `copies` into non-overlapping copy-queue runs in submission order.
 pub(super) fn copy_runs(copies: &[CopyRef<'_>]) -> Vec<Vec<usize>> {
     copy_runs_core(copies.len(), |i| {
         let c = &copies[i];

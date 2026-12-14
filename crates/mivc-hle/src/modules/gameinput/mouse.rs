@@ -2415,10 +2415,7 @@ impl Bindings {
     }
 }
 
-/// While driving with the radio/quick-select wheel closed (`!wheel_open`),
-/// pressing the radio key (`Q`) sends D-pad Left and keeps doing so while held;
-/// once released and the wheel stays open (`wheel_open`), pressing `Q` again
-/// falls through to `RB` so car radio advances forward matching `[Q] >`.
+/// Holds `LEFT` while `Q` opens the wheel; once released with the wheel open, `Q` advances via `RB` (`[Q] >`).
 fn update_radio_holding_wheel(
     holding: &AtomicBool,
     driving: bool,
@@ -2785,10 +2782,7 @@ fn mnk_pad_with_vehicle(
         }
     };
 
-    // Keyboard Right Stick (I/J/K/L by default) normalized to unit circle so
-    // diagonal minigame sweeps stay circular instead of sqrt(2) corners.
-    // Reset VirtualRightStick when keyboard takes over so releasing I/J/K/L
-    // returns to center instead of snapping back to a stale mouse offset.
+    // Normalized keyboard Right Stick (I/J/K/L) clears stale virtual-stick mouse offset.
     let (kx, ky) = normalize_unit_circle(
         on(cfg.right_stick_right) - on(cfg.right_stick_left),
         on(cfg.right_stick_up) - on(cfg.right_stick_down),

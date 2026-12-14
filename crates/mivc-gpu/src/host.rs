@@ -5356,10 +5356,7 @@ fn plan_card_order(runs: &[&HostList]) {
                 });
             }
         }
-        // The ranges each copy's shaders write in this submission (`GpuWrite`
-        // steps), by copy, as (list, from, to): asked for each fill and each
-        // refresh below, where a search of all the steps cost 1.9% of the
-        // submitting thread (a run's profile, `plan_card_order`'s `any`).
+        // Shader-written ranges (`GpuWrite`) per shadow copy as (list, from, to).
         for t in items.iter().filter(|t| t.kind == 4 && t.shadow_ptr != 0) {
             gpu_writes.entry(t.shadow_ptr).or_default().push((t.list, t.from, t.to));
         }

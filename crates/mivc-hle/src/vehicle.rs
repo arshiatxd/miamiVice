@@ -720,10 +720,7 @@ unsafe fn is_bicycle(veh: u64) -> bool {
     }
 }
 
-/// Whether the local driver is currently carjacking (`IS_PED_JACKING` at
-/// `PED_COMP_VEHICLE + 0x54c & 0x10`) or in a motorized ground/water vehicle
-/// whose engine is still off and not cranking (pre-ignition / immobilizer /
-/// hotwiring). Suspends driving overrides so `W/A/S/D` stays pure `LeftStick`.
+/// True while carjacking or in a pre-ignition motorized driver seat so `W/A/S/D` stays pure `LeftStick`.
 pub fn is_carjacking_or_pre_ignition() -> bool {
     let base = BASE.load(Ordering::Acquire);
     if base == 0 || !in_play(base) {

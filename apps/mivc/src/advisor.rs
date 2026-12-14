@@ -1,18 +1,5 @@
-//! Startup hardware, driver & client-preflight advisor for `MiamiVice`.
-//!
-//! Checks (read-only, sub-millisecond, no admin required):
-//! 1. Early console advisor (`check`): NVIDIA shader heap `< 2048` MiB (`0x001ABC0F`),
-//!    SMBIOS Type 17 RAM below rated speed (XMP/EXPO off).
-//! 2. Client-preflight overlay checks (`check_preflight`):
-//!    - Windows page file too small for installed RAM / Series X profile
-//!    - Selected upscaler / FG SDK DLLs missing
-//!    - NVIDIA shader cache / heap < 2048 MiB
-//!    - Outdated / crash-prone GPU driver or missing `D3D12_OPTIONS22`
-//!    - Shader / pipeline cache placed on HDD when an SSD is available
-//!    - Stray conflicting DLLs (e.g. `winmm.dll`) or runtime inside game folder
-//!
-//! Set `MIVC_NO_ADVISOR=1` to silence all advisor/preflight checks.
-//! Set `MIVC_PREFLIGHT_OVERLAY=0` to suppress only the in-game corner banner.
+// --- Startup Hardware & Preflight Advisor ---
+//! Read-only startup hardware and client-preflight checks (`MIVC_NO_ADVISOR=1`, `MIVC_PREFLIGHT_OVERLAY=0`).
 
 use std::path::{Path, PathBuf};
 

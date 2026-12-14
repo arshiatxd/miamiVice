@@ -1,7 +1,5 @@
 // --- Client Preflight Checks & Remediation Hints ---
-//! Evaluates client environment prerequisites (page file, upscaler/FG DLLs,
-//! NVIDIA shader heap, GPU driver freshness, HDD cache placement, and stray
-//! proxy DLLs) matching the runtime `@preflight-overlay` contract.
+//! Client environment prerequisite checks matching the runtime preflight banner.
 
 use std::path::{Path, PathBuf};
 

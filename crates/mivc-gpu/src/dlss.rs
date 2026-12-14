@@ -1114,11 +1114,7 @@ impl History {
 
 // --- Upscaler handoff ---
 
-/// What every upscaler (DLSS, FSR, XeSS) is handed at a dispatch beyond the title's description, made
-/// sound across a change of size. An output or quality change alters the render size at the title's frame
-/// reset: the title need not ask a reset on that dispatch, and its pre-exposure may still be 0 there
-/// (its new targets start zeroed). A history of the old size reprojected into the new one, or a colour
-/// divided by a pre-exposure of 0, is the one frame much too bright or empty.
+/// Cross-dispatch upscaler handoff state: forces reset on size change and clamps zero pre-exposure.
 #[derive(Debug, Default)]
 struct Handoff {
     /// Render and output size of the last dispatch.

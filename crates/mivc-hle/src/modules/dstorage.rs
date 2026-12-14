@@ -177,11 +177,7 @@ fn hdd_override() -> Option<bool> {
 
 static WORLD_ENTERED: AtomicBool = AtomicBool::new(false);
 
-/// Whether HDD mode's disk handling (drive permits, the overlapped queue,
-/// sorted and merged reads, sequential read-ahead) is restricted to initial
-/// boot loading only. Off by default now that audio and cutscene priority
-/// tiers isolate real-time streams from world texture reads; set
-/// `MIVC_HDD_LOAD_ONLY=1` to restore load-only behavior.
+/// Restricts HDD disk handling to initial boot loading when `MIVC_HDD_LOAD_ONLY=1` (off by default).
 fn hdd_load_only() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {

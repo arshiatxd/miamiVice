@@ -1,9 +1,4 @@
-//! Faint, dismissible client-preflight warning banner (`Place::TopRight`).
-//!
-//! Populated once at startup from `apps/mivc/src/advisor.rs` / `run.rs` via
-//! [`set_warnings`] and rendered directly inside `overlay::record` without
-//! modifying `host.rs`. Dismissible via `F9` or suppressed via
-//! `MIVC_PREFLIGHT_OVERLAY=0`.
+//! Faint, dismissible (`F9` / `MIVC_PREFLIGHT_OVERLAY=0`) client-preflight warning banner (`Place::TopRight`).
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
