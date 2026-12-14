@@ -60,6 +60,7 @@ pub(crate) struct Shadow {
     host_shape: std::sync::OnceLock<(u64, windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAGS)>,
     data: *mut u8,
     gpu: u64,
+    buffer_gpu: AtomicU64,
     /// Where the title buffer starts and how long it is.
     start: u64,
     len: u64,
@@ -1814,6 +1815,19 @@ impl Shadow {
         self.gpu + (address - self.start)
     }
 
+    /// Cached `buffer.GetGPUVirtualAddress()` for offset calculations without repeated COM calls.
+    #[inline]
+    pub(crate) fn buffer_gpu(&self) -> u64 {
+        let cached = self.buffer_gpu.load(Ordering::Relaxed);
+        if cached != 0 {
+            return cached;
+        }
+        // SAFETY: `self.buffer` is a live `ID3D12Resource`.
+        let base = unsafe { self.buffer.GetGPUVirtualAddress() };
+        self.buffer_gpu.store(base, Ordering::Relaxed);
+        base
+    }
+
     /// The title memory the copy is of: its start and length.
     pub(crate) fn span(&self) -> (u64, u64) {
         (self.start, self.len)
@@ -2007,6 +2021,7 @@ impl Shadow {
             host_shape: std::sync::OnceLock::new(),
             data,
             gpu,
+            buffer_gpu: AtomicU64::new(0),
             start,
             len,
             copied: Mutex::new(vec![0; pages as usize]),

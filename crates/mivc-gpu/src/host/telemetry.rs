@@ -34,21 +34,23 @@ pub(super) const SH_READBACK_US: usize = 5;
 pub(super) const SH_SPARSE_US: usize = 6;
 pub(super) const SH_BUILD_US: usize = 7;
 
-/// Item/byte counts inside `small_heap_send`: `[pieces, up, heap, bytes, inline_submits, copy_q_submits, heap_raw]`.
-pub(super) static SMALL_HEAP_COUNTS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+/// Item/byte counts inside `small_heap_send`: `[pieces, up, heap, bytes, inline_submits, copy_q_submits]`.
+pub(super) static SMALL_HEAP_COUNTS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 
 /// Fine-grained `RecordList` sub-stage nanosecond accumulators, accumulated
 /// lock-free in TLS and flushed atomically once per closed host command list.
 pub(crate) const RL_DRAW_PIPE: usize = 0;
 pub(crate) const RL_DRAW_TARGETS: usize = 1;
-pub(crate) const RL_DRAW_DESC: usize = 2;
-pub(crate) const RL_DRAW_VB_IB: usize = 3;
-pub(crate) const RL_DRAW_BARRIER: usize = 4;
-pub(crate) const RL_DRAW_D3D: usize = 5;
-pub(crate) const RL_DISPATCH_RT: usize = 6;
-pub(crate) const RL_COPY_OPS: usize = 7;
-pub(crate) const RL_STATE_SET: usize = 8;
-const RL_COUNT: usize = 9;
+pub(crate) const RL_DESC_TABLES: usize = 2;
+pub(crate) const RL_DESC_USERDATA: usize = 3;
+pub(crate) const RL_DESC_ROOTS: usize = 4;
+pub(crate) const RL_DRAW_VB_IB: usize = 5;
+pub(crate) const RL_DRAW_BARRIER: usize = 6;
+pub(crate) const RL_DRAW_D3D: usize = 7;
+pub(crate) const RL_DISPATCH_RT: usize = 8;
+pub(crate) const RL_COPY_OPS: usize = 9;
+pub(crate) const RL_STATE_SET: usize = 10;
+const RL_COUNT: usize = 11;
 
 static RECORD_LIST_NS: [AtomicU64; RL_COUNT] = [const { AtomicU64::new(0) }; RL_COUNT];
 
@@ -81,13 +83,6 @@ pub(crate) fn flush_record_buckets() {
     });
 }
 
-/// Records the pre-coalesce raw write count drained from `heapfeed`.
-pub(crate) fn note_heapfeed_raw(count: u64) {
-    if count != 0 {
-        SMALL_HEAP_COUNTS[6].fetch_add(count, Ordering::Relaxed);
-    }
-}
-
 pub(super) fn report_submit_stages(draws: f64) {
     let timed_card = crate::cardzones::times();
     if !timed_card && draws < 100.0 {
@@ -114,7 +109,7 @@ pub(super) fn report_submit_stages(draws: f64) {
     let s: [u64; 14] = std::array::from_fn(|i| SUBMIT_STAGES[i].swap(0, Ordering::Relaxed));
     let fb: [u64; 11] = std::array::from_fn(|i| FRAME_BREAKDOWN_US[i].swap(0, Ordering::Relaxed));
     let sh: [u64; 8] = std::array::from_fn(|i| SMALL_HEAP_STAGES[i].swap(0, Ordering::Relaxed));
-    let shc: [u64; 7] = std::array::from_fn(|i| SMALL_HEAP_COUNTS[i].swap(0, Ordering::Relaxed));
+    let shc: [u64; 6] = std::array::from_fn(|i| SMALL_HEAP_COUNTS[i].swap(0, Ordering::Relaxed));
     let rl: [u64; RL_COUNT] = std::array::from_fn(|i| RECORD_LIST_NS[i].swap(0, Ordering::Relaxed));
     if frames == 0 {
         return;
@@ -147,14 +142,16 @@ pub(super) fn report_submit_stages(draws: f64) {
         exec = ms(fb[FB_QUEUE_EXEC_US]),
         pres = ms(fb[FB_PRESENT_US]),
     );
+    let rl_desc_total = rl_ms(rl[RL_DESC_TABLES]) + rl_ms(rl[RL_DESC_USERDATA]) + rl_ms(rl[RL_DESC_ROOTS]);
     let rl_hook_sum: f64 = rl.iter().map(|&v| rl_ms(v)).sum();
     tracing::info!(
         "small_heap_send & frame cpu spans ({label}), per frame: \
          sh_take {st:.2} ms, sh_build {sbl:.2}, sh_prep {sp:.2}, sh_behind_q {sb:.2}, sh_exec {se:.2}, sh_retire {sr:.2}, sh_rb {srb:.2}, sh_sparse {ssp:.2} \
-         (pieces {cp:.1}, up {cu:.1}, heap_raw {chr:.1}, heap {ch:.1}, {kb:.1} KiB, inline {inl:.1}, copy_q {cq:.1}); \
+         (pieces {cp:.1}, up {cu:.1}, heap {ch:.1}, {kb:.1} KiB, inline {inl:.1}, copy_q {cq:.1}); \
          spans: subrender_phases {subr:.2} ms, list_record_sum {lrec:.2}, queue_exec {qe:.2}, queue_signal {qs:.2}, queue_wait {qw:.2}, \
          present_total {pt:.2} (release_held {prh:.2}, host_present {hp:.2}), fence_wait {fw:.2}, sleep_ms {slp:.2}, sleep0 {s0c:.0}/f; \
-         record_list ({rl_sum:.2} ms hooks sum): draw_pipe {rp:.2}, draw_targets {rt:.2}, draw_desc {rd:.2}, draw_vb_ib {rv:.2}, \
+         record_list ({rl_sum:.2} ms hooks sum): draw_pipe {rp:.2}, draw_targets {rt:.2}, \
+         draw_desc {rd:.2} [tables {rdt:.2}, userdata {rdu:.2}, roots {rdr:.2}], draw_vb_ib {rv:.2}, \
          draw_barrier {rb:.2}, draw_d3d {rd3d:.2}, dispatch_rt {rrt:.2}, copy_ops {rcp:.2}, state_set {rss:.2}",
         st = ms(sh[SH_TAKE_US]),
         sbl = ms(sh[SH_BUILD_US]),
@@ -166,7 +163,6 @@ pub(super) fn report_submit_stages(draws: f64) {
         ssp = ms(sh[SH_SPARSE_US]),
         cp = shc[0] as f64 / f,
         cu = shc[1] as f64 / f,
-        chr = shc[6] as f64 / f,
         ch = shc[2] as f64 / f,
         kb = shc[3] as f64 / 1024.0 / f,
         inl = shc[4] as f64 / f,
@@ -185,7 +181,10 @@ pub(super) fn report_submit_stages(draws: f64) {
         rl_sum = rl_hook_sum,
         rp = rl_ms(rl[RL_DRAW_PIPE]),
         rt = rl_ms(rl[RL_DRAW_TARGETS]),
-        rd = rl_ms(rl[RL_DRAW_DESC]),
+        rd = rl_desc_total,
+        rdt = rl_ms(rl[RL_DESC_TABLES]),
+        rdu = rl_ms(rl[RL_DESC_USERDATA]),
+        rdr = rl_ms(rl[RL_DESC_ROOTS]),
         rv = rl_ms(rl[RL_DRAW_VB_IB]),
         rb = rl_ms(rl[RL_DRAW_BARRIER]),
         rd3d = rl_ms(rl[RL_DRAW_D3D]),

@@ -264,11 +264,11 @@ use copy_runs::copy_runs;
 #[cfg(test)]
 pub(super) use copy_runs::copy_runs_core;
 pub(crate) use telemetry::{
-    RL_COPY_OPS, RL_DISPATCH_RT, RL_DRAW_BARRIER, RL_DRAW_D3D, RL_DRAW_DESC, RL_DRAW_PIPE,
-    RL_DRAW_TARGETS, RL_DRAW_VB_IB, RL_STATE_SET, add_record_ns, flush_record_buckets,
-    note_heapfeed_raw, note_list_record_us, note_present_split_us, note_queue_execute_us,
-    note_queue_signal_us, note_queue_wait_us, note_subrender_phases_us, note_title_fence_wait_us,
-    note_title_sleep0, note_title_sleep_us,
+    RL_COPY_OPS, RL_DESC_ROOTS, RL_DESC_TABLES, RL_DESC_USERDATA, RL_DISPATCH_RT,
+    RL_DRAW_BARRIER, RL_DRAW_D3D, RL_DRAW_PIPE, RL_DRAW_TARGETS, RL_DRAW_VB_IB, RL_STATE_SET,
+    add_record_ns, flush_record_buckets, note_list_record_us, note_present_split_us,
+    note_queue_execute_us, note_queue_signal_us, note_queue_wait_us, note_subrender_phases_us,
+    note_title_fence_wait_us, note_title_sleep0, note_title_sleep_us,
 };
 use telemetry::{
     FRAME_BREAKDOWN_US, SH_BEHIND_Q_US, SH_BUILD_US, SH_EXEC_US, SH_PREP_US, SH_READBACK_US,
@@ -7029,42 +7029,6 @@ impl Host {
             SMALL_HEAP_COUNTS[0].fetch_add(pieces.len() as u64, Ordering::Relaxed);
             SMALL_HEAP_COUNTS[1].fetch_add(up.len() as u64, Ordering::Relaxed);
             SMALL_HEAP_COUNTS[2].fetch_add(heap_len as u64, Ordering::Relaxed);
-            // Fast path: when only disjoint, sorted heapfeed copies wait and
-            // inline submission is enabled, record directly into a `DIRECT`
-            // `small_list` with zero `CopyRef` vector allocation or sort.
-            let heap_only_inline = allow_inline
-                && pieces.is_empty()
-                && up.is_empty()
-                && owned.is_empty()
-                && heap.as_ref().is_some_and(|h| h.disjoint_sorted && !h.queued.is_empty())
-                && crate::perf_flags::opt_inline_copy();
-            if heap_only_inline {
-                let heap_ref = heap.as_ref().expect("checked is_some");
-                let mut total_bytes: u64 = 0;
-                for q in &heap_ref.queued {
-                    total_bytes = total_bytes.saturating_add(q.len);
-                }
-                SMALL_HEAP_COUNTS[3].fetch_add(total_bytes, Ordering::Relaxed);
-                inline_list = self.try_inline_heap_only(number, heap_ref, total_bytes);
-                if inline_list.is_some() {
-                    let t_retire = std::time::Instant::now();
-                    if let Some(heap) = heap {
-                        let mut retired_bytes: usize = 0;
-                        let mut retired_up: Vec<ID3D12Resource> = Vec::new();
-                        for q in heap.queued {
-                            if let Some(buf) = q.own_buffer {
-                                retired_bytes = retired_bytes.saturating_add(q.len as usize);
-                                retired_up.push(buf);
-                            }
-                        }
-                        if !retired_up.is_empty() {
-                            retire_release(retired_bytes, retired_up);
-                        }
-                    }
-                    SMALL_HEAP_STAGES[SH_RETIRE_US].fetch_add(t_retire.elapsed().as_micros() as u64, Ordering::Relaxed);
-                    return inline_list;
-                }
-            }
             if !pieces.is_empty() {
                 let t_b = std::time::Instant::now();
                 crate::sparse::send(self);
@@ -7211,51 +7175,6 @@ impl Host {
         keep_small(number, (lease, list), held);
         SMALL_HEAP_STAGES[SH_READBACK_US].fetch_add(t_rb.elapsed().as_micros() as u64, Ordering::Relaxed);
         inline_list
-    }
-
-    /// Direct fast path for sorted, non-overlapping fed-heap copies when no
-    /// `pieces`, `up`, or `owned` copies are present.
-    fn try_inline_heap_only(
-        &self,
-        number: u64,
-        heap: &crate::heapfeed::HeapBatch,
-        total_bytes: u64,
-    ) -> Option<ID3D12CommandList> {
-        let t_bq = std::time::Instant::now();
-        self.sends_made.store(true, Ordering::Relaxed);
-        SMALL_HEAP_STAGES[SH_BEHIND_Q_US].fetch_add(t_bq.elapsed().as_micros() as u64, Ordering::Relaxed);
-        let t_exec = std::time::Instant::now();
-        let (lease, list) = self.small_list()?;
-        crate::cardzones::layer(&list, true, "layer: inline heap buffer copies");
-        let dst = &heap.buffer;
-        let barrier = transition(dst, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
-        // SAFETY: `list` is open on this thread's direct allocator; `heap.queued` is
-        // sorted and strictly non-overlapping so all copies form one run, followed by
-        // one `COPY_DEST -> COMMON` transition on `heap.buffer`.
-        let recorded = unsafe {
-            (|| -> windows::core::Result<ID3D12CommandList> {
-                for q in &heap.queued {
-                    list.CopyBufferRegion(dst, q.at, heap.source(q), q.offset, q.len);
-                }
-                list.ResourceBarrier(&[barrier]);
-                crate::cardzones::layer_close(&list);
-                list.Close()?;
-                list.cast()
-            })()
-        };
-        let cmd = match recorded {
-            Ok(cmd) => cmd,
-            Err(e) => {
-                tracing::warn!(error = %e, "inline heap-only copy list could not record; falling back");
-                return None;
-            }
-        };
-        keep_small(number, (lease, list), Vec::new());
-        COPY_COUNTS[2 * CopyClass::Heap as usize].fetch_add(heap.queued.len() as u64, Ordering::Relaxed);
-        COPY_COUNTS[2 * CopyClass::Heap as usize + 1].fetch_add(total_bytes, Ordering::Relaxed);
-        SMALL_HEAP_COUNTS[4].fetch_add(1, Ordering::Relaxed);
-        SMALL_HEAP_STAGES[SH_EXEC_US].fetch_add(t_exec.elapsed().as_micros() as u64, Ordering::Relaxed);
-        Some(cmd)
     }
 
     /// Records disjoint non-piece buffer copies (`Object`, `Taken`, `Heap`) into a

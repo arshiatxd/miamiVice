@@ -683,9 +683,9 @@ fn tag_stub(s: &Subrender) -> Vec<u8> {
     stub
 }
 
-/// Default recording workers: caps at 6 on <=8 threads, allows full workers on 6C/12T+.
+/// Default recording workers: caps at 6 on 6C/12T and lower so recording matches physical cores.
 fn default_workers(most: usize, hw_threads: usize) -> usize {
-    if hw_threads <= 8 { most.min(6) } else { most }
+    if hw_threads <= 12 { most.min(6) } else { most }
 }
 
 /// The recording threads to run, if more than the build's: what
@@ -875,7 +875,7 @@ mod tests {
 
     #[test]
     fn default_workers_respects_physical_core_headroom() {
-        assert_eq!(default_workers(8, 12), 8);
+        assert_eq!(default_workers(8, 12), 6);
         assert_eq!(default_workers(8, 8), 6);
         assert_eq!(default_workers(8, 16), 8);
         assert_eq!(default_workers(5, 16), 5);
