@@ -6338,6 +6338,7 @@ impl State {
             worked += 1;
             if let Some(lasts) = state.read_entry(list, title(k), built.words[k as usize], handle(k), entry_kind(e)) {
                 built.entries[i] = e & !(OWED | 3 << LASTS_SHIFT) | (lasts as u32) << LASTS_SHIFT;
+                built.has_buf_lasts |= lasts == Lasts::Buffer;
                 built.owed -= 1;
                 built.owing[k as usize / 64] &= !(1 << (k % 64));
             }
@@ -7881,12 +7882,14 @@ fn walked(entry: u32, found: &Entry) -> u32 {
 }
 
 impl Built {
-    /// Sets `owed` and `owing` by the entries that are [`OWED`].
+    /// Sets `owed`, `owing`, and `has_buf_lasts` from `entries`.
     fn owe(&mut self) {
         self.owing.clear();
         self.owing.resize(self.words.len().div_ceil(64), 0);
         self.owed = 0;
+        self.has_buf_lasts = false;
         for &e in &self.entries {
+            self.has_buf_lasts |= Lasts::of(e) == Lasts::Buffer;
             if e & OWED != 0 {
                 let k = (e & crate::tablefill::INDEX) as usize;
                 self.owing[k / 64] |= 1 << (k % 64);
@@ -8601,5 +8604,17 @@ mod state_dedup_tests {
         for l in [Lasts::Buffer, Lasts::Opening, Lasts::List, Lasts::Texture] {
             assert!(Lasts::of((l as u32) << LASTS_SHIFT) == l);
         }
+
+        let mut built = Built::default();
+        built.words.resize(2, 0);
+        built.entries.push(0 | (Lasts::Texture as u32) << LASTS_SHIFT);
+        built.entries.push(1 | (Lasts::List as u32) << LASTS_SHIFT);
+        built.owe();
+        assert!(!built.has_buf_lasts);
+        // Simulate Retaken updating an entry to Lasts::Buffer and calling owe().
+        built.entries[0] = 0 | (Lasts::Buffer as u32) << LASTS_SHIFT | OWED;
+        built.owe();
+        assert!(built.has_buf_lasts);
+        assert_eq!(built.owed, 1);
     }
 }
