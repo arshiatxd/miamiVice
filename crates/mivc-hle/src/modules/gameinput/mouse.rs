@@ -2507,10 +2507,12 @@ fn apply_driving_overrides(
             0.0
         }
     };
-    // Move up / down are gas / brake, Shift / Ctrl lean, and the handbrake key
-    // sends A (in `eval_buttons`). In normal driving, LMB fires RB without RMB
-    // strobing the LB wheel; in Cinematic Camera, RMB / LMB stay LT / RT so
-    // `SPEED 1 / 2 / 3 [RMB] [LMB]` prompts work directly alongside W / S.
+    // Move up / down are gas / brake while preserving Left Stick Y for
+    // out-of-the-box carjacking / hotwiring unless Shift / Ctrl explicitly
+    // overrides lean, and the handbrake key sends A (in `eval_buttons`). In
+    // normal driving, LMB fires RB without RMB strobing the LB wheel; in
+    // Cinematic Camera, RMB / LMB stay LT / RT so `SPEED 1 / 2 / 3 [RMB] [LMB]`
+    // prompts work directly alongside W / S.
     if cinematic {
         *left_trigger = (*left_trigger).max(on(cfg.move_down));
         *right_trigger = (*right_trigger).max(on(cfg.move_up));
@@ -2521,11 +2523,27 @@ fn apply_driving_overrides(
             *buttons |= RIGHT_SHOULDER;
         }
     }
-    *left_y = on(0x10) - on(0x11);
+    if key_held(keys, 0x10) || key_held(keys, 0x11) {
+        *left_y = on(0x10) - on(0x11);
+    }
 }
 
 /// Builds a `PadState` from PC Mouse & Keyboard when `MIVC_CONTROLS=mnk` or mouse is captured.
 pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
+    mnk_pad_with_vehicle(
+        keys,
+        crate::vehicle::seat(),
+        crate::vehicle::keyboard_driving(),
+        crate::vehicle::is_cinematic_camera_active(),
+    )
+}
+
+fn mnk_pad_with_vehicle(
+    keys: &[KeyState],
+    seat: crate::vehicle::Seat,
+    keyboard_driving: bool,
+    cinematic_camera: bool,
+) -> PadState {
     let cfg = load_config();
     let on = |vk: u8| -> f32 {
         if key_held(keys, vk) {
@@ -2548,7 +2566,6 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         0
     };
 
-    let seat = crate::vehicle::seat();
     let is_driver = seat == crate::vehicle::Seat::Driver;
     let minigame_toggle_held = any_bound_vk_held(keys, mb, &cfg.minigame_vks);
     let minigame_mode = update_minigame_toggle(
@@ -2577,9 +2594,9 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let minigame_active = minigame_mode || rs_mouse_held || FORCE_ON_FOOT_MODE.load(Ordering::Relaxed);
     let driving = !minigame_mode
         && !FORCE_ON_FOOT_MODE.load(Ordering::Relaxed)
-        && crate::vehicle::keyboard_driving()
+        && keyboard_driving
         && is_driver;
-    let cinematic = driving && crate::vehicle::is_cinematic_camera_active();
+    let cinematic = driving && cinematic_camera;
     let mut buttons = eval_buttons_with_opts(&cfg, keys, mb, driving, cinematic, direct_active, rs_mouse_held);
 
     let wheel = WHEEL_ACCUM.swap(0, Ordering::Relaxed);
@@ -3577,5 +3594,92 @@ mod tests {
         let pad4 = mnk_pad(&[ks(b'G')]);
         assert!(!minigame_mode_active());
         assert_eq!((pad4.right_x, pad4.right_y), (0.0, 0.0));
+    }
+
+    #[test]
+    fn carjacking_wasd_works_out_of_the_box_in_driver_seat_with_keyboard_driving() {
+        let _guard = CAPTURE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        struct Reset {
+            captured: bool,
+            mb: u32,
+            minigame: bool,
+            was_down: bool,
+            last_driver: bool,
+        }
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                CAPTURED.store(self.captured, Ordering::Relaxed);
+                MOUSE_BUTTONS.store(self.mb, Ordering::Relaxed);
+                MINIGAME_MODE.store(self.minigame, Ordering::Relaxed);
+                MINIGAME_KEY_WAS_DOWN.store(self.was_down, Ordering::Relaxed);
+                LAST_DRIVER_SEAT.store(self.last_driver, Ordering::Relaxed);
+            }
+        }
+        let _reset = Reset {
+            captured: CAPTURED.load(Ordering::Relaxed),
+            mb: MOUSE_BUTTONS.load(Ordering::Relaxed),
+            minigame: MINIGAME_MODE.load(Ordering::Relaxed),
+            was_down: MINIGAME_KEY_WAS_DOWN.load(Ordering::Relaxed),
+            last_driver: LAST_DRIVER_SEAT.load(Ordering::Relaxed),
+        };
+
+        CAPTURED.store(true, Ordering::Relaxed);
+        MOUSE_BUTTONS.store(0, Ordering::Relaxed);
+        MINIGAME_MODE.store(false, Ordering::Relaxed);
+        MINIGAME_KEY_WAS_DOWN.store(false, Ordering::Relaxed);
+        LAST_DRIVER_SEAT.store(false, Ordering::Relaxed);
+
+        // Live controls.ini default: keyboard_driving = 1, entering Seat::Driver WITHOUT pressing G.
+        let down = mnk_pad_with_vehicle(&[ks(b'S')], crate::vehicle::Seat::Driver, true, false);
+        assert_eq!(down.left_y, -1.0, "S must push Left Stick down out of the box while carjacking");
+        assert_eq!(down.left_x, 0.0);
+
+        let right = mnk_pad_with_vehicle(&[ks(b'D')], crate::vehicle::Seat::Driver, true, false);
+        assert_eq!(right.left_x, 1.0, "D must push Left Stick right out of the box while carjacking");
+        assert_eq!(right.left_y, 0.0);
+
+        let down_right = mnk_pad_with_vehicle(
+            &[ks(b'S'), ks(b'D')],
+            crate::vehicle::Seat::Driver,
+            true,
+            false,
+        );
+        assert_eq!(down_right.left_x, 1.0);
+        assert_eq!(down_right.left_y, -1.0, "S+D must push Left Stick down-right together");
+
+        let up_right = mnk_pad_with_vehicle(
+            &[ks(b'W'), ks(b'D')],
+            crate::vehicle::Seat::Driver,
+            true,
+            false,
+        );
+        assert_eq!((up_right.left_x, up_right.left_y, up_right.right_trigger), (1.0, 1.0, 1.0));
+
+        // Explicit Shift/Ctrl still overrides Left Stick Y for motorcycle/vehicle lean.
+        let ctrl_lean = mnk_pad_with_vehicle(
+            &[ks(b'W'), ks(0x11)],
+            crate::vehicle::Seat::Driver,
+            true,
+            false,
+        );
+        assert_eq!((ctrl_lean.left_y, ctrl_lean.right_trigger), (-1.0, 1.0));
+
+        // Optional G toggle still isolates pure circular Left Stick without driving triggers.
+        let _ = mnk_pad_with_vehicle(&[ks(b'G')], crate::vehicle::Seat::Driver, true, false);
+        let pure_down_right = mnk_pad_with_vehicle(
+            &[ks(b'S'), ks(b'D')],
+            crate::vehicle::Seat::Driver,
+            true,
+            false,
+        );
+        assert!((pure_down_right.left_x.hypot(pure_down_right.left_y) - 1.0).abs() < 1e-5);
+        assert!(pure_down_right.left_x > 0.6 && pure_down_right.left_y < -0.6);
+        assert_eq!(pure_down_right.left_trigger, 0.0);
+
+        // Non-regression: v1.1.5 LMB unarmed melee still presses B (not X) on foot.
+        let mut melee_buttons = 0u32;
+        apply_lmb_melee(true, false, MB_LEFT, true, Some(true), &mut melee_buttons);
+        assert_eq!(melee_buttons, B);
+        assert_eq!(melee_buttons & X, 0);
     }
 }
