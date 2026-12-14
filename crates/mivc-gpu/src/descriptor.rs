@@ -68,6 +68,8 @@ pub(crate) struct Heap {
     /// 3); slots written before wait in `pending`.
     host: std::sync::OnceLock<Option<host::HostHeap>>,
     pending: std::sync::Mutex<Vec<u32>>,
+    step: u32,
+    end_addr: u64,
 }
 
 pub(crate) fn heap<'a>(this: This) -> &'a Heap {
@@ -109,26 +111,26 @@ impl Heap {
 
     /// The handle of descriptor `index` of this heap.
     pub(crate) fn handle(&self, index: u32) -> Option<u64> {
-        let step = u64::from(increment(self.desc.kind)?);
-        (index < self.desc.count).then(|| self.start + u64::from(index) * step)
+        (self.step != 0 && index < self.desc.count).then(|| self.start + u64::from(index) * u64::from(self.step))
     }
 
     /// The descriptor index of `handle` in this heap, if it lies in it.
     pub(crate) fn index(&self, handle: u64) -> Option<u32> {
-        let step = u64::from(increment(self.desc.kind)?);
+        if self.step == 0 {
+            return None;
+        }
         let at = handle.checked_sub(self.start)?;
-        let index = at / step;
+        let index = if self.step.is_power_of_two() {
+            at >> self.step.trailing_zeros()
+        } else {
+            at / u64::from(self.step)
+        };
         (index < u64::from(self.desc.count)).then_some(index as u32)
     }
 
-    /// The handle past this heap's last descriptor (its start for a kind
-    /// with no step, where [`Heap::index`] finds none). A handle at or past
-    /// the start lies in the heap exactly when it is below this: for
-    /// integers, floor((handle - start) / step) < count is
-    /// handle - start < step * count. A run of handles from one that lies in
-    /// the heap is so tested with no division.
+    /// Exclusive upper handle bound of this heap.
     pub(crate) fn end(&self) -> u64 {
-        increment(self.desc.kind).map_or(self.start, |step| self.start + u64::from(step) * u64::from(self.desc.count))
+        self.end_addr
     }
 }
 
@@ -138,9 +140,17 @@ const SHADER_VISIBLE: u32 = 1;
 
 #[cfg(test)]
 pub(crate) fn test_view_heap() -> Box<Heap> {
-    Box::new(Heap { object: Object::new(&FUNCTIONS),
+    let step = increment(VIEWS_KIND).unwrap_or(32);
+    Box::new(Heap {
+        object: Object::new(&FUNCTIONS),
         desc: HeapDesc { kind: VIEWS_KIND, count: 32, flags: SHADER_VISIBLE, nodes: 0 },
-        start: 0, memory: None, host: Default::default(), pending: Default::default() })
+        start: 0,
+        memory: None,
+        host: Default::default(),
+        pending: Default::default(),
+        step,
+        end_addr: u64::from(step) * 32,
+    })
 }
 
 /// Shader-visible heaps by address range, for mirroring descriptor writes:
@@ -1623,12 +1633,29 @@ pub(crate) struct Record {
     pub(crate) carried: [u32; 5],
 }
 
+/// Converts an already-loaded 32-byte descriptor slot `[u64; 4]` into a staged [`Record`].
+#[inline]
+pub(crate) fn record_to_staged(raw: [u64; 4]) -> Option<Record> {
+    let tag = raw[0] as u32;
+    let i = (raw[0] >> 32) as u32;
+    let generation = raw[1] as u32;
+    (tag == VIEW_TAG && generation >> KIND_SHIFT != CONSTANT).then_some(Record {
+        i,
+        generation,
+        carried: [
+            (raw[1] >> 32) as u32,
+            raw[2] as u32,
+            (raw[2] >> 32) as u32,
+            raw[3] as u32,
+            (raw[3] >> 32) as u32,
+        ],
+    })
+}
+
 /// The record at `handle` (a slot of a view heap), if it names a view that
 /// is no constant buffer view (those name host memory of the draw's own):
 /// what a staged view is found by (`stage`).
 pub(crate) fn staged_record(handle: u64) -> Option<Record> {
-    // (The handle is a view's descriptor slot the title passes back, 32
-    // bytes.)
     let [tag, i, generation, a, b, c, d, e] = read_record::<8>(handle);
     (tag == VIEW_TAG && generation >> KIND_SHIFT != CONSTANT).then_some(Record { i, generation, carried: [a, b, c, d, e] })
 }
@@ -1929,10 +1956,10 @@ pub(crate) extern "system" fn create_heap(
     let Some(&desc) = (unsafe { desc_ptr.as_ref() }) else {
         return E_INVALIDARG;
     };
-    let Some(size) = increment(desc.kind).map(|i| u64::from(i) * u64::from(desc.count.max(1)))
-    else {
+    let Some(step) = increment(desc.kind) else {
         return E_INVALIDARG;
     };
+    let size = u64::from(step) * u64::from(desc.count.max(1));
     // SAFETY: read only as a hint: a title that passes the plain
     // description has its own stack or data after it.
     let placement = unsafe { desc_ptr.add(1).cast::<Placement>().read_unaligned() };
@@ -1958,6 +1985,8 @@ pub(crate) extern "system" fn create_heap(
         memory,
         host: std::sync::OnceLock::new(),
         pending: Default::default(),
+        step,
+        end_addr: start + u64::from(step) * u64::from(desc.count),
     });
     if visible {
         let at = std::ptr::from_ref::<Heap>(&heap) as usize;
@@ -2097,5 +2126,28 @@ mod tests {
         // Releasing the resource bumps VIEW_EPOCH and advances generation -> stale lookup returns None.
         forget(resource);
         assert_eq!(view_at(i, generation), None);
+    }
+
+    #[test]
+    fn record_to_staged_matches_staged_record() {
+        let mut slot = [0u32; 8];
+        slot[0] = super::VIEW_TAG;
+        slot[1] = 42;
+        slot[2] = 7; // !CONSTANT
+        slot[3..8].copy_from_slice(&[11, 22, 33, 44, 55]);
+        let handle = slot.as_ptr() as u64;
+        // SAFETY: `[u64; 4]` unaligned load of 32 bytes mirrors title slot reads.
+        let raw = unsafe { (handle as *const [u64; 4]).read_unaligned() };
+        let a = super::staged_record(handle).expect("staged");
+        let b = super::record_to_staged(raw).expect("converted");
+        assert_eq!((a.i, a.generation, a.carried), (b.i, b.generation, b.carried));
+
+        let mut slot_const = slot;
+        slot_const[2] = super::CONSTANT << super::KIND_SHIFT | 1;
+        let handle_const = slot_const.as_ptr() as u64;
+        // SAFETY: `[u64; 4]` unaligned load of 32 bytes mirrors title slot reads.
+        let raw_const = unsafe { (handle_const as *const [u64; 4]).read_unaligned() };
+        assert!(super::staged_record(handle_const).is_none());
+        assert!(super::record_to_staged(raw_const).is_none());
     }
 }

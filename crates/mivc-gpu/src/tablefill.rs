@@ -110,37 +110,37 @@ pub(crate) fn unfilled(table: u64) -> Described {
     persistent().and_then(|p| p.at(table)).map_or(Described::None, Described::Persistent)
 }
 
-/// The size in slots of the table `described` describes, with its entries
-/// put into `out` (each its index in the table, its class at
-/// [`CLASS_SHIFT`]), read from its layout now. None for no description or
-/// no layout. An entry at or past the table's size is left out (said once).
-pub(crate) fn entries(described: Described, out: &mut Vec<u32>) -> Option<u32> {
-    let (layout, persistent) = match described {
-        Described::None => return None,
-        Described::Transient(layout) => (layout, false),
-        Described::Persistent(i) => (*persistent()?.layouts.get(i as usize)?, true),
-    };
-    if layout == 0 {
-        return None;
-    }
+struct LayoutCacheSlot {
+    layout: u64,
+    persistent: bool,
+    count: u32,
+    entries: Box<[u32]>,
+}
+
+const LAYOUT_CACHE_LEN: usize = 64;
+
+thread_local! {
+    static LAYOUT_CACHE: std::cell::RefCell<[Option<LayoutCacheSlot>; LAYOUT_CACHE_LEN]> =
+        const { std::cell::RefCell::new([const { None }; LAYOUT_CACHE_LEN]) };
+}
+
+fn parse_layout_entries(layout: u64, persistent: bool) -> (u32, Vec<u32>) {
     let byte = |at: u64| -> u32 {
-        // SAFETY: a layout the title's fill or table object names, title
-        // data that lives as long as the program or the object using it.
+        // SAFETY: immutable title layout metadata.
         u32::from(unsafe { ((layout + at) as *const u8).read() })
     };
-    // SAFETY: as above, its slot count.
+    // SAFETY: layout slot count header.
     let count = u32::from(unsafe { ((layout + 8) as *const u16).read_unaligned() });
-    // The runs as the title's code that fills such a table reads them.
     let runs = if persistent {
         [(SRV, byte(10) + byte(11)), (UAV, byte(12) + byte(13)), (CBV, byte(15))]
     } else {
         [(SRV, byte(11)), (UAV, byte(13)), (CBV, byte(15))]
     };
+    let mut parsed = Vec::with_capacity(runs.iter().map(|r| r.1 as usize).sum());
     let mut at = layout + 24;
-    out.reserve(runs.iter().map(|r| r.1 as usize).sum());
     for (class, n) in runs {
         for _ in 0..n {
-            // SAFETY: as above, the layout's words.
+            // SAFETY: layout entry word within declared run count.
             let word = unsafe { (at as *const u32).read_unaligned() };
             at += 4;
             let k = word >> 16 & 0x3FF;
@@ -156,9 +156,45 @@ pub(crate) fn entries(described: Described, out: &mut Vec<u32>) -> Option<u32> {
                 });
                 continue;
             }
-            out.push(k | class << CLASS_SHIFT);
+            parsed.push(k | class << CLASS_SHIFT);
         }
     }
+    (count, parsed)
+}
+
+/// Puts descriptor table entries for `described` into `out` and returns the slot count.
+pub(crate) fn entries(described: Described, out: &mut Vec<u32>) -> Option<u32> {
+    let (layout, persistent) = match described {
+        Described::None => return None,
+        Described::Transient(layout) => (layout, false),
+        Described::Persistent(i) => (*persistent()?.layouts.get(i as usize)?, true),
+    };
+    if layout == 0 {
+        return None;
+    }
+    let idx = ((layout ^ (layout >> 12)) as usize ^ usize::from(persistent)) & (LAYOUT_CACHE_LEN - 1);
+    if let Some(count) = LAYOUT_CACHE.with_borrow(|cache| {
+        if let Some(hit) = &cache[idx]
+            && hit.layout == layout
+            && hit.persistent == persistent
+        {
+            out.extend_from_slice(&hit.entries);
+            return Some(hit.count);
+        }
+        None
+    }) {
+        return Some(count);
+    }
+    let (count, parsed) = parse_layout_entries(layout, persistent);
+    out.extend_from_slice(&parsed);
+    LAYOUT_CACHE.with_borrow_mut(|cache| {
+        cache[idx] = Some(LayoutCacheSlot {
+            layout,
+            persistent,
+            count,
+            entries: parsed.into_boxed_slice(),
+        });
+    });
     Some(count)
 }
 
@@ -485,4 +521,45 @@ pub(crate) fn report(frames: f64) {
         "descriptor tables from the title's fills (MIVC_CARD_TIMES), per frame over {frames:.0} frames: {}",
         text(&since(&SEEN, frames))
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_cache_matches_transient_entries() {
+        #[repr(C)]
+        struct FakeLayout {
+            head: [u8; 8],
+            count: u16,
+            r10: u8,
+            r11: u8,
+            r12: u8,
+            r13: u8,
+            r14: u8,
+            r15: u8,
+            pad: [u8; 8],
+            words: [u32; 4],
+        }
+        let layout = FakeLayout {
+            head: [0; 8],
+            count: 8,
+            r10: 1,
+            r11: 2,
+            r12: 0,
+            r13: 1,
+            r14: 0,
+            r15: 1,
+            pad: [0; 8],
+            words: [3 << 16, 5 << 16, 1 << 16, 7 << 16],
+        };
+        let ptr = std::ptr::from_ref(&layout) as u64;
+        let mut first = Vec::new();
+        let mut second = Vec::new();
+        assert_eq!(entries(Described::Transient(ptr), &mut first), Some(8));
+        assert_eq!(entries(Described::Transient(ptr), &mut second), Some(8));
+        assert_eq!(first, second);
+        assert_eq!(first, vec![3 | SRV << CLASS_SHIFT, 5 | SRV << CLASS_SHIFT, 1 | UAV << CLASS_SHIFT, 7 | CBV << CLASS_SHIFT]);
+    }
 }

@@ -523,6 +523,67 @@ pub(crate) struct State {
     /// (window or uploaded buffer object); when false, cache-hit draws skip
     /// scanning `input_copies` completely.
     input_used_active: bool,
+    /// Per-list cache for resolved root CBV/SRV GPU addresses (`Shadow`-backed only).
+    root_cache: RootCache,
+    /// Per-list cache for unchanged stage descriptor table lists.
+    stage_cache: StageListCache,
+}
+
+// --- Root View & Stage Table List Caches ---
+
+#[derive(Default)]
+struct RootCache {
+    epoch: (u64, u64, u64, u64, u64),
+    entries: crate::host::FastMap<(u64, u64, u8), u64>,
+}
+
+impl RootCache {
+    #[inline]
+    fn prepare(&mut self, epoch: (u64, u64, u64, u64, u64)) {
+        if self.epoch != epoch {
+            self.epoch = epoch;
+            self.entries.clear();
+        }
+    }
+
+    fn clear(&mut self) {
+        self.epoch = Default::default();
+        self.entries.clear();
+    }
+}
+
+struct StageTableKey {
+    slot: u8,
+    table: u64,
+    persistent: Option<(u32, u64)>,
+}
+
+struct CachedStage {
+    handle_ptr: u64,
+    made: Vec<(u8, u32)>,
+    tables: Vec<StageTableKey>,
+    indexed: Vec<u32>,
+}
+
+#[derive(Default)]
+struct StageListCache {
+    epoch: (u64, u64, [usize; 2], u64, u64, u64, u64, u64),
+    by_plan: crate::host::FastMap<usize, CachedStage>,
+}
+
+impl StageListCache {
+    #[inline]
+    fn prepare(&mut self, epoch: (u64, u64, [usize; 2], u64, u64, u64, u64, u64)) {
+        if self.epoch != epoch {
+            self.epoch = epoch;
+            self.by_plan.clear();
+        }
+    }
+
+    fn clear(&mut self) {
+        self.epoch = Default::default();
+        self.by_plan.clear();
+    }
 }
 
 /// What a recording of the vertex buffers or the index buffer on a host list
@@ -874,6 +935,8 @@ impl State {
     /// reads slots others may have taken (logged once).
     pub(crate) fn tables_done(&mut self) {
         self.memo.clear();
+        self.root_cache.clear();
+        self.stage_cache.clear();
         self.input_vertex = None;
         self.input_index = None;
         self.input_copies.clear();
@@ -1907,11 +1970,13 @@ pub(crate) fn dispatched() -> u64 {
 /// (cut at their buffer's end).
 ///
 /// `size`: what the engine's setter stored for the view (0: nothing).
-fn root_view(list: &HostList, memo: &mut Memo, address: u64, size: u64) -> Option<u64> {
+/// Returns `(gpu, cacheable)` where `cacheable` is true only when resolved via
+/// a 256-byte-aligned host shadow copy (`Shadow`), never for scratch/card copies.
+fn root_view_cached(list: &HostList, memo: &mut Memo, address: u64, size: u64) -> Option<(u64, bool)> {
     // A root view at a null address: a buffer of zeros, what a null view
     // reads, and no copy of the memory from 0 on.
     if crate::shadow::in_null_page(address) {
-        return crate::shadow::zeros();
+        return crate::shadow::zeros().map(|gpu| (gpu, false));
     }
     let Some(shadow) = memo.find_ref(address, 1, Asker::RootCbv) else { return None };
     let len = shadow.left(address).min(1 << 16);
@@ -1920,7 +1985,7 @@ fn root_view(list: &HostList, memo: &mut Memo, address: u64, size: u64) -> Optio
     let ask = if size != 0 { Ask::sized(Who::RootCbv, size) } else { Ask::sizeless(Who::RootCbv) };
     if gpu % 256 == 0 {
         shadow.refresh(list, address, len, ask);
-        return Some(gpu);
+        return Some((gpu, true));
     }
     // Memory the GPU owns: from its host copy, on the card where the list
     // stands.
@@ -1928,13 +1993,13 @@ fn root_view(list: &HostList, memo: &mut Memo, address: u64, size: u64) -> Optio
         shadow.refresh(list, address, len, ask);
         if let Some(gpu) = list.card_constants(&shadow, address, len) {
             crate::host::CARD_CONSTANTS[6].fetch_add(1, Ordering::Relaxed);
-            return Some(gpu);
+            return Some((gpu, false));
         }
         crate::regions::refused(crate::regions::Refused::Constants, address as usize, len as usize);
     }
     let (gpu, to) = list.scratch(len)?;
     list.defer_fill(to, address as *const u8, len as usize, crate::host::StepFrom::FillRoot);
-    Some(gpu)
+    Some((gpu, false))
 }
 
 /// The user-data dword `USER_VIEW_BIAS` of the root view at `slot` of
@@ -2357,6 +2422,8 @@ impl State {
             input_index,
             input_copies,
             input_used_active,
+            root_cache,
+            stage_cache,
         } = self;
         for &(heap, first, n) in dynamic.iter() {
             crate::descriptor::release_dynamic(heap, first, n);
@@ -2441,6 +2508,8 @@ impl State {
         *input_index = None;
         input_copies.reuse();
         *input_used_active = false;
+        root_cache.clear();
+        stage_cache.clear();
     }
 
     /// The list handed `[at, at + len)` out to the title (`list.rs`,
@@ -3659,6 +3728,17 @@ impl State {
                 }
             }
             let mut _roots_timer = RootsTimer { start: std::time::Instant::now(), rt_ns: 0 };
+            #[cfg(not(feature = "diagnostics"))]
+            {
+                let root_epoch = (
+                    list.id(),
+                    list.refresh_key().1,
+                    crate::descriptor::stage::seq(),
+                    crate::bufobj::opened(),
+                    crate::frame::current(),
+                );
+                self.root_cache.prepare(root_epoch);
+            }
             // The instance arrays of the top levels bound to the structure views (`crate::rt`).
             let mut arrays = [None; mivc_shader::emit::sites::RTAS_VIEWS as usize];
             for (views, srv) in [(&stage.root_cbvs, false), (&stage.root_srvs, true)] {
@@ -3749,8 +3829,28 @@ impl State {
                         .upload_gpu(list, address)
                         .map(|(_, gpu)| gpu)
                         .filter(|gpu| gpu % 256 == 0);
-                    let Some(gpu) = block.or_else(|| root_view(list, &mut self.memo, address, size)) else {
-                        continue;
+                    let gpu = if let Some(gpu) = block {
+                        gpu
+                    } else {
+                        #[cfg(not(feature = "diagnostics"))]
+                        let cached = (!self.in_upload_block(address))
+                            .then(|| self.root_cache.entries.get(&(address, size, 0)).copied())
+                            .flatten();
+                        #[cfg(feature = "diagnostics")]
+                        let cached = None;
+                        if let Some(gpu) = cached {
+                            gpu
+                        } else {
+                            let Some((gpu, cacheable)) = root_view_cached(list, &mut self.memo, address, size) else {
+                                continue;
+                            };
+                            #[cfg(not(feature = "diagnostics"))]
+                            if cacheable && !self.in_upload_block(address) {
+                                self.root_cache.entries.insert((address, size, 0), gpu);
+                            }
+                            let _ = cacheable;
+                            gpu
+                        }
                     };
                     // SAFETY: an open list; the address is in live memory.
                     unsafe { self.sent.set(list, compute, param, Arg::Cbv, gpu) };
@@ -3849,40 +3949,42 @@ impl State {
             return false;
         };
         let key = (std::ptr::from_ref(heap) as usize, address.unwrap_or(0), 0);
-        let (index, shadow) = match self.root_uav_slots.get(&key) {
-            Some((index, shadow)) => (*index, address.zip(shadow.clone())),
-            None => {
-                let shadow = address.and_then(|a| find(a).map(|s| (a, s)));
-                let Some(index) = host.dynamic(1) else {
-                    return false;
-                };
-                #[cfg(feature = "diagnostics")]
-                crate::descriptor::host::drawstat::add(crate::descriptor::host::drawstat::SLOTS_ROOT_UAVS, 1);
-                self.dynamic.push((key.0, index, 1));
-                if let Some((a, s)) = &shadow {
-                    let offset = s.gpu(*a) - s.buffer_gpu();
-                    // Raw views start on 16 bytes; shader adds `USER_VIEW_BIAS`.
-                    let bias = offset & 15;
-                    let len = s.left(*a);
-                    host.raw_uav_at(index, &s.buffer, offset - bias, len + bias);
-                }
-                if shadow.is_none() {
-                    host.null_raw_uav_at(index);
-                    #[cfg(feature = "diagnostics")]
-                    if let Some(a) = address {
-                        use crate::descriptor::host::buffer_null as w;
-                        crate::nullviews::path(crate::nullviews::PATH_ROOT);
-                        crate::nullviews::made_null(if crate::shadow::find(a, 1).is_some() { w::NOT_WRITABLE } else { w::NO_COPY });
-                    }
-                }
-                self.root_uav_slots
-                    .insert(key, (index, shadow.as_ref().map(|(_, s)| s.clone())));
-                (index, shadow)
+        let index = if let Some(&(index, ref shadow)) = self.root_uav_slots.get(&key) {
+            if let (Some(a), Some(s)) = (address, shadow.as_ref()) {
+                ready(a, s);
             }
+            index
+        } else {
+            let shadow = address.and_then(|a| find(a).map(|s| (a, s)));
+            let Some(index) = host.dynamic(1) else {
+                return false;
+            };
+            #[cfg(feature = "diagnostics")]
+            crate::descriptor::host::drawstat::add(crate::descriptor::host::drawstat::SLOTS_ROOT_UAVS, 1);
+            self.dynamic.push((key.0, index, 1));
+            if let Some((a, s)) = &shadow {
+                let offset = s.gpu(*a) - s.buffer_gpu();
+                // Raw views start on 16 bytes; shader adds `USER_VIEW_BIAS`.
+                let bias = offset & 15;
+                let len = s.left(*a);
+                host.raw_uav_at(index, &s.buffer, offset - bias, len + bias);
+            }
+            if shadow.is_none() {
+                host.null_raw_uav_at(index);
+                #[cfg(feature = "diagnostics")]
+                if let Some(a) = address {
+                    use crate::descriptor::host::buffer_null as w;
+                    crate::nullviews::path(crate::nullviews::PATH_ROOT);
+                    crate::nullviews::made_null(if crate::shadow::find(a, 1).is_some() { w::NOT_WRITABLE } else { w::NO_COPY });
+                }
+            }
+            if let Some((a, s)) = &shadow {
+                ready(*a, s);
+            }
+            self.root_uav_slots
+                .insert(key, (index, shadow.map(|(_, s)| s)));
+            index
         };
-        if let Some((a, s)) = &shadow {
-            ready(*a, s);
-        }
         let handle = host.gpu_handle(index);
         // SAFETY: an open list; the slot is in the bound view heap.
         unsafe { self.sent.set(list, compute, param, Arg::Table, handle.ptr) };
@@ -3920,6 +4022,7 @@ impl State {
         if crate::shadow::in_null_page(address) {
             return None;
         }
+        let cache_key = (address, size, 1 + u8::from(biased));
         let (gpu, offset) = if let Some((offset, gpu)) = self.upload_gpu(list, address) {
             (gpu, offset)
         } else if self.in_upload_block(address) {
@@ -3927,6 +4030,10 @@ impl State {
             null(buffer_null::NO_COPY);
             return None;
         } else {
+            #[cfg(not(feature = "diagnostics"))]
+            if let Some(&gpu) = self.root_cache.entries.get(&cache_key) {
+                return Some(gpu);
+            }
             let Some(s) = self.memo.find_ref(address, 1, Asker::RootSrv) else {
                 #[cfg(feature = "diagnostics")]
                 null(buffer_null::NO_COPY);
@@ -3936,7 +4043,7 @@ impl State {
             let gpu = s.gpu(address);
             (gpu, gpu - s.buffer_gpu())
         };
-        match (biased, offset & 15) {
+        let resolved = match (biased, offset & 15) {
             (true, bias) => Some(gpu - bias),
             (false, 0) => Some(gpu),
             (false, _) => {
@@ -3945,7 +4052,14 @@ impl State {
                 null(buffer_null::ROOT_OFF_16);
                 None
             }
+        };
+        #[cfg(not(feature = "diagnostics"))]
+        if let Some(out_gpu) = resolved
+            && !self.in_upload_block(address)
+        {
+            self.root_cache.entries.insert(cache_key, out_gpu);
         }
+        resolved
     }
 
     /// `MIVC_FAST_HEAP_TABLES=0` disables the early `(list.id(), heaps)` cache
@@ -5525,12 +5639,93 @@ impl State {
                 objects: self.seen.objects_emptied,
             }
         };
+        #[cfg(not(feature = "diagnostics"))]
+        let plan_key = std::ptr::from_ref(plan) as usize;
+        #[cfg(not(feature = "diagnostics"))]
+        {
+            let frame = crate::frame::current();
+            self.stage_cache.prepare((
+                list.id(),
+                self.part,
+                self.heaps,
+                now.moved,
+                self.seen.refresh,
+                self.seen.textures,
+                self.seen.opened,
+                frame,
+            ));
+            if let Some(cached) = self.stage_cache.by_plan.get(&plan_key) {
+                let tables_ok = cached.tables.iter().all(|tk| {
+                    if !matches!(
+                        self.roots_ref(compute).get(usize::from(tk.slot)),
+                        Some(&Root::Table(t)) if t == tk.table
+                    ) {
+                        return false;
+                    }
+                    match tk.persistent {
+                        Some((idx, writes)) => {
+                            crate::tablefill::writes(idx) == writes
+                                && self.table_slots[usize::from(compute)]
+                                    .get(usize::from(tk.slot))
+                                    .is_some_and(|st| {
+                                        st.table == tk.table
+                                            && matches!(st.described, Described::Persistent(i) if i == idx)
+                                    })
+                                && self.persistent.get(&idx).is_some_and(|b| b.made && b.owed == 0)
+                        }
+                        None => self.table_slots[usize::from(compute)]
+                            .get(usize::from(tk.slot))
+                            .is_some_and(|st| {
+                                st.table == tk.table
+                                    && matches!(st.described, Described::Transient(_))
+                                    && st.built.made
+                                    && !st.built.prior
+                                    && st.built.owed == 0
+                            }),
+                    }
+                });
+                let mut indexed_ok = tables_ok;
+                if indexed_ok && !cached.indexed.is_empty() {
+                    let mut idx_pos = 0usize;
+                    'check_idx: for tp in &plan.tables {
+                        for index in &tp.indexed {
+                            let constant = self.user_value(
+                                compute,
+                                index.constant_slot,
+                                RootType::Constants,
+                                index.constant_dword,
+                            );
+                            if cached.indexed.get(idx_pos).copied() != Some(constant) {
+                                indexed_ok = false;
+                                break 'check_idx;
+                            }
+                            idx_pos += 1;
+                        }
+                    }
+                    indexed_ok &= idx_pos == cached.indexed.len();
+                }
+                if indexed_ok {
+                    made.extend_from_slice(&cached.made);
+                    return Some(D3D12_GPU_DESCRIPTOR_HANDLE { ptr: cached.handle_ptr });
+                }
+            }
+        }
+        #[cfg(not(feature = "diagnostics"))]
+        let mut cache_tables = Vec::new();
+        #[cfg(not(feature = "diagnostics"))]
+        let mut cache_indexed = Vec::new();
+        #[cfg(not(feature = "diagnostics"))]
+        let mut cacheable = !plan.tables.is_empty();
         if !t.host.half_views.is_empty() {
             crate::halves::add(crate::halves::N::Binds, 1);
         }
         for table_plan in &plan.tables {
             let slot = table_plan.slot;
             let Some(&Root::Table(table)) = self.roots_ref(compute).get(usize::from(slot)) else {
+                #[cfg(not(feature = "diagnostics"))]
+                {
+                    cacheable = false;
+                }
                 continue;
             };
             // A table of another heap (samplers): as without lists, its
@@ -5539,6 +5734,10 @@ impl State {
             // is a sampler heap: the table is of the view heap exactly
             // when it lies in it.)
             let Some(first) = heap.index(table) else {
+                #[cfg(not(feature = "diagnostics"))]
+                {
+                    cacheable = false;
+                }
                 for u in &table_plan.used {
                     if !self.past_host(u, compute) {
                         self.table_entry(list, u, compute);
@@ -5575,6 +5774,8 @@ impl State {
                 selected.clear();
                 selected.extend(table_plan.indexed.iter().map(|index| {
                     let constant = self.user_value(compute, index.constant_slot, RootType::Constants, index.constant_dword);
+                    #[cfg(not(feature = "diagnostics"))]
+                    cache_indexed.push(constant);
                     // The shader adds i32 byte offsets and shifts by 5.
                     index.byte_offset.wrapping_add(constant << index.shift) / 32
                 }));
@@ -5621,7 +5822,23 @@ impl State {
             }
             if twins.is_empty() && viewed.is_empty() && reach as usize <= len {
                 starts.push(Placed { slot, source: Source::Table(at), len, chunk: built.chunk, offset: built.offset });
+                #[cfg(not(feature = "diagnostics"))]
+                if cacheable {
+                    if built.owed != 0 || built.prior {
+                        cacheable = false;
+                    } else {
+                        let persistent = match described {
+                            Described::Persistent(i) => Some((i, built.writes)),
+                            _ => None,
+                        };
+                        cache_tables.push(StageTableKey { slot, table, persistent });
+                    }
+                }
             } else {
+                #[cfg(not(feature = "diagnostics"))]
+                {
+                    cacheable = false;
+                }
                 if reach > built.count {
                     once!(
                         slot,
@@ -5753,10 +5970,25 @@ impl State {
                 return None;
             }
         };
+        let handle = host.gpu_handle(view);
         if !lone {
+            #[cfg(not(feature = "diagnostics"))]
+            let before_made = made.len();
             made.extend(starts.iter().map(|p| (p.slot, (p.offset * 8) as u32)));
+            #[cfg(not(feature = "diagnostics"))]
+            if cacheable && cache_tables.len() == plan.tables.len() {
+                self.stage_cache.by_plan.insert(
+                    plan_key,
+                    CachedStage {
+                        handle_ptr: handle.ptr,
+                        made: made[before_made..].to_vec(),
+                        tables: cache_tables,
+                        indexed: cache_indexed,
+                    },
+                );
+            }
         }
-        Some(host.gpu_handle(view))
+        Some(handle)
     }
 
     /// Makes `built` the list of the view table at `table`, descriptor
@@ -5895,7 +6127,7 @@ impl State {
                 if from_before {
                     built.found[k as usize / 64] |= 1 << (k % 64);
                 }
-                let staged_record = title(k).and_then(|_| crate::descriptor::staged_record(handle(k)));
+                let staged_record = record.and_then(crate::descriptor::record_to_staged);
                 let entry = match staged_record.as_ref().and_then(|r| bytes_word_of(list, host, r)) {
                     Some(word) => {
                         built.bytes.push(slot);
@@ -8219,9 +8451,43 @@ mod state_dedup_tests {
         state.hud_target_cache = Some((42, true));
         state.pipe_hud_cache = Some((0x1234, true, false, true));
         state.kept_psos.insert(0xDEAD_BEEF);
+        state.root_cache.entries.insert((0x1000, 256, 1), 0x2000);
+        state.stage_cache.by_plan.insert(
+            0x3000,
+            CachedStage {
+                handle_ptr: 0x4000,
+                made: vec![(0, 64)],
+                tables: Vec::new(),
+                indexed: Vec::new(),
+            },
+        );
         state.clear();
         assert!(state.hud_target_cache.is_none());
         assert!(state.pipe_hud_cache.is_none());
         assert!(state.kept_psos.is_empty());
+        assert!(state.root_cache.entries.is_empty());
+        assert!(state.stage_cache.by_plan.is_empty());
+    }
+
+    #[test]
+    fn root_and_stage_caches_invalidate_on_epoch_change() {
+        let mut roots = RootCache::default();
+        roots.prepare((1, 10, 20, 30, 40));
+        roots.entries.insert((0x1000, 64, 1), 0x8000);
+        roots.prepare((1, 10, 20, 30, 40));
+        assert_eq!(roots.entries.get(&(0x1000, 64, 1)), Some(&0x8000));
+        roots.prepare((1, 11, 20, 30, 40));
+        assert!(roots.entries.is_empty());
+
+        let mut stages = StageListCache::default();
+        stages.prepare((1, 0, [10, 20], 5, 6, 7, 8, 9));
+        stages.by_plan.insert(
+            0x5000,
+            CachedStage { handle_ptr: 0x6000, made: vec![(0, 32)], tables: Vec::new(), indexed: Vec::new() },
+        );
+        stages.prepare((1, 0, [10, 20], 5, 6, 7, 8, 9));
+        assert!(stages.by_plan.contains_key(&0x5000));
+        stages.prepare((1, 0, [10, 20], 6, 6, 7, 8, 9));
+        assert!(stages.by_plan.is_empty());
     }
 }
