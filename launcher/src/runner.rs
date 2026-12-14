@@ -612,6 +612,12 @@ pub fn build_launch_env(
     let workers_str = cfg.pipeline_workers.max(1).to_string();
     env.insert("MIVC_PIPELINE_WORKERS".into(), workers_str.clone());
     env.insert("MIVC_PRELOAD_THREADS".into(), workers_str.clone());
+    if let Some(smooth) = cfg.effective_pipeline_smooth(hw) {
+        env.insert("MIVC_PIPELINE_SMOOTH".into(), if smooth { "1" } else { "0" }.into());
+        if smooth {
+            env.insert("MIVC_PIPELINE_WAIT_MS".into(), "8".into());
+        }
+    }
 
     // --- Upscalers & Frame Gen ---
     let rt_path = Path::new(&cfg.runtime_dir);
@@ -735,9 +741,7 @@ pub fn build_launch_env(
         env.insert("MIVC_FRAME_GENERATION".into(), "off".into());
     }
 
-    // RTX 20/30: sdli1995's dlssg_sm86 runs DLSS frame generation
-    // (`crate::sm86`); its ini gets the frame count asked for.
-    // It also speeds up the DLSS upscaler when that is asked for.
+    // RTX 20/30: `dlssg_sm86` runs DLSS FG and optional DLSS SR speed-up.
     let sm86_fg = resolved_fg.active && resolved_fg.engine_arg == "dlss" && cfg.dlssg_sm86_ready(hw);
     let sm86_sr = up_arg == "dlss" && cfg.dlssg_sm86_sr_ready(hw);
     if sm86_fg || sm86_sr {
@@ -1582,9 +1586,7 @@ pub fn dynamic_weather_value(raw: &str) -> &'static str {
     }
 }
 
-/// `MIVC_PROMPTS` from the setting and the controls mode: with Keyboard & Mouse chosen in the launcher, Auto-Detect
-/// shows the keys bound in the launcher (key caps from its controls.ini), even with a controller plugged in;
-/// otherwise the setting is passed as it is (`auto` then picks by the pad connected).
+/// Resolves `MIVC_PROMPTS`, forcing keyboard keycaps when KeyboardOnly mode is active.
 pub fn prompts_value(raw: &str, mode: ControlsMode) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
         "keys" | "keycaps" | "keyboard" | "kb" => "keys",
@@ -1610,9 +1612,7 @@ mod prompts_value_tests {
     }
 }
 
-/// Where compiled pipelines go with Pipelines On SSD (`enabled`): `<ssd>:\miamivice-cache\<vendor>\pipelines`
-/// when the cache folder is on a hard drive and the fastest SSD is another drive; `None` keeps them in the
-/// cache folder.
+/// Returns `<ssd>:\miamivice-cache\<vendor>\pipelines` when moving pipelines off an HDD cache.
 pub fn ssd_pipelines_dir_for(
     enabled: bool,
     cache_root: &str,
@@ -1657,9 +1657,7 @@ mod ssd_pipelines_tests {
 /// draws a handful; the cold run of 12-12 recorded 3).
 const SEED_MIN_DRAWN: usize = 200;
 
-/// Keeps the largest history of drawn and dispatched pipelines seen at a start as the seed list
-/// beside the runtime (`<runtime>/pipeline-seed/<vendor>`), so that a cache that is cleared or lost
-/// starts from it ([`build_launch_env`], `MIVC_PIPELINE_SEED_DIR`). True when it was refreshed.
+/// Refreshes `<runtime>/pipeline-seed/<vendor>` if the current pipeline history is larger.
 pub fn refresh_pipeline_seed(pipelines: &Path, seed: &Path) -> bool {
     let lines = |p: &Path| {
         std::fs::read_to_string(p).map(|s| s.lines().filter(|l| !l.trim().is_empty()).count()).unwrap_or(0)
@@ -1944,9 +1942,7 @@ pub fn unpack_shaders_rpf(cfg: &LauncherConfig) -> Option<PathBuf> {
     unpack_game_folder(cfg).map(|d| d.join("shaders.rpf")).filter(|p| p.is_file())
 }
 
-/// The game's archives (shaders.rpf aside: it has its SSD copy), with what
-/// was recorded for each (`<cache>/zlib-reads.txt`) and what is unpacked
-/// (`<folder>/status.txt`), most recorded first.
+/// Lists game `.rpf` archives (excluding `shaders.rpf`) with recorded zlib read stats.
 pub fn scan_unpack_archives(cfg: &LauncherConfig, cache_dir: &Path) -> Vec<UnpackArchive> {
     let Some(game) = unpack_game_folder(cfg) else {
         return Vec::new();
@@ -2711,11 +2707,13 @@ mod tests {
 
         hw.vram_mb = 8_192;
         let env_8g = build_launch_env(&cfg, &hw, Some(GpuVendor::Nvidia));
-        assert_eq!(env_8g.get("MIVC_KEPT_MIPS_MB").map(String::as_str), Some("256"));
+        assert_eq!(env_8g.get("MIVC_KEPT_MIPS_MB").map(String::as_str), Some("192"));
 
         hw.vram_mb = 5_920;
         let env_6g = build_launch_env(&cfg, &hw, Some(GpuVendor::Nvidia));
-        assert_eq!(env_6g.get("MIVC_KEPT_MIPS_MB").map(String::as_str), Some("192"));
+        assert_eq!(env_6g.get("MIVC_KEPT_MIPS_MB").map(String::as_str), Some("128"));
+        assert_eq!(env_6g.get("MIVC_PIPELINE_SMOOTH").map(String::as_str), Some("1"));
+        assert_eq!(env_6g.get("MIVC_PIPELINE_WAIT_MS").map(String::as_str), Some("8"));
     }
 
     #[test]
@@ -2871,5 +2869,67 @@ mod tests {
         assert_eq!(env.get("MIVC_HDD_PREFETCH").map(String::as_str), Some("1"));
         assert!(!env.contains_key("MIVC_DRS_TARGET_FPS"));
         assert!(!env.contains_key("MIVC_DRS_MIN"));
+    }
+
+    #[test]
+    fn build_launch_env_emits_hybrid_laptop_and_3600x_hdd_tunings() {
+        let hw_4050 = HardwareInfo {
+            gpu_name: "NVIDIA GeForce RTX 4050 Laptop GPU".into(),
+            vendor: GpuVendor::Nvidia,
+            vram_mb: 5_920,
+            dxr_supported: true,
+            total_ram_mb: 24_284,
+            commit_limit_mb: 32_768,
+            logical_cpus: 12,
+            cpu_topology: crate::gpu::CpuTopology {
+                physical_cores: 8,
+                logical_cpus: 12,
+                p_cores: 4,
+                p_logical_cpus: 8,
+                e_cores: 4,
+                is_hybrid: true,
+            },
+            game_is_hdd: false,
+            game_storage_kind: crate::gpu::StorageKind::NvmeSsd,
+            gpu_tier: crate::gpu::GpuTier::Entry,
+            native_resolution: (1920, 1080),
+            refresh_hz: 144,
+            ..HardwareInfo::default()
+        };
+        let mut cfg_4050 = LauncherConfig::default();
+        let _ = cfg_4050.apply_auto_optimize(&hw_4050, true, false);
+        let env_4050 = build_launch_env(&cfg_4050, &hw_4050, Some(GpuVendor::Nvidia));
+        assert_eq!(cfg_4050.stream_budget_mb, 1800);
+        assert_eq!(env_4050.get("MIVC_SUBRENDER_WORKERS").map(String::as_str), Some("5"));
+        assert_eq!(env_4050.get("MIVC_KEPT_MIPS_MB").map(String::as_str), Some("128"));
+        assert_eq!(env_4050.get("MIVC_PIPELINE_SMOOTH").map(String::as_str), Some("1"));
+        assert_eq!(env_4050.get("MIVC_PIPELINE_WAIT_MS").map(String::as_str), Some("8"));
+        assert_eq!(env_4050.get("MIVC_FRAME_GENERATION").map(String::as_str), Some("2x"));
+
+        let hw_3600x = HardwareInfo {
+            gpu_name: "NVIDIA GeForce RTX 3080".into(),
+            vendor: GpuVendor::Nvidia,
+            vram_mb: 10_051,
+            dxr_supported: true,
+            total_ram_mb: 16_384,
+            commit_limit_mb: 32_768,
+            logical_cpus: 12,
+            cpu_topology: crate::gpu::CpuTopology::uniform(12),
+            game_is_hdd: true,
+            game_storage_kind: crate::gpu::StorageKind::Hdd7200,
+            gpu_tier: crate::gpu::GpuTier::High,
+            native_resolution: (1920, 1080),
+            refresh_hz: 60,
+            ..HardwareInfo::default()
+        };
+        let mut cfg_3600x = LauncherConfig::default();
+        let _ = cfg_3600x.apply_auto_optimize(&hw_3600x, true, false);
+        let env_3600x = build_launch_env(&cfg_3600x, &hw_3600x, Some(GpuVendor::Nvidia));
+        assert_eq!(env_3600x.get("MIVC_SUBRENDER_WORKERS").map(String::as_str), Some("6"));
+        assert_eq!(env_3600x.get("MIVC_DSTORAGE_HDD_MODE").map(String::as_str), Some("1"));
+        assert_eq!(env_3600x.get("MIVC_DSTORAGE_WORKERS").map(String::as_str), Some("3"));
+        assert_eq!(env_3600x.get("MIVC_PIPELINE_WORKERS").map(String::as_str), Some("3"));
+        assert_eq!(env_3600x.get("MIVC_PIPELINE_SMOOTH").map(String::as_str), Some("1"));
+        assert_eq!(env_3600x.get("MIVC_PIPELINE_WAIT_MS").map(String::as_str), Some("8"));
     }
 }

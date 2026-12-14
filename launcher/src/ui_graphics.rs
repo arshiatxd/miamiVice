@@ -98,9 +98,7 @@ pub fn draw_graphics_panel(
     });
 }
 
-/// Advanced mode: the in-game options (F1 menu) that belong to `group`, in
-/// a dropdown at the end of its section. Preset leaves the value to the
-/// preset, default is the game's own.
+/// Advanced mode: F1 in-game options for `group`, applied after the preset.
 fn advanced_dropdown(
     ui: &mut Ui,
     pal: &Palette,
@@ -543,6 +541,14 @@ fn draw_upscaling_tab(
             cfg.frame_gen_multiplier = allowed_mults[next];
             cfg.preset = HardwarePreset::Custom;
         }
+        if hw.vram_mb <= 7_000 && fg_resolved.effective_mult > 2 {
+            let yellow = Color32::from_rgb(255, 212, 72);
+            ui.label(
+                RichText::new("6 GB VRAM warning: 3x/4x Frame Gen adds ~620+ MB VRAM and can trigger a 5-FPS WDDM spill; use 2x or Off.")
+                    .size(11.0)
+                    .color(yellow),
+            );
+        }
     }
 
     if let Some(ref warn_msg) = fg_resolved.conflict_warning {
@@ -702,7 +708,7 @@ fn draw_lighting_tab(
         cfg.preset = HardwarePreset::Custom;
     }
 
-    let rt_locked = !hw.dxr_supported || hw.is_8gb_tier();
+    let rt_locked = !hw.dxr_supported || hw.is_8gb_tier() || hw.vram_mb < 9_500;
     let (c_rt, f_rt) = console_toggle_row(
         ui,
         pal,
@@ -717,7 +723,15 @@ fn draw_lighting_tab(
     if c_rt {
         cfg.preset = HardwarePreset::Custom;
     }
-    ui.label(RichText::new("Not fully optimized yet; may cause visual artifacts.").size(11.0).color(pal.peach));
+    ui.label(
+        RichText::new(if rt_locked {
+            "Locked off on <=8 GB VRAM / <=8 GB RAM or non-DXR GPUs to prevent RT VRAM spills."
+        } else {
+            "Not fully optimized yet; may cause visual artifacts."
+        })
+        .size(11.0)
+        .color(pal.peach),
+    );
 
     let (c_sr, f_sr) = console_toggle_row(
         ui,

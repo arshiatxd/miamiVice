@@ -121,7 +121,7 @@ pub fn draw_game_panel(
                 &mut cols[0],
                 pal,
                 "CPU & AVX2",
-                &format!("{} threads · AVX2 {}", hw.logical_cpus, if hw.avx2_supported { "OK" } else { "MISSING" }),
+                &format!("{} · AVX2 {}", hw.cpu_topology.summary_label(), if hw.avx2_supported { "OK" } else { "MISSING" }),
                 hw.avx2_supported && hw.logical_cpus >= 6,
             );
             preflight_pill(

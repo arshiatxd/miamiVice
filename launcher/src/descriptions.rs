@@ -200,7 +200,13 @@ pub fn describe_setting(
                         fg.engine_name, fg.effective_mult, fg.max_mult
                     )
                 },
-                warning: fg.conflict_warning,
+                warning: if fg.conflict_warning.is_some() {
+                    fg.conflict_warning
+                } else if fg.active && hw.vram_mb <= 7_000 && fg.effective_mult > 2 {
+                    Some("6 GB VRAM warning: 3x/4x Frame Gen adds ~620+ MB VRAM and can trigger a 5-FPS WDDM spill; use 2x or Off.".into())
+                } else {
+                    None
+                },
                 preview_kind: "fg",
             }
         }
@@ -254,8 +260,8 @@ pub fn describe_setting(
             title: "Ray-Traced Lighting & Shadows".into(),
             summary: "Ray-traced light and shadows: more natural lighting at a large cost in frame rate. Needs a card with ray tracing.".into(),
             value_name: if cfg.ray_tracing { "On" } else { "Off" }.into(),
-            value_detail: if !hw.dxr_supported || hw.is_8gb_tier() {
-                "Locked off because GPU DXR support or >8 GB VRAM headroom is required.".into()
+            value_detail: if !hw.dxr_supported || hw.is_8gb_tier() || hw.vram_mb < 9_500 {
+                "Locked off because GPU DXR support and >8 GB VRAM / >8 GB RAM headroom are required.".into()
             } else if cfg.ray_tracing {
                 "Traces dynamic hardware RT shadows and bounced illumination at noticeably higher CPU/VRAM cost.".into()
             } else {
@@ -553,15 +559,20 @@ pub fn describe_setting(
             summary: "The memory the game streams texture levels and geometry into. Applies after restarting the game.".into(),
             value_name: if cfg.stream_budget_mb == 0 { "Auto".into() } else { format!("{} MB", cfg.stream_budget_mb) },
             value_detail: if cfg.stream_budget_mb == 0 {
-                "The runtime picks the budget from the card's memory: lowered on 6 and 8 GB cards, raised above the console's where the card has room.".into()
+                "The runtime picks the budget from the card's memory (1800 MB on 6 GB laptops with Auto-Optimize, raised on >=12 GB cards).".into()
             } else {
                 format!(
-                    "The game streams into {} MB. Lower values drop texture detail sooner; higher values need more video memory.",
+                    "The game streams into {} MB. Lower values avoid WDDM spills on 6-8 GB laptops; higher values need more VRAM.",
                     cfg.stream_budget_mb
                 )
             },
-            warning: (cfg.stream_budget_mb >= 5000 && hw.vram_mb < 10_000)
-                .then(|| "This budget is high for this card's memory. Textures can be refused once the card is full; Auto is safer.".into()),
+            warning: if hw.vram_mb <= 7_000 && (cfg.stream_budget_mb == 0 || cfg.stream_budget_mb > 2000) {
+                Some("On 6 GB VRAM (RTX 3050/4050 Laptop), keep Stream Budget <= 1800 MB so Ada MFG + render targets never spill to system RAM.".into())
+            } else if cfg.stream_budget_mb >= 5000 && hw.vram_mb < 10_000 {
+                Some("This budget is high for this card's memory. Textures can be refused once the card is full; Auto is safer.".into())
+            } else {
+                None
+            },
             preview_kind: "workload",
         },
         "kept_mips" => SettingDoc {
@@ -569,12 +580,12 @@ pub fn describe_setting(
             summary: "Caps the memory kept for detail levels the game has let go, so they come back without a disk read. Applies after restarting the game.".into(),
             value_name: if cfg.kept_mips_mb == 0 { "Auto".into() } else { format!("{} MB", cfg.kept_mips_mb) },
             value_detail: if cfg.kept_mips_mb == 0 {
-                "192 MB on 6 GB cards, 256 MB on 8 GB cards, and the runtime's own limit from the card's budget on larger cards.".into()
+                "128 MB on 6 GB cards, 192 MB on 8 GB cards, and the runtime's own limit from the card's budget on larger cards.".into()
             } else {
                 format!("Keeps at most {} MB of released detail levels in video memory.", cfg.kept_mips_mb)
             },
-            warning: (cfg.kept_mips_mb >= 512 && hw.vram_mb < 8_500)
-                .then(|| "A large cap on a card with 8 GB or less leaves less room for the stream pool.".into()),
+            warning: (cfg.kept_mips_mb >= 384 && hw.vram_mb < 8_500)
+                .then(|| "A large cap on a card with 8 GB or less leaves less room for the stream pool and Frame Gen.".into()),
             preview_kind: "workload",
         },
         "hdd_layout" => SettingDoc {
@@ -768,6 +779,36 @@ pub fn describe_setting(
             } else {
                 "Allows up to full pipeline wait time; fewer missing materials on first sight, longer traversal pauses.".into()
             },
+            warning: None,
+            preview_kind: "workload",
+        },
+        "thin_threads" => SettingDoc {
+            title: "Recording Workers (Subrender)".into(),
+            summary: "Title command-list recording threads bound to P-cores (`MIVC_SUBRENDER_WORKERS`).".into(),
+            value_name: if cfg.thin_threads == 0 { "Auto".into() } else { format!("{} threads", cfg.thin_threads) },
+            value_detail: if hw.cpu_topology.is_hybrid {
+                format!(
+                    "Hybrid CPU ({}): title/recording threads bind to your {} P-threads ({} P-cores). Keep at 5 on 4P laptops or 6 on 6P CPUs to avoid P-core thrashing.",
+                    hw.cpu_topology.summary_label(),
+                    hw.cpu_topology.p_logical_cpus,
+                    hw.cpu_topology.p_cores
+                )
+            } else {
+                "5 matches title default; 6 matches 6C/12T CPUs; 8 uses full worker pool on 8C/16T+ CPUs.".into()
+            },
+            warning: (hw.cpu_topology.is_hybrid && hw.cpu_topology.p_cores <= 4 && cfg.thin_threads > 5)
+                .then(|| "More than 5 recording threads on a 4 P-core hybrid laptop can contend with the main/GPU threads.".into()),
+            preview_kind: "workload",
+        },
+        "pipeline_smooth" => SettingDoc {
+            title: "Smooth PSO Compiles".into(),
+            summary: "Bounds per-frame waits on newly seen graphics pipelines (`MIVC_PIPELINE_SMOOTH` + `MIVC_PIPELINE_WAIT_MS`).".into(),
+            value_name: match cfg.pipeline_smooth.as_str() {
+                "on" => "On (8 ms Bounded Wait)",
+                "off" => "Off (Wait All)",
+                _ => "Auto",
+            }.into(),
+            value_detail: "Auto enables 8 ms bounded waits on <=16 GB RAM, <=6 GB VRAM, HDDs, or AMD GPUs to stop multi-second Night PSO freezes while letting high-RAM NVMe rigs use runtime defaults.".into(),
             warning: None,
             preview_kind: "workload",
         },

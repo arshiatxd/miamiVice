@@ -681,6 +681,29 @@ mod sticky_tests {
         assert_eq!(sticky_shift(500.0, 540.0, 300.0), 240.0);
         assert_eq!(sticky_shift(500.0, 200.0, 300.0), 0.0);
     }
+
+    #[test]
+    fn vram_budget_estimator_distinguishes_safe_6gb_auto_from_4x_spill() {
+        let hw = crate::gpu::HardwareInfo {
+            gpu_name: "NVIDIA GeForce RTX 4050 Laptop GPU".into(),
+            vram_mb: 5_920,
+            gpu_tier: crate::gpu::GpuTier::Entry,
+            refresh_hz: 144,
+            ..crate::gpu::HardwareInfo::default()
+        };
+        let mut safe_cfg = crate::config::LauncherConfig::default();
+        let _ = safe_cfg.apply_auto_optimize(&hw, true, false);
+        let (safe_used, total, _, _, _) = super::estimate_system_budgets(&safe_cfg, &hw);
+        assert!(safe_used as f32 / total as f32 <= 0.80, "safe 6GB config should stay <=80%: {safe_used}/{total}");
+
+        let mut spill_cfg = safe_cfg;
+        spill_cfg.frame_gen_multiplier = 4;
+        spill_cfg.texture_max_dim = 0;
+        spill_cfg.upscale_quality = crate::config::UpscaleQuality::DlaaNative;
+        spill_cfg.stream_budget_mb = 3000;
+        let (spill_used, _, _, _, _) = super::estimate_system_budgets(&spill_cfg, &hw);
+        assert!(spill_used as f32 / total as f32 > 0.80, "4x MFG + Native on 6GB must flag >80%: {spill_used}/{total}");
+    }
 }
 
 /// Renders the right-hand preview and the description of the selected value.
@@ -773,21 +796,36 @@ pub fn estimate_system_budgets(cfg: &LauncherConfig, hw: &HardwareInfo) -> (u64,
         },
     };
     let px_ratio = ((cfg.resolution.width as f32 * cfg.resolution.height as f32) / (1920.0 * 1080.0)).clamp(0.25, 4.2);
-    let base_mb = if cfg.effective_console_series_x() { 2450.0 } else { 1950.0 };
+    let base_mb = if cfg.effective_console_series_x() { 1450.0 } else { 1100.0 };
     let rt_targets = px_ratio * (720.0 * scale + 310.0);
     let fg_mb = if cfg.frame_gen == FrameGenChoice::Off {
         0.0
     } else if cfg.frame_gen_multiplier >= 4 {
-        620.0
+        680.0
+    } else if cfg.frame_gen_multiplier == 3 {
+        520.0
     } else {
-        410.0
+        360.0
     };
-    let tex_mb = match cfg.texture_max_dim {
-        0 => 3050.0,
-        4096 => 2250.0,
-        2048 => 1320.0,
-        _ => 720.0,
-    } - ((cfg.mip_lod_bias + 1.5).max(0.0) * 140.0);
+    let stream_scale = if cfg.stream_budget_mb > 0 {
+        (cfg.stream_budget_mb as f32 / 2400.0).clamp(0.55, 1.55)
+    } else {
+        1.0
+    };
+    let kept_mb = if cfg.kept_mips_mb > 0 {
+        cfg.kept_mips_mb as f32
+    } else {
+        crate::config::auto_kept_mips_mb(hw.vram_mb) as f32
+    };
+    let tex_mb = (match cfg.texture_max_dim {
+        0 => 2800.0,
+        4096 => 2100.0,
+        2048 => 1150.0,
+        _ => 650.0,
+    } * stream_scale
+        + kept_mb * 0.65
+        - ((cfg.mip_lod_bias + 1.5).max(0.0) * 140.0))
+        .max(400.0);
     let shadow_mb = match cfg.shadow_quality.min(3) {
         0 => 180.0,
         1 => 350.0,
@@ -802,13 +840,13 @@ pub fn estimate_system_budgets(cfg: &LauncherConfig, hw: &HardwareInfo) -> (u64,
     };
     let water_mb = if cfg.water_quality > 0 { 185.0 } else { 40.0 };
     let dxr_mb = if cfg.ray_tracing { 1120.0 } else { 0.0 };
-    let world_mb = cfg.lod_scale * 340.0
-        + cfg.draw_scale * 160.0
-        + cfg.population_density * 140.0
-        + cfg.crowd_density * 90.0
-        + cfg.vehicle_density * 150.0
-        + cfg.traffic_density * 100.0
-        + cfg.grass_lod * 160.0;
+    let world_mb = cfg.lod_scale * 220.0
+        + cfg.draw_scale * 110.0
+        + cfg.population_density * 90.0
+        + cfg.crowd_density * 60.0
+        + cfg.vehicle_density * 90.0
+        + cfg.traffic_density * 65.0
+        + cfg.grass_lod * 110.0;
 
     let used_mb = (base_mb + rt_targets + fg_mb + tex_mb + shadow_mb + refl_mb + water_mb + dxr_mb + world_mb)
         .max(1024.0)
@@ -822,7 +860,7 @@ pub fn estimate_system_budgets(cfg: &LauncherConfig, hw: &HardwareInfo) -> (u64,
         Color32::from_rgb(245, 72, 82)
     };
 
-    let cpu_threads = (hw.logical_cpus as f32).clamp(4.0, 24.0);
+    let cpu_threads = (hw.effective_frame_threads() as f32).clamp(4.0, 24.0);
     let cpu_headroom = (12.0 / cpu_threads).clamp(0.55, 1.35);
     let cull_relief = ((cfg.small_cull_threshold - 1.0) * 0.055).clamp(-0.04, 0.14);
     let raw_cpu = (0.18

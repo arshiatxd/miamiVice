@@ -558,13 +558,16 @@ fn draw_streaming_subtab(
     if !focus_key.starts_with("dstorage")
         && !matches!(
             focus_key.as_str(),
-            "staging_mb" | "stage_budget" | "texture_catchup" | "hdd_prefetch" | "dstorage_workers" | "store_cap" | "hdd_layout" | "stream_budget" | "kept_mips" | "pipeline_workers" | "opt_record_priority" | "opus_async" | "lasting_live_wait_ms" | "vendor_cache" | "binary_cache" | "preload_launch" | "skip_pipeline_hold" | "zlib_unpack" | "ssd_shaders" | "ssd_pipelines"
+            "staging_mb" | "stage_budget" | "texture_catchup" | "hdd_prefetch" | "dstorage_workers" | "store_cap" | "hdd_layout" | "stream_budget" | "kept_mips" | "thin_threads" | "pipeline_workers" | "pipeline_smooth" | "opt_record_priority" | "opus_async" | "lasting_live_wait_ms" | "vendor_cache" | "binary_cache" | "preload_launch" | "skip_pipeline_hold" | "zlib_unpack" | "ssd_shaders" | "ssd_pipelines"
         )
     {
         *focus_key = "dstorage_hdd".into();
     }
 
     let (game_drv, cache_drv, data_drv) = cached_folder_drives(cfg, hw);
+    let ram_gb = (hw.total_ram_mb as f64 / 1024.0).round() as u64;
+    let vram_gb = hw.vram_mb as f64 / 1024.0;
+    let form_tag = if hw.is_laptop() { "Laptop" } else { "Desktop" };
     Frame::new()
         .fill(pal.card_alt.gamma_multiply(0.55))
         .stroke(Stroke::new(1.0_f32, pal.border.gamma_multiply(0.45)))
@@ -572,13 +575,45 @@ fn draw_streaming_subtab(
         .inner_margin(Margin::symmetric(10, 7))
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Detected Folder Storage:").size(11.5).color(pal.text_muted));
-                ui.label(RichText::new(format!("Game: {game_drv}")).size(11.5).strong().color(pal.cyan));
+                ui.label(RichText::new("Storage:").size(11.5).color(pal.text_muted));
+                ui.label(RichText::new(format!("Game {game_drv}")).size(11.5).strong().color(pal.cyan));
                 ui.label(RichText::new("·").color(pal.text_muted));
-                ui.label(RichText::new(format!("Cache: {cache_drv}")).size(11.5).strong().color(pal.peach));
+                ui.label(RichText::new(format!("Cache {cache_drv}")).size(11.5).strong().color(pal.peach));
                 ui.label(RichText::new("·").color(pal.text_muted));
-                ui.label(RichText::new(format!("Data: {data_drv}")).size(11.5).strong().color(pal.text));
+                ui.label(RichText::new(format!("Data {data_drv}")).size(11.5).strong().color(pal.text));
             });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("Profile:").size(11.5).color(pal.text_muted));
+                ui.label(
+                    RichText::new(format!(
+                        "{} · {} RAM · {:.1} GB VRAM ({form_tag})",
+                        hw.cpu_topology.summary_label(),
+                        format!("{ram_gb} GB"),
+                        vram_gb,
+                    ))
+                    .size(11.5)
+                    .strong()
+                    .color(pal.text),
+                );
+                if hw.cpu_topology.is_hybrid {
+                    ui.label(RichText::new("·").color(pal.text_muted));
+                    ui.label(
+                        RichText::new(format!(
+                            "Hybrid P/E: title on {}P-threads, workers on all {}T",
+                            hw.cpu_topology.p_logical_cpus, hw.logical_cpus
+                        ))
+                        .size(11.0)
+                        .color(pal.cyan),
+                    );
+                }
+            });
+            if hw.vram_mb <= 7_000 {
+                ui.label(
+                    RichText::new("6 GB VRAM limit: keep Stream Budget <= 1800 MB, Kept Mips <= 128 MB, RT Off, and FG <= 2x to avoid WDDM 5-FPS spills.")
+                        .size(11.0)
+                        .color(pal.peach),
+                );
+            }
         });
     ui.add_space(8.0);
 
@@ -795,7 +830,7 @@ fn draw_streaming_subtab(
             draw_zlib_unpack_section(ui, pal, cfg, hw, worker, focus_key);
 
             console_section_label(ui, pal, "Memory");
-            let stream_budgets = [0u32, 2000, 3000, 4000, 5000, 6000];
+            let stream_budgets = [0u32, 1600, 1800, 2000, 2400, 3000, 4000, 5000, 6000];
             let sb_idx = stream_budgets.iter().position(|b| *b == cfg.stream_budget_mb).unwrap_or(0);
             let sb_label = if stream_budgets[sb_idx] == 0 {
                 "Auto".to_owned()
@@ -818,6 +853,13 @@ fn draw_streaming_subtab(
             if d_sb != 0 {
                 let next = (sb_idx as i32 + d_sb).rem_euclid(stream_budgets.len() as i32) as usize;
                 cfg.stream_budget_mb = stream_budgets[next];
+            }
+            if hw.vram_mb <= 7_000 && cfg.stream_budget_mb > 2000 {
+                ui.label(
+                    RichText::new("Above 1800 MB on 6 GB VRAM risks WDDM shared-memory spilling (5-FPS cliff).")
+                        .size(11.0)
+                        .color(pal.pink),
+                );
             }
 
             let kept_caps = [0u32, 128, 192, 256, 384, 512, 768];
@@ -870,6 +912,31 @@ fn draw_streaming_subtab(
             }
 
             console_section_label(ui, pal, "Shader Caches & Workers");
+            let rec_counts = [0u32, 5, 6, 7, 8];
+            let rec_idx = rec_counts.iter().position(|w| *w == cfg.thin_threads).unwrap_or(0);
+            let rec_lbl = match rec_counts[rec_idx] {
+                0 => "Auto".to_owned(),
+                5 => "5 threads (Title)".to_owned(),
+                n => format!("{n} threads"),
+            };
+            let (d_rec, f_rec) = console_stepper_row(
+                ui,
+                pal,
+                focus_key == "thin_threads",
+                false,
+                "Recording Workers",
+                &rec_lbl,
+                rec_idx,
+                rec_counts.len(),
+            );
+            if f_rec {
+                *focus_key = "thin_threads".into();
+            }
+            if d_rec != 0 {
+                let next = (rec_idx as i32 + d_rec).rem_euclid(rec_counts.len() as i32) as usize;
+                cfg.thin_threads = rec_counts[next];
+            }
+
             let w_counts = [2u32, 3, 4, 6, 8];
             let w_idx = w_counts.iter().position(|w| *w == cfg.pipeline_workers).unwrap_or(1);
             let (d_w, f_w) = console_stepper_row(
@@ -888,6 +955,26 @@ fn draw_streaming_subtab(
             if d_w != 0 {
                 let next = (w_idx as i32 + d_w).rem_euclid(w_counts.len() as i32) as usize;
                 cfg.pipeline_workers = w_counts[next];
+            }
+
+            let smooth_opts = [("auto", "Auto (Safe on <=16 GB / HDD)"), ("on", "On (8 ms Bounded Wait)"), ("off", "Off (Wait All)")];
+            let sm_idx = smooth_opts.iter().position(|(k, _)| *k == cfg.pipeline_smooth.as_str()).unwrap_or(0);
+            let (d_sm, f_sm) = console_stepper_row(
+                ui,
+                pal,
+                focus_key == "pipeline_smooth",
+                false,
+                "Smooth PSO Compiles",
+                smooth_opts[sm_idx].1,
+                sm_idx,
+                smooth_opts.len(),
+            );
+            if f_sm {
+                *focus_key = "pipeline_smooth".into();
+            }
+            if d_sm != 0 {
+                let next = (sm_idx as i32 + d_sm).rem_euclid(smooth_opts.len() as i32) as usize;
+                cfg.pipeline_smooth = smooth_opts[next].0.to_owned();
             }
 
             let routes = [VendorCacheMode::AutoDetect, VendorCacheMode::Nvidia, VendorCacheMode::Amd];

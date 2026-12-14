@@ -12,6 +12,10 @@ pub const FRAME_LOCK_MAX_CAP: u32 = 240;
 pub const FRAME_LOCK_UNLIMITED: u32 = 241;
 pub const CURRENT_CONFIG_REVISION: u32 = 4;
 
+fn default_pipeline_smooth() -> String {
+    "auto".into()
+}
+
 fn default_legacy_config_revision() -> u32 {
     0
 }
@@ -590,9 +594,7 @@ impl ContextActionMap {
 }
 
 impl ContextActionMap {
-    /// Moves actions still on the pre-1.0.9 default keys to the new layout
-    /// (F vehicle, E interact, C crouch, LMB punch, CapsLock ability, middle
-    /// mouse look behind, E horn, H headlights). Rebound actions are kept.
+    /// Migrates untouched pre-1.0.9 defaults to the v3 layout while preserving custom rebinds.
     pub fn migrate_to_layout_v3(&mut self) {
         fn swap(cur: &mut ActionBind, old: ActionBind, new: &ActionBind) {
             if *cur == old {
@@ -713,6 +715,9 @@ pub struct LauncherConfig {
     pub hdd_cache_mb: u32,
     pub thin_threads: u32,
     pub pipeline_workers: u32,
+    /// Smooth graphics PSO compiles (`MIVC_PIPELINE_SMOOTH`: `auto`, `on`, `off`).
+    #[serde(default = "default_pipeline_smooth")]
+    pub pipeline_smooth: String,
     /// Prioritize GPU command recording worker queue scheduling (`MIVC_OPT_RECORD_PRIORITY`).
     pub opt_record_priority: bool,
     /// Live gameplay compute pipeline wait cap in milliseconds (`MIVC_LASTING_LIVE_WAIT_MS`).
@@ -921,6 +926,7 @@ impl Default for LauncherConfig {
             hdd_cache_mb: 2560,
             thin_threads: 0,
             pipeline_workers: 4,
+            pipeline_smooth: "auto".into(),
             opt_record_priority: true,
             lasting_live_wait_ms: 50,
             opus_async: true,
@@ -1247,15 +1253,16 @@ impl LauncherConfig {
 
         let vram_tier = hw.vram_tier();
         let cpu_tier = hw.cpu_tier();
+        let frame_threads = hw.effective_frame_threads();
         let ram_constrained = hw.is_16gb_or_less();
         let pagefile_tight = hw.page_file_small(true);
         let constrain_to_series_s = hw.gpu_tier == GpuTier::Entry
             || vram_tier <= VramTier::Gb6
+            || (vram_tier <= VramTier::Gb8 && hw.is_laptop())
             || (vram_tier <= VramTier::Gb10 && (ram_constrained || slow_drive))
             || (ram_constrained && pagefile_tight);
 
         if (hw.gpu_tier == GpuTier::Entry && vram_tier == VramTier::Under6Gb) || hw.is_8gb_tier() {
-            // Extreme memory/VRAM constraint (<= 8 GB RAM or <= 4 GB Entry card): Series S / LowMaxFps safety.
             let base = if hw.is_8gb_tier() {
                 HardwarePreset::LowMaxFps
             } else {
@@ -1282,12 +1289,11 @@ impl LauncherConfig {
                 HardwarePreset::XboxSeriesS
             };
             self.apply_preset(base, hw);
-            // Mid-tier cards (including 16 GB RX 9060 XT / RTX 4060 Ti / 5060 Ti / Arc A770) never push 4K or RT.
             self.resolution = if hw.gpu_tier == GpuTier::Mid
                 && vram_tier >= VramTier::Gb12
                 && !ram_constrained
                 && !slow_drive
-                && hw.logical_cpus > 12
+                && frame_threads > 12
             {
                 pick_res(2560, 1440)
             } else {
@@ -1300,8 +1306,8 @@ impl LauncherConfig {
             } else {
                 UpscaleQuality::Balanced
             };
-            self.shadow_quality = if hw.gpu_tier == GpuTier::Entry && vram_tier <= VramTier::Gb6 { 1 } else { 2 };
-            self.reflection_quality = if hw.gpu_tier == GpuTier::Entry && vram_tier <= VramTier::Gb6 { 1 } else { 2 };
+            self.shadow_quality = if vram_tier <= VramTier::Gb6 || (hw.gpu_tier == GpuTier::Entry && hw.is_laptop()) { 1 } else { 2 };
+            self.reflection_quality = if vram_tier <= VramTier::Gb6 || (hw.gpu_tier == GpuTier::Entry && hw.is_laptop()) { 1 } else { 2 };
             self.water_quality = 1;
             self.ray_tracing = false;
             self.ambient_specular = true;
@@ -1317,7 +1323,7 @@ impl LauncherConfig {
             self.resolution = if vram_tier >= VramTier::Gb24Plus
                 && !ram_constrained
                 && !slow_drive
-                && hw.logical_cpus > 12
+                && frame_threads > 12
             {
                 pick_res(3840, 2160)
             } else if vram_tier >= VramTier::Gb12 && !ram_constrained && !slow_drive {
@@ -1325,7 +1331,7 @@ impl LauncherConfig {
             } else {
                 pick_res(1920, 1080)
             };
-            // Reserve DLAA for 1080p high-VRAM headroom systems; 10 GB cards / 16 GB RAM / HDD use Quality.
+            // Reserve DLAA for 1080p high-VRAM headroom systems; <=10 GB, 16 GB RAM, or HDD use Quality.
             self.upscale_quality = if u64::from(self.resolution.width) * u64::from(self.resolution.height) <= 1920 * 1080
                 && vram_tier >= VramTier::Gb12
                 && !ram_constrained
@@ -1338,10 +1344,10 @@ impl LauncherConfig {
             self.shadow_quality = 3;
             self.reflection_quality = 3;
             self.water_quality = 1;
-            // Disable RT on HDD or tight pagefile so BVH streaming never contends with disk reads or commit headroom.
+            // Disable RT on HDD, laptop <=8 GB, or tight pagefile so BVH streaming never overflows VRAM/commit.
             self.ray_tracing = hw.dxr_supported
                 && vram_tier >= VramTier::Gb12
-                && hw.logical_cpus > 12
+                && frame_threads > 12
                 && !ram_constrained
                 && !slow_drive
                 && !pagefile_tight;
@@ -1430,8 +1436,7 @@ impl LauncherConfig {
             self.small_cull_threshold = self.small_cull_threshold.max(if slow_5400 { 2.5 } else { 1.75 });
             self.shadow_quality = self.shadow_quality.min(if slow_5400 { 1 } else { 2 });
         }
-        // Ultra shadows add shadow-pass draws, which <= 12-thread CPUs pay for in the open world.
-        if hw.logical_cpus <= 12 {
+        if frame_threads <= 12 {
             self.shadow_quality = self.shadow_quality.min(2);
         }
 
@@ -1489,17 +1494,23 @@ impl LauncherConfig {
             self.dlssg_sm86_sr = if hw.gpu_tier == GpuTier::High { "precision" } else { "perf" }.into();
         }
 
-        // Frame generation paced to the screen: game runs at refresh / multiplier.
+        // Frame generation paced to screen Hz and capped by VRAM/RAM headroom to prevent Ada MFG cliffs.
         self.frame_lock = FRAME_LOCK_UNLIMITED;
         self.frame_gen = FrameGenChoice::Auto;
         self.frame_gen_multiplier = 2;
-        let max_mult = self.resolve_frame_gen(hw, sl_ok, fsr_ok).max_mult;
-        let (fg_mult, lock) = frame_gen_pacing(hw.refresh_hz, title_fps, max_mult);
-        match fg_mult {
-            Some(m) => self.frame_gen_multiplier = m,
-            None => self.frame_gen = FrameGenChoice::Off,
+        let fg_cap = auto_fg_max_mult(hw, vram_tier, ram_constrained, pagefile_tight);
+        if fg_cap == 0 {
+            self.frame_gen = FrameGenChoice::Off;
+            self.frame_lock = crate::gpu::normalize_refresh_hz(hw.refresh_hz).min(FRAME_LOCK_MAX_CAP);
+        } else {
+            let max_mult = self.resolve_frame_gen(hw, sl_ok, fsr_ok).max_mult.min(fg_cap);
+            let (fg_mult, lock) = frame_gen_pacing(hw.refresh_hz, title_fps, max_mult);
+            match fg_mult {
+                Some(m) => self.frame_gen_multiplier = m,
+                None => self.frame_gen = FrameGenChoice::Off,
+            }
+            self.frame_lock = lock.min(FRAME_LOCK_MAX_CAP);
         }
-        self.frame_lock = lock.min(FRAME_LOCK_MAX_CAP);
 
         let fg = self.resolve_frame_gen(hw, sl_ok, fsr_ok);
         if fg.active {
@@ -1687,9 +1698,17 @@ impl LauncherConfig {
 
         self.pipeline_workers = if hw.logical_cpus <= 6 || hw.total_ram_mb <= 10_000 || is_5400 {
             2
-        } else if hw.logical_cpus <= 12 && hw.is_16gb_or_less() {
-            3
-        } else if hw.logical_cpus <= 12 || hw.is_16gb_or_less() || cache_is_hdd {
+        } else if hw.is_16gb_or_less() {
+            if hw.logical_cpus <= 12 { 3 } else { 4 }
+        } else if hw.cpu_topology.is_hybrid && hw.cpu_topology.e_cores >= 4 && hw.logical_cpus >= 12 {
+            if hw.logical_cpus >= 20 && is_nvme_pair && !cache_is_hdd {
+                8
+            } else if hw.logical_cpus >= 16 {
+                6
+            } else {
+                4
+            }
+        } else if hw.logical_cpus <= 12 || cache_is_hdd {
             4
         } else if hw.logical_cpus <= 16 || !is_nvme_pair {
             6
@@ -1705,10 +1724,11 @@ impl LauncherConfig {
         self.opt_record_priority = true;
         self.lasting_live_wait_ms = 50;
         self.opus_async = true;
-        self.thin_threads = 0;
+        self.thin_threads = auto_thin_threads(hw);
+        self.pipeline_smooth = "auto".into();
         self.preload_before_launch = false;
         self.skip_startup_pipeline_hold = false;
-        self.stream_budget_mb = 0;
+        self.stream_budget_mb = auto_stream_budget_mb(hw);
         self.kept_mips_mb = auto_kept_mips_mb(hw.vram_mb);
         self.texture_store_cap_gb =
             cache_free_gb.map_or(0, |free| crate::gpu::recommended_store_cap_gb(cache_is_hdd, free));
@@ -1719,12 +1739,13 @@ impl LauncherConfig {
             ""
         };
         format!(
-            "Streaming Auto-Optimized (Game: {game_drive} · Cache: {cache_drive}): HDD Reader {}, {} DS workers, {} MB staging, {} ms budget, {} PSO workers, stream budget {}, kept mips {}, store cap {}{tip}",
+            "Streaming Auto-Optimized (Game: {game_drive} · Cache: {cache_drive}): HDD Reader {}, {} DS workers, {} MB staging, {} ms budget, {} PSO workers, rec {}, stream budget {}, kept mips {}, store cap {}{tip}",
             if self.dstorage_hdd_io { "On" } else { "Off" },
             self.dstorage_workers,
             self.dstorage_staging_mb,
             self.texture_stage_ms,
             self.pipeline_workers,
+            if self.thin_threads == 0 { "auto".to_owned() } else { format!("{}T", self.thin_threads) },
             if self.stream_budget_mb == 0 { "auto".to_owned() } else { format!("{} MB", self.stream_budget_mb) },
             if self.kept_mips_mb == 0 { "auto".to_owned() } else { format!("{} MB", self.kept_mips_mb) },
             if self.texture_store_cap_gb == 0 { "auto".to_owned() } else { format!("{} GB", self.texture_store_cap_gb) },
@@ -1733,6 +1754,27 @@ impl LauncherConfig {
 
     pub fn effective_vendor(&self, hw: &HardwareInfo) -> GpuVendor {
         self.vendor_cache_mode.resolve(hw)
+    }
+
+    /// Resolves `MIVC_PIPELINE_SMOOTH` (`Some(true/false)` override, or `None` for runtime default).
+    pub fn effective_pipeline_smooth(&self, hw: &HardwareInfo) -> Option<bool> {
+        match self.pipeline_smooth.trim().to_ascii_lowercase().as_str() {
+            "on" | "1" | "true" => Some(true),
+            "off" | "0" | "false" => Some(false),
+            _ => {
+                if hw.vendor == GpuVendor::Amd {
+                    None
+                } else if hw.is_16gb_or_less()
+                    || hw.vram_mb <= 7_000
+                    || self.dstorage_hdd_io
+                    || hw.page_file_small(self.effective_console_series_x())
+                {
+                    Some(true)
+                } else {
+                    None
+                }
+            }
+        }
     }
 
     pub fn effective_cache_dir(&self, hw: &HardwareInfo) -> PathBuf {
@@ -2336,9 +2378,7 @@ impl LauncherConfig {
         self.sync_engine_settings_ini();
     }
 
-    /// Synchronizes launcher quality, ray tracing, and CPU draw-call sliders into
-    /// `7952987A/settings.ini` using exact choice tokens accepted by `mivc-hle::settings`,
-    /// preserving all unrelated user keys, comments, and `[layer]` overrides.
+    /// Syncs quality, RT, and CPU draw sliders into `7952987A/settings.ini` while keeping user keys.
     pub fn sync_engine_settings_ini(&self) {
         let dir = Path::new(&self.data_root).join("7952987A");
         if std::fs::create_dir_all(&dir).is_err() {
@@ -2496,9 +2536,7 @@ impl LauncherConfig {
     }
 }
 
-/// Every value a preset sets, in one table ([`PRESETS`]) for the presets,
-/// their tests and the benchmarks. Values that depend on the hardware are
-/// adjusted in `LauncherConfig::apply_preset_values`.
+/// Preset table values; hardware-dependent adjustments happen in `apply_preset_values`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PresetValues {
     pub preset: HardwarePreset,
@@ -2581,12 +2619,7 @@ pub const PRESETS: [PresetValues; 6] = [
 /// The lowest game frame rate frame generation is paced to.
 pub const FG_MIN_TITLE_FPS: u32 = 30;
 
-/// Frame generation multiplier (none: frame generation off) and game frame
-/// lock for a screen of `refresh_hz`, so that lock x multiplier is the
-/// refresh rate. The multiplier is the smallest the engine allows (up to 4)
-/// whose lock the CPU holds at `title_fps`, never with a lock under
-/// [`FG_MIN_TITLE_FPS`]. Frame generation is off when the CPU already reaches
-/// the refresh rate or half of it is under that floor.
+/// Frame Gen multiplier and lock (`lock * mult == refresh_hz`, keeping `lock >= FG_MIN_TITLE_FPS`).
 pub fn frame_gen_pacing(refresh_hz: u32, title_fps: u32, max_mult: u32) -> (Option<u32>, u32) {
     let refresh = crate::gpu::normalize_refresh_hz(refresh_hz);
     if title_fps >= refresh || refresh / 2 < FG_MIN_TITLE_FPS {
@@ -2739,10 +2772,7 @@ pub const AUTO_ADVANCED_KEYS: [(&str, [&str; 3]); 13] = [
 ];
 
 // --- CPU & HDD Advanced Caps ---
-/// Auto-Optimize's advanced options for a card of `tier` (0 low, 1 mid, 2 high):
-/// `sync_engine_settings_ini` applies `advanced_options` last, so CPU-draw-heavy and
-/// HDD-streaming-heavy keys must respect `cpu_draw_boost` and `slow_drive` instead of
-/// overwriting them back to `"high"` / `"4"`.
+/// Advanced INI overrides per GPU tier, respecting CPU draw boost and HDD streaming caps.
 pub fn auto_advanced_options(
     tier: usize,
     cpu_low: bool,
@@ -2856,10 +2886,7 @@ pub fn game_options(data_root: &str) -> Vec<GameOption> {
     v
 }
 
-/// The kept mip cap for a card of `vram_mb` MiB (0: none, the runtime's own
-/// limit from the card's budget).
-/// The least free space Auto-Optimize wants on the SSD before it puts pipelines there (a full
-/// pipeline cache was estimated at about 13 GB, not measured; the rest is room for the page file).
+/// Minimum free GB on target SSD before Auto-Optimize moves HDD pipeline caches there.
 pub const PIPELINES_SSD_MIN_FREE_GB: f64 = 25.0;
 
 /// Auto-Optimize's Pipelines On SSD: the cache folder is on a hard drive and an SSD on another
@@ -2869,13 +2896,72 @@ pub fn auto_pipelines_on_ssd(cache_is_hdd: bool, cache_root: &str, fastest_ssd: 
         && ssd_free_gb.is_some_and(|g| g >= PIPELINES_SSD_MIN_FREE_GB)
 }
 
+/// Caps auto Frame Gen multiplier by VRAM/RAM headroom (2x max on 6-8 GB laptops).
+pub fn auto_fg_max_mult(
+    hw: &HardwareInfo,
+    vram_tier: VramTier,
+    ram_constrained: bool,
+    pagefile_tight: bool,
+) -> u32 {
+    if hw.is_8gb_tier()
+        || vram_tier == VramTier::Under6Gb
+        || (vram_tier <= VramTier::Gb6 && ram_constrained && pagefile_tight)
+    {
+        0
+    } else if vram_tier <= VramTier::Gb6
+        || (vram_tier == VramTier::Gb8 && (hw.is_laptop() || ram_constrained))
+        || (vram_tier == VramTier::Gb10 && ram_constrained)
+    {
+        2
+    } else if vram_tier == VramTier::Gb8 {
+        3
+    } else {
+        4
+    }
+}
+
+/// Auto-picks subrender recording worker count (`MIVC_SUBRENDER_WORKERS`), respecting hybrid P-cores.
+pub fn auto_thin_threads(hw: &HardwareInfo) -> u32 {
+    let frame_t = hw.effective_frame_threads();
+    if hw.cpu_topology.is_hybrid {
+        if frame_t <= 8 {
+            5
+        } else if frame_t <= 12 {
+            6
+        } else {
+            8
+        }
+    } else if frame_t <= 8 {
+        5
+    } else if frame_t <= 12 {
+        6
+    } else {
+        0
+    }
+}
+
+/// Auto-picks `--stream-budget` in MB (0 = runtime auto) so 6-8 GB laptops avoid WDDM spill.
+pub fn auto_stream_budget_mb(hw: &HardwareInfo) -> u32 {
+    if hw.vram_mb == 0 {
+        0
+    } else if hw.vram_mb < 5_500 {
+        1600
+    } else if hw.vram_mb <= 7_000 {
+        1800
+    } else if hw.vram_mb <= 9_500 && (hw.is_laptop() || hw.is_16gb_or_less()) {
+        2400
+    } else {
+        0
+    }
+}
+
 pub fn auto_kept_mips_mb(vram_mb: u64) -> u32 {
     if vram_mb == 0 {
         0
-    } else if vram_mb <= 6_500 {
+    } else if vram_mb <= 7_000 {
+        128
+    } else if vram_mb <= 9_500 {
         192
-    } else if vram_mb <= 8_500 {
-        256
     } else {
         0
     }
@@ -3490,16 +3576,20 @@ mod tests {
     #[test]
     fn streaming_auto_optimize_sets_memory_settings_by_card() {
         assert_eq!(auto_kept_mips_mb(0), 0);
-        assert_eq!(auto_kept_mips_mb(5_920), 192);
-        assert_eq!(auto_kept_mips_mb(8_192), 256);
+        assert_eq!(auto_kept_mips_mb(5_920), 128);
+        assert_eq!(auto_kept_mips_mb(8_192), 192);
         assert_eq!(auto_kept_mips_mb(10_240), 0);
-        for (vram, kept) in [(5_920, 192), (8_192, 256), (10_240, 0)] {
+        for (vram, budget, kept) in [(5_920, 1800, 128), (8_192, 0, 192), (10_240, 0, 0)] {
             let mut cfg = LauncherConfig { stream_budget_mb: 4000, kept_mips_mb: 768, ..LauncherConfig::default() };
             let hw = HardwareInfo { vram_mb: vram, logical_cpus: 12, total_ram_mb: 24_576, ..HardwareInfo::default() };
             let msg = cfg.apply_streaming_auto_optimize_with(&hw, false, "D:", false, "C:", Some(200.0));
-            assert_eq!(cfg.stream_budget_mb, 0, "auto budget for {vram}");
+            assert_eq!(cfg.stream_budget_mb, budget, "auto budget for {vram}");
             assert_eq!(cfg.kept_mips_mb, kept, "kept mips for {vram}");
-            assert!(msg.contains("stream budget auto"), "{msg}");
+            if budget == 0 {
+                assert!(msg.contains("stream budget auto"), "{msg}");
+            } else {
+                assert!(msg.contains(&format!("stream budget {budget} MB")), "{msg}");
+            }
         }
     }
 
@@ -3551,7 +3641,7 @@ mod tests {
         assert!(!cfg.allow_tearing, "{msg}");
         assert!(cfg.shadow_quality <= 1, "{msg}");
         assert!(cfg.cpu_draw_boost, "{msg}");
-        assert_eq!(cfg.thin_threads, 0, "{msg}");
+        assert_eq!(cfg.thin_threads, 6, "{msg}");
         assert_eq!(cfg.dstorage_staging_mb, 192, "{msg}");
         assert_eq!(cfg.texture_stage_ms, 12, "{msg}");
         assert_eq!(cfg.pipeline_workers, 3, "{msg}");
@@ -3822,6 +3912,87 @@ mod tests {
         assert_eq!(c1.texture_max_dim, 2048);
         assert!(!c1.ray_tracing);
         assert!(c1.dstorage_hdd_io);
+        assert_eq!(c1.thin_threads, 6);
+        assert_eq!(c1.stream_budget_mb, 0);
+        assert_eq!(c1.effective_pipeline_smooth(&hw1), Some(true));
+
+        // 1b. Friend's RTX 4050 Laptop (6 GB VRAM) + 4P+4E hybrid (12T/8P) + 24 GB RAM + 144 Hz + NVMe
+        let mut hw_4050 = make_hw(
+            "NVIDIA GeForce RTX 4050 Laptop GPU",
+            GpuVendor::Nvidia,
+            5_920,
+            12,
+            24_284,
+            32_768,
+            StorageKind::NvmeSsd,
+            (1920, 1080),
+            144,
+            "13th Gen Intel(R) Core(TM) i5-13420H",
+        );
+        hw_4050.cpu_topology = crate::gpu::CpuTopology {
+            physical_cores: 8,
+            logical_cpus: 12,
+            p_cores: 4,
+            p_logical_cpus: 8,
+            e_cores: 4,
+            is_hybrid: true,
+        };
+        let mut c_4050 = LauncherConfig::default();
+        let _ = c_4050.apply_auto_optimize(&hw_4050, true, false);
+        assert_eq!(hw_4050.cpu_tier(), CpuTier::Budget4C8T);
+        assert_eq!(c_4050.preset, HardwarePreset::XboxSeriesS);
+        assert_eq!(c_4050.upscale_quality, UpscaleQuality::Balanced);
+        assert_eq!(c_4050.stream_budget_mb, 1800);
+        assert_eq!(c_4050.kept_mips_mb, 128);
+        assert_eq!(c_4050.thin_threads, 5);
+        assert_eq!(c_4050.pipeline_workers, 4);
+        assert!(!c_4050.ray_tracing);
+        let fg_4050 = c_4050.resolve_frame_gen(&hw_4050, true, false);
+        assert!(fg_4050.active && fg_4050.effective_mult == 2, "6 GB Ada MFG must cap at 2x, got {}", fg_4050.effective_mult);
+        assert_eq!(c_4050.effective_pipeline_smooth(&hw_4050), Some(true));
+
+        // 1c. RTX 4050 Laptop 6 GB + 16 GB RAM + tight pagefile disables FG to avoid OOM/spill
+        let mut hw_4050_tight = hw_4050.clone();
+        hw_4050_tight.total_ram_mb = 16_384;
+        hw_4050_tight.commit_limit_mb = 20_480;
+        let mut c_4050_tight = LauncherConfig::default();
+        let _ = c_4050_tight.apply_auto_optimize(&hw_4050_tight, true, false);
+        assert_eq!(c_4050_tight.frame_gen, FrameGenChoice::Off);
+        assert_eq!(c_4050_tight.pipeline_workers, 2);
+        assert_eq!(c_4050_tight.dstorage_staging_mb, 128);
+
+        // 1d. RTX 4060 Laptop 8 GB + 6P+8E hybrid (20T/12P) + 32 GB RAM + 165 Hz NVMe
+        let mut hw_4060 = make_hw(
+            "NVIDIA GeForce RTX 4060 Laptop GPU",
+            GpuVendor::Nvidia,
+            8_192,
+            20,
+            32_768,
+            49_152,
+            StorageKind::NvmeSsd,
+            (1920, 1080),
+            165,
+            "13th Gen Intel(R) Core(TM) i7-13700H",
+        );
+        hw_4060.cpu_topology = crate::gpu::CpuTopology {
+            physical_cores: 14,
+            logical_cpus: 20,
+            p_cores: 6,
+            p_logical_cpus: 12,
+            e_cores: 8,
+            is_hybrid: true,
+        };
+        let mut c_4060 = LauncherConfig::default();
+        let _ = c_4060.apply_auto_optimize(&hw_4060, true, false);
+        assert_eq!(hw_4060.cpu_tier(), CpuTier::Mid6C12T);
+        assert_eq!(c_4060.preset, HardwarePreset::XboxSeriesS);
+        assert_eq!(c_4060.stream_budget_mb, 2400);
+        assert_eq!(c_4060.kept_mips_mb, 192);
+        assert_eq!(c_4060.thin_threads, 6);
+        assert_eq!(c_4060.pipeline_workers, 8);
+        assert_eq!(c_4060.dstorage_workers, 8);
+        let fg_4060 = c_4060.resolve_frame_gen(&hw_4060, true, false);
+        assert!(fg_4060.active && fg_4060.effective_mult == 2, "8 GB Ada laptop MFG must cap at 2x");
 
         // 2. Entry 4C/8T + 16 GB RAM + RTX 3050 8 GB + 5400 RPM HDD
         let hw2 = make_hw("NVIDIA GeForce RTX 3050", GpuVendor::Nvidia, 8_192, 8, 16_384, 32_768, StorageKind::Hdd5400, (1920, 1080), 60, "");

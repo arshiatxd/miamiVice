@@ -27,7 +27,9 @@ use windows::Win32::System::Ioctl::{
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
-use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows::Win32::System::SystemInformation::{
+    GetLogicalProcessorInformationEx, GlobalMemoryStatusEx, MEMORYSTATUSEX, RelationProcessorCore,
+};
 use windows::core::{Interface, PCSTR, PCWSTR};
 
 /// Enumerates active GPU vendor identifiers.
@@ -117,6 +119,46 @@ impl CpuTier {
     }
 }
 
+/// Physical/logical P-core vs E-core CPU topology for hybrid scheduler alignment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CpuTopology {
+    pub physical_cores: usize,
+    pub logical_cpus: usize,
+    pub p_cores: usize,
+    pub p_logical_cpus: usize,
+    pub e_cores: usize,
+    pub is_hybrid: bool,
+}
+
+impl Default for CpuTopology {
+    fn default() -> Self {
+        Self::uniform(12)
+    }
+}
+
+impl CpuTopology {
+    pub fn uniform(logical_cpus: usize) -> Self {
+        let logical = logical_cpus.max(1);
+        let physical = (logical / 2).max(1);
+        Self {
+            physical_cores: physical,
+            logical_cpus: logical,
+            p_cores: physical,
+            p_logical_cpus: logical,
+            e_cores: 0,
+            is_hybrid: false,
+        }
+    }
+
+    pub fn summary_label(self) -> String {
+        if self.is_hybrid {
+            format!("{}P+{}E ({}T)", self.p_cores, self.e_cores, self.logical_cpus)
+        } else {
+            format!("{}C/{}T", self.physical_cores, self.logical_cpus)
+        }
+    }
+}
+
 /// Classifies CPU compute tier from logical thread count, AVX2, and X3D cache model hint.
 pub fn classify_cpu(logical_cpus: usize, avx2_supported: bool, cpu_name: &str) -> CpuTier {
     if logical_cpus <= 6 || !avx2_supported {
@@ -134,6 +176,16 @@ pub fn classify_cpu(logical_cpus: usize, avx2_supported: bool, cpu_name: &str) -
     } else {
         CpuTier::Ultra12CPlus
     }
+}
+
+/// Classifies hybrid CPUs by P-core logical threads since title/frame threads bind to P-cores.
+pub fn classify_cpu_topology(topo: CpuTopology, avx2_supported: bool, cpu_name: &str) -> CpuTier {
+    let frame_threads = if topo.is_hybrid && topo.p_logical_cpus > 0 {
+        topo.p_logical_cpus
+    } else {
+        topo.logical_cpus
+    };
+    classify_cpu(frame_threads, avx2_supported, cpu_name)
 }
 
 /// Detected storage medium class for Game and Cache volumes.
@@ -208,6 +260,7 @@ pub struct HardwareInfo {
     /// Windows commit limit (RAM plus page file) in MiB, 0 when unknown.
     pub commit_limit_mb: u64,
     pub logical_cpus: usize,
+    pub cpu_topology: CpuTopology,
     pub game_is_hdd: bool,
     pub game_storage_kind: StorageKind,
     pub game_drive_label: String,
@@ -235,6 +288,7 @@ impl Default for HardwareInfo {
             total_ram_mb: 16384,
             commit_limit_mb: 0,
             logical_cpus: 12,
+            cpu_topology: CpuTopology::uniform(12),
             game_is_hdd: false,
             game_storage_kind: StorageKind::NvmeSsd,
             game_drive_label: "Not Selected".into(),
@@ -272,13 +326,12 @@ impl HardwareInfo {
         let logical_cpus = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(8);
+        let cpu_topology = detect_cpu_topology(logical_cpus);
         let cpu_name = detect_cpu_name();
         let on_wine = detect_on_wine();
 
-        // --- Adapter choice: the card the runtime will use ---
-        // The runtime makes its device on the first hardware adapter in Windows' high-performance
-        // order (mivc-gpu `create_host_device`); reading the same one keeps an integrated AMD or
-        // Intel GPU from being taken for the discrete card (MiniXS #531).
+        // --- Adapter Selection ---
+        // Match runtime's high-performance DXGI adapter order so iGPUs are not picked over discrete GPUs.
         let mut best: Option<AdapterProbe> = None;
         unsafe {
             if let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory6>() {
@@ -339,6 +392,7 @@ impl HardwareInfo {
                     total_ram_mb,
                     commit_limit_mb,
                     logical_cpus,
+                    cpu_topology,
                     game_is_hdd,
                     game_storage_kind,
                     game_drive_label,
@@ -356,6 +410,7 @@ impl HardwareInfo {
                 total_ram_mb,
                 commit_limit_mb,
                 logical_cpus,
+                cpu_topology,
                 game_is_hdd,
                 game_storage_kind,
                 game_drive_label,
@@ -380,7 +435,24 @@ impl HardwareInfo {
     }
 
     pub fn cpu_tier(&self) -> CpuTier {
-        classify_cpu(self.logical_cpus, self.avx2_supported, &self.cpu_name)
+        if self.cpu_topology.is_hybrid {
+            classify_cpu_topology(self.cpu_topology, self.avx2_supported, &self.cpu_name)
+        } else {
+            classify_cpu(self.logical_cpus, self.avx2_supported, &self.cpu_name)
+        }
+    }
+
+    pub fn is_laptop(&self) -> bool {
+        let u = self.gpu_name.to_ascii_uppercase();
+        u.contains("LAPTOP") || u.contains("MOBILE") || u.contains("MAX-Q")
+    }
+
+    pub fn effective_frame_threads(&self) -> usize {
+        if self.cpu_topology.is_hybrid && self.cpu_topology.p_logical_cpus > 0 {
+            self.cpu_topology.p_logical_cpus
+        } else {
+            self.logical_cpus
+        }
     }
 
     pub fn effective_game_storage_kind(&self) -> StorageKind {
@@ -531,8 +603,7 @@ fn describe_adapter(adapter: &IDXGIAdapter1) -> Option<AdapterProbe> {
 }
 
 // --- GPU Tier Classification ---
-/// Checks whether `haystack` contains `token` bounded by non-alphanumeric characters
-/// so e.g. `"RX 570"` never matches `"RX 5700 XT"`.
+/// Checks token boundary so `"RX 570"` never matches `"RX 5700 XT"`.
 fn has_model_token(haystack: &str, token: &str) -> bool {
     let mut start = 0;
     while let Some(pos) = haystack[start..].find(token) {
@@ -784,9 +855,7 @@ pub fn detect_storage_kind(path: &str) -> (StorageKind, String) {
     (kind, format!("{letter}: {}", kind.short_label()))
 }
 
-/// Queries Win32 storage properties to tell HDDs from SSD/NVMe drives. A drive whose type cannot be read
-/// counts as an SSD: the HDD options (sequential reader, elevator, catch-up) slow an SSD down, and a real HDD
-/// can turn them on in the Performance tab.
+/// Classifies HDD vs SSD from seek penalty first, then TRIM; unknown defaults to SSD.
 pub fn detect_storage_type(path: &str) -> (bool, String) {
     let (kind, label) = detect_storage_kind(path);
     (kind.is_hdd(), label)
@@ -831,10 +900,7 @@ unsafe fn query_device_product_id(handle: HANDLE) -> (Option<u8>, Option<String>
     (bus, product)
 }
 
-/// One storage property of an open volume, `None` where the driver does not answer.
-///
-/// # Safety
-/// `handle` is an open volume handle.
+/// Reads one storage property (`None` if driver refuses). Caller guarantees `handle` is valid.
 unsafe fn query_storage<T: Default>(handle: HANDLE, id: STORAGE_PROPERTY_ID) -> Option<T> {
     let mut query = STORAGE_PROPERTY_QUERY { PropertyId: id, QueryType: PropertyStandardQuery, AdditionalParameters: [0] };
     let mut out = T::default();
@@ -1028,6 +1094,94 @@ fn detect_on_wine() -> bool {
         };
         !ntdll.is_invalid() && GetProcAddress(ntdll, PCSTR(c"wine_get_version".as_ptr().cast())).is_some()
     }
+}
+
+/// Parses `SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX` (`RelationProcessorCore`) records.
+pub fn parse_processor_cores_ex(bytes: &[u8]) -> Option<CpuTopology> {
+    let read_u16 = |off: usize| -> Option<u16> {
+        let s: [u8; 2] = bytes.get(off..off + 2)?.try_into().ok()?;
+        Some(u16::from_le_bytes(s))
+    };
+    let read_u32 = |off: usize| -> Option<u32> {
+        let s: [u8; 4] = bytes.get(off..off + 4)?.try_into().ok()?;
+        Some(u32::from_le_bytes(s))
+    };
+    let read_u64 = |off: usize| -> Option<u64> {
+        let s: [u8; 8] = bytes.get(off..off + 8)?.try_into().ok()?;
+        Some(u64::from_le_bytes(s))
+    };
+
+    let mut cores: Vec<(u8, usize)> = Vec::new();
+    let mut at = 0usize;
+    while at + 8 <= bytes.len() {
+        let rel = read_u32(at)?;
+        let size = read_u32(at + 4)? as usize;
+        if size < 48 || at + size > bytes.len() {
+            return None;
+        }
+        if rel == RelationProcessorCore.0 as u32 {
+            let eff = bytes[at + 9];
+            let groups = read_u16(at + 30)? as usize;
+            let mut threads = 0usize;
+            for g in 0..groups {
+                let mask_off = at + 32 + g * 16;
+                if mask_off + 8 > at + size {
+                    break;
+                }
+                threads += read_u64(mask_off)?.count_ones() as usize;
+            }
+            if threads > 0 {
+                cores.push((eff, threads));
+            }
+        }
+        at += size;
+    }
+    if cores.is_empty() {
+        return None;
+    }
+
+    let physical_cores = cores.len();
+    let logical_cpus: usize = cores.iter().map(|&(_, t)| t).sum();
+    let max_eff = cores.iter().map(|&(e, _)| e).max().unwrap_or(0);
+    let min_eff = cores.iter().map(|&(e, _)| e).min().unwrap_or(0);
+    let is_hybrid = max_eff > min_eff;
+    let (p_cores, p_logical_cpus, e_cores) = if is_hybrid {
+        let p_c = cores.iter().filter(|&&(e, _)| e == max_eff).count();
+        let p_t: usize = cores.iter().filter(|&&(e, _)| e == max_eff).map(|&(_, t)| t).sum();
+        (p_c, p_t, physical_cores.saturating_sub(p_c))
+    } else {
+        (physical_cores, logical_cpus, 0)
+    };
+    Some(CpuTopology {
+        physical_cores,
+        logical_cpus,
+        p_cores,
+        p_logical_cpus,
+        e_cores,
+        is_hybrid,
+    })
+}
+
+fn detect_cpu_topology(fallback_logical: usize) -> CpuTopology {
+    let mut len = 0u32;
+    unsafe {
+        let _ = GetLogicalProcessorInformationEx(RelationProcessorCore, None, &mut len);
+    }
+    if len == 0 {
+        return CpuTopology::uniform(fallback_logical);
+    }
+    let mut buf = vec![0u8; len as usize];
+    let ok = unsafe {
+        GetLogicalProcessorInformationEx(
+            RelationProcessorCore,
+            Some(buf.as_mut_ptr().cast()),
+            &mut len,
+        )
+    };
+    if ok.is_err() {
+        return CpuTopology::uniform(fallback_logical);
+    }
+    parse_processor_cores_ex(&buf[..len as usize]).unwrap_or_else(|| CpuTopology::uniform(fallback_logical))
 }
 
 fn detect_cpu_name() -> String {
@@ -1389,5 +1543,49 @@ mod tests {
         assert!(evaluate_driver_outdated(GpuVendor::Amd, 0x7550, Some(v(32, 0, 32029, 2010)), Some(true), false).is_none());
         // Wine never triggers native Windows driver warning
         assert!(evaluate_driver_outdated(GpuVendor::Nvidia, 0x2206, Some(v(32, 0, 15, 6636)), Some(false), true).is_none());
+    }
+
+    #[test]
+    fn parse_processor_cores_ex_distinguishes_hybrid_and_uniform_topologies() {
+        let mut buf = Vec::new();
+        let push_core = |out: &mut Vec<u8>, eff: u8, mask: u64| {
+            let mut rec = [0u8; 48];
+            rec[0..4].copy_from_slice(&(RelationProcessorCore.0 as u32).to_le_bytes());
+            rec[4..8].copy_from_slice(&48u32.to_le_bytes());
+            rec[9] = eff;
+            rec[30..32].copy_from_slice(&1u16.to_le_bytes());
+            rec[32..40].copy_from_slice(&mask.to_le_bytes());
+            out.extend_from_slice(&rec);
+        };
+        // 4 P-cores (2T each, eff=1) + 4 E-cores (1T each, eff=0) => 12T total, 8 P-threads
+        for i in 0..4u32 {
+            push_core(&mut buf, 1, 0b11u64 << (i * 2));
+        }
+        for i in 8..12u32 {
+            push_core(&mut buf, 0, 1u64 << i);
+        }
+        let hybrid = parse_processor_cores_ex(&buf).expect("hybrid topology");
+        assert!(hybrid.is_hybrid);
+        assert_eq!(hybrid.physical_cores, 8);
+        assert_eq!(hybrid.logical_cpus, 12);
+        assert_eq!(hybrid.p_cores, 4);
+        assert_eq!(hybrid.p_logical_cpus, 8);
+        assert_eq!(hybrid.e_cores, 4);
+        assert_eq!(hybrid.summary_label(), "4P+4E (12T)");
+        assert_eq!(classify_cpu_topology(hybrid, true, "13th Gen Intel Core i5-13420H"), CpuTier::Budget4C8T);
+
+        // Uniform 6C/12T Ryzen 5 3600X (all eff=0)
+        buf.clear();
+        for i in 0..6u32 {
+            push_core(&mut buf, 0, 0b11u64 << (i * 2));
+        }
+        let uniform = parse_processor_cores_ex(&buf).expect("uniform topology");
+        assert!(!uniform.is_hybrid);
+        assert_eq!(uniform.physical_cores, 6);
+        assert_eq!(uniform.logical_cpus, 12);
+        assert_eq!(uniform.p_cores, 6);
+        assert_eq!(uniform.e_cores, 0);
+        assert_eq!(uniform.summary_label(), "6C/12T");
+        assert_eq!(classify_cpu_topology(uniform, true, "AMD Ryzen 5 3600X"), CpuTier::Mid6C12T);
     }
 }
