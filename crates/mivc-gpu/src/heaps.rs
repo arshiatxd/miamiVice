@@ -1,85 +1,38 @@
-//! Host buffers cut from heaps of ours, for the buffers a frame makes and
-//! lets go.
-//!
-//! A committed buffer is an allocation of the graphics kernel's on
-//! Microsoft's runtime (`crate::made`): made and freed every frame by the
-//! hundred, they keep the card at paging work. A placed buffer is a piece of
-//! a heap that stays: making one maps nothing, and letting it go gives its
-//! piece back for the next. vkd3d-proton cuts its buffers so by itself.
-//!
-//! A piece is whole multiples of 64 KiB, the alignment D3D12 places a
-//! buffer on; it is given back when the host destroys the buffer, by a
-//! private-data object of the buffer's that the host releases then (as
-//! `crate::host`'s `Gone`). The layer lets a buffer go only once the
-//! submissions that name it have finished (`crate::host::retire`, a list's
-//! reset), so a piece is never taken again while the card may use it.
-//!
-//! What a piece holds when it is taken again is what the buffer before it
-//! held: a committed buffer starts zeroed, a placed one does not. So only
-//! buffers whose taker writes every byte it reads later are cut here: upload
-//! memory the CPU fills, read-back buffers a copy fills, ray tracing's
-//! structures, scratch, decoded inputs, instance arrays and compacted sizes
-//! (zeroed by their maker), and a list's indirect arguments. Host copies of
-//! title memory, which are read where nothing was written, stay committed
-//! (the fed graphics heap's is placed over a heap of its own, new and
-//! zeroed: `Host::uav_buffer_in_heap`).
-//!
-//! A piece may also be taken with no buffer in it ([`Tiles`]): the memory
-//! that tiles of a reserved buffer are mapped to, ray tracing's structure
-//! memory and positions' pool (`crate::sparse`), whose takers write every
-//! byte before it is read too.
-//!
-//! **Heaps go back.** A piece is taken from the fullest heap that has room
-//! for it, so that pieces gather in few heaps and the others empty. A heap
-//! with every piece free is released, but for one spare of each kind kept
-//! empty for the next buffers: made and let go every frame, they would
-//! otherwise make and release a heap at the boundary, also while the card's
-//! use is past the layer's target, where it stays on a small card. So
-//! memory the reserved buffers give back is the card's again, but for one
-//! heap. A heap's number stays its own while it lives (pieces name it); a released
-//! one's number is taken by the next heap made. Releasing is safe once every
-//! piece is free: a buffer's piece is given back when the host destroys the
-//! buffer, and a [`Tiles`] only once no tile is mapped to it and no
-//! submission may use it.
-//!
-//! **The lock.** `POOLS` protects the table of heaps and their free pieces.
-//! The driver call that makes a heap is made with no lock held; the heap is
-//! installed under the lock afterwards, its number looked for again there
-//! ([`take`]). A heap is released after the lock is let go ([`put_back`]).
+//! Placed-buffer heap pools (`Card`, `Upload`, `ReadBack`, `Shared`) for transient allocations.
 
 use std::collections::BTreeMap;
 use std::ffi::c_void;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 use windows::core::{GUID, HRESULT, IUnknown, Interface};
 
-/// A heap's size, and the largest buffer cut from one (larger ones are
-/// committed, as before).
-const HEAP: u64 = 128 << 20;
+// --- Pool Constants & Sizing ---
+
+const HEAP_LARGE: u64 = 128 << 20;
+const HEAP_SMALL: u64 = 64 << 20;
 const MOST: u64 = 32 << 20;
-/// What a buffer is placed on (`D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT`).
 const STEP: u64 = 64 << 10;
 
-/// Where a buffer's memory is and how it is reached.
+fn heap_size() -> u64 {
+    static SIZE: OnceLock<u64> = OnceLock::new();
+    *SIZE.get_or_init(|| {
+        if crate::cardmem::is_small_vram() { HEAP_SMALL } else { HEAP_LARGE }
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
 pub(crate) enum Kind {
-    /// The card's memory; shaders may write it.
     Card = 0,
-    /// Upload memory, mapped for writing.
     Upload = 1,
-    /// Read-back memory.
     ReadBack = 2,
-    /// System memory the CPU maps (write-back) and shaders read and write
-    /// (`Host::shared_buffer`'s).
     Shared = 3,
 }
 
 impl Kind {
-    /// Where its heaps lie, for `crate::hostmem`.
     fn place(self) -> crate::hostmem::Place {
         if self == Kind::Card { crate::hostmem::Place::Card } else { crate::hostmem::Place::Pc }
     }
@@ -87,15 +40,14 @@ impl Kind {
 
 struct Heap {
     heap: ID3D12Heap,
-    /// Free pieces: offset to length, none touching another.
     free: BTreeMap<u64, u64>,
-    /// Their bytes.
     free_bytes: u64,
+    size: u64,
 }
 
 impl Heap {
     fn empty(&self) -> bool {
-        self.free_bytes == HEAP
+        self.free_bytes == self.size
     }
 }
 
@@ -124,19 +76,8 @@ fn pools() -> std::sync::MutexGuard<'static, [Pool; 4]> {
     POOLS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A piece of `len` bytes of a heap of `kind`: the heap, its number and the
-/// offset. Taken from the fullest heap with a free piece that long (module
-/// comment, "Heaps go back"), first fit within it; a heap is made when none
-/// has room.
-///
-/// `POOLS` protects the table only: the heap is made with no lock held, so
-/// that a creation (a driver call of 128 MiB) never holds up the buffers the
-/// host gives back ([`put_back`]) or another take that finds room. The made
-/// heap is then installed under the lock, in a free number looked for again
-/// (one may have been released meanwhile), with its first piece cut from it.
-/// A heap is in `POOLS` only once installed, so nothing cuts from it or
-/// releases it before. Two takes short of room at once make a heap each; one
-/// that empties goes by the rule for empty heaps, as any other.
+// --- Heap Allocation & Reclamation ---
+
 #[track_caller]
 fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
     {
@@ -166,8 +107,9 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
             return None;
         }
     }
+    let size = heap_size().max(len);
     let desc = D3D12_HEAP_DESC {
-        SizeInBytes: HEAP,
+        SizeInBytes: size,
         Properties: match kind {
             Kind::Card => D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
             Kind::Upload => D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_UPLOAD, ..Default::default() },
@@ -194,8 +136,8 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
         }
         return None;
     };
-    crate::made::at("heap of placed buffers", HEAP);
-    crate::hostmem::heap_of_pieces(kind.place(), HEAP);
+    crate::made::at("heap of placed buffers", size);
+    crate::hostmem::heap_of_pieces(kind.place(), size);
     crate::residency::set_heap(
         device,
         &heap,
@@ -203,10 +145,10 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     );
     crate::host::name(&heap, || "a heap of placed buffers".into());
     let mut free = BTreeMap::new();
-    if HEAP > len {
-        free.insert(len, HEAP - len);
+    if size > len {
+        free.insert(len, size - len);
     }
-    let made = Heap { heap: heap.clone(), free, free_bytes: HEAP - len };
+    let made = Heap { heap: heap.clone(), free, free_bytes: size - len, size };
     let mut pools = pools();
     let pool = &mut pools[kind as usize];
     let number = match pool.heaps.iter().position(Option::is_none) {
@@ -228,9 +170,7 @@ fn give(kind: usize, heap: usize, at: u64, len: u64) {
     COUNT[1].fetch_add(1, Ordering::Relaxed);
 }
 
-/// A piece free again: joined with the free pieces beside it. A heap it
-/// leaves empty is released unless it is its kind's spare (module comment,
-/// "Heaps go back").
+/// A piece free again: joined with the free pieces beside it.
 fn put_back(kind: usize, heap: usize, mut at: u64, mut len: u64) {
     let released = {
         let mut pools = pools();
@@ -259,16 +199,49 @@ fn put_back(kind: usize, heap: usize, mut at: u64, mut len: u64) {
     // Dropped outside the lock: the host's release of the heap.
     if let Some(h) = released {
         let place = if kind == Kind::Card as usize { crate::hostmem::Place::Card } else { crate::hostmem::Place::Pc };
-        crate::hostmem::heap_of_pieces_gone(place, HEAP);
+        crate::hostmem::heap_of_pieces_gone(place, h.size);
         COUNT[3].fetch_add(1, Ordering::Relaxed);
         drop(h);
     }
 }
 
-/// The piece a placed buffer lies in, given back when the host destroys the
-/// buffer: private data of the buffer, a minimal COM object (its first
-/// field the table of `IUnknown`'s three methods). Its bytes are counted in
-/// `pool` (`crate::hostmem`) while it is taken.
+/// Drops empty spare heaps under VRAM, RAM, or commit pressure.
+pub(crate) fn trim_empty(card_pressure: bool, ram_pressure: bool) {
+    if !card_pressure && !ram_pressure {
+        return;
+    }
+    let mut dropped: Vec<(crate::hostmem::Place, Heap)> = Vec::new();
+    {
+        let Ok(mut pools) = POOLS.try_lock() else {
+            return;
+        };
+        for (kind, pool) in pools.iter_mut().enumerate() {
+            let trim_kind = ram_pressure || (card_pressure && kind == Kind::Card as usize);
+            if !trim_kind {
+                continue;
+            }
+            let place = if kind == Kind::Card as usize {
+                crate::hostmem::Place::Card
+            } else {
+                crate::hostmem::Place::Pc
+            };
+            for slot in &mut pool.heaps {
+                if slot.as_ref().is_some_and(Heap::empty)
+                    && let Some(h) = slot.take()
+                {
+                    dropped.push((place, h));
+                }
+            }
+        }
+    }
+    for (place, h) in dropped {
+        crate::hostmem::heap_of_pieces_gone(place, h.size);
+        COUNT[3].fetch_add(1, Ordering::Relaxed);
+        drop(h);
+    }
+}
+
+/// Backing metadata released when the host destroys the placed buffer.
 #[repr(C)]
 struct Piece {
     methods: &'static Methods,
@@ -327,10 +300,7 @@ impl Piece {
     }
 }
 
-/// A buffer of `size` bytes of `kind` for `pool`, placed in a heap of ours,
-/// starting in `state` with `flags`; `None` where it is too large for one
-/// or no heap can be made (the caller makes a committed one, as before).
-/// Its bytes are not zeroed.
+/// Placed buffer of `size` bytes from one of our heaps (`None` falls back to committed).
 #[track_caller]
 pub(crate) fn buffer(
     device: &ID3D12Device,
@@ -387,9 +357,8 @@ pub(crate) fn buffer(
     // SAFETY: a plain call on a live buffer; the host takes a reference of
     // its own, and releases it when it destroys the buffer.
     if unsafe { buffer.SetPrivateDataInterface(&KEY, &unknown) }.is_err() {
-        // The piece is given back when `unknown` goes, right here: keep it
-        // out of the heap instead, so that nothing else is placed in it
-        // while this buffer lives.
+        // The piece is given back when `unknown` goes, right here: keep it out of the heap instead, so that
+        // nothing else is placed in it while this buffer lives.
         std::mem::forget(unknown);
         COUNT[2].fetch_add(1, Ordering::Relaxed);
     }
@@ -399,14 +368,7 @@ pub(crate) fn buffer(
     Some(buffer)
 }
 
-/// A piece of a heap of ours with no buffer placed in it: memory that tiles of a reserved
-/// resource are mapped to (`crate::sparse`). Counted in its pool (`crate::hostmem`) while it is
-/// held, and given back when it is dropped: its holder drops it only once no tile is mapped to
-/// it and no submission that may use it is running, so a piece is never another buffer's while
-/// the card may reach it through a mapping.
-/// A piece that was one buffer's is another's only in a later submission: D3D12 needs no
-/// aliasing barrier there ("the synchronization definition of ExecuteCommandLists is equivalent
-/// to an aliasing barrier", `CreatePlacedResource`), and a buffer needs no initialization.
+/// Unplaced heap span reserved for sparse tile mappings (`crate::sparse`).
 pub(crate) struct Tiles {
     heap: ID3D12Heap,
     number: usize,
@@ -440,9 +402,8 @@ impl Drop for Tiles {
     }
 }
 
-/// A piece of `len` bytes (whole 64 KiB tiles, at most the largest piece a buffer is cut from)
-/// of a heap of `kind` for `pool`, with no buffer in it; `None` where it is larger or no heap
-/// has room and none can be made.
+/// A piece of `len` bytes (whole 64 KiB tiles, at most the largest piece a buffer is cut from) of a heap of
+/// `kind` for `pool`, with no buffer in it; `None` where it is larger or no he
 pub(crate) fn tiles(device: &ID3D12Device, kind: Kind, pool: crate::hostmem::Pool, len: u64) -> Option<Tiles> {
     if len == 0 || !len.is_multiple_of(STEP) || len > MOST {
         return None;

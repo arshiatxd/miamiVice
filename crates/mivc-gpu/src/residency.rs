@@ -1,32 +1,5 @@
 //! WDDM video-memory residency priorities (`ID3D12Device1::SetResidencyPriority`).
-//!
-//! By default every D3D12 heap and committed resource receives
-//! `D3D12_RESIDENCY_PRIORITY_NORMAL`. On 6–12 GiB GPUs under memory pressure,
-//! WDDM's video memory manager (`VidMm`) treats render targets, depth-stencil
-//! buffers, frame-generation surfaces, and GPU work heaps the same as cold
-//! streamed textures or system-memory staging buffers, causing eviction stalls
-//! when hot frame resources are paged out across PCIe.
-//!
-//! This module assigns a four-tier priority hierarchy strictly within D3D12's
-//! guaranteed non-privileged range (`LOW`..=`HIGH`; `MAXIMUM` is avoided per
-//! Microsoft's D3D12 guidance because it is not guaranteed on all systems):
-//!
-//! - [`Priority::Critical`] (`D3D12_RESIDENCY_PRIORITY_HIGH`, `0xA001_0000`):
-//!   committed render targets, depth-stencil textures and depth twins, frame
-//!   generation and sharpening surfaces, and card-local buffer heaps (`heaps::Kind::Card`).
-//! - [`Priority::Elevated`] (`0x9000_0000`, midpoint between `NORMAL` and `HIGH`):
-//!   committed unordered-access textures, shader-writable card buffers, and
-//!   CPU-visible VRAM (`GPU_UPLOAD` / NVAPI CVV) allocations.
-//! - *(Untouched WDDM default `NORMAL`, `0x7800_0000`)*: read-only streamed and
-//!   sampled textures, so WDDM trims cold streamed textures before hot targets.
-//! - [`Priority::Low`] (`D3D12_RESIDENCY_PRIORITY_LOW`, `0x5000_0000`):
-//!   system-memory upload, read-back, and shared staging heaps/buffers.
-//!
-//! Note: D3D12 requires `SetResidencyPriority` to be called on committed
-//! resources or on the owning `ID3D12Heap` (never on placed resources).
-//!
-//! Enabled by default; set `MIVC_RESIDENCY_PRIORITY=0` (or `off`/`false`/`no`)
-//! to disable for A/B testing.
+//! Assigns non-privileged priorities so RT/DS, FG, and work heaps stay resident.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -34,25 +7,21 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use windows::Win32::Foundation::{E_NOINTERFACE, E_NOTIMPL};
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_RESIDENCY_PRIORITY, D3D12_RESIDENCY_PRIORITY_HIGH, D3D12_RESIDENCY_PRIORITY_LOW,
-    ID3D12Device, ID3D12Device1, ID3D12Heap, ID3D12Pageable, ID3D12Resource,
+    D3D12_RESIDENCY_PRIORITY_NORMAL, ID3D12Device, ID3D12Device1, ID3D12Heap, ID3D12Pageable,
+    ID3D12Resource,
 };
 use windows::core::Interface;
 
-/// Midpoint between `D3D12_RESIDENCY_PRIORITY_NORMAL` (`0x7800_0000`) and
-/// `D3D12_RESIDENCY_PRIORITY_HIGH` (`0xA001_0000`).
+// --- Priority Tiers ---
+
+/// Midpoint between `NORMAL` (`0x7800_0000`) and `HIGH` (`0xA001_0000`).
 const PRIORITY_ELEVATED: D3D12_RESIDENCY_PRIORITY = D3D12_RESIDENCY_PRIORITY(0x9000_0000_u32 as i32);
 
-/// Residency tier for a committed resource or `ID3D12Heap`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Priority {
-    /// Render targets, depth-stencil buffers, frame-gen/sharpening surfaces,
-    /// and card-local buffer heaps (`D3D12_RESIDENCY_PRIORITY_HIGH`).
     Critical,
-    /// Shader-writable UAV textures, card UAV buffers, and CPU-visible VRAM
-    /// buffers (strictly above WDDM `NORMAL`, below `Critical`).
     Elevated,
-    /// System-memory upload, read-back, and shared staging allocations
-    /// (`D3D12_RESIDENCY_PRIORITY_LOW`).
+    Normal,
     Low,
 }
 
@@ -62,6 +31,7 @@ impl Priority {
         match self {
             Self::Critical => D3D12_RESIDENCY_PRIORITY_HIGH,
             Self::Elevated => PRIORITY_ELEVATED,
+            Self::Normal => D3D12_RESIDENCY_PRIORITY_NORMAL,
             Self::Low => D3D12_RESIDENCY_PRIORITY_LOW,
         }
     }
@@ -71,7 +41,7 @@ impl Priority {
         match self {
             Self::Critical => 0,
             Self::Elevated => 1,
-            Self::Low => 2,
+            Self::Normal | Self::Low => 2,
         }
     }
 }
@@ -105,13 +75,7 @@ pub(crate) fn enabled() -> bool {
     })
 }
 
-/// Classifies a committed texture's `D3D12_RESOURCE_FLAGS` bitmask into a
-/// residency tier, or `None` to leave read-only/streamed textures at WDDM's
-/// default `NORMAL` priority.
-///
-/// Bit definitions match `D3D12_RESOURCE_FLAGS`:
-/// `0x1` = `ALLOW_RENDER_TARGET`, `0x2` = `ALLOW_DEPTH_STENCIL`,
-/// `0x4` = `ALLOW_UNORDERED_ACCESS`.
+/// Maps texture flags to a residency tier (`RT/DS -> Critical`, `UAV -> Elevated`).
 #[inline]
 pub(crate) const fn for_texture_flags(flags: u32) -> Option<Priority> {
     const ALLOW_RENDER_TARGET: u32 = 1;
@@ -126,10 +90,17 @@ pub(crate) const fn for_texture_flags(flags: u32) -> Option<Priority> {
     }
 }
 
-/// Sets the WDDM residency priority of a **committed** `ID3D12Resource`.
-///
-/// Must not be called on placed resources (call [`set_heap`] on their owning
-/// `ID3D12Heap` instead).
+/// Selects priority for CPU-visible VRAM buffers; keeps Copies/Bind out of Elevated under tight VRAM.
+#[inline]
+pub(crate) fn for_mapped_pool(pool: crate::hostmem::Pool, tight_vram: bool) -> Priority {
+    match pool {
+        crate::hostmem::Pool::Copies if tight_vram => Priority::Normal,
+        crate::hostmem::Pool::Bind if tight_vram => Priority::Normal,
+        _ => Priority::Elevated,
+    }
+}
+
+/// Sets the WDDM residency priority of a committed `ID3D12Resource`.
 pub(crate) fn set_resource(device: &ID3D12Device, resource: &ID3D12Resource, priority: Priority) {
     if !enabled() || !SUPPORTED.load(Ordering::Relaxed) {
         return;

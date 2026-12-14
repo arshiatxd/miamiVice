@@ -1,58 +1,7 @@
-//! Which of the host's processors the title runs on.
-//!
-//! The console is uniform: eight cores of one kind with two hardware
-//! threads each, seven of them the title's, which are the fourteen
-//! processors its masks count. The title places its threads by those
-//! numbers with `SetThreadGroupAffinity`, its only placement call (the five
-//! recording threads share 8 to 12). On the console that only keeps groups
-//! of threads apart; it says nothing about which of a host's cores are the
-//! better ones, and a host has kinds: cores with a larger shared cache, or
-//! cores of a faster class.
-//!
-//! `MIVC_CORES` says what is done:
-//! - `fast`, the default: the threads that run the title are bound to the
-//!   host's better cores ([`better`]), with the layer's threads that do a
-//!   frame's work beside them, and the title's masks are not passed on: the
-//!   host's scheduler spreads those threads over those cores. Every other
-//!   thread runs on all the processors the process was started with, so
-//!   that compiles and writes do not take processors from the title's
-//!   threads while the others idle: the layer's pipeline workers, its
-//!   writers and watchers, the emulated console units (storage, XMA), and
-//!   the host libraries' threads (the host D3D12's, the card driver's, the
-//!   host's thread pool). The process itself is not bound: a thread's mask
-//!   must lie inside its process's. A new thread starts with its process's
-//!   mask, not its creator's (on Windows; Wine's server does the same), so
-//!   each thread is bound by itself, before it runs anything of its own:
-//!   - the title's main thread first thing (`spawn_main`'s start, [`title_thread`]);
-//!   - every thread a title image creates: the title's `CreateThread` is
-//!     this module's, which creates it suspended and binds it ([`CreateThread`]);
-//!   - the layer's threads that run title code (the task queues' workers,
-//!     delayed deliveries and completions, input callbacks, suspend
-//!     routines) as each starts ([`title_thread`]);
-//!   - the layer's frame threads as each starts (`mivc_gpu::on_frame_thread`).
-//!
-//!   A mask a title image gives a thread with `SetThreadAffinityMask` (the
-//!   video library's, for its own threads: one console processor) is not
-//!   passed on either ([`SetThreadAffinityMask`]): it would take the thread
-//!   off those cores, or put it on one processor of them.
-//!
-//!   A thread the card driver starts from the host's own side under Proton
-//!   is not a Windows thread: it takes its creator's mask (Linux), which is
-//!   all of the process's processors unless a bound thread created it. A host
-//!   whose cores are all alike to the process binds nothing.
-//! - `title`: the process is not bound, and a mask of console processors is
-//!   translated: each console processor is one host core, taken in the
-//!   host's order, and the thread may run on every hardware thread of the
-//!   cores its mask names. (The call as it was put the five recording
-//!   threads on two cores and a half on Windows, which numbers a core's two
-//!   hardware threads next to each other: the other hardware thread of a
-//!   recording thread's core busy for 76 to 84% of its running time, kernel
-//!   traces.) A host that cannot give each console processor
-//!   a core of its own gets no placement.
-//! - `free`: nothing is bound and no mask is passed on.
+//! Host CPU core placement (`MIVC_CORES=fast|title|free`).
+//! Keeps small hybrid laptops' recording threads unpinned while binding title threads.
 #![allow(non_snake_case)]
-// Title code calls this through its import table, passing pointers the real
-// API would trust.
+// Title code calls this through its import table, passing pointers the real API would trust.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::c_void;
@@ -88,9 +37,8 @@ enum NoCores {
     Few(usize),
 }
 
-/// The host's cores of its fastest kind in the host's order, as the mask of
-/// each core's processors: the first [`CONSOLE_PROCESSORS`] of them, one
-/// for each console processor.
+/// The host's cores of its fastest kind in the host's order, as the mask of each core's processors: the
+/// first [`CONSOLE_PROCESSORS`] of them, one for each console processor.
 fn cores() -> &'static Result<[u64; CONSOLE_PROCESSORS], NoCores> {
     static CORES: OnceLock<Result<[u64; CONSOLE_PROCESSORS], NoCores>> = OnceLock::new();
     CORES.get_or_init(|| {
@@ -155,9 +103,8 @@ fn word(bytes: &[u8], at: usize, n: usize) -> u64 {
 
 /// The host's cores: of each, its efficiency class and its processors.
 fn classed_cores() -> Result<Vec<(u8, u64)>, NoCores> {
-    /// A `SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX` of a core with one group:
-    /// relationship and size, flags, efficiency class, 20 reserved bytes,
-    /// the group count at 30, the group's mask at 32 and its number at 40.
+    /// A `SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX` of a core with one group: relationship and size, flags,
+    /// efficiency class, 20 reserved bytes, the group count at 30, the group's mask at
     const ENTRY: usize = 48;
     let mut found = Vec::new();
     for entry in described(CORE).ok_or(NoCores::NotTold)? {
@@ -172,11 +119,7 @@ fn classed_cores() -> Result<Vec<(u8, u64)>, NoCores> {
     Ok(found)
 }
 
-/// The processors under the largest L3 cache(s), restricted to the fastest core class.
-///
-/// On symmetric multi-CCD CPUs, equally sized L3 domains would otherwise be
-/// unioned and disable `fast` placement. Pick the lowest-numbered domain only
-/// when it can provide all console processors; otherwise preserve the union.
+/// Processors under the largest L3 cache(s) within the fastest core class.
 fn largest_cache_mask(caches: &[(u64, u64)], fast: u64) -> u64 {
     let largest = caches
         .iter()
@@ -205,11 +148,7 @@ fn largest_cache_mask(caches: &[(u64, u64)], fast: u64) -> u64 {
     masks.into_iter().fold(0, |all, mask| all | mask)
 }
 
-/// The host's better cores, as a mask of their processors: of its cores of
-/// the fastest class, those under the largest third-level cache where cache
-/// sizes differ, or one sufficiently large domain when equal-sized L3 caches
-/// span multiple CCDs; otherwise all of that class. `None` where the host
-/// does not describe its cores or has several processor groups.
+/// Returns the host's fastest cores under the largest L3 cache domain.
 fn better() -> Option<u64> {
     /// A cache's entry: its level at 8, its size at 12, its processors'
     /// mask at 40 and their group at 48.
@@ -257,9 +196,8 @@ fn mode() -> Mode {
     })
 }
 
-/// Reads the mode and, in [`Mode::Fast`], which processors threads are
-/// bound to, and has the layer's frame threads bound as they start. Called
-/// once, before any title code runs.
+/// Reads the mode and, in [`Mode::Fast`], which processors threads are bound to, and has the layer's frame
+/// threads bound as they start.
 pub fn start() {
     if bound_to().is_some() {
         mivc_gpu::on_frame_thread(frame_thread);
@@ -268,16 +206,29 @@ pub fn start() {
     }
 }
 
-/// The processors the title's threads and the layer's frame threads are
-/// bound to (the module's text): in [`Mode::Fast`] the host's better cores
-/// within the process's processors, where they are fewer than those;
-/// otherwise none, and nothing is bound.
-fn bound_to() -> Option<usize> {
-    static BOUND: OnceLock<Option<usize>> = OnceLock::new();
-    *BOUND.get_or_init(|| if mode() == Mode::Fast { chosen() } else { None })
+// --- Fast Mode Core Mask & Hybrid Binding ---
+
+struct FastMasks {
+    title: usize,
+    layer: Option<usize>,
 }
 
-fn chosen() -> Option<usize> {
+fn should_pin_layer(bound: u64, allowed: u64) -> bool {
+    // On small hybrid laptops (<= 8 P-core logical CPUs, e.g. 4P+4E), leave layer recorders
+    // unpinned across all CPUs so 8 recorders + title workers don't oversubscribe 4 P-cores.
+    bound.count_ones() > 8 || bound == allowed
+}
+
+fn bound_masks() -> &'static Option<FastMasks> {
+    static BOUND: OnceLock<Option<FastMasks>> = OnceLock::new();
+    BOUND.get_or_init(|| if mode() == Mode::Fast { chosen() } else { None })
+}
+
+fn bound_to() -> Option<usize> {
+    bound_masks().as_ref().map(|m| m.title)
+}
+
+fn chosen() -> Option<FastMasks> {
     let process = host!("kernel32.dll", "GetCurrentProcess": extern "system" fn() -> *mut c_void)();
     let get = host!("kernel32.dll", "GetProcessAffinityMask": extern "system" fn(*mut c_void, *mut usize, *mut usize) -> i32);
     let (mut allowed, mut system) = (0usize, 0usize);
@@ -289,7 +240,6 @@ fn chosen() -> Option<usize> {
         tracing::info!("thread placement: the host does not describe its cores in one group; nothing is bound");
         return None;
     };
-    // (Inside what the process was started with.)
     let wanted = better & allowed as u64;
     if wanted == 0 || wanted == allowed as u64 {
         tracing::info!(
@@ -298,30 +248,34 @@ fn chosen() -> Option<usize> {
         );
         return None;
     }
+    let pin_layer = should_pin_layer(wanted, allowed as u64);
+    let layer = pin_layer.then_some(wanted as usize);
     tracing::info!(
         bound = listed(wanted),
         free = listed(allowed as u64),
-        "thread placement: the title's threads and the layer's frame threads are bound to the host's better cores \
-         as each starts; every other thread (pipeline compiles, the layer's writers, storage and XMA, the host \
-         libraries' threads) runs on all of the process's processors"
+        layer_bound = pin_layer,
+        "thread placement: title threads bound to fastest cores; layer frame threads {}",
+        if pin_layer { "bound beside them" } else { "unpinned across all cores (small hybrid P-core count)" }
     );
-    Some(wanted as usize)
+    Some(FastMasks { title: wanted as usize, layer })
 }
 
-/// Whose a bound thread is.
 #[derive(Clone, Copy)]
 enum Side {
     Title,
     Layer,
 }
 
-/// Threads bound so far: the title's, the layer's frame threads; and binds
-/// the host refused.
 static BOUND_THREADS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
-/// Binds `thread` to [`bound_to`]'s processors, if any.
 fn bind(thread: *mut c_void, side: Side) {
-    let Some(mask) = bound_to() else { return };
+    let Some(masks) = bound_masks() else { return };
+    let Some(mask) = (match side {
+        Side::Title => Some(masks.title),
+        Side::Layer => masks.layer,
+    }) else {
+        return;
+    };
     let set = host!("kernel32.dll", "SetThreadAffinityMask": extern "system" fn(*mut c_void, usize) -> usize);
     if set(thread, mask) == 0 {
         if BOUND_THREADS[2].fetch_add(1, Relaxed) == 0 {
@@ -373,9 +327,8 @@ fn report() {
 /// `CREATE_SUSPENDED`.
 const CREATE_SUSPENDED: u32 = 4;
 
-/// A title image's new thread, bound where the title's threads run (the
-/// module's text) before it runs: created suspended, bound, then let go
-/// unless the title asked for it suspended.
+/// A title image's new thread, bound where the title's threads run (the module's text) before it runs:
+/// created suspended, bound, then let go unless the title asked for it suspended.
 pub extern "system" fn CreateThread(
     attributes: *const c_void,
     stack: usize,
@@ -399,9 +352,8 @@ pub extern "system" fn CreateThread(
     thread
 }
 
-/// A title image's mask for a thread: in [`Mode::Fast`] not passed on (the
-/// module's text; the answer is the mask the thread is taken to have, the
-/// better cores); in the other modes the host's call as it is.
+/// A title image's mask for a thread: in [`Mode::Fast`] not passed on (the module's text; the answer is the
+/// mask the thread is taken to have, the better cores); in the other modes the
 pub extern "system" fn SetThreadAffinityMask(thread: *mut c_void, mask: usize) -> usize {
     static SAID: std::sync::Once = std::sync::Once::new();
     match bound_to() {
@@ -457,9 +409,8 @@ enum Placed {
     /// A mask of console processors on a host with no core for each: the
     /// thread is not placed.
     Dropped,
-    /// Not console processors (no processor, or one past the console's:
-    /// the title's mask of "all", which it makes from the host's own
-    /// count): to the host as it is.
+    /// Not console processors (no processor, or one past the console's: the title's mask of "all", which it
+    /// makes from the host's own count): to the host as it is.
     AsItIs,
 }
 
@@ -624,5 +575,11 @@ mod tests {
     #[test]
     fn no_l3_cache_data_returns_an_empty_mask() {
         assert_eq!(largest_cache_mask(&[], u64::MAX), 0);
+    }
+
+    #[test]
+    fn small_hybrid_cpu_unpins_layer_recorders_only() {
+        assert!(!super::should_pin_layer(0x00FF, 0x0FFF));
+        assert!(super::should_pin_layer(0xFFFF, 0xFFFF_FFFF));
     }
 }

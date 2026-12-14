@@ -1,126 +1,4 @@
-//! Host views made once per record, for the lists of view slots a draw's
-//! tables are read through (`crate::draw`, `table_lists`).
-//!
-//! The title makes a view once, when it makes the resource, and a draw
-//! copies its 32-byte record into the draw's table. None of the making of
-//! the record's host view depends on the draw: here a record's host view is
-//! made once, in a slot of the staged region of the shader-visible view
-//! heap made first ([`use_region`]), and a list names that slot itself.
-//! The staged slot holds its host resource. A list takes no hold of the
-//! staged views it names: a view that ends waits, its slot and its host
-//! resource kept, until every list that could have named it has ended (the
-//! order of lists, below).
-//!
-//! A staged view is the view [`super::host::make`] makes for its record
-//! until one of these, which are all there is:
-//! - the title releases the resource a table entry's view names
-//!   ([`forgot`]): the entry's generation moves;
-//! - the host copy a buffer view found by address stops being the answer
-//!   for that address ([`changed`]: a title buffer registered or
-//!   unregistered there, a taken copy let go, a window made).
-//!   A window of memory outside buffers and a texture's host copy are let
-//!   go only when nothing holds their host resource, and a staged view
-//!   holds it: they do not change under one;
-//! - with `crate::texevents` or `crate::formatviews` on, the texture a
-//!   placed texture's view shows changes: its entry is made, replaced or
-//!   removed at the title's events, or a texture object comes to lie or
-//!   lies no more at its address ([`changed`] of the address, by
-//!   `crate::texevents` and `crate::resource`).
-//!
-//! Each is told at its event, and the views it meets answer no more from
-//! then on: a bind finds none and makes the view again, in another slot
-//! (the old one ends, below, when it is let go). Nothing is checked at a
-//! use.
-//!
-//! **The order of lists.** A draw state that names staged slots is *live*
-//! ([`Live`]) from its first bind of tables through lists, with a serial of
-//! a count that only grows, until its submission has run or it is reset or
-//! dropped (`crate::draw`'s `State`: the title's list, with every host list
-//! it was cut into). A staged view ends in one of these ways, which are all
-//! there are: a kept view of a table's entry let go or replaced in its
-//! entry ([`sweep`], a making); a view kept by address taken out of its map
-//! (a change met it, [`sweep`]); a view made at a bind that a change met
-//! while it was made (it was never put where another finds it); a set of
-//! views of per-frame memory let go by its thread ([`FrameSet`]). Each first
-//! makes the view answer no more (the entry's word cleared or replaced and
-//! its place in the entry with it, the map's entry removed, the set's slots'
-//! owners cleared), and only then reads the count as its stamp and waits
-//! ([`retire`]); its slots go back and its host resources are let go when no
-//! live list has a serial at or below the stamp. The serial is given and the
-//! stamp read under one lock ([`ORDER`]): a list made live after the stamp
-//! sees the view answer no more at its first look, and every list that may
-//! have looked before is live with a serial at or below the stamp. So what a
-//! live list found stands until it ends: a slot it named shows the same
-//! view, and the view (its record, its resolved copy or texture) is read
-//! through a plain reference, with no lock and no reference count taken for
-//! the list ([`take`], [`find`]). A list that stays live holds back every view that
-//! ends after it was made live (the report gives the age of the oldest).
-//!
-//! A view the title made of no resource (its own null views, shown where a
-//! pass binds nothing) is staged as the host's null view of its kind.
-//!
-//! Views not staged, made at a single slot of the list's own: views whose
-//! making is refused (they may be made later), and views when no staging
-//! slot is free.
-//!
-//! **Views of resources** (records of a table entry, `super::Views`) are
-//! kept in a table by the entry's index: one word answers the generation
-//! it was made for and its slot ([`quick`]). A record's entry is locked
-//! while its view is made, so it is made once.
-//!
-//! **Views of placed memory whose end the layer is told** are kept the
-//! same way, in a table of their own ([`PLACED_TABLE`]): shader views of
-//! placed textures and of mip handles, and views of the buffers of
-//! streamed memory (`crate::pieces`: a view the title makes of a buffer
-//! object placed in a streamed resource names the object's piece). Their
-//! records name the view whole and have no index of `super::Views`; the
-//! entry is given at the title's write of the view ([`carry`], [`named`])
-//! and its number and generation ride in the record's carried words, which
-//! the title's fills and copies take along. A record is not written again
-//! when its view's slot changes (a change of what lies at the address, the
-//! view let go as idle), so it cannot carry the slot: it carries the entry,
-//! whose word gives the slot of the moment. An entry ends when what lies at
-//! its address leaves ([`left`]: the registry's entry removed, a mip handle
-//! released, `crate::texevents`; a piece released, `crate::pieces`), which
-//! is what bounds the table: a title writes views of placed memory without
-//! end, and nothing else says when the last record naming one is gone. A
-//! view placed at the memory of a texture object ends so only where that
-//! memory is released; elsewhere its entry stays, as its texture does
-//! (`crate::resource` `PLACED_TEXTURES`). A record whose entry ended names
-//! its view by the path below.
-//!
-//! Other views of placed memory that outlive a frame (placed buffers
-//! outside the graphics heap and the pieces' range, whose end nothing
-//! tells; a record that carries no entry, or one that ended) are kept in
-//! maps by the record's words ([`SHARED`]), and a change finds those it
-//! meets by their range ([`RANGED_PLACED`]) and says so on the view. All
-//! let a view go that no list used for [`IDLE_FRAMES`] frames ([`sweep`]).
-//!
-//! **Views of per-frame memory** are not kept so. A placed buffer view
-//! whose memory lies in the title's graphics heap (the transient pool and
-//! the frame heaps: memory the title hands out anew every frame, with a
-//! view made over it by a device call at each use) is made when the title makes it ([`carry`]), by the
-//! calling thread, in a staging slot of that thread's set for the frame
-//! ([`FrameSet`]); the record carries the slot, the set and the view's
-//! place in it, and a bind takes the slot, and the view there
-//! ([`Heap::framed`]), while the set has it ([`Heap::owner`]). A record
-//! without one (made before the staging region was, or met by a change
-//! since) is made by the thread that binds it, in its set, and found again
-//! by that thread in that frame only. A set ends when its thread has begun
-//! another frame, and its slots wait together as a staged view's does.
-//!
-//! **Views of bytes of the fed heap** are not made at all: a placed shader
-//! view the title describes as raw or structured, whose buffer and bytes
-//! lie in the graphics heap fed in the card's memory (`crate::heapfeed`),
-//! reads the fed heap's one copy at a place that stands for the run,
-//! whatever the title registers or releases (`super::host::fed_bytes` says
-//! why). Its record carries the bytes' address and length
-//! ([`carried_bytes`]), and a table's list names them by their place in the
-//! heap view (`crate::draw`'s `bytes_word`): no slot, no view, nothing to
-//! end. Typed and unordered views, views outside the fed heap, and all of
-//! them before the fed heap's card buffer is made keep the path above (counted by why,
-//! [`ways`]); so does one whose bytes a list cannot name so, and one read
-//! by a stage whose program takes its entry as a slot alone, made at a bind.
+//! Staged host descriptor views and generational placement tables.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
@@ -139,18 +17,16 @@ const BLOCK: u32 = 256;
 /// the submitting thread looks.
 const IDLE_FRAMES: u64 = 4;
 const SWEEP_FRAMES: u64 = 4;
-/// The views of per-frame memory a thread has in one set at most: past it
-/// the thread begins another set within the frame (a title that presents
-/// nothing for a long time has no frames to end one).
+/// The views of per-frame memory a thread has in one set at most: past it the thread begins another set
+/// within the frame (a title that presents nothing for a long time has no frames t
 const FRAMED_MOST: usize = 1 << 15;
 /// Changes of host copies kept for those that ask what was told since a
 /// count ([`met_since`], [`changes_in`]).
 const LOG: usize = 4096;
 const BUFFER: u32 = 1;
 
-/// On lines of memory of its own (64 bytes each): what recording threads
-/// write, kept off the lines of what every one of them reads at each view
-/// it names (a write to a line sends it from the other processors' caches).
+/// On lines of memory of its own (64 bytes each): what recording threads write, kept off the lines of what
+/// every one of them reads at each view it names (a write to a line sends it fr
 #[repr(align(64))]
 struct Apart<T>(T);
 
@@ -177,14 +53,11 @@ struct Heap {
     shifts: Option<Arc<super::host::Shifts>>,
     /// Slots given back.
     free: Apart<Mutex<Vec<u32>>>,
-    /// Of each staging slot, the serial of the set of views of per-frame
-    /// memory ([`FrameSet`]) that has it while the view there stands; 0:
-    /// none (a slot of a kept view, a free one, or a view a change met).
+    /// Of each staging slot, the serial of the set of views of per-frame memory ([`FrameSet`]) that has it
+    /// while the view there stands; 0: none (a slot of a kept view, a free one, or a vi
     owner: Box<[AtomicU64]>,
-    /// Of each staging slot, the view of per-frame memory a set made there
-    /// ([`FrameSet::add`], stored before the owner): what a record that
-    /// carries the slot is found by while its owner is the record's set.
-    /// Null once the slot went back.
+    /// Of each staging slot, the view of per-frame memory a set made there ([`FrameSet::add`], stored before
+    /// the owner): what a record that carries the slot is found by while its owner is
     framed: Box<[AtomicPtr<Framed>]>,
 }
 // SAFETY: D3D12 objects are free-threaded.
@@ -196,11 +69,8 @@ unsafe impl Sync for Heap {}
 /// (`super::host::HostHeap::new`).
 static REGION: Apart<OnceLock<Heap>> = Apart(OnceLock::new());
 
-/// Staging slots `base..base + slots` of the
-/// shader-visible view heap `heap` (its slot 0 at `cpu`, `step` bytes
-/// apart) hold the staged views; its table of raw view shifts is
-/// `shifts`. The first view heap made gives them; a later one is told
-/// nothing.
+/// Staging slots `base..base + slots` of the shader-visible view heap `heap` (its slot 0 at `cpu`, `step`
+/// bytes apart) hold the staged views; its table of raw view shifts is `shifts`.
 pub(crate) fn use_region(
     heap: &ID3D12DescriptorHeap,
     cpu: usize,
@@ -247,9 +117,7 @@ fn cpu(heap: &Heap, slot: u32) -> D3D12_CPU_DESCRIPTOR_HANDLE {
     D3D12_CPU_DESCRIPTOR_HANDLE { ptr: heap.cpu + slot as usize * heap.step }
 }
 
-/// A host view in a staging slot, with the host resource it shows. Its
-/// slot is given back and its resource let go when its kept view is
-/// dropped, which only the order of lists does ([`retire`]).
+/// A host view in a staging slot, with the host resource it shows.
 pub(crate) struct Staged {
     slot: u32,
     /// The slot's index in its heap.
@@ -277,13 +145,8 @@ impl Drop for Staged {
     }
 }
 
-/// The staging slots of the views one thread made of per-frame memory
-/// while it had this set (one frame of its views, or [`FRAMED_MOST`]),
-/// the views, and the host resources they show, each once. The thread
-/// holds its current set (and a change looking through the sets, for the
-/// while it looks): when it lets go, the set ends, its slots answering no
-/// more, and its slots, views and resources wait together as a staged
-/// view does ([`retire`]).
+/// The staging slots of the views one thread made of per-frame memory while it had this set (one frame of
+/// its views, or [`FRAMED_MOST`]), the views, and the host resources they show
 pub(crate) struct FrameSet {
     /// Its number, never 0 and never another set's: what a record that
     /// carries one of its slots names it by.
@@ -303,16 +166,13 @@ struct SetInner {
     framed: Vec<Arc<Framed>>,
 }
 
-/// Sets not yet ended, now (the slots they hold are counted from
-/// [`OPEN_SETS`] when asked, not at each view made); sets given back after
-/// they ended and slots they held, since the start.
+/// Sets not yet ended, now (the slots they hold are counted from [`OPEN_SETS`] when asked, not at each view
+/// made); sets given back after they ended and slots they held, since the star
 static SETS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 static SERIALS: AtomicU64 = AtomicU64::new(1);
 /// The sets not ended: what a change looks through ([`changed`]).
 static OPEN_SETS: Mutex<Vec<Weak<FrameSet>>> = Mutex::new(Vec::new());
-/// The memory every set's views lie in, since the start: from the lowest
-/// start to the highest end. A change outside it looks through no set
-/// ([`changed`]).
+/// The memory every set's views lie in, since the start: from the lowest start to the highest end.
 static FRAMED_FROM: AtomicU64 = AtomicU64::new(u64::MAX);
 static FRAMED_TO: AtomicU64 = AtomicU64::new(0);
 
@@ -326,18 +186,12 @@ impl FrameSet {
         set
     }
 
-    /// The set has `framed`, in its slot, showing `resource`: its place in
-    /// the set. The slot is the set's from here on ([`Heap::owner`]), and
-    /// the view is found there ([`Heap::framed`], stored first: a bind
-    /// that finds the owner finds the view).
+    /// The set has `framed`, in its slot, showing `resource`: its place in the set.
     fn add(&self, heap: &Heap, framed: Framed, resource: Option<ID3D12Resource>) -> (Arc<Framed>, u32) {
         use windows::core::Interface;
         let slot = framed.slot;
-        // Before it is among the set's views: a change that does not find
-        // it there, or that found its memory outside all the sets' views,
-        // was told before the making's check ([`Mine::frame`]).
-        // (Each only ever moves outward: one that holds the range already
-        // is left unwritten, as nearly every view finds it.)
+        // Before it is among the set's views: a change that does not find it there, or that found its memory
+        // outside all the sets' views, was told before the making's check ([`Mine::frame`])
         if framed.range.0 < FRAMED_FROM.load(SeqCst) {
             FRAMED_FROM.fetch_min(framed.range.0, SeqCst);
         }
@@ -397,13 +251,8 @@ pub(crate) struct Framed {
     why: u8,
 }
 
-/// The count of lists made live, the live lists, and what ended and waits
-/// for them ([`Live`], [`retire`]; the module notes, "The order of lists").
-/// The serial is given and the stamp read under this lock, which is what
-/// orders a list made live against a view that ended: whichever took the
-/// lock first, the other sees what it did. It is taken once per live list
-/// at each end of its life, and once per staged view or set that ends;
-/// what is given back is dropped after it is let go.
+/// The count of lists made live, the live lists, and what ended and waits for them ([`Live`], [`retire`];
+/// the module notes, "The order of lists").
 struct Order {
     /// The last serial given (0: none yet).
     serial: u64,
@@ -431,11 +280,8 @@ impl Order {
     }
 }
 
-/// What ended and waits ([`retire`]): a kept view (its staged slot and host
-/// resource go when it is dropped, [`Staged`]), or a set of views of
-/// per-frame memory with its slots and resources. Dropped when the last
-/// list that may name it has ended: the slots are given back and the
-/// resources let go then.
+/// What ended and waits ([`retire`]): a kept view (its staged slot and host resource go when it is dropped,
+/// [`Staged`]), or a set of views of per-frame memory with its slots and resou
 enum Ended {
     Kept(#[allow(dead_code)] Arc<Kept>),
     Set(SetInner),
@@ -465,12 +311,8 @@ impl Drop for Ended {
     }
 }
 
-/// `ended`, which answers no more to any look begun from now on (the
-/// caller made it so before this call: the module notes, "The order of
-/// lists"), waits from now on: stamped with the last serial given, it is
-/// given back once no live list has a serial at or below the stamp (at
-/// once if none has). An `Arc<Kept>` that leaves the last place a look
-/// finds it is let go here and nowhere else.
+/// `ended`, which answers no more to any look begun from now on (the caller made it so before this call:
+/// the module notes, "The order of lists"), waits from now on: stamped with the l
 fn retire(ended: Ended) {
     retire_all(std::iter::once(ended));
 }
@@ -507,9 +349,8 @@ fn retire_all(ended: impl IntoIterator<Item = Ended>) {
     let_go(ready);
 }
 
-/// Lets go the ended views and sets no live list can find any more: a
-/// burst (a sweep's, #889: 65,537 waited at once) on the releasing thread,
-/// not on the thread that records or submits.
+/// Lets go the ended views and sets no live list can find any more: a burst (a sweep's, #889: 65,537 waited
+/// at once) on the releasing thread, not on the thread that records or submits
 fn let_go(ready: Vec<Ended>) {
     if ready.len() >= REAPED_FROM {
         crate::host::reap_now(0, ready);
@@ -524,13 +365,8 @@ const REAPED_FROM: usize = 32;
 /// Ended views and sets waiting past which [`retire`] says so once.
 const WAITING_MOST: usize = 1 << 16;
 
-/// A draw state's place in the order of lists (the module notes, "The
-/// order of lists"): its serial while it is live, 0 otherwise. Made live
-/// at its first bind of tables through lists ([`Live::begin`], before any
-/// look at a staged view), it ends when its submission has run or it is
-/// reset or dropped ([`Live::end`]). While it is live, what [`take`] and
-/// [`find`] gave it stands: the slots stay with their views, and the
-/// views' records may be read.
+/// A draw state's place in the order of lists (the module notes, "The order of lists"): its serial while it
+/// is live, 0 otherwise.
 #[derive(Default)]
 pub(crate) struct Live(u64);
 
@@ -579,12 +415,8 @@ impl Drop for Live {
 static SEQ: AtomicU64 = AtomicU64::new(0);
 static CHANGES: Mutex<VecDeque<(u64, u64, u64)>> = Mutex::new(VecDeque::new());
 
-/// The host copy that answers for addresses in `[start, end)` may be
-/// another from now on (`crate::shadow`): the staged buffer views there
-/// answer no more and are made again at their next use, and the answers
-/// the draw states keep (`crate::draw`'s `Memo`) are dropped. Called with
-/// the copies' table locked: it takes no lock a making holds while it
-/// finds a copy.
+/// The host copy that answers for addresses in `[start, end)` may be another from now on (`crate::shadow`):
+/// the staged buffer views there answer no more and are made again at their ne
 pub(crate) fn changed(start: u64, end: u64) {
     if end <= start {
         return;
@@ -600,8 +432,6 @@ pub(crate) fn changed(start: u64, end: u64) {
         log.push_back((seq, start, end));
     }
     // The kept views whose range it meets: their entries answer no more.
-    // (After the count: a making that does not find this here sees it in
-    // the log, [`take_kept`].)
     if let Some(ranged) = RANGED.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         let (looked, searched) = ranged.meeting(start, end, |i, &generation| {
             if let Some(e) = entry_made(i) {
@@ -629,13 +459,8 @@ pub(crate) fn changed(start: u64, end: u64) {
         count_n(N::LookedPlaced, looked);
         count_n(N::Searched, searched);
     }
-    // The views kept by address whose range it meets: said on the view,
-    // which answers no more ([`take_placed`] makes it again at its next
-    // use), and counted after, as a cleared key is: a list whose word names
-    // its slot is taken again at its next bind (`crate::draw`'s `Built`).
-    // Once a view: one met already was counted by the change that met it.
-    // (After the count, as above. Nothing is dropped here: the index lets
-    // go of a view only where its map does.)
+    // The views kept by address whose range it meets: said on the view, which answers no more ([`take_placed`]
+    // makes it again at its next use), and counted after, as a cleared key is: a
     if let Some(ranged) = RANGED_PLACED.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         let (looked, searched) = ranged.meeting(start, end, |_, kept| {
             if !kept.met.swap(true, AcqRel) {
@@ -646,10 +471,7 @@ pub(crate) fn changed(start: u64, end: u64) {
         count_n(N::LookedPlaced, looked);
         count_n(N::Searched, searched);
     }
-    // The views of per-frame memory it meets: their slots are their sets'
-    // no more. None lies outside the memory the sets' views have lain in.
-    // (Read after the count: a view made there meanwhile sees the change
-    // in the log, [`FrameSet::add`].)
+    // The views of per-frame memory it meets: their slots are their sets' no more.
     if FRAMED_FROM.load(SeqCst) >= end || FRAMED_TO.load(SeqCst) <= start {
         count(N::PastFrames);
         return;
@@ -669,18 +491,8 @@ pub(crate) fn changed(start: u64, end: u64) {
     }
 }
 
-/// How often a record's staged slot as [`quick`] gives it, or as [`take`]
-/// finds it by the record's words ([`SHARED`]), may have stopped being that
-/// slot: an entry's key cleared or replaced, a slot's set owner cleared, a
-/// view kept by address met by a change ([`changed`]), a view met by a
-/// change while it was made (its bind's word), each counted after the
-/// store. While the count is the same, a slot `quick` gave for a record
-/// is the one it gives, and a view kept by address `take` found answers
-/// still (`crate::draw`'s `Built`: a table's list walked again when it
-/// moved). A set that ends clears its slots' owners uncounted, and a view
-/// kept by address let go as idle ([`sweep`]) ends uncounted: a slot a live
-/// list named shows the same view until the list ends ([`Live`]), and
-/// nothing met it, so the list's word for it stands.
+/// How often a record's staged slot as [`quick`] gives it, or as [`take`] finds it by the record's words
+/// ([`SHARED`]), may have stopped being that slot: an entry's key cleared or repl
 static MOVED: AtomicU64 = AtomicU64::new(0);
 
 fn moved_now() {
@@ -692,17 +504,14 @@ pub(crate) fn moved() -> u64 {
     MOVED.load(Acquire)
 }
 
-/// The count of changes told ([`changed`]): an answer of `crate::shadow`'s
-/// `find` taken while it was this count is what `find` gives while it still
-/// is.
+/// The count of changes told ([`changed`]): an answer of `crate::shadow`'s `find` taken while it was this
+/// count is what `find` gives while it still is.
 pub(crate) fn seq() -> u64 {
     SEQ.load(SeqCst)
 }
 
-/// The changes told with counts in `(after, upto]` as (start, end); `None`
-/// if the log no longer has them all. With `upto` a count read before a
-/// copy was found ([`seq`]), the changes that copy does not show are those
-/// of later counts.
+/// The changes told with counts in `(after, upto]` as (start, end); `None` if the log no longer has them
+/// all.
 pub(crate) fn changes_in(after: u64, upto: u64) -> Option<Vec<(u64, u64)>> {
     if upto <= after {
         return Some(Vec::new());
@@ -718,10 +527,8 @@ pub(crate) fn changes_in(after: u64, upto: u64) -> Option<Vec<(u64, u64)>> {
 /// copy, and the title range (address, bytes) the view reads there.
 pub(crate) type Resolved = (Arc<crate::shadow::Shadow>, u64, u64);
 
-/// A staged view's resolved copy (as [`Resolved`]), with the [`SEQ`] of its
-/// making and the range whose changes make it again: what `readable` uses
-/// in place of resolving the view again (`crate::draw`). It stands while
-/// the view answers: a change that meets the range is told at its event.
+/// A staged view's resolved copy (as [`Resolved`]), with the [`SEQ`] of its making and the range whose
+/// changes make it again: what `readable` uses in place of resolving the view again
 pub(crate) type Answer<'a> = ((&'a Arc<crate::shadow::Shadow>, u64, u64), u64, (u64, u64));
 
 /// Whether a change told after `stamp` met `[start, end)`; true too if the
@@ -731,9 +538,8 @@ pub(crate) fn met_since(stamp: u64, (start, end): (u64, u64)) -> bool {
     log.front().is_some_and(|c| c.0 > stamp + 1) || log.iter().rev().take_while(|c| c.0 > stamp).any(|c| c.1 < end && start < c.2)
 }
 
-/// Hashes a record's two words; and the keys of the per-list maps
-/// (`crate::host::FastMap`): pointers, addresses and small numbers, each
-/// word mixed once (no SipHash).
+/// Hashes a record's two words; and the keys of the per-list maps (`crate::host::FastMap`): pointers,
+/// addresses and small numbers, each word mixed once (no SipHash).
 #[derive(Default)]
 pub(crate) struct KeyHasher(u64);
 
@@ -772,24 +578,13 @@ pub(crate) struct Kept {
     /// [`SEQ`] when its making began: every change up to it was there for
     /// the making to see.
     stamp: u64,
-    /// Kept by address ([`SHARED`]): a change told since its making met
-    /// `range` ([`changed`], which finds the view in [`RANGED_PLACED`]). It
-    /// answers no more.
+    /// Kept by address ([`SHARED`]): a change told since its making met `range` ([`changed`], which finds the
+    /// view in [`RANGED_PLACED`]).
     met: AtomicBool,
-    /// Of a buffer view: the host copy it reads, resolved at its making
-    /// after `stamp` was taken. It stands while the view answers. It holds
-    /// the copy no longer than `staged` holds the copy's buffer (a window
-    /// outside buffers goes only when nothing holds either,
-    /// `crate::shadow::let_go_idle`).
+    /// Of a buffer view: the host copy it reads, resolved at its making after `stamp` was taken.
     resolved: Option<Resolved>,
-    /// Of a texture view: what a use of it finds it to be
-    /// (`super::host::TextureUse`), found at its making after `stamp` was
-    /// taken and after its host view was made. It stands while the view
-    /// answers: each event that makes it another (`TextureUse` names them)
-    /// makes the view again. It holds the host
-    /// copy whose texture `staged` holds already, and no more: a view whose
-    /// host side has a twin (an unordered view of a depth texture, whose
-    /// host view is of the twin) keeps none, and its uses find it again.
+    /// Of a texture view: what a use of it finds it to be (`super::host::TextureUse`), found at its making
+    /// after `stamp` was taken and after its host view was made.
     texture: Option<super::host::TextureUse>,
     /// Kept by address: the frame of its last use plus one.
     used: AtomicU64,
@@ -807,9 +602,8 @@ struct Entry {
     used: AtomicU64,
     /// Its kept view, made and let go under this lock.
     kept: Mutex<Option<Arc<Kept>>>,
-    /// Where `kept` is, for a bind to read with no lock ([`kept_answering`]):
-    /// stored before the key that names its slot, and cleared or replaced
-    /// before the view is let go ([`retire`]); null none.
+    /// Where `kept` is, for a bind to read with no lock ([`kept_answering`]): stored before the key that names
+    /// its slot, and cleared or replaced before the view is let go ([`retire`]); nu
     view: AtomicPtr<Kept>,
     /// Of an entry of [`PLACED_TABLE`]: the generation it is given out at
     /// (0: never given), moved when it ends ([`left`]).
@@ -818,26 +612,42 @@ struct Entry {
 const PAGE: usize = 1 << 12;
 const PAGES: usize = 1 << 10;
 
-/// Entries by index, in pages made at their first use.
-struct Table([OnceLock<Box<[Entry]>>; PAGES]);
+struct EntryPage {
+    entries: Box<[Entry]>,
+    live: AtomicU32,
+}
+
+impl Default for EntryPage {
+    fn default() -> Self {
+        Self {
+            entries: (0..PAGE).map(|_| Entry::default()).collect(),
+            live: AtomicU32::new(0),
+        }
+    }
+}
+
+struct Table([OnceLock<EntryPage>; PAGES]);
 
 impl Table {
-    /// Entry `i`, its page made now if it is not yet; none past the table.
     fn entry(&self, i: u32) -> Option<&Entry> {
-        let page = self.0.get(i as usize / PAGE)?.get_or_init(|| (0..PAGE).map(|_| Entry::default()).collect());
-        page.get(i as usize % PAGE)
+        let page = self.0.get(i as usize / PAGE)?.get_or_init(EntryPage::default);
+        page.entries.get(i as usize % PAGE)
     }
 
-    /// Entry `i`, if its page is made.
     fn made(&self, i: u32) -> Option<&Entry> {
-        self.0.get(i as usize / PAGE)?.get()?.get(i as usize % PAGE)
+        self.0.get(i as usize / PAGE)?.get()?.entries.get(i as usize % PAGE)
+    }
+
+    fn inc_live(&self, i: u32) {
+        if let Some(page) = self.0.get(i as usize / PAGE).and_then(OnceLock::get) {
+            page.live.fetch_add(1, Release);
+        }
     }
 }
 
 static TABLE: Table = Table([const { OnceLock::new() }; PAGES]);
-/// The entries of the views of placed memory whose end is told (shader
-/// views of placed textures and of mip handles, views of the pieces of
-/// streamed buffers), by the number their records carry ([`named`]).
+/// The entries of the views of placed memory whose end is told (shader views of placed textures and of mip
+/// handles, views of the pieces of streamed buffers), by the number their recor
 static PLACED_TABLE: Table = Table([const { OnceLock::new() }; PAGES]);
 /// The flag of [`Entry::key`] in the generation's kind bits (0 for a
 /// table entry): the view is of a texture.
@@ -859,20 +669,13 @@ fn answers(key: u64, generation: u32) -> bool {
     key != 0 && (key >> 32) as u32 & !TEXTURE == generation
 }
 
-/// The ranges of the kept views that have one, for [`changed`]: by the
-/// view's id (`K`, whose default is its least value) what is kept with it
-/// and the range, and by the bit length of the range's size the (start, id)
-/// pairs in order, so a change looks in each size only at the starts that
-/// can reach it.
+/// The ranges of the kept views that have one, for [`changed`]: by the view's id (`K`, whose default is its
+/// least value) what is kept with it and the range, and by the bit length of t
 struct Ranged<K, T> {
     by_id: HashMap<K, (T, u64, u64), BuildHasherDefault<KeyHasher>>,
     by_start: Vec<BTreeSet<(u64, K)>>,
-    /// Per class, the blocks of 2^class bytes a range of the class touches
-    /// (two at most: it is shorter than a block), each with the number of
-    /// ranges that touch it. A change that touches none of them meets no
-    /// range of the class, and the class's starts are not searched for it:
-    /// most changes meet nothing, and a search of every class at each was
-    /// what a change cost.
+    /// Per class, the blocks of 2^class bytes a range of the class touches (two at most: it is shorter than a
+    /// block), each with the number of ranges that touch it.
     near: HashMap<(usize, u64), u32, BuildHasherDefault<KeyHasher>>,
 }
 
@@ -984,11 +787,8 @@ struct Named {
 }
 static NAMED: Mutex<Option<Named>> = Mutex::new(None);
 
-/// The entry of [`PLACED_TABLE`] for the record words `key` of a view of
-/// what lies at `place` (a placed texture, a mip handle, a piece of a
-/// streamed buffer), given now if the record has none: its number and
-/// generation. Called at the title's write of the
-/// view; none when the table is full.
+/// The entry of [`PLACED_TABLE`] for the record words `key` of a view of what lies at `place` (a placed
+/// texture, a mip handle, a piece of a streamed buffer), given now if the record h
 fn named(key: u64, place: u64) -> Option<(u32, u32)> {
     let mut named = NAMED.lock().unwrap_or_else(|e| e.into_inner());
     let named = named.get_or_insert_with(Named::default);
@@ -1015,14 +815,8 @@ fn named(key: u64, place: u64) -> Option<(u32, u32)> {
     Some((i, generation))
 }
 
-/// What lay in `[start, end)` lies there no more (`crate::texevents`: the
-/// registry's entries there removed, a mip handle released;
-/// `crate::pieces`: a piece released): the entries of [`PLACED_TABLE`]
-/// given out for views that begin there end. Their numbers are given
-/// out again at another generation, so a record that still carries one
-/// finds it ended and names its view by its words ([`take_placed`]). Takes
-/// no lock a making holds: the view an entry holds goes at the next
-/// [`sweep`], or when the entry's next view is made.
+/// What lay in `[start, end)` lies there no more (`crate::texevents`: the registry's entries there removed,
+/// a mip handle released; `crate::pieces`: a piece released): the entries of [
 pub(crate) fn left(start: u64, end: u64) {
     let mut named = NAMED.lock().unwrap_or_else(|e| e.into_inner());
     let Some(named) = named.as_mut() else { return };
@@ -1031,9 +825,8 @@ pub(crate) fn left(start: u64, end: u64) {
         for (i, key) in named.by_place.remove(&place).unwrap_or_default() {
             named.by_record.remove(&key);
             if let Some(e) = PLACED_TABLE.made(i) {
-                // The generation first: a making that stores its view after
-                // this looks at it again and clears what it stored
-                // ([`take_entry`]).
+                // The generation first: a making that stores its view after this looks at it again and clears what it
+                // stored ([`take_entry`]).
                 let generation = e.generation.load(Acquire);
                 e.generation.store(if generation >= super::GENERATIONS { 1 } else { generation + 1 }, Release);
                 if e.key.swap(0, AcqRel) != 0 {
@@ -1046,17 +839,11 @@ pub(crate) fn left(start: u64, end: u64) {
     }
 }
 
-/// The kept views of placed memory, in [`SHARDS`] maps by the record's
-/// hash. A record's map is locked while its view is made, so it is made
-/// once.
+/// The kept views of placed memory, in [`SHARDS`] maps by the record's hash.
 const SHARDS: usize = 64;
 type Map<T> = HashMap<u64, T, BuildHasherDefault<KeyHasher>>;
 static SHARED: [Mutex<Option<Map<Arc<Kept>>>>; SHARDS] = [const { Mutex::new(None) }; SHARDS];
-/// The views of [`SHARED`] with a range: by the record's words, with the
-/// view. A view is put here and taken out with its map locked, where it is
-/// put into and taken out of the map (the map's lock first, then this one;
-/// [`changed`] takes this one alone). A view taken out is let go once this
-/// lock is let go, after it ended out of its map ([`retire`]).
+/// The views of [`SHARED`] with a range: by the record's words, with the view.
 static RANGED_PLACED: Mutex<Option<Ranged<u64, Arc<Kept>>>> = Mutex::new(None);
 
 /// Takes the view kept under record words `key` out of [`RANGED_PLACED`],
@@ -1072,13 +859,8 @@ fn shard(key: u64) -> &'static Mutex<Option<Map<Arc<Kept>>>> {
     &SHARED[(h.finish() >> 40) as usize % SHARDS]
 }
 
-/// Diagnostics: where the memory `[start, end)` of a placed buffer view
-/// lies, by whose lifetime it has in the title: 0 the transient pool (a
-/// page is used again only once the GPU passed the submission that
-/// released it), 1 elsewhere in the graphics heap (`heap`, its runs: the
-/// frame heaps, dead at the flip that selects their buffer again, and the
-/// pools and record regions beside them, which stay), 2 anywhere else
-/// (buffer objects' memory, streamed data).
+/// Diagnostics: where the memory `[start, end)` of a placed buffer view lies, by whose lifetime it has in
+/// the title: 0 the transient pool (a page is used again only once the GPU passe
 #[cfg(feature = "diagnostics")]
 fn memory_class(heap: &[(u64, u64)], (start, end): (u64, u64)) -> usize {
     if crate::regions::in_execute_read(start as usize, (end - start) as usize) {
@@ -1105,10 +887,8 @@ pub(crate) struct Quick {
     pub(crate) carried: bool,
 }
 
-/// The slot of the view record `r` names, if a kept view of the table
-/// answers for it or it carries the slot of a view of per-frame memory
-/// whose set still has it: one load each. (A bind whose list named the
-/// slot already names it so; the first use in a list asks [`take`].)
+/// The slot of the view record `r` names, if a kept view of the table answers for it or it carries the slot
+/// of a view of per-frame memory whose set still has it: one load each.
 pub(crate) fn quick(r: &Record) -> Option<Quick> {
     match r.generation >> KIND_SHIFT {
         0 => {
@@ -1148,9 +928,8 @@ struct Carried {
     position: u32,
 }
 
-/// The words a record carries for a view of per-frame memory: its staging
-/// slot, its set's serial (two words), its place in the set, and a check of
-/// them all with the record's own.
+/// The words a record carries for a view of per-frame memory: its staging slot, its set's serial (two
+/// words), its place in the set, and a check of them all with the record's own.
 fn carried_words(r: &Record, c: &Carried) -> [u32; 5] {
     let words = [c.slot, c.serial as u32, (c.serial >> 32) as u32, c.position];
     let mut h = KeyHasher::default();
@@ -1160,9 +939,8 @@ fn carried_words(r: &Record, c: &Carried) -> [u32; 5] {
     [words[0], words[1], words[2], words[3], (h.finish() >> 32) as u32 | 1]
 }
 
-/// The place a record carries for an entry of [`PLACED_TABLE`] in place of
-/// a slot: the words before it are the entry's number and its generation.
-/// Above a set's places.
+/// The place a record carries for an entry of [`PLACED_TABLE`] in place of a slot: the words before it are
+/// the entry's number and its generation.
 const ENTRY: u32 = 0xFFFF_FE00;
 
 /// The words a record carries for entry `i` of [`PLACED_TABLE`] at
@@ -1191,9 +969,8 @@ fn bytes_words(r: &Record, at: u64, len: u32) -> [u32; 5] {
     carried_words(r, &Carried { index: 0, slot: len, serial: at, position: BYTES })
 }
 
-/// The bytes of the fed heap record `r` carries, their address and length,
-/// if it carries any: a list names them by their place in the heap view
-/// (`crate::draw`, `mivc_shader::emit::BYTES_IN_HEAP`).
+/// The bytes of the fed heap record `r` carries, their address and length, if it carries any: a list names
+/// them by their place in the heap view (`crate::draw`, `mivc_shader::emit::BYT
 pub(crate) fn carried_bytes(r: &Record) -> Option<(u64, u32)> {
     let [len, lo, hi, position, check] = r.carried;
     if check == 0 || position != BYTES {
@@ -1222,11 +999,8 @@ fn carried(r: &Record) -> Option<Carried> {
     (heap.owner.get(slot as usize)?.load(Acquire) == c.serial).then_some(c)
 }
 
-/// Diagnostics: whether heap slot `index` is a slot of the sets' whose set
-/// ended and which still waits with its view (its owner cleared by
-/// [`FrameSet`]'s drop, its view not yet let go by [`Ended`]'s): it waits
-/// until no list live at the end is live ([`retire`]), so a list live
-/// since before reads the same view at it.
+/// Diagnostics: whether heap slot `index` is a slot of the sets' whose set ended and which still waits with
+/// its view (its owner cleared by [`FrameSet`]'s drop, its view not yet let go
 #[cfg(feature = "diagnostics")]
 pub(crate) fn of_ended_set(index: u32) -> bool {
     let Some(heap) = heap() else { return false };
@@ -1257,9 +1031,8 @@ pub(crate) struct Taken {
     pub(crate) made: bool,
 }
 
-/// What a taken slot shows: a kept view or a view of per-frame memory by
-/// where it lies, with no reference count taken. What a live list took is
-/// let go only after the list ends ([`Live`]).
+/// What a taken slot shows: a kept view or a view of per-frame memory by where it lies, with no reference
+/// count taken.
 enum Shows {
     Kept(*const Kept),
     Framed(*const Framed),
@@ -1267,9 +1040,8 @@ enum Shows {
 
 /// The view at `p`, which a live list took ([`Shows`]).
 fn live_ref<'a, T>(p: *const T) -> &'a T {
-    // SAFETY: what a live list found is let go only after the list ends
-    // (the module notes, "The order of lists"), and a [`Taken`] is used
-    // within the bind that took it, while its list is live.
+    // SAFETY: what a live list found is let go only after the list ends (the module notes, "The order of
+    // lists"), and a [`Taken`] is used within the bind that took it, while its list is
     unsafe { &*p }
 }
 
@@ -1350,11 +1122,8 @@ pub(crate) enum Got {
     Other(View),
 }
 
-/// The entry of a table's list for record `r` (no constant buffer view:
-/// those are the draw's): its staged view, found or made now, for the list
-/// `live`, which is live ([`Live::begin`]): what it gives stands until that
-/// list ends. Nothing is taken for the list: no lock of what is found, no
-/// reference count.
+/// The entry of a table's list for record `r` (no constant buffer view: those are the draw's): its staged
+/// view, found or made now, for the list `live`, which is live ([`Live::begin`])
 pub(crate) fn take(r: &Record, live: &Live) -> Got {
     debug_assert!(live.serial() != 0, "a staged view taken for a list not live");
     match r.generation >> KIND_SHIFT {
@@ -1397,11 +1166,7 @@ pub(crate) fn find(r: &Record, live: &Live) -> Option<Taken> {
     }
 }
 
-/// The view of per-frame memory in carried slot `c` of a record, whose
-/// set had it at [`carried`]'s look. That look was a live list's: the slot
-/// and the view there stay until the list ends ([`Live`]), so the view
-/// found by the slot ([`Heap::framed`], stored before the owner) is the
-/// set's.
+/// The view of per-frame memory in carried slot `c` of a record, whose set had it at [`carried`]'s look.
 fn take_carried(c: &Carried) -> Option<Taken> {
     let heap = heap()?;
     let framed = heap.framed.get(c.slot as usize)?.load(Acquire).cast_const();
@@ -1421,9 +1186,8 @@ fn touch(used: &AtomicU64, now: u64) {
     }
 }
 
-/// Whether kept view `k` is the one an entry whose key is `key` answers
-/// with for records of `generation` (`words`: of an entry of
-/// [`PLACED_TABLE`], the record's words, whose view it must be).
+/// Whether kept view `k` is the one an entry whose key is `key` answers with for records of `generation`
+/// (`words`: of an entry of [`PLACED_TABLE`], the record's words, whose view it m
 fn kept_answers(k: &Kept, key: u64, generation: u32, words: Option<u64>) -> bool {
     answers(key, generation)
         && k.staged.index == key as u32
@@ -1433,10 +1197,8 @@ fn kept_answers(k: &Kept, key: u64, generation: u32, words: Option<u64>) -> bool
         }
 }
 
-/// The kept view entry `e` answers with, its key being `key`, as
-/// [`kept_answers`]: read from the entry's place for it ([`Entry::view`])
-/// with no lock. For a live list's look ([`take`], [`find`]): a view whose
-/// place it read is let go only after it ends.
+/// The kept view entry `e` answers with, its key being `key`, as [`kept_answers`]: read from the entry's
+/// place for it ([`Entry::view`]) with no lock.
 fn kept_answering(e: &Entry, key: u64, generation: u32, words: Option<u64>) -> Option<*const Kept> {
     if !answers(key, generation) {
         return None;
@@ -1445,12 +1207,11 @@ fn kept_answering(e: &Entry, key: u64, generation: u32, words: Option<u64>) -> O
     (!kept.is_null() && kept_answers(live_ref(kept), key, generation, words)).then_some(kept)
 }
 
-/// Puts `kept`, made under entry `e`'s lock (`held`), in the entry under
-/// key `new`: its place first, then the key, so a bind that reads the key
-/// finds the place. The view it replaces, if any: it answers no more once
-/// this returns, and the caller retires it ([`retire`]).
-fn put_kept(e: &Entry, held: &mut Option<Arc<Kept>>, kept: &Arc<Kept>, new: u64, now: u64) -> Option<Arc<Kept>> {
+fn put_kept(table: &Table, index: u32, e: &Entry, held: &mut Option<Arc<Kept>>, kept: &Arc<Kept>, new: u64, now: u64) -> Option<Arc<Kept>> {
     let old = held.replace(kept.clone());
+    if old.is_none() {
+        table.inc_live(index);
+    }
     e.view.store(Arc::as_ptr(kept).cast_mut(), Release);
     e.used.store(now, Relaxed);
     let was = e.key.swap(new, AcqRel);
@@ -1504,11 +1265,6 @@ fn take_kept(i: u32, generation: u32) -> Got {
     let old = {
         let mut ranged = RANGED.lock().unwrap_or_else(|e| e.into_inner());
         let ranged = ranged.get_or_insert_with(Ranged::default);
-        // A change told while it was made (after the stamp) that meets it:
-        // this bind uses it, no other finds it, and it ends now, counted as
-        // moved ([`MOVED`]: the list that takes its word is taken again at
-        // its next bind). (A change told after this look finds it in
-        // `ranged` and clears the key.)
         if kept.range.is_some_and(|range| SEQ.load(SeqCst) != kept.stamp && met_since(kept.stamp, range)) {
             moved_now();
             count(N::MetWhileMade);
@@ -1519,7 +1275,7 @@ fn take_kept(i: u32, generation: u32) -> Got {
             Some((start, end)) => ranged.insert(i, generation, start, end),
             None => ranged.remove(i),
         };
-        put_kept(e, &mut held, &kept, new, now)
+        put_kept(&TABLE, i, e, &mut held, &kept, new, now)
     };
     drop(held);
     if let Some(old) = old {
@@ -1533,11 +1289,8 @@ fn take_kept(i: u32, generation: u32) -> Got {
     Got::Staged(Taken::kept(&kept, Found::Table, true))
 }
 
-/// The staged view of placed record `r`, which carries no slot of a view of
-/// per-frame memory: the kept view of the entry it carries
-/// ([`PLACED_TABLE`]), found, or with `make` made now, as [`take_kept`]
-/// does a table entry's; by the record's words ([`take_placed`]) if it
-/// carries no entry or one that ended.
+/// The staged view of placed record `r`, which carries no slot of a view of per-frame memory: the kept view
+/// of the entry it carries ([`PLACED_TABLE`]), found, or with `make` made now
 fn take_entry(r: &Record, make: bool) -> Got {
     let Some((i, generation)) = carried_entry(r) else {
         return take_placed(r.i, r.generation, make);
@@ -1584,11 +1337,6 @@ fn take_entry(r: &Record, make: bool) -> Got {
     let old = {
         let mut ranged = RANGED_ENTRIES.lock().unwrap_or_else(|e| e.into_inner());
         let ranged = ranged.get_or_insert_with(Ranged::default);
-        // A change told while it was made (after the stamp) that meets it:
-        // this bind uses it, no other finds it, and it ends now, counted as
-        // moved ([`MOVED`]: the list that takes its word is taken again at
-        // its next bind). (A change told after this look finds it in
-        // `ranged` and clears the key.)
         if kept.range.is_some_and(|range| SEQ.load(SeqCst) != kept.stamp && met_since(kept.stamp, range)) {
             moved_now();
             count(N::MetWhileMade);
@@ -1599,7 +1347,7 @@ fn take_entry(r: &Record, make: bool) -> Got {
             Some((start, end)) => ranged.insert(i, generation, start, end),
             None => ranged.remove(i),
         };
-        put_kept(e, &mut held, &kept, new, now)
+        put_kept(&PLACED_TABLE, i, e, &mut held, &kept, new, now)
     };
     drop(held);
     if let Some(old) = old {
@@ -1618,10 +1366,8 @@ fn is_other(view: &View) -> bool {
     matches!(view, View::Constant(..) | View::Sampler(_) | View::ConsoleSampler(_))
 }
 
-/// The staged view of placed record `i`, `generation` that carries no slot
-/// (or one its set has no more): of per-frame memory, the binding thread's
-/// own view in its set, else a kept view of placed memory; found, or with
-/// `make` made now.
+/// The staged view of placed record `i`, `generation` that carries no slot (or one its set has no more): of
+/// per-frame memory, the binding thread's own view in its set, else a kept vie
 fn take_placed(i: u32, generation: u32, make: bool) -> Got {
     let key = u64::from(generation) << 32 | u64::from(i);
     let framed = with_mine(|m| {
@@ -1691,11 +1437,8 @@ fn take_placed(i: u32, generation: u32, make: bool) -> Got {
         Ok(kept) => {
             if let Some((start, end)) = kept.range {
                 let mut ranged = RANGED_PLACED.lock().unwrap_or_else(|e| e.into_inner());
-                // A change told while it was made (after the stamp) that
-                // meets it: this bind uses it, no other finds it, and it
-                // ends now, counted as moved ([`MOVED`]: the list that takes
-                // its word is taken again at its next bind). (A change told
-                // after this look finds it in `ranged` and says so on it.)
+                // A change told while it was made (after the stamp) that meets it: this bind uses it, no other finds it,
+                // and it ends now, counted as moved ([`MOVED`]: the list that takes its word is
                 if SEQ.load(SeqCst) != kept.stamp && met_since(kept.stamp, (start, end)) {
                     moved_now();
                     count(N::MetWhileMade);
@@ -1789,21 +1532,16 @@ fn make_kept(view: View, key: u64) -> Result<Arc<Kept>, Got> {
         use super::host::drawstat;
         drawstat::add(drawstat::FINDS + drawstat::FIND_KINDS - 1, 1);
     }
-    // The copy the view reads, as `readable` would resolve it now (after
-    // `stamp`: a change it does not see comes after), if the memory it was
-    // found by lies in `range`, whose changes make the view again (not so
-    // for a view that begins past its buffer's end, found by its own
-    // range).
+    // The copy the view reads, as `readable` would resolve it now (after `stamp`: a change it does not see
+    // comes after), if the memory it was found by lies in `range`, whose changes make
     let resolved = match range {
         Some((start, end)) if buffer => super::host::buffer_copy_by(&view)
             .filter(|(_, (at, len))| *at >= start && at.saturating_add((*len).max(1)) <= end)
             .map(|((copy, at, len), _)| (copy.shared(), at, len)),
         _ => None,
     };
-    // Of a texture view, what a use of it finds it to be, as `readable`
-    // would find it now (after `stamp`, and after its host view made its
-    // host copy): kept if it holds no host resource but the one the view's
-    // own holds.
+    // Of a texture view, what a use of it finds it to be, as `readable` would find it now (after `stamp`, and
+    // after its host view made its host copy): kept if it holds no host resource b
     let shows = resource.as_ref().map(windows::core::Interface::as_raw);
     let texture = if buffer || null { None } else { super::host::texture_use(&view) };
     let texture = texture.filter(|t| {
@@ -1830,17 +1568,8 @@ fn make_kept(view: View, key: u64) -> Result<Arc<Kept>, Got> {
     }))
 }
 
-/// At the title's making of `view`, a placed view whose record words are
-/// `i`, `generation`: a view of per-frame memory (a placed buffer view
-/// whose memory lies in the graphics heap) is made now, by the calling
-/// thread, in a slot of its set, unless it reads bytes of the fed heap,
-/// of which none is made ([`bytes_words`]); the words its record carries
-/// for either ([`super::Record::carried`]). A
-/// shader view of a placed texture or of a mip handle, and a view of a
-/// piece of a streamed buffer (`crate::pieces`), is given its entry of
-/// [`PLACED_TABLE`], and its record carries that ([`named`]; its host view
-/// is made at its first use). Zero words for any other view, or one not
-/// made (no staging region yet, no slot free, refused).
+/// At the title's making of `view`, a placed view whose record words are `i`, `generation`: a view of
+/// per-frame memory (a placed buffer view whose memory lies in the graphics heap) is
 pub(crate) fn carry(view: &View, i: u32, generation: u32) -> [u32; 5] {
     let View::Placed(unordered, resource, desc) = view else { return [0; 5] };
     let entry = |place: u64| {
@@ -1958,10 +1687,8 @@ impl Mine {
         }
     }
 
-    /// Ends the thread's set of views of per-frame memory and begins
-    /// another: the old set ends when the thread lets go of it (its slots
-    /// wait for the lists that may name them, [`retire`]), and a record that
-    /// carries none of the new set's is made again in it.
+    /// Ends the thread's set of views of per-frame memory and begins another: the old set ends when the thread
+    /// lets go of it (its slots wait for the lists that may name them, [`retire`])
     fn next_set(&mut self, frame: u64) {
         self.framed_in = frame;
         if self.made == 0 {
@@ -1973,9 +1700,8 @@ impl Mine {
         count(N::Sets);
     }
 
-    /// Makes `view`, a placed buffer view of per-frame memory `range`, in a
-    /// slot of the thread's set: it and its place in the set; what the
-    /// list's entry is instead if it cannot.
+    /// Makes `view`, a placed buffer view of per-frame memory `range`, in a slot of the thread's set: it and
+    /// its place in the set; what the list's entry is instead if it cannot.
     fn frame(&mut self, heap: &Heap, view: View, range: (u64, u64)) -> Result<(Arc<Framed>, u32), Got> {
         let Some(slot) = self.slot(heap) else {
             count(N::Direct);
@@ -2060,9 +1786,8 @@ impl Mine {
     }
 }
 
-/// The title released a resource whose views were table entries
-/// (`super::forget`): entry `i`'s view of `generation` answers no more.
-/// Called with the view table locked.
+/// The title released a resource whose views were table entries (`super::forget`): entry `i`'s view of
+/// `generation` answers no more.
 pub(crate) fn forgot(i: u32, generation: u32) {
     count(N::Releases);
     if let Some(e) = entry_made(i) {
@@ -2074,18 +1799,13 @@ pub(crate) fn forgot(i: u32, generation: u32) {
     }
 }
 
-/// Whether `view` is one the title made of no resource: a null view of its
-/// own. It keeps one for each kind of view a shader declares (shader and
-/// unordered views of 1D, 2D, cube or 2D array, and 3D textures and of
-/// buffers), and its tables show them where a pass binds nothing.
+/// Whether `view` is one the title made of no resource: a null view of its own.
 pub(crate) fn of_nothing(view: &View) -> bool {
     matches!(view, View::Shader(0, _) | View::Unordered(0, ..))
 }
 
-/// What a view whose making was refused views, for the report: a shader
-/// view of a texture (0) or of a buffer (1), an unordered view of a texture
-/// (2) or of a buffer (3), a placed buffer view (4), a placed texture view
-/// (5).
+/// What a view whose making was refused views, for the report: a shader view of a texture (0) or of a
+/// buffer (1), an unordered view of a texture (2) or of a buffer (3), a placed buffe
 fn refused_kind(view: &View) -> usize {
     let buffer = |r: &usize| usize::from(crate::resource::buffer_bytes(*r as This).is_some());
     match view {
@@ -2096,12 +1816,8 @@ fn refused_kind(view: &View) -> usize {
     }
 }
 
-/// The addresses whose changes ([`changed`]) `view` is made again for: the
-/// title memory a buffer view's host copy is found by; the address of a
-/// placed texture (for the title's texture events, and for
-/// `crate::formatviews`: a view in another format there is a view of the
-/// texture the host writes there, while one does); none for another view
-/// of a texture.
+/// The addresses whose changes ([`changed`]) `view` is made again for: the title memory a buffer view's
+/// host copy is found by; the address of a placed texture (for the title's texture
 fn range(view: &View) -> Option<(u64, u64)> {
     match view {
         View::Placed(false, resource, desc) if resource[0] != BUFFER => {
@@ -2121,22 +1837,28 @@ fn range(view: &View) -> Option<(u64, u64)> {
     }
 }
 
-/// Every [`SWEEP_FRAMES`] frames: lets go of the kept views no list used
-/// for [`IDLE_FRAMES`] frames and of those that answer no more, and ends
-/// the sets of threads that make views no more. Called before a submission
-/// starts, by the thread that submits.
+/// Every [`SWEEP_FRAMES`] frames: lets go of the kept views no list used for [`IDLE_FRAMES`] frames and of
+/// those that answer no more, and ends the sets of threads that make views no m
 pub(crate) fn sweep() {
     static SWEPT: AtomicU64 = AtomicU64::new(0);
     let frame = crate::frame::current();
+    let interval = if crate::cardmem::pressure() != crate::cardmem::Pressure::Normal {
+        SWEEP_FRAMES
+    } else {
+        SWEEP_FRAMES * 2
+    };
     let last = SWEPT.load(Relaxed);
-    if frame < last + SWEEP_FRAMES || SWEPT.compare_exchange(last, frame, Relaxed, Relaxed).is_err() {
+    if frame < last + interval || SWEPT.compare_exchange(last, frame, Relaxed, Relaxed).is_err() {
         return;
     }
     let now = frame + 1;
     for (table, ranged, let_go) in [(&TABLE, &RANGED, N::LetGo), (&PLACED_TABLE, &RANGED_ENTRIES, N::LetGoPlaced)] {
-        for (p, page) in table.0.iter().enumerate() {
-            let Some(page) = page.get() else { continue };
-            for (n, e) in page.iter().enumerate() {
+        for (p, page_lock) in table.0.iter().enumerate() {
+            let Some(page) = page_lock.get() else { continue };
+            if page.live.load(Acquire) == 0 {
+                continue;
+            }
+            for (n, e) in page.entries.iter().enumerate() {
                 let used = e.used.load(Relaxed);
                 if used == 0 {
                     continue;
@@ -2148,20 +1870,17 @@ pub(crate) fn sweep() {
                 if key != 0 {
                     moved_now();
                 }
-                // (Busy: a making; looked at again next time.)
                 let Ok(mut held) = e.kept.try_lock() else { continue };
                 if e.key.load(Acquire) != 0 {
                     continue;
                 }
                 e.used.store(0, Relaxed);
-                // Its key cleared, then its place: it answers no more, and
-                // ends.
                 e.view.store(std::ptr::null_mut(), Release);
                 if let Some(kept) = held.take() {
+                    page.live.fetch_sub(1, Relaxed);
                     count(let_go);
                     retire(Ended::Kept(kept));
                 }
-                // Under the entry's lock: a making of it inserts its range so.
                 if let Some(ranged) = ranged.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                     ranged.remove((p * PAGE + n) as u32);
                 }
@@ -2214,12 +1933,8 @@ pub(crate) enum Way {
     Outside,
 }
 
-/// The counts of [`Way`]. The title's recording threads make tens of
-/// thousands of these views a frame: each thread counts for itself and adds
-/// to the totals [`ways::TOGETHER`] at a time (a report is short of what
-/// threads still hold), and only where a report is printed (a diagnostics
-/// build, or with the card's time, `crate::cardzones::times`), as
-/// `crate::tablefill` counts.
+/// The counts of [`Way`]. The title's recording threads make tens of thousands of these views a frame: each
+/// thread counts for itself and adds to the totals [`ways::TOGETHER`] at a tim
 pub(crate) mod ways {
     use std::cell::Cell;
     use std::sync::Mutex;
@@ -2308,9 +2023,8 @@ pub(crate) mod ways {
 #[derive(Clone, Copy)]
 #[allow(dead_code)] // the class variants are indexed by offset, never built by name
 enum N {
-    /// Kept views made: table entries' buffer views, their texture views,
-    /// placed buffer views, placed texture views (kept by address); the
-    /// title's null views.
+    /// Kept views made: table entries' buffer views, their texture views, placed buffer views, placed texture
+    /// views (kept by address); the title's null views.
     Made = 0,
     Nulls = 4,
     /// Not staged: no staging slot free; the view's making refused, by
@@ -2329,9 +2043,8 @@ enum N {
     /// Let go by the sweep: kept views of the table, of placed memory.
     LetGo = 17,
     LetGoPlaced = 18,
-    /// Views of per-frame memory: made at the title's making, its record
-    /// carrying the slot; found and made at a bind (none carried); sets
-    /// begun.
+    /// Views of per-frame memory: made at the title's making, its record carrying the slot; found and made at a
+    /// bind (none carried); sets begun.
     Carried = 19,
     FallbackFound = 20,
     FallbackMade = 21,
@@ -2339,20 +2052,15 @@ enum N {
     /// Placed buffer views made, by [`memory_class`]: kept, carried.
     PlacedClass = 23,
     CarriedClass = 26,
-    /// What the changes told looked at: kept views of the table with a
-    /// range, views of per-frame memory; changes outside the memory of
-    /// every view of per-frame memory; views kept by address and entries
-    /// of placed textures with a range; the size classes of the range
-    /// indexes searched (a class none of
-    /// whose blocks a change touches is not).
+    /// What the changes told looked at: kept views of the table with a range, views of per-frame memory;
+    /// changes outside the memory of every view of per-frame memory; views kept by addres
     Looked = 29,
     LookedFramed = 30,
     PastFrames = 31,
     LookedPlaced = 32,
     Searched = 33,
-    /// Entries of [`PLACED_TABLE`]: given at a view's write, a write of a
-    /// record that had one, ended at their texture's leaving; binds of a
-    /// record whose entry had ended.
+    /// Entries of [`PLACED_TABLE`]: given at a view's write, a write of a record that had one, ended at their
+    /// texture's leaving; binds of a record whose entry had ended.
     Named = 34,
     NamedAgain = 35,
     NamedEnded = 36,
@@ -2409,11 +2117,11 @@ pub(crate) fn line(frames: f64) {
     let changes = changes - SEEN.swap(changes, Relaxed);
     let mut kept = 0;
     for page in TABLE.0.iter().filter_map(OnceLock::get) {
-        kept += page.iter().filter(|e| e.key.load(Relaxed) != 0).count();
+        kept += page.entries.iter().filter(|e| e.key.load(Relaxed) != 0).count();
     }
     let mut kept_named = 0;
     for page in PLACED_TABLE.0.iter().filter_map(OnceLock::get) {
-        kept_named += page.iter().filter(|e| e.key.load(Relaxed) != 0).count();
+        kept_named += page.entries.iter().filter(|e| e.key.load(Relaxed) != 0).count();
     }
     let named = NAMED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |n| n.by_record.len());
     tracing::debug!(

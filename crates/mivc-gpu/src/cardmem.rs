@@ -1,68 +1,23 @@
-//! The card's memory as one budget for the whole layer: what the system
-//! allows, what the layer aims to stay under, and what each pool may be
-//! asked to give up for it.
-//!
-//! The system accounts a budget of the card's own memory to the process and
-//! does not refuse what goes past it: it moves the excess to the PC's
-//! memory, the card then reads it from there, and frames take seconds until
-//! the device is removed (two release runs on a card with a budget of
-//! 7.1 GB, as a Series S: 11.8 and 13.6 GB in use at the removal). Nothing
-//! of the title's sizes itself by the host's card (its budgets are constants
-//! by console), so the bound is the layer's to keep. `crate::hostmem` is
-//! the account of what each pool holds; this module is what is done with it.
-//!
-//! **The figures.** The system's budget and use ([`figures`]) are asked once
-//! a frame and held: every reader in a frame goes by the same figures, and
-//! a copy made on a title thread costs no call into the system. The launch
-//! may name a lower budget (`MiamiViceRuntime run --card-budget`, [`ask`]): for a
-//! card other programs share, and for a run on a large card that is to
-//! behave as a small one.
-//!
-//! **The target** is the budget less a margin ([`Figures::target`]): the
-//! system's budget moves by hundreds of MB while a title runs, and what no
-//! pool names (the runtime's and the driver's own) grows with it. The layer
-//! aims to keep the use at or under the target.
-//!
-//! **The classes.** A pool is of one class ([`Class`]), which says what is
-//! done with it when the use nears the target, in this order:
-//! - a cache is dropped (the kept mip textures, `crate::mips` `Store::trim`;
-//!   free space of the layer's heaps);
-//! - what can be placed in the PC's memory instead is placed there
-//!   ([`may_place`], asked when a copy is made);
-//! - the title's own demand is left to the title, which bounds it by its
-//!   stream budget: that budget stepped down while the world ran had the
-//!   title retry refused loads tens of thousands of times a frame and shed
-//!   slowly, so nothing here moves it; the player can ask for coarser
-//!   streamed textures (the texture detail, [`ask_texture_drop`]), which the
-//!   title then streams by its own level choice;
-//! - the rest is required and is never refused.
-//!
-//! What was given up is counted in every build and said with the account's
-//! line ([`line`]).
+//! Process-wide card VRAM budget, usage tracking, and pressure reaction.
+//! Queries DXGI local/non-local usage once per frame to gate caches and copies.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use crate::hostmem::Pool;
 
-/// What may be done with a pool's memory when the use nears the target
-/// (module comment), in the order it is done.
+// --- Pool Classification ---
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
 pub(crate) enum Class {
-    /// Held to save work, made again from what the title or the layer still
-    /// has: dropped first.
     Cache = 0,
-    /// On the card for speed, with a variant in the PC's memory.
     Placeable,
-    /// What the title streams, bounded by its own stream budget.
     TitleDemand,
-    /// What the title's frame cannot do without.
     Required,
 }
 
-/// Every class, in [`Class`]'s order, with its name in the line.
 pub(crate) const CLASSES: [(Class, &str); 4] = [
     (Class::Cache, "cache"),
     (Class::Placeable, "placeable"),
@@ -70,9 +25,6 @@ pub(crate) const CLASSES: [(Class, &str); 4] = [
     (Class::Required, "required"),
 ];
 
-/// The class of `pool`'s memory on the card. The streamed textures are two
-/// classes in one pool: the kept ones are a cache, counted apart by the
-/// caller (`crate::mips::kept_bytes`).
 pub(crate) fn class(pool: Pool) -> Class {
     match pool {
         Pool::Streamed | Pool::Geometry => Class::TitleDemand,
@@ -89,12 +41,11 @@ pub(crate) fn class(pool: Pool) -> Class {
     }
 }
 
-/// The budget the launch asked for, in bytes; 0: the system's.
+// --- Card Figures & Pressure ---
+
 static ASKED: AtomicU64 = AtomicU64::new(0);
 
-/// The launch names a budget of the card's memory (`MiamiViceRuntime run
-/// --card-budget`), in bytes: it takes the place of the system's where it
-/// is lower. Call before the title runs.
+/// Sets an explicit lower card budget override in bytes (`--card-budget`).
 pub fn ask(budget: Option<u64>) {
     ASKED.store(budget.unwrap_or(0), Relaxed);
     if let Some(b) = budget {
@@ -102,44 +53,73 @@ pub fn ask(budget: Option<u64>) {
     }
 }
 
-/// The card's memory as the layer goes by it, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum Pressure {
+    Normal = 0,
+    Tight = 1,
+    Spilling = 2,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Figures {
-    /// The budget: the system's, or the launch's where that is lower.
     pub(crate) budget: u64,
-    /// The system's own budget.
     pub(crate) system: u64,
-    /// The card's own memory in use, by the system's count.
     pub(crate) used: u64,
+    pub(crate) shared: u64,
 }
 
 impl Figures {
-    /// What the layer aims to stay under: the budget less a sixteenth of
-    /// it, at least [`MARGIN_LEAST`].
     pub(crate) fn target(&self) -> u64 {
         self.budget.saturating_sub((self.budget / 16).max(MARGIN_LEAST))
     }
 
-    /// The free space the streamed textures' heaps are held at while the
-    /// use is near the target (`crate::mips` `Store::trim`): what the
-    /// textures of the next frames take with no heap made. A sixteenth of
-    /// the budget, between [`RESERVE_LEAST`] and [`RESERVE_MOST`].
     pub(crate) fn reserve(&self) -> u64 {
         (self.budget / 16).clamp(RESERVE_LEAST, RESERVE_MOST)
     }
+
+    /// True on <= 8 GiB cards where local VRAM budget is tight.
+    pub(crate) fn small_budget(&self) -> bool {
+        self.budget > 0 && self.budget < (7_500 << 20)
+    }
+
+    /// Shared (NON_LOCAL) usage above this threshold indicates WDDM eviction spill.
+    pub(crate) fn shared_spill_limit(&self) -> u64 {
+        if self.budget < (9 << 30) { 128 << 20 } else { 256 << 20 }
+    }
+
+    pub(crate) fn pressure(&self) -> Pressure {
+        let spill = self.shared_spill_limit();
+        if self.used > self.budget || self.shared >= spill {
+            Pressure::Spilling
+        } else if self.used >= self.target() || self.shared >= spill / 2 {
+            Pressure::Tight
+        } else {
+            Pressure::Normal
+        }
+    }
 }
 
-/// The least margin between the budget and the target.
 const MARGIN_LEAST: u64 = 256 << 20;
-/// The bounds of [`Figures::reserve`].
 const RESERVE_LEAST: u64 = 256 << 20;
 const RESERVE_MOST: u64 = 1 << 30;
-
-/// How long figures are held when no frame begins (a load).
 const HELD: Duration = Duration::from_millis(50);
 
-/// The last look at the system: the frame and the time of it, what it
-/// gave, and the bytes of the streamed textures' heaps then.
+static PRESSURE: AtomicU8 = AtomicU8::new(Pressure::Normal as u8);
+static SMALL_BUDGET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn pressure() -> Pressure {
+    match PRESSURE.load(Relaxed) {
+        1 => Pressure::Tight,
+        2 => Pressure::Spilling,
+        _ => Pressure::Normal,
+    }
+}
+
+pub(crate) fn is_small_vram() -> bool {
+    SMALL_BUDGET.load(Relaxed)
+}
+
 struct Look {
     frame: u64,
     at: Option<Instant>,
@@ -148,38 +128,23 @@ struct Look {
 }
 
 static LOOK: Mutex<Look> = Mutex::new(Look { frame: 0, at: None, figures: None, heaps: 0 });
-
-/// The card's room under the target at the last look, in bytes: the
-/// target less the use, 0 past it; [`NO_FIGURES`] before a look or where
-/// the system reports no figures ([`room`]).
 static ROOM: AtomicU64 = AtomicU64::new(NO_FIGURES);
 const NO_FIGURES: u64 = u64::MAX;
-/// The looks that set [`ROOM`], counted after it is set: a reader that
-/// sees a count sees the room of that look or of a later one.
 static ROOM_LOOKS: AtomicU64 = AtomicU64::new(0);
 
-/// The card's room under the target as of the last look ([`ROOM`]),
-/// `None` where the system reports no figures, with the count of looks it
-/// is from: without a look, for a caller under a lock of the title's, which
-/// a look (this module's lock, the system's figures, the heaps' count)
-/// must not be taken under (`crate::pager`'s loan). The room is the card's
-/// free memory under the target past everything on it now, whoever's.
+/// Last cached card headroom under target without taking DXGI locks.
 pub(crate) fn room() -> (u64, Option<u64>) {
     let looks = ROOM_LOOKS.load(std::sync::atomic::Ordering::Acquire);
     let room = ROOM.load(Relaxed);
     (looks, (room != NO_FIGURES).then_some(room))
 }
 
-/// A look at the card that gave `room` (`None`: no figures), for tests.
 #[cfg(test)]
 pub(crate) fn set_room(room: Option<u64>) {
     ROOM.store(room.unwrap_or(NO_FIGURES), Relaxed);
     ROOM_LOOKS.fetch_add(1, std::sync::atomic::Ordering::Release);
 }
 
-/// The figures of this frame and the streamed textures' heaps' bytes at the
-/// look that gave them; the system is asked at the first call of a frame
-/// (and after [`HELD`] where none begins). `None`: the system reports none.
 fn look() -> (Option<Figures>, u64) {
     let frame = crate::frame::current();
     let mut l = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -187,13 +152,18 @@ fn look() -> (Option<Figures>, u64) {
         return (l.figures, l.heaps);
     }
     let asked = ASKED.load(Relaxed);
-    l.figures = crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, ..]| Figures {
+    l.figures = crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, _, shared]| Figures {
         budget: if asked == 0 { system } else { system.min(asked) },
         system,
         used,
+        shared,
     });
     l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
     ROOM.store(l.figures.map_or(NO_FIGURES, |f| f.target().saturating_sub(f.used)), Relaxed);
+    if let Some(f) = l.figures {
+        PRESSURE.store(f.pressure() as u8, Relaxed);
+        SMALL_BUDGET.store(f.small_budget(), Relaxed);
+    }
     ROOM_LOOKS.fetch_add(1, std::sync::atomic::Ordering::Release);
     PLACED_SINCE.store(0, Relaxed);
     (l.frame, l.at) = (frame, Some(Instant::now()));
@@ -204,22 +174,13 @@ fn look() -> (Option<Figures>, u64) {
     (l.figures, l.heaps)
 }
 
-/// The card's memory as the layer goes by it this frame; `None`: the
-/// system reports no figures.
 pub(crate) fn figures() -> Option<Figures> {
     look().0
 }
 
-/// The texture detail the player asked for (`mivc_game` `settings.rs`
-/// `Target::TextureDetail`): how many levels below the title's choice every
-/// streamed texture is asked for, 0 to 2. The title's own band choice is
-/// replaced whole by one that takes this many bands off its answer
-/// (`apps/mivc` `hooks.rs` `stream_band`); the title then drops the
-/// levels through its own jobs and sets its own views. Textures loaded
-/// whole with their resource have no bands and keep every level.
-static TEXTURE_DROP: AtomicU64 = AtomicU64::new(0);
+// --- Texture Detail & Placement Gates ---
 
-/// Whether the title's band choice is the layer's (`stream_band` placed).
+static TEXTURE_DROP: AtomicU64 = AtomicU64::new(0);
 static TEXTURE_DROP_PLACED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The player's texture detail: `levels` below the title's choice.
@@ -254,24 +215,42 @@ pub fn texture_drop_status() -> String {
     }
 }
 
-/// Whether the streamed textures' heaps may grow by `bytes`: the use, with
-/// what those heaps grew by since the frame's look, stays at or under the
-/// target. With no figures, they may.
 pub(crate) fn may_grow(bytes: u64) -> bool {
     let (Some(f), at_look) = look() else { return true };
+    if f.pressure() == Pressure::Spilling {
+        return false;
+    }
     let grown = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps.saturating_sub(at_look));
     f.used + grown + bytes <= f.target()
 }
 
-/// Whether a copy of title memory of `bytes` may be made in the card's
-/// memory instead of the PC's (`crate::shadow`): with it the use stays
-/// under four fifths of the budget. Copies are made as the world loads,
-/// before its textures and targets are on the card: the fifth is theirs.
-/// With no figures, it may. What was allowed since the frame's look is
-/// counted with the use: a load makes many copies between two looks.
 pub(crate) fn may_place(bytes: u64) -> bool {
     let Some(f) = figures() else { return true };
-    reserve_placement(&PLACED_SINCE, f.used, f.budget / 10 * 8, bytes)
+    if f.pressure() == Pressure::Spilling {
+        return false;
+    }
+    let cap = (f.budget / 10 * 8).min(f.target());
+    reserve_placement(&PLACED_SINCE, f.used, cap, bytes)
+}
+
+/// Stricter placement gate for optional GPU-upload scratch chunks so 6-8 GB GPUs keep local VRAM for targets/FG.
+pub(crate) fn may_place_scratch(bytes: u64) -> bool {
+    let Some(f) = figures() else { return true };
+    if scratch_blocked(f, bytes) {
+        return false;
+    }
+    let cap = (f.budget / 10 * 8).min(f.target());
+    reserve_placement(&PLACED_SINCE, f.used, cap, bytes)
+}
+
+fn scratch_blocked(f: Figures, bytes: u64) -> bool {
+    if f.pressure() != Pressure::Normal || f.shared >= (64 << 20) {
+        return true;
+    }
+    if f.small_budget() && f.used.saturating_add(bytes) > f.budget / 4 * 3 {
+        return true;
+    }
+    false
 }
 
 fn reserve_placement(placed: &AtomicU64, used: u64, limit: u64, bytes: u64) -> bool {
@@ -281,11 +260,6 @@ fn reserve_placement(placed: &AtomicU64, used: u64, limit: u64, bytes: u64) -> b
     }).is_ok()
 }
 
-/// Whether the host copies of the title's alias pool share memory as the
-/// title's resources share pages (`crate::poolheap`): on a card whose
-/// budget is under [`SHARE_UNDER`]. Sharing saves memory and nothing else,
-/// so a card with room keeps a host copy of its own for each resource.
-/// `MIVC_ALIAS_SHARE=1` or `0` says it for the run, whatever the card.
 pub(crate) fn share_pool() -> bool {
     static ASKED: std::sync::LazyLock<Option<bool>> =
         std::sync::LazyLock::new(|| match mivc_core::env("MIVC_ALIAS_SHARE").as_deref() {
@@ -293,8 +267,6 @@ pub(crate) fn share_pool() -> bool {
             Ok("0") => Some(false),
             _ => None,
         });
-    // By the first figures there are, and then for the run: the budget
-    // moves while the title runs, and a pool laid out is not taken apart.
     static BY_BUDGET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     ASKED.unwrap_or_else(|| match BY_BUDGET.get() {
         Some(&share) => share,
@@ -302,18 +274,8 @@ pub(crate) fn share_pool() -> bool {
     })
 }
 
-/// The budget under which the alias pool's host copies share memory
-/// ([`share_pool`]): as a Series S, with a host copy each, the layer held
-/// 9.4 to 9.7 GB on the card. (The system's budget is under the card's
-/// size: a card of 10 GB has about 9.)
 const SHARE_UNDER: u64 = 10 << 30;
 
-/// Whether the small host copies are packed into heaps they share
-/// (`crate::copyheaps`): on an AMD card whose budget is under
-/// [`PACK_UNDER`] ([`packs_on`]), where a committed buffer of 64 KiB takes
-/// 256 KiB. Packing saves memory and nothing else, so other cards make each
-/// copy committed. `MIVC_PACK_COPIES=1` or `0` says it for the run, whatever
-/// the card.
 pub(crate) fn pack_copies() -> bool {
     static ASKED: std::sync::LazyLock<Option<bool>> =
         std::sync::LazyLock::new(|| match mivc_core::env("MIVC_PACK_COPIES").as_deref() {
@@ -330,13 +292,10 @@ pub(crate) fn pack_copies() -> bool {
     })
 }
 
-/// [`pack_copies`]' rule by the card: an AMD card's, with a budget under
-/// [`PACK_UNDER`].
 fn packs_on(amd: bool, budget: u64) -> bool {
     amd && budget < PACK_UNDER
 }
 
-/// The budget under which small copies are packed on AMD: up to 16 GB cards.
 const PACK_UNDER: u64 = 17 << 30;
 
 #[cfg(test)]
@@ -363,9 +322,8 @@ pub(crate) const KEPT_DROPPED_BYTES: usize = 3;
 /// there were), and textures larger than a heap, given one of their own.
 pub(crate) const PAST_TARGET: usize = 4;
 pub(crate) const OWN_HEAP: usize = 5;
-/// Streamed textures placed; those of them placed on 4 KiB, and the bytes
-/// that took less than the default alignment would have
-/// (`crate::texheap`).
+/// Streamed textures placed; those of them placed on 4 KiB, and the bytes that took less than the default
+/// alignment would have (`crate::texheap`).
 pub(crate) const PLACED: usize = 6;
 pub(crate) const PLACED_SMALL: usize = 7;
 pub(crate) const PLACED_SMALL_SAVED: usize = 8;
@@ -378,9 +336,8 @@ pub(crate) fn add(what: usize, n: u64) {
     COUNT[what].fetch_add(n, Relaxed);
 }
 
-/// The budget's part of the account's line (`crate::hostmem` `line`), with
-/// `kept` bytes of kept textures and the account `a`; the counts are since
-/// the last call.
+/// The budget's part of the account's line (`crate::hostmem` `line`), with `kept` bytes of kept textures
+/// and the account `a`; the counts are since the last call.
 pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
     let c: [u64; COUNTS] = std::array::from_fn(|i| COUNT[i].swap(0, Relaxed));
     let mb = |b: u64| b >> 20;
@@ -448,5 +405,24 @@ mod placement_budget_tests {
         assert!(!reserve_placement(&placed, 25, 24, 0));
         assert!(!reserve_placement(&placed, 0, u64::MAX, u64::MAX));
         assert_eq!(placed.load(Relaxed), 8);
+    }
+
+    #[test]
+    fn shared_spill_and_tight_scratch_pressure_gates() {
+        let laptop_6g = Figures {
+            budget: 5_100 << 20,
+            system: 5_100 << 20,
+            used: 4_000 << 20,
+            shared: 0,
+        };
+        assert_eq!(laptop_6g.pressure(), Pressure::Normal);
+        assert!(scratch_blocked(laptop_6g, 4 << 20));
+
+        let spilling = Figures {
+            shared: 160 << 20,
+            ..laptop_6g
+        };
+        assert_eq!(spilling.pressure(), Pressure::Spilling);
+        assert!(scratch_blocked(spilling, 4 << 20));
     }
 }

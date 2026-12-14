@@ -1,12 +1,4 @@
-//! Draws on the host GPU (decision 0007, step 3). A list keeps the state
-//! the title sets for its draws (pipeline, descriptor heaps, root
-//! arguments, vertex and index buffers, targets); each draw then brings the
-//! host list up to date: the host pipeline and our root signature, the
-//! user data the translated shaders read, the host copies of the buffers
-//! and descriptors they read, and the states of the textures involved.
-//! State the host keeps across draws (viewports, scissors, blend factor,
-//! stencil reference, topology, targets) is set on the host list as the
-//! title sets it.
+//! Draws on the host GPU (decision 0007, step 3).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -54,9 +46,8 @@ pub(crate) struct IndexView {
     format: u32,
 }
 
-/// What a depth view does with its texture ([`depth_state`]): writes it
-/// or only tests it, as the legacy state of each
-/// (`crate::host::HostList::uses`).
+/// What a depth view does with its texture ([`depth_state`]): writes it or only tests it, as the legacy
+/// state of each (`crate::host::HostList::uses`).
 const DEPTH_WRITE: u32 = 0x10;
 const DEPTH_READ: u32 = 0x20;
 
@@ -64,16 +55,13 @@ thread_local! {
     /// While a stage's tables are walked (`State::bind`): whether that
     /// stage's shader can store to buffers (`Translated::stores`).
     static STORES: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
-    /// The grid of pixels last read after a draw on this thread
-    /// (`State::cells_after`): the host list, the target and the grid's
-    /// first slot. The next draw there takes it as its "before".
+    /// The grid of pixels last read after a draw on this thread (`State::cells_after`): the host list, the
+    /// target and the grid's first slot.
     #[cfg(feature = "diagnostics")]
     static CELLS_READ: std::cell::Cell<(usize, usize, u64)> = const { std::cell::Cell::new((0, 0, 0)) };
     static CAST_DIRTY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// While a draw or dispatch is prepared (`State::bind`): the title
-    /// textures its views move to unordered access, and those it reads
-    /// through a view in another format that is a view of the texture
-    /// itself (`crate::formatviews`).
+    /// While a draw or dispatch is prepared (`State::bind`): the title textures its views move to unordered
+    /// access, and those it reads through a view in another format that is a view of t
     static CAST_USE: std::cell::RefCell<CastUse> = const {
         std::cell::RefCell::new(CastUse {
             written: Vec::new(),
@@ -85,10 +73,8 @@ thread_local! {
     };
 }
 
-/// The pixel shaders of the title's decoration bake (the title:
-/// `PS_BakeDecorations_*`), by the first 16 hex digits of their hash as the
-/// frame listings print it. They draw into a 256x256 corner of 2048x2048
-/// targets and name no texture in a table.
+/// The pixel shaders of the title's decoration bake (the title: `PS_BakeDecorations_*`), by the first 16
+/// hex digits of their hash as the frame listings print it.
 pub(crate) const BAKE_PIXEL_SHADERS: [&str; 12] = [
     // PS_BakeDecorations_*
     "c0a7fe77b1862e10",
@@ -108,12 +94,8 @@ pub(crate) const BAKE_PIXEL_SHADERS: [&str; 12] = [
     "2a0d503ba0532798",
 ];
 
-// A buffer range a shader names through an unordered access view is given
-// to shaders as written (snapshot before the submission, compare and write
-// back after) only if that shader's code can store to buffers. The title
-// binds buffers its shaders only read through such views, and every range
-// declared costs a snapshot and a compare of its bytes: 3.97 GB a frame in
-// 31 submissions, 0.49 s of snapshots and 0.28 s of comparing.
+// A buffer range a shader names through an unordered access view is given to shaders as written (snapshot
+// before the submission, compare and write back after) only if that shader's c
 
 /// What the quad sample mask does to a draw ([`State::quad_class`]).
 #[derive(Clone, Copy)]
@@ -121,9 +103,8 @@ enum Quad {
     /// Every pixel of the quad as the pipeline's own sample mask has it: drawn
     /// with the pipeline.
     Whole,
-    /// Bit `(x & 1) | (y & 1) << 1` set: the pixel at window position (x, y)
-    /// has a sample enabled; and whether a pixel has some of its samples but
-    /// not all (drawn as if all were: the variant kills whole pixels).
+    /// Bit `(x & 1) | (y & 1) << 1` set: the pixel at window position (x, y) has a sample enabled; and whether
+    /// a pixel has some of its samples but not all (drawn as if all were: the varia
     Pixels(u32, bool),
 }
 
@@ -131,16 +112,14 @@ enum Quad {
 #[cfg(feature = "diagnostics")]
 #[derive(Clone, Copy)]
 enum QuadN {
-    /// Per frame: masks set, of them not all enabled, of those put back by a
-    /// pipeline set before a draw used them, and of those a draw used (of
-    /// several set before one draw, the last).
+    /// Per frame: masks set, of them not all enabled, of those put back by a pipeline set before a draw used
+    /// them, and of those a draw used (of several set before one draw, the last).
     Set,
     SetOther,
     ResetUnused,
     UsedSets,
-    /// Per frame: draws with a mask other than their pipeline's, by the
-    /// pixels of the quad it enables (none: drawn for what their first stage
-    /// stores), then 1 to 4.
+    /// Per frame: draws with a mask other than their pipeline's, by the pixels of the quad it enables (none:
+    /// drawn for what their first stage stores), then 1 to 4.
     Pixels0,
     Pixels1,
     Pixels2,
@@ -152,9 +131,8 @@ enum QuadN {
     Whole,
     Partial,
     Skipped,
-    /// Since the start: pixel programs' variants translated, of programs the
-    /// console depth-tests before they run, of those storing through views;
-    /// variant pipelines made, of them given a pixel stage.
+    /// Since the start: pixel programs' variants translated, of programs the console depth-tests before they
+    /// run, of those storing through views; variant pipelines made, of them given a p
     Translated,
     TranslatedFirst,
     TranslatedFirstStores,
@@ -264,9 +242,8 @@ pub(crate) fn window_report(frames: f64) {
     }
 }
 
-/// Diagnostics: an unordered access view a command binds, as
-/// [`State::note_views`] tells them apart: title memory `[start, end)`, or a
-/// texture by the title's resource (a placed one by its memory's address).
+/// Diagnostics: an unordered access view a command binds, as [`State::note_views`] tells them apart: title
+/// memory `[start, end)`, or a texture by the title's resource (a placed one by
 #[cfg(feature = "diagnostics")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ViewKey {
@@ -286,10 +263,8 @@ impl ViewKey {
     }
 }
 
-/// Diagnostics: a view bound in a host list: the title's barrier calls
-/// ordering execute-indirect recorded into the list before its last bind,
-/// and the barrier calls of any kind before its last bind by a command
-/// that may store, if one did (`crate::barriers::epochs`).
+/// Diagnostics: a view bound in a host list: the title's barrier calls ordering execute-indirect recorded
+/// into the list before its last bind, and the barrier calls of any kind before
 #[cfg(feature = "diagnostics")]
 struct Bound {
     key: ViewKey,
@@ -297,9 +272,8 @@ struct Bound {
     stored: Option<u64>,
 }
 
-/// Diagnostics: the unordered access views bound in one host list (its
-/// number, [`HostList::id`]), whether an indirect execution of the title's
-/// record was recorded into it, and the keys of the command in hand.
+/// Diagnostics: the unordered access views bound in one host list (its number, [`HostList::id`]), whether
+/// an indirect execution of the title's record was recorded into it, and the key
 #[cfg(feature = "diagnostics")]
 #[derive(Default)]
 struct Views {
@@ -385,26 +359,20 @@ pub(crate) struct State {
     /// What the bound depth view needs of its texture ([`depth_state`]):
     /// `DEPTH_WRITE` or `DEPTH_READ`.
     depth_state: u32,
-    /// The host list's last uses of its textures (`HostList::uses_key`)
-    /// and the depth view's use when the targets were last noted as used:
-    /// while both are the same they are not noted again
-    /// ([`State::targets_used`]). Dropped whenever the targets are set.
+    /// The host list's last uses of its textures (`HostList::uses_key`) and the depth view's use when the
+    /// targets were last noted as used: while both are the same they are not noted again
     targets_noted: Option<((u64, u64), u32)>,
     /// The title's primitive topology (the host's may differ).
     topology: u32,
-    /// What the title set that goes straight onto the host list, kept for
-    /// the host list that continues this one after a cut ([`State::replay`]):
-    /// whether a topology was set, the render target and depth handles, the
-    /// viewports, the scissors, the blend factor and the stencil reference.
+    /// What the title set that goes straight onto the host list, kept for the host list that continues this one
+    /// after a cut ([`State::replay`]): whether a topology was set, the render tar
     topology_set: bool,
     host_topology: Option<u32>,
     target_handles: Vec<u64>,
     depth_handle: u64,
     targets_set: bool,
-    /// The views those handles named when the title set the targets: what
-    /// the host list is given when the targets are set on it again
-    /// ([`State::set_again`]), whatever the title wrote into the
-    /// descriptors since.
+    /// The views those handles named when the title set the targets: what the host list is given when the
+    /// targets are set on it again ([`State::set_again`]), whatever the title wrote into
     target_views: Vec<crate::descriptor::RtvRecord>,
     depth_view: Option<crate::descriptor::RtvRecord>,
     depth_unordered: bool,
@@ -423,11 +391,8 @@ pub(crate) struct State {
     host_stencil_valid: bool,
     depth_bounds: Option<[f32; 2]>,
     host_depth_bounds_valid: bool,
-    /// The quad sample mask the title set since it last set a pipeline
-    /// ([`State::set_quad_mask`]); none: the pipeline's own sample mask on all
-    /// four pixels of the quad. A host list that continues this one after a
-    /// cut needs nothing of it: every draw picks its pipeline and sets the
-    /// mask's dword ([`State::quad_pipeline`]).
+    /// The quad sample mask the title set since it last set a pipeline ([`State::set_quad_mask`]); none: the
+    /// pipeline's own sample mask on all four pixels of the quad.
     quad_mask: Option<u64>,
     /// What the mask does to a draw with the host pipeline at this address
     /// ([`State::quad_class`]), until the title sets a mask or a pipeline.
@@ -452,40 +417,29 @@ pub(crate) struct State {
     /// The root arguments the host list has under those root signatures.
     sent: Sent,
     host_heaps: [usize; 2],
-    /// The host list ([`HostList::id`]) and the view heap's table (its GPU
-    /// address) that [`State::heap_buffers`] and [`State::view_shifts`] last
-    /// asked the list about: a bind of the same takes no lock of the list's.
-    /// Cached `(list_id, heaps, gpu)` for `heap_buffers` ([0]) and `view_shifts` ([1]).
+    /// The host list ([`HostList::id`]) and the view heap's table (its GPU address) that
+    /// [`State::heap_buffers`] and [`State::view_shifts`] last asked the list about: a bind of the same t
     heap_tables: [(u64, [usize; 2], u64); 2],
     /// The dynamic slots the list holds: title heap, first, count; given
     /// back when the list has run, is reset or released.
     dynamic: Vec<(usize, u32, u32)>,
-    /// The host resources of the views made at single slots of the list's
-    /// own that its tables' lists name (views not staged, unsigned twins):
-    /// held until the list has run.
+    /// The host resources of the views made at single slots of the list's own that its tables' lists name
+    /// (views not staged, unsigned twins): held until the list has run.
     held: Vec<HeldResource>,
-    /// The state's place in the order of lists
-    /// (`crate::descriptor::stage::Live`): live from its first bind of
-    /// tables through lists until the list has run or is reset, so the
-    /// staged slots its lists name stay what they show meanwhile, with
-    /// nothing held for them.
+    /// The state's place in the order of lists (`crate::descriptor::stage::Live`): live from its first bind of
+    /// tables through lists until the list has run or is reset, so the staged slots
     live: crate::descriptor::stage::Live,
     /// The staged slots the host list's tables named and made readable
     /// ([`Seen`]).
     seen: Seen,
-    /// Root UAVs bound as one-view tables in this list: (title heap, title
-    /// address; 0 for none, 0) → dynamic slot, and the host copy the slot
-    /// shows: later draws of the list bring that one up to date, whatever
-    /// copy the address would find by then (`shadow.rs` `tails`).
+    /// Root UAVs bound as one-view tables in this list: (title heap, title address; 0 for none, 0) → dynamic
+    /// slot, and the host copy the slot shows: later draws of the list bring that one
     root_uav_slots: crate::host::FastMap<(usize, u64, u64), RootSlot>,
-    /// Graphics, compute: by root parameter, the view table the title bound
-    /// there last, what describes it, and the list of a transient one
-    /// ([`SlotTable`]).
+    /// Graphics, compute: by root parameter, the view table the title bound there last, what describes it, and
+    /// the list of a transient one ([`SlotTable`]).
     table_slots: [Vec<SlotTable>; 2],
-    /// The lists of the title's persistent tables, by the table's index in
-    /// its array (`crate::tablefill`): a persistent table is bound again
-    /// at whatever slot with no fill, and its list stands while nothing
-    /// wrote into it.
+    /// The lists of the title's persistent tables, by the table's index in its array (`crate::tablefill`): a
+    /// persistent table is bound again at whatever slot with no fill, and its list st
     persistent: crate::host::FastMap<u32, Box<Built>>,
     /// Recycled [`Built`] allocations for [`State::persistent`], capped so
     /// idle lists do not retain per-table scratch buffers indefinitely.
@@ -496,10 +450,8 @@ pub(crate) struct State {
     /// Single dynamic slots the list took and has not used yet, and the
     /// title heap they are of.
     singles: (usize, Vec<u32>),
-    /// The raw view of each scratch chunk that holds lists, by the title
-    /// heap and the chunk's buffer: its dynamic slot; under chunk 0, the
-    /// slot that reads zeros for null constant views
-    /// ([`State::null_constants`]).
+    /// The raw view of each scratch chunk that holds lists, by the title heap and the chunk's buffer: its
+    /// dynamic slot; under chunk 0, the slot that reads zeros for null constant views ([
     list_views: crate::host::FastMap<(usize, usize), u32>,
     /// The list ran and its dynamic slots were given back.
     tables_gone: bool,
@@ -516,13 +468,11 @@ pub(crate) struct State {
     /// from ([`InputKey`]); none: the next draw that reads them records them.
     input_vertex: Option<InputKey>,
     input_index: Option<InputKey>,
-    /// The host copies those recordings named (whether the index buffer's,
-    /// the copy, the address and bytes asked): a draw that records nothing
-    /// again still notes its use of each ([`crate::shadow::Shadow::used_by`]).
+    /// The host copies those recordings named (whether the index buffer's, the copy, the address and bytes
+    /// asked): a draw that records nothing again still notes its use of each ([`crate
     input_copies: Vec<(bool, std::sync::Arc<crate::shadow::Shadow>, u64, u64)>,
-    /// True if any copy in `input_copies` requires `used_by` notifications
-    /// (window or uploaded buffer object); when false, cache-hit draws skip
-    /// scanning `input_copies` completely.
+    /// True if any copy in `input_copies` requires `used_by` notifications (window or uploaded buffer object);
+    /// when false, cache-hit draws skip scanning `input_copies` completely.
     input_used_active: bool,
     /// Per-list cache for resolved root CBV/SRV GPU addresses (`Shadow`-backed only).
     root_cache: RootCache,
@@ -576,6 +526,8 @@ impl RootCache {
     }
 }
 
+const STAGE_CACHE_WAYS: usize = 4;
+
 struct StageTableKey {
     slot: u8,
     table: u64,
@@ -584,7 +536,10 @@ struct StageTableKey {
 
 struct CachedStage {
     handle_ptr: u64,
+    moved: u64,
     refresh_req: Option<u64>,
+    tex_req: Option<u64>,
+    opened_req: Option<u64>,
     made: Vec<(u8, u32)>,
     tables: Vec<StageTableKey>,
     indexed: Vec<u32>,
@@ -592,17 +547,35 @@ struct CachedStage {
 
 #[derive(Default)]
 struct StageListCache {
-    epoch: (u64, u64, [usize; 2], u64, u64, u64, u64),
-    by_plan: crate::host::FastMap<usize, CachedStage>,
+    epoch: (u64, u64, [usize; 2], u64),
+    by_plan: crate::host::FastMap<usize, Vec<CachedStage>>,
 }
 
 impl StageListCache {
     #[inline]
-    fn prepare(&mut self, epoch: (u64, u64, [usize; 2], u64, u64, u64, u64)) {
+    fn prepare(&mut self, epoch: (u64, u64, [usize; 2], u64)) {
         if self.epoch != epoch {
             self.epoch = epoch;
             self.by_plan.clear();
         }
+    }
+
+    fn insert(&mut self, plan_key: usize, entry: CachedStage) {
+        let ways = self.by_plan.entry(plan_key).or_default();
+        if let Some(pos) = ways.iter().position(|existing| {
+            existing.tables.len() == entry.tables.len()
+                && existing.indexed == entry.indexed
+                && existing
+                    .tables
+                    .iter()
+                    .zip(&entry.tables)
+                    .all(|(a, b)| a.slot == b.slot && a.table == b.table)
+        }) {
+            ways.remove(pos);
+        } else if ways.len() >= STAGE_CACHE_WAYS {
+            ways.remove(0);
+        }
+        ways.push(entry);
     }
 
     fn clear(&mut self) {
@@ -611,13 +584,8 @@ impl StageListCache {
     }
 }
 
-/// What a recording of the vertex buffers or the index buffer on a host list
-/// rests on, beside the title's own set calls (which empty the note): the
-/// list and its refreshes ([`HostList::refresh_key`]: another host list has
-/// nothing set, and after the list's refreshes were emptied each copy is
-/// asked again), the count of changes and the frame the host copies were
-/// found at (as [`Memo`] keeps its answers), and the pipeline's vertex slots
-/// (0 for the index buffer).
+/// What a recording of the vertex buffers or the index buffer on a host list rests on, beside the title's
+/// own set calls (which empty the note): the list and its refreshes ([`HostList
 type InputKey = ((u64, u64), u64, u64, u32);
 
 /// The host resource of a view made at a single slot of a list's own
@@ -679,17 +647,8 @@ impl Asker {
 /// Slots of a [`Memo`].
 const MEMO_SLOTS: usize = 256;
 
-/// The host copies `crate::shadow::find` gave a list's draws, by (address,
-/// length), one per slot by a hash of the two (a later answer takes the
-/// slot); bytes of the fed heap are answered ahead of it ([`Memo::find`]). An answer stands while no change was told
-/// (`crate::descriptor::stage::seq`: every change of what `find` answers
-/// for an address is told, `crate::shadow`), in the frame it was given in.
-/// Emptied when the count moves or the frame changes (at the next ask), and
-/// when the list's tables are done or its state cleared: it holds copies no
-/// longer than the list's own refreshes do, and never keeps a window of
-/// memory outside buffers from being let go once its list has run
-/// (`crate::shadow::let_go_idle` lets one go only when nothing else holds
-/// it).
+/// The host copies `crate::shadow::find` gave a list's draws, by (address, length), one per slot by a hash
+/// of the two (a later answer takes the slot); bytes of the fed heap are answer
 #[derive(Default)]
 struct Memo {
     slots: Vec<Option<(u64, u64, std::sync::Arc<crate::shadow::Shadow>)>>,
@@ -813,9 +772,8 @@ impl Memo {
     }
 }
 
-/// Diagnostics builds: every kept answer
-/// used is compared with the one found now; differences counted, the first
-/// few said.
+/// Diagnostics builds: every kept answer used is compared with the one found now; differences counted, the
+/// first few said.
 #[cfg(feature = "diagnostics")]
 mod resolved_check {
     use std::sync::Arc;
@@ -824,11 +782,8 @@ mod resolved_check {
     use crate::descriptor::host::drawstat;
     use crate::shadow::Shadow;
 
-    /// A kept answer (`kept`: copy, address, bytes) against the one found
-    /// now (`fresh`), for `asker`, kept by `cache` with the count of
-    /// changes at `stamp`: a memo's (`range` none: any change since empties
-    /// it), or a staged view's, the count up to which no change told met
-    /// its `range`.
+    /// A kept answer (`kept`: copy, address, bytes) against the one found now (`fresh`), for `asker`, kept by
+    /// `cache` with the count of changes at `stamp`: a memo's (`range` none: any cha
     #[allow(clippy::too_many_arguments)]
     pub(super) fn compare(
         asker: &str,
@@ -849,10 +804,8 @@ mod resolved_check {
         if same {
             return;
         }
-        // A change told since the stamp that could account for it: the
-        // kept answer may be one a change on another thread replaced
-        // meanwhile. None: a change of the answer was not told (the
-        // premise of the kept answers).
+        // A change told since the stamp that could account for it: the kept answer may be one a change on another
+        // thread replaced meanwhile.
         let now = crate::descriptor::stage::seq();
         let told = match range {
             Some(range) => crate::descriptor::stage::met_since(stamp, range),
@@ -883,10 +836,8 @@ mod resolved_check {
     }
 }
 
-/// The temporaries of a bind, kept with the list's state so that a bind
-/// allocates none (a run's profile: heap allocation 6% of the recording
-/// threads' samples). Each is emptied where it is filled; what one holds
-/// between binds is never read.
+/// The temporaries of a bind, kept with the list's state so that a bind allocates none (a run's profile:
+/// heap allocation 6% of the recording threads' samples).
 #[derive(Default)]
 struct Scratch {
     /// A stage's user-data dwords ([`State::bind`]).
@@ -900,9 +851,8 @@ struct Scratch {
     constants: Vec<u32>,
     /// [`State::set_targets`]: the host's render target views.
     rtvs: Vec<D3D12_CPU_DESCRIPTOR_HANDLE>,
-    /// [`State::table_lists`]: the words of the stage's own lists, where
-    /// the stage reads each table's list, and the entries one table
-    /// selects.
+    /// [`State::table_lists`]: the words of the stage's own lists, where the stage reads each table's list, and
+    /// the entries one table selects.
     words: Vec<u32>,
     starts: Vec<Placed>,
     selected: Vec<u32>,
@@ -925,17 +875,13 @@ impl Scratch {
     }
 }
 
-/// Memory the list handed out for the CPU to write and the GPU to read at
-/// the same address, the list's until its reset: ours, from our heap, not
-/// title memory. A root view bound inside it shows the block's bytes as
-/// they are when the list is submitted, in the host list's upload memory;
-/// no copy of title memory is made for it.
+/// Memory the list handed out for the CPU to write and the GPU to read at the same address, the list's
+/// until its reset: ours, from our heap, not title memory.
 struct UploadBlock {
     start: u64,
     len: u64,
-    /// The block's bytes in the host list's upload memory: the buffer, the
-    /// offset there and the host GPU address. Made at the first bind, and
-    /// again after a cut (the part before keeps its own memory).
+    /// The block's bytes in the host list's upload memory: the buffer, the offset there and the host GPU
+    /// address.
     copy: Option<(ID3D12Resource, u64, u64)>,
 }
 
@@ -953,11 +899,8 @@ impl Drop for State {
 }
 
 impl State {
-    /// The list's submission has run (submissions are waited for): the
-    /// dynamic slots its lists and root views took, and what those slots
-    /// show, are given back, not kept until the title resets the list.
-    /// shortcut: a list the title runs a second time without a reset then
-    /// reads slots others may have taken (logged once).
+    /// The list's submission has run (submissions are waited for): the dynamic slots its lists and root views
+    /// took, and what those slots show, are given back, not kept until the title res
     pub(crate) fn tables_done(&mut self) {
         self.memo.clear();
         self.root_cache.clear();
@@ -1000,74 +943,14 @@ impl State {
 type TableSlot = u16;
 const _: () = assert!(crate::tablefill::INDEX <= TableSlot::MAX as u32);
 
-/// A view table's list of host view slots ([`State::table_lists`]): a word
-/// per slot of the table, the slot its entry's record names
-/// ([`State::list_entry`]) for an entry its layout names and the null slot
-/// for one it does not (the title does not write such a slot: it holds the
-/// page's earlier bytes). Built once at the first draw or dispatch
-/// that reads the table, from its description (`crate::tablefill`): a
-/// transient table is not written after its fill, so a later bind finds
-/// the list where it lies and reads nothing of the table.
-///
-/// The list stands in the part of the title's list it was built in
-/// ([`State::replay`]), in the host list it was built for (its words lie in
-/// that list's scratch memory and name the slots it holds), while the state
-/// is live as it was then ([`State::live`]: the staged slots it names stay
-/// what they show), for the view heap it names slots
-/// of, and for a persistent table while nothing wrote into the table
-/// (`crate::tablefill::writes`); otherwise it is built again.
-///
-/// The list's words are the table's: every stage that reads the table reads
-/// them (or its own copy of them with some entries replaced,
-/// [`State::stage_lists`]). Making an entry's memory readable is the
-/// reading stage's work, done for the entries that stage names or selects
-/// and no others (a table holds views its stages do not all read, and a
-/// view with no steady answer is made readable at every use); an entry
-/// named by its bytes' place has the list's read of the fed heap noted at
-/// the build, whoever reads it ([`bytes_word`]). So each entry keeps whether that work is
-/// owed ([`OWED`]): not done yet, or done with no steady answer (`readable`:
-/// unordered access through a copy whose writes do not stay, a view the
-/// title placed, a depth texture, unordered access to a texture), and how
-/// long the work done stands ([`Lasts`], at [`LASTS_SHIFT`]). A bind does
-/// it for the owed entries its stage reads, through the entry's view with
-/// nothing taken ([`State::read_entry`]), and reads nothing else; with no
-/// entry owed (`owed`), it reads no entry at all. Which those are it finds
-/// without a look at the table's other entries: the owed entries are bits
-/// by slot (`owing`), and so are the entries a stage names
-/// (`TablePlan::named_bits`).
-///
-/// What undoes that work is an event of the host list, told by the counts
-/// the state keeps: the list's bits of buffer views or of texture views
-/// emptied ([`Seen`]), after which the work of the entries that lasts
-/// until then ([`Lasts::Counts`]) is owed again; a write lock on a buffer
-/// object opened, after which the work of the entries of buffer objects'
-/// copies is ([`Lasts::Opening`]); and a staged view's slot that may have
-/// moved (`stage::moved`), after which the entries are taken again by the
-/// function that built them. An entry whose copy's card buffer is the
-/// layer's ([`Lasts::List`]) owes nothing more while the list stands: the
-/// host list holds the copy, which is all it needs of it.
-///
-/// A transient table is filled anew for nearly every draw, and most of a
-/// fill's records are those of the fill before at the same root slot (the
-/// title's flush fills a table whole when one of its slots was bound). So
-/// where the list of the fill before would stand but for the new fill, the
-/// new list is built from it ([`State::stand`]): an entry whose record's
-/// 32 bytes are the ones its word was found from keeps its word, its owed
-/// work and how long that lasts, exactly as in a list that stands. The
-/// others are found as a build finds them; so is a constant view whose
-/// place holds bytes taken when it was made (a copy on the card, scratch
-/// memory): only constants the card reads in place are carried, since a
-/// fill is at another point of the list than the fill before. A single
-/// slot of the list's own is taken again for the same record, as at a walk
-/// again. A list no word of which changed keeps its place too.
+/// A view table's list of host view slots ([`State::table_lists`]): a word per slot of the table, the slot
+/// its entry's record names ([`State::list_entry`]) for an entry its layout nam
 #[derive(Default)]
 struct Built {
     /// It holds a list.
     made: bool,
-    /// Where it stands: the part of the title's list, the host list
-    /// ([`HostList::id`]), the state's serial in the order of lists
-    /// ([`State::live`]), the view heap (`heap_key`), the persistent
-    /// table's writes (else 0).
+    /// Where it stands: the part of the title's list, the host list ([`HostList::id`]), the state's serial in
+    /// the order of lists ([`State::live`]), the view heap (`heap_key`), the persist
     part: u64,
     list: u64,
     live: u64,
@@ -1077,11 +960,8 @@ struct Built {
     counts: Counts,
     /// The table's size in slots.
     count: u32,
-    /// The entries its layout names, each its index in the table, its class
-    /// (`crate::tablefill::CLASS_SHIFT`), how long its work done stands
-    /// ([`Lasts`], at [`LASTS_SHIFT`]), whether its work is owed again at
-    /// its next use ([`OWED`]) and what its word is ([`Own`], at
-    /// [`OWN_SHIFT`]).
+    /// The entries its layout names, each its index in the table, its class (`crate::tablefill::CLASS_SHIFT`),
+    /// how long its work done stands ([`Lasts`], at [`LASTS_SHIFT`]), whether its w
     entries: Vec<u32>,
     /// How many of `entries` are [`OWED`], and which, a bit by the entry's
     /// slot of the table.
@@ -1092,22 +972,19 @@ struct Built {
     at: Vec<u16>,
     /// Whether any entry in `entries` currently uses [`Lasts::Buffer`].
     has_buf_lasts: bool,
+    has_tex_lasts: bool,
+    has_obj_lasts: bool,
     /// The list: a word per slot, at least one.
     words: Vec<u32>,
-    /// The slots whose word names bytes of the fed heap by their place
-    /// ([`bytes_word`]): a stage whose program takes one as a slot alone
-    /// reads a view of them at it, in a list of its own
-    /// ([`State::stage_lists`]).
+    /// The slots whose word names bytes of the fed heap by their place ([`bytes_word`]): a stage whose program
+    /// takes one as a slot alone reads a view of them at it, in a list of its own (
     bytes: Vec<TableSlot>,
     /// Where its words lie: the scratch chunk (its buffer, as a number) and
     /// the byte offset there.
     chunk: usize,
     offset: u64,
-    /// A transient table's, for a build from the list of the fill before
-    /// at this root slot ([`State::stand`]): whether a list stood here when
-    /// the fill now bound was bound ([`State::set_table`]), the layout the
-    /// list was built from, and by entry the 32 bytes of the record its
-    /// word was found from (none past the heap's end).
+    /// A transient table's, for a build from the list of the fill before at this root slot ([`State::stand`]):
+    /// whether a list stood here when the fill now bound was bound ([`State::set_ta
     prior: bool,
     layout: u64,
     records: Vec<Option<[u64; 4]>>,
@@ -1115,15 +992,13 @@ struct Built {
     /// reads them (kept for their room).
     before: Vec<u32>,
     before_bytes: Vec<TableSlot>,
-    /// During the bind that built the list from the list before: the
-    /// entries the build found anew, a bit by the entry's slot of the table
-    /// (their work was done by the build; the carried ones' is owed work).
+    /// During the bind that built the list from the list before: the entries the build found anew, a bit by the
+    /// entry's slot of the table (their work was done by the build; the carried on
     found: Vec<u64>,
 }
 
-/// The counts a list's entries were walked under ([`Built`]):
-/// `stage::moved`, and [`Seen`]'s of the bits of buffer views, of texture
-/// views and of buffer objects' views emptied.
+/// The counts a list's entries were walked under ([`Built`]): `stage::moved`, and [`Seen`]'s of the bits of
+/// buffer views, of texture views and of buffer objects' views emptied.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Counts {
     moved: u64,
@@ -1132,9 +1007,8 @@ struct Counts {
     objects: u64,
 }
 
-/// The entries of a table a stage reads: those it names (`TablePlan::named`,
-/// by entry, and as bits) and those a bind selects beside them (by a root
-/// constant, or moved halves through), in order.
+/// The entries of a table a stage reads: those it names (`TablePlan::named`, by entry, and as bits) and
+/// those a bind selects beside them (by a root constant, or moved halves through)
 #[derive(Clone, Copy)]
 struct Reads<'a> {
     named: &'a [Option<ResourceType>],
@@ -1152,9 +1026,8 @@ impl Reads<'_> {
     }
 }
 
-/// The view table a root parameter has, as the title last bound it there:
-/// its address, what describes it, and its list if it is a transient table
-/// (a persistent table's is the state's, [`State::persistent`]).
+/// The view table a root parameter has, as the title last bound it there: its address, what describes it,
+/// and its list if it is a transient table (a persistent table's is the state's
 #[derive(Default)]
 struct SlotTable {
     table: u64,
@@ -1183,6 +1056,8 @@ impl Built {
         self.prior = false;
         self.owed = 0;
         self.has_buf_lasts = false;
+        self.has_tex_lasts = false;
+        self.has_obj_lasts = false;
         reuse_built_vec(&mut self.entries);
         reuse_built_vec(&mut self.owing);
         reuse_built_vec(&mut self.at);
@@ -1203,12 +1078,8 @@ impl SlotTable {
     }
 }
 
-/// What an entry's word in a list is, for a walk again of the list
-/// ([`State::list_entry`]): a staged view's slot or the null slot, found
-/// again at every walk; or the list's own, which stands: a single slot
-/// with a view of the entry's record made in it, a single slot with the
-/// null view made for a view staging refused, the place of a constant
-/// view's constants or of a view's bytes ([`bytes_word`]).
+/// What an entry's word in a list is, for a walk again of the list ([`State::list_entry`]): a staged view's
+/// slot or the null slot, found again at every walk; or the list's own, which
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 enum Own {
@@ -1225,13 +1096,8 @@ const OWED: u32 = 1 << 29;
 /// In an entry of [`Built::entries`]: where its [`Lasts`] is (two bits).
 const LASTS_SHIFT: u32 = 27;
 
-/// How long the work of making an entry's memory readable stands in its
-/// list ([`Built`], [`Seen`]): until the list's bits of the view's kind are
-/// emptied (a mirrored copy, a texture); until a write
-/// lock on a buffer object opens (a buffer object's copy, whose read under
-/// an open lock the list must note, `crate::bufobj::opened`); while the
-/// list stands (a copy whose card buffer is the layer's, held by the list;
-/// a constant view's place; the null slot).
+/// How long the work of making an entry's memory readable stands in its list ([`Built`], [`Seen`]): until
+/// the list's bits of the view's kind are emptied (a mirrored copy, a texture)
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 enum Lasts {
@@ -1264,9 +1130,8 @@ impl Own {
     }
 }
 
-/// An entry of a list ([`State::list_entry`]): its word, whether its
-/// memory's work is owed again at its next use, how long the work done
-/// stands, and what the word is.
+/// An entry of a list ([`State::list_entry`]): its word, whether its memory's work is owed again at its
+/// next use, how long the work done stands, and what the word is.
 struct Entry {
     word: u32,
     owed: bool,
@@ -1282,10 +1147,8 @@ enum At {
     Persistent(u32),
 }
 
-/// Where a stage's bind reads a table's list ([`State::table_lists`]): the
-/// root parameter, the list's words (the table's, or the stage's own: the
-/// table's with unsigned twins in place, or longer than the table), and
-/// where they lie.
+/// Where a stage's bind reads a table's list ([`State::table_lists`]): the root parameter, the list's words
+/// (the table's, or the stage's own: the table's with unsigned twins in place
 struct Placed {
     slot: u8,
     source: Source,
@@ -1301,21 +1164,8 @@ enum Source {
     Own(usize),
 }
 
-/// The staged slots (`crate::descriptor::stage::numbered`) a draw state's
-/// tables named in its host list, a bit each: named (the state's lists
-/// named the slot since it was made live, [`State::live`]), and made
-/// readable with nothing left to do at a later use in the list
-/// ([`Steady`]). A slot named is the same view, of the same copy, while the
-/// state stays live, so the bits are emptied when it is made live again (a
-/// new serial); the made-readable bits also at another host list (a
-/// reset, a cut). Within the list: the bits of a copy whose card buffer is
-/// the layer's (`owned_read`, `owned_write`) stand, as the list holds the
-/// copy; those of a buffer object's copy (`object_read`) are emptied when
-/// a write lock on an object has opened since (`crate::bufobj::opened`,
-/// looked at before a bind's first entry); those of the other buffer
-/// views when the list's refreshes are emptied (a title copy,
-/// `HostList::refresh_key`); the textures' when a texture of the list goes
-/// from another use to one that writes it (`HostList::texture_writes`).
+/// The staged slots (`crate::descriptor::stage::numbered`) a draw state's tables named in its host list, a
+/// bit each: named (the state's lists named the slot since it was made live, [`
 #[derive(Default)]
 struct Seen {
     /// The state's serial in the order of lists the bits stand under.
@@ -1331,31 +1181,21 @@ struct Seen {
     read: Bits,
     write: Bits,
     texture: Bits,
-    /// Buffer views of a copy whose card buffer is the layer's, held by the
-    /// list: ready for a read, for any use (the fed heap's, whose shader
-    /// writes stay in it).
+    /// Buffer views of a copy whose card buffer is the layer's, held by the list: ready for a read, for any use
+    /// (the fed heap's, whose shader writes stay in it).
     owned_read: Bits,
     owned_write: Bits,
     /// Buffer views of a buffer object's copy ready for a read.
     object_read: Bits,
-    /// How often the buffer views' bits (`read`, `write`), the texture
-    /// views' (`texture`) and the buffer objects' (`object_read`) were
-    /// emptied, each with `named` too: while one stands, every bit of its
-    /// kind set since stays set ([`Counts`]).
+    /// How often the buffer views' bits (`read`, `write`), the texture views' (`texture`) and the buffer
+    /// objects' (`object_read`) were emptied, each with `named` too: while one stands, ev
     buffers_emptied: u64,
     textures_emptied: u64,
     objects_emptied: u64,
 }
 
-/// What a later use of a view made readable needs in the same list
-/// (`readable`'s answer): nothing until the list's refreshes are emptied, for
-/// a read ([`Steady::Read`]) or any use ([`Steady::Any`]: a view of
-/// nothing); nothing while the
-/// list stands, for a read or (`writes`: the fed heap's) any use
-/// ([`Steady::Held`]: a copy whose card buffer is the layer's, which the
-/// list holds); nothing until a write lock on a buffer object opens, for a
-/// read ([`Steady::Object`]); nothing until a texture of the list is
-/// written, for a read ([`Steady::Texture`]).
+/// What a later use of a view made readable needs in the same list (`readable`'s answer): nothing until the
+/// list's refreshes are emptied, for a read ([`Steady::Read`]) or any use ([`S
 #[derive(Clone, Copy)]
 enum Steady {
     Read,
@@ -1412,9 +1252,8 @@ impl Seen {
         }
     }
 
-    /// Whether slot `n`'s view was made readable for a use of `kind` in
-    /// `list`, with nothing left to do now, and how long that stands;
-    /// `texture`: it views a texture.
+    /// Whether slot `n`'s view was made readable for a use of `kind` in `list`, with nothing left to do now,
+    /// and how long that stands; `texture`: it views a texture.
     fn ready(&mut self, list: &HostList, n: usize, kind: ResourceType, texture: bool) -> Option<Lasts> {
         if texture {
             (kind == ResourceType::Srv && {
@@ -1498,11 +1337,8 @@ impl Seen {
     }
 }
 
-/// A staged entry of a list, for the report's counts (diagnostics builds):
-/// its slot answered by the kept views' table, by the slot its record
-/// carried, by the fallback (the binding thread's views of per-frame
-/// memory, the views of placed memory kept by address), made now; the
-/// list's first sight of the slot, a later one.
+/// A staged entry of a list, for the report's counts (diagnostics builds): its slot answered by the kept
+/// views' table, by the slot its record carried, by the fallback (the binding thr
 #[derive(Clone, Copy)]
 enum Sight {
     Table,
@@ -1556,26 +1392,14 @@ const SINGLES_AT_ONCE: u32 = 16;
 /// from a root constant) is not written.
 const LIST_MOST: u32 = 1 << 14;
 
-/// How many of the entries of `table`, a handle that lies in `heap`
-/// ([`crate::descriptor::Heap::index`]), lie in the heap: the first so
-/// many. Entry k, at `table` + 32·k, is at or past the heap's start as
-/// `table` is, so it lies in the heap exactly when it is below the heap's
-/// end ([`crate::descriptor::Heap::end`]): when k < ceil((end − table) / 32).
-/// Found once for a table, so that no entry's test divides; past these, an
-/// entry has no record (`State::list_entry` names the null slot).
+/// How many of the entries of `table`, a handle that lies in `heap` ([`crate::descriptor::Heap::index`]),
+/// lie in the heap: the first so many.
 fn entries_in(heap: &crate::descriptor::Heap, table: u64) -> u32 {
     u32::try_from(heap.end().saturating_sub(table).div_ceil(32)).unwrap_or(u32::MAX)
 }
 
-/// A table's constant view of `size` bytes at `address` inside a piece
-/// (`crate::pieces`), not on 256 bytes of its buffer: where no program was
-/// declared to write the piece, its bytes are its system copy's, read into
-/// the list's scratch memory now, and the view reads them there. A piece's
-/// system copy is final while the piece lives (a placed buffer's from its
-/// place to its release; a vertex copy is not filled again after a bind).
-/// None where a program was declared to write it (the card's bytes are not
-/// the system copy's) or with no scratch memory: the copy on the card is
-/// kept.
+/// A table's constant view of `size` bytes at `address` inside a piece (`crate::pieces`), not on 256 bytes
+/// of its buffer: where no program was declared to write the piece, its bytes a
 fn piece_constants(list: &HostList, address: u64, size: u32) -> Option<Constants> {
     let Some(from) = crate::pieces::readable_unwritten(address, u64::from(size), crate::pieces::Reader::Constants) else {
         crate::host::CARD_CONSTANTS[10].fetch_add(1, Ordering::Relaxed);
@@ -1605,13 +1429,8 @@ enum Constants {
     At(ID3D12Resource, u64),
 }
 
-/// Where a table's constant view of `size` bytes at `address` reads its
-/// constants for a draw of `list`: in the heap view of `host`, the title's
-/// graphics heap fed in the card's memory; the copy on the card where
-/// flights write them; the host copy of memory the GPU owns (inside a
-/// piece, off 256 bytes: the list's scratch memory, filled now from the
-/// piece's system copy); else the list's scratch memory, filled
-/// when it is submitted (none without scratch memory).
+/// Where a table's constant view of `size` bytes at `address` reads its constants for a draw of `list`: in
+/// the heap view of `host`, the title's graphics heap fed in the card's memory
 fn table_constants(
     list: &HostList,
     host: &crate::descriptor::host::HostHeap,
@@ -1621,11 +1440,7 @@ fn table_constants(
 ) -> Option<Constants> {
     #[cfg(feature = "diagnostics")]
     use crate::descriptor::host::drawstat;
-    // Fed in the card's memory (`crate::heapfeed`): read where it is, at its
-    // offset in the heap view. Its bytes are complete before the list is
-    // closed (announced before, and the list's submission goes behind their
-    // copies). The ask for its refresh moves no bytes: the submission reads
-    // it as the list's read of that memory.
+    // Fed in the card's memory (`crate::heapfeed`): read where it is, at its offset in the heap view.
     if crate::heapfeed::holds(address, u64::from(size))
         && let Some(shadow) = memo.find_ref(address, u64::from(size), Asker::Constants)
         && shadow.fed()
@@ -1637,9 +1452,8 @@ fn table_constants(
             drawstat::add(drawstat::CONSTANTS_OFF_256, u64::from(!address.is_multiple_of(256)));
             return Some(Constants::InHeap(units));
         }
-        // No heap view: on 256 bytes with the view's room, bound in the card
-        // buffer where it is, as a root view is; else filled from title
-        // memory below.
+        // No heap view: on 256 bytes with the view's room, bound in the card buffer where it is, as a root view
+        // is; else filled from title memory below.
         if shadow.room(address) >= u64::from(size).next_multiple_of(256)
             && let Some(offset) = shadow.offset_in(address).filter(|at| at.is_multiple_of(256))
         {
@@ -1649,14 +1463,8 @@ fn table_constants(
         #[cfg(feature = "diagnostics")]
         drawstat::add(drawstat::CONSTANTS_NOT_VIEWED, 1);
     }
-    // Memory whose bytes are in a buffer on the card (what flights' shaders
-    // write, or memory the GPU owns): read there. On 256 bytes with the
-    // view's room they are read where they are, as the console reads them
-    // and as a root view is (`root_view`): the title's barriers order the
-    // read behind the write. Elsewhere the bytes are copied on the card
-    // into the list's constants buffer, a copy between two transitions
-    // behind a wait for every earlier store; or, inside a piece no program
-    // writes, read on the CPU from its system copy.
+    // Memory whose bytes are in a buffer on the card (what flights' shaders write, or memory the GPU owns):
+    // read there.
     let on_card = |shadow: &std::sync::Arc<crate::shadow::Shadow>, which: usize| {
         shadow.refresh(list, address, u64::from(size), Ask::sized(Who::TableCbv, u64::from(size)));
         let gpu = shadow.gpu(address);
@@ -1664,9 +1472,8 @@ fn table_constants(
             if address.is_multiple_of(256) {
                 crate::host::CARD_CONSTANTS[7].fetch_add(1, Ordering::Relaxed);
             }
-            // Inside a piece: its system copy's bytes, read on the CPU with
-            // no copy on the card where no program writes the piece
-            // ([`piece_constants`]).
+            // Inside a piece: its system copy's bytes, read on the CPU with no copy on the card where no program
+            // writes the piece ([`piece_constants`]).
             if shadow.pieces_buffer() {
                 crate::host::CARD_CONSTANTS[8].fetch_add(1, Ordering::Relaxed);
                 if let Some(at) = piece_constants(list, address, size) {
@@ -1765,12 +1572,10 @@ pub(crate) fn dropped_now() -> u64 {
     DROPPED.load(Ordering::Relaxed)
 }
 /// A root SRV's dynamic slot in a list, and the host copy it shows.
-type RootSlot = (u32, Option<std::sync::Arc<crate::shadow::Shadow>>);
+type RootSlot = (u32, Option<std::sync::Arc<crate::shadow::Shadow>>, u64, bool);
 
-/// Buffer views of the heap whose slot showed another host buffer than
-/// the copy the pass brought up to date for them, since the start
-/// (diagnostics; for the memory line). It stays 0 while the pass and the
-/// slots agree.
+/// Buffer views of the heap whose slot showed another host buffer than the copy the pass brought up to date
+/// for them, since the start (diagnostics; for the memory line).
 #[cfg(feature = "diagnostics")]
 pub(crate) static HEAP_VIEWS_ELSEWHERE: AtomicU64 = AtomicU64::new(0);
 /// Draws that recorded their vertex buffers or index buffer on the host
@@ -1795,17 +1600,11 @@ pub(crate) static HEAP_BUFFER_PASSES: AtomicU64 = AtomicU64::new(0);
 pub(crate) static HEAP_BUFFER_MICROS: AtomicU64 = AtomicU64::new(0);
 /// Buffer views the pass looked at, and the host copies it refreshed.
 pub(crate) static HEAP_PASS_VIEWS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
-/// Of the views looked at, by what named them: the slot was written; a
-/// release ended its view; the host copies of its memory changed; a pass
-/// over every slot (a heap's first, or after more releases or changes than
-/// their logs keep); in a diagnostics build, the sweep's share
-/// (`SWEEP_PASSES`).
+/// Of the views looked at, by what named them: the slot was written; a release ended its view; the host
+/// copies of its memory changed; a pass over every slot (a heap's first, or after
 pub(crate) static HEAP_PASS_WHY: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
-/// What the sweep's looks found that none of the events had named
-/// ([`Picks::unheard`]): a view that had ended; a view whose memory has no
-/// copy any more; a copy where there was none; another copy; another range
-/// of the same copy. While these stay 0 the events name every slot whose
-/// answer changes, and the sweep finds nothing.
+/// What the sweep's looks found that none of the events had named ([`Picks::unheard`]): a view that had
+/// ended; a view whose memory has no copy any more; a copy where there was none; a
 #[cfg(feature = "diagnostics")]
 pub(crate) static HEAP_SWEEP_FOUND: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 /// Passes in which the sweep comes round to every buffer view of the heap
@@ -1826,9 +1625,8 @@ struct Picked {
     entry: Option<u32>,
 }
 
-/// The pass's slots of one host heap, with what names the ones to look at
-/// again: a release by the entry of the view it ends, a change of host
-/// copies by the memory it is told for.
+/// The pass's slots of one host heap, with what names the ones to look at again: a release by the entry of
+/// the view it ends, a change of host copies by the memory it is told for.
 #[derive(Default)]
 struct Picks {
     passes: u64,
@@ -1844,30 +1642,21 @@ struct Picks {
     by_entry: std::collections::BTreeSet<(u32, u32)>,
     /// The slots of each watched range.
     by_watch: crate::host::FastMap<(u64, u64), std::collections::BTreeSet<u32>>,
-    /// Per host copy that slots' views read (by the copy's address): what
-    /// they read of it ([`Span`]). Kept as slots are taken and put: a pass
-    /// refreshes each copy over the span its views cover, and working the
-    /// spans out from every slot at every pass was most of the pass (some
-    /// 80,000 slots for 6,400 copies, each hashed into a map made anew).
+    /// Per host copy that slots' views read (by the copy's address): what they read of it ([`Span`]).
     spans: crate::host::FastMap<usize, Span>,
     /// The slots whose view reads a copy.
     views: u32,
 }
 
-/// The views of [`Picks`]' slots that read one host copy: where they begin
-/// and end in title memory, each with the number of views there. The span
-/// they cover is from the lowest beginning to the highest end.
+/// The views of [`Picks`]' slots that read one host copy: where they begin and end in title memory, each
+/// with the number of views there.
 struct Span {
     shadow: std::sync::Arc<crate::shadow::Shadow>,
     from: std::collections::BTreeMap<u64, u32>,
     to: std::collections::BTreeMap<u64, u32>,
 }
 
-/// Per host view heap: what each slot's buffer view reads, kept from pass to
-/// pass ([`Picks`]). A heap's entry is dropped with the heap
-/// ([`forget_heap`]). Without that, entries for destroyed heaps outlive them
-/// for the run, and a recycled `HostHeap` address would reuse stale passes,
-/// slots, spans and copies — the stale state is the worse half of the bug.
+/// Per host view heap: what each slot's buffer view reads, kept from pass to pass ([`Picks`]).
 static HEAP_PICKS: std::sync::Mutex<Option<std::collections::HashMap<usize, Picks>>> =
     std::sync::Mutex::new(None);
 
@@ -1879,9 +1668,8 @@ pub(crate) fn forget_heap(host: &crate::descriptor::host::HostHeap) {
 
 /// [`forget_heap`] by the address `heap_buffers` keys `Picks` by.
 fn forget_heap_at(host_ptr: usize) {
-    // Take the entry out under the lock and drop it after: a large view
-    // heap's `Picks` holds tens of thousands of entries and `Arc<Shadow>`s,
-    // and every recording thread passes through this mutex.
+    // Take the entry out under the lock and drop it after: a large view heap's `Picks` holds tens of thousands
+    // of entries and `Arc<Shadow>`s, and every recording thread passes through th
     let gone = HEAP_PICKS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -1940,9 +1728,8 @@ impl Picks {
         self.slots.insert(slot, picked);
     }
 
-    /// What a look at a slot no event named found changed, as an index of
-    /// [`HEAP_SWEEP_FOUND`]: `before` and `now` what was kept of the slot
-    /// and what is, `alive` whether its record names a view now.
+    /// What a look at a slot no event named found changed, as an index of [`HEAP_SWEEP_FOUND`]: `before` and
+    /// `now` what was kept of the slot and what is, `alive` whether its record names
     #[cfg(feature = "diagnostics")]
     fn unheard(before: Option<&Picked>, alive: bool, now: Option<&Picked>) -> Option<usize> {
         let had = before.and_then(|p| p.copy.as_ref());
@@ -1996,16 +1783,8 @@ pub(crate) fn dispatched() -> u64 {
     DISPATCHED.load(Ordering::Relaxed)
 }
 
-/// The host address of a root constant buffer view: its buffer's host
-/// copy, or for a constant buffer not 256-byte aligned there (the console
-/// needs 16) a copy in upload memory.
-/// shortcut: a root view has no size; constant buffers are taken as 64 KiB
-/// (cut at their buffer's end).
-///
-/// `size`: what the engine's setter stored for the view (0: nothing).
-/// Returns `(gpu, cacheable, only_held)` where `cacheable` is true only when
-/// resolved via a 256-byte-aligned host shadow copy (`Shadow`), and `only_held`
-/// indicates a copy unaffected by mid-list `refresh_epoch` bumps.
+/// The host address of a root constant buffer view: its buffer's host copy, or for a constant buffer not
+/// 256-byte aligned there (the console needs 16) a copy in upload memory.
 fn root_view_cached(list: &HostList, memo: &mut Memo, address: u64, size: u64) -> Option<(u64, bool, bool)> {
     if crate::shadow::in_null_page(address) {
         return crate::shadow::zeros().map(|gpu| (gpu, false, false));
@@ -2031,12 +1810,8 @@ fn root_view_cached(list: &HostList, memo: &mut Memo, address: u64, size: u64) -
     Some((gpu, false, false))
 }
 
-/// The user-data dword `USER_VIEW_BIAS` of the root view at `slot` of
-/// `roots`: the bytes it begins past 16 in the host copy `find` gives for
-/// its address (`State::root_uav`, `State::root_srv`), or in a block
-/// of `blocks` the list handed out (on 16 bytes in title memory and in the
-/// list's upload memory alike).
-/// shortcut: found again here, not taken from the list's slot.
+/// The user-data dword `USER_VIEW_BIAS` of the root view at `slot` of `roots`: the bytes it begins past 16
+/// in the host copy `find` gives for its address (`State::root_uav`, `State::ro
 fn view_bias<'a>(
     roots: &[Root],
     blocks: &[UploadBlock],
@@ -2052,11 +1827,8 @@ fn view_bias<'a>(
     find(address).map_or(0, |s| ((s.gpu(address) - s.buffer_gpu()) & 15) as u32)
 }
 
-/// Brings a root shader resource view at `address` in `shadow` up to date
-/// for a draw: with a `size` from the engine's setter (`crate::rootsize`)
-/// that many bytes, copied whole at submission with nothing asked of the
-/// guards (`Shadow::refresh_exact`); without one `len` bytes from there,
-/// as root views always were. Counted either way (diagnostics).
+/// Brings a root shader resource view at `address` in `shadow` up to date for a draw: with a `size` from
+/// the engine's setter (`crate::rootsize`) that many bytes, copied whole at submi
 fn refresh_root_srv(list: &HostList, shadow: &std::sync::Arc<crate::shadow::Shadow>, address: u64, size: u64, len: u64) {
     let left = shadow.left(address);
     if size != 0 {
@@ -2074,9 +1846,8 @@ fn refresh_root_srv(list: &HostList, shadow: &std::sync::Arc<crate::shadow::Shad
     shadow.refresh(list, address, len, Ask::sizeless(Who::RootSrv));
 }
 
-/// Binds host address `gpu` as the root SRV at `param`, or with none the
-/// buffer of zeros (`crate::shadow::zeros`): what a null view reads. False
-/// if there is nothing to bind.
+/// Binds host address `gpu` as the root SRV at `param`, or with none the buffer of zeros
+/// (`crate::shadow::zeros`): what a null view reads.
 fn root_srv_at(sent: &mut Sent, list: &HostList, gpu: Option<u64>, param: u32, compute: bool) -> bool {
     let Some(gpu) = gpu.or_else(crate::shadow::zeros) else {
         return false;
@@ -2109,21 +1880,8 @@ struct Had {
     words: Vec<u32>,
 }
 
-/// The root arguments the host list has, by bind point (graphics, compute)
-/// and root parameter, as the binds sent them under the root signature set
-/// there ([`State::host_roots`]): a bind sends an argument only if it is
-/// another than the list has. A list keeps its root arguments from draw to
-/// draw while the root signature stays, and vkd3d-proton does not compare
-/// them: every set marks its parameter dirty, and the next draw sends the
-/// driver what is dirty (the constants, the tables' offsets, the root
-/// descriptors), equal or not.
-///
-/// Known from the root signature's set on ([`Sent::begin`]). Whatever else
-/// sets root arguments on the list, a pass of the layer's, sets its own
-/// root signature for them, after which the next bind sets the pipeline's
-/// again (`State::host_compute_lost`, `State::set_again`). A dword written
-/// alone into a block of constants leaves the block not known
-/// ([`Sent::forget`]).
+/// The root arguments the host list has, by bind point (graphics, compute) and root parameter, as the binds
+/// sent them under the root signature set there ([`State::host_roots`]): a bin
 #[derive(Default)]
 struct Sent {
     had: [Vec<Had>; 2],
@@ -2150,13 +1908,8 @@ impl Sent {
         &mut had[param as usize]
     }
 
-    /// Sets the view at address `value`, or the table at handle `value`, at
-    /// root parameter `param`, unless the list has it there.
-    ///
-    /// # Safety
-    /// An open list with the root signature of `param` set; the address is
-    /// in memory that lives until the list has run, the handle in the bound
-    /// heap.
+    /// Sets the view at address `value`, or the table at handle `value`, at root parameter `param`, unless the
+    /// list has it there.
     unsafe fn set(&mut self, list: &HostList, compute: bool, param: u32, kind: Arg, value: u64) {
         use crate::tablefill::{N, add};
         let table = kind == Arg::Table;
@@ -2204,12 +1957,7 @@ impl Sent {
         range
     }
 
-    /// Sets the constants `values`, the whole of root parameter `param`,
-    /// unless the list has them there.
-    ///
-    /// # Safety
-    /// An open list with the root signature of `param` set; `values` covers
-    /// the parameter.
+    /// Sets the constants `values`, the whole of root parameter `param`, unless the list has them there.
     unsafe fn constants(&mut self, list: &HostList, compute: bool, param: u32, values: &[u32]) {
         use crate::tablefill::{N, add};
         let range = self.update_constants(compute, param, values);
@@ -2331,17 +2079,14 @@ macro_rules! once {
     }};
 }
 
-/// The scratch (or vertex-range) size `rects * factor * stride`, refusing
-/// overflow instead of wrapping: a wrapped size would hand the GPU a tiny
-/// buffer for a huge draw.
+/// The scratch (or vertex-range) size `rects * factor * stride`, refusing overflow instead of wrapping: a
+/// wrapped size would hand the GPU a tiny buffer for a huge draw.
 fn rects_scratch_len(rects: u64, factor: u64, stride: u64) -> Option<u64> {
     rects.checked_mul(factor)?.checked_mul(stride)
 }
 
-/// Whether the vertex range `[first, first + count)` fits a buffer of `size`
-/// bytes at `stride` bytes per vertex. The sum is taken in u64: added in u32,
-/// `first + count` wraps, and a wrapped range would hand the GPU a tiny
-/// vertex span for a huge draw.
+/// Whether the vertex range `[first, first + count)` fits a buffer of `size` bytes at `stride` bytes per
+/// vertex.
 fn vertices_fit(first: u32, count: u32, stride: u64, size: u64) -> bool {
     let last = u64::from(first) + u64::from(count);
     match last.checked_mul(stride) {
@@ -2372,12 +2117,8 @@ impl State {
         self.pipeline = pipeline as usize;
     }
 
-    /// What dropping it and taking `State::default()` did, keeping the
-    /// containers' capacity (`crate::host::Reuse`): the dynamic slots given
-    /// back first, as [`Drop`] does, then each field in the order of its
-    /// declaration, the order they were dropped in (what the slots showed,
-    /// `held`, the state's place in the order of lists and the root slots'
-    /// copies, goes after the slots).
+    /// What dropping it and taking `State::default()` did, keeping the containers' capacity
+    /// (`crate::host::Reuse`): the dynamic slots given back first, as [`Drop`] does, then each field i
     pub(crate) fn clear(&mut self) {
         use crate::host::Reuse;
         let State {
@@ -2622,12 +2363,8 @@ impl State {
         self.quad_classed = None;
     }
 
-    /// The title's quad sample mask (slot 142, vt+0x470): sixteen bits of
-    /// sample enables for each pixel of a 2 x 2 quad, from the low bits up the
-    /// pixels at (x even, y even), (x odd, y even), (x even, y odd) and (x odd,
-    /// y odd) of the window. In place of the pipeline's sample mask until the
-    /// next pipeline set. (The order of the four is inferred from the
-    /// hardware's layout of these masks, not read in code.)
+    /// The title's quad sample mask (slot 142, vt+0x470): sixteen bits of sample enables for each pixel of a 2
+    /// x 2 quad, from the low bits up the pixels at (x even, y even), (x odd, y eve
     pub(crate) fn set_quad_mask(&mut self, mask: u64) {
         self.quad_mask = Some(mask);
         self.quad_classed = None;
@@ -2671,9 +2408,8 @@ impl State {
         Quad::Pixels(pixels, fields.iter().any(|&f| f != 0 && f != all))
     }
 
-    /// A draw with the bound pipeline whose quad sample mask enables no pixel
-    /// and whose first stage stores nothing: it is not recorded (no pixel of
-    /// it exists, and its vertices leave nothing behind).
+    /// A draw with the bound pipeline whose quad sample mask enables no pixel and whose first stage stores
+    /// nothing: it is not recorded (no pixel of it exists, and its vertices leave nothi
     fn masked_out(&mut self) -> bool {
         if self.quad_mask.is_none() {
             return false;
@@ -2691,11 +2427,8 @@ impl State {
         out
     }
 
-    /// The host pipeline a draw with `p`, the bound pipeline's, runs with:
-    /// its quad mask variant (`crate::pipeline::quad_pipeline`) when the quad
-    /// sample mask leaves out pixels of the quad, with their bits for its
-    /// pixel stage; `p` itself otherwise, and while the variant is being made
-    /// or when it cannot be (drawn whole, as without the mask).
+    /// The host pipeline a draw with `p`, the bound pipeline's, runs with: its quad mask variant
+    /// (`crate::pipeline::quad_pipeline`) when the quad sample mask leaves out pixels of the quad
     fn quad_pipeline<'p>(&mut self, p: &'p HostPipeline) -> &'p HostPipeline {
         #[cfg(feature = "diagnostics")]
         if self.quad_mask.is_some() {
@@ -2758,15 +2491,8 @@ impl State {
         }
     }
 
-    /// The title binds the view table at `handle` at root parameter `slot`:
-    /// the slot takes what describes it (`crate::tablefill`). A table the
-    /// thread has just filled is a new table with that fill's layout,
-    /// whatever the slot had. With no fill before it, the address the slot
-    /// had last is the table it had (the title binds a table again with no
-    /// fill only within the list it filled it in) and nothing changes;
-    /// another address is a persistent table's or nothing described it,
-    /// and a slot nothing described asks again at its next bind (the
-    /// persistent tables are read once the title has made them).
+    /// The title binds the view table at `handle` at root parameter `slot`: the slot takes what describes it
+    /// (`crate::tablefill`).
     pub(crate) fn set_table(&mut self, compute: bool, slot: u32, handle: u64) {
         let slots = &mut self.table_slots[usize::from(compute)];
         let s = slot as usize;
@@ -2959,12 +2685,8 @@ impl State {
         for record in &self.target_views {
             let Some(texture) = crate::resource::host_resource(record.resource) else {
                 self.host_target_ptrs.push(0);
-                // A typed null view (or a target without a host copy) still
-                // takes its slot: left out, the next live target would move
-                // into it and the pixel shader's outputs reach the wrong
-                // targets.
-                // shortcut: a view without a description or a format has no
-                // null view to stand for it and is left out, as before.
+                // A typed null view (or a target without a host copy) still takes its slot: left out, the next live target
+                // would move into it and the pixel shader's outputs reach the wrong targets.
                 let null = record
                     .desc()
                     .filter(|d| d.Format.0 != 0 && d.ViewDimension.0 != 0);
@@ -3006,9 +2728,8 @@ impl State {
         self.scratch.rtvs = rtvs;
     }
 
-    /// The bound targets for a zone's name (`crate::cardzones`): the size
-    /// of the first one's texture (the depth texture's with none), and how
-    /// many there are.
+    /// The bound targets for a zone's name (`crate::cardzones`): the size of the first one's texture (the depth
+    /// texture's with none), and how many there are.
     fn targets_name(&self) -> std::borrow::Cow<'static, str> {
         let first = self.targets.first().copied().or((self.depth != 0).then_some(self.depth));
         let Some(texture) = first.and_then(|t| crate::resource::host_resource(t as crate::object::This)) else {
@@ -3097,15 +2818,8 @@ impl State {
         self.host_roots[1] = 0;
     }
 
-    /// `list` is a new host list that continues the title's list (it was
-    /// cut at a wait for a memory value, `crate::list::cut`): a new host
-    /// list has nothing set, so what the title set so far is set again.
-    /// The pipeline, the root signatures and the heaps are set by the next
-    /// draw or dispatch (`bind`, which is told here that the host list has
-    /// none); root arguments, vertex and index buffers are set by every
-    /// draw anyway. The dynamic descriptor slots and the lists that name
-    /// them stay: the parts before the cut have not run yet, and they are
-    /// given back when the title's list has run or is reset.
+    /// `list` is a new host list that continues the title's list (it was cut at a wait for a memory value,
+    /// `crate::list::cut`): a new host list has nothing set, so what the title set so f
     pub(crate) fn replay(&mut self, list: &HostList) {
         crate::cardzones::own(list, crate::cardzones::START);
         self.part += 1;
@@ -3115,10 +2829,8 @@ impl State {
         self.set_again(list);
     }
 
-    /// Something not of ours recorded into `list` and left it in a state of
-    /// its own (NGX, `crate::dlss`): as for a new list ([`Self::replay`]),
-    /// the next draw or dispatch sets the heaps, root signatures and
-    /// pipeline, and the fixed-function state the title set is set again.
+    /// Something not of ours recorded into `list` and left it in a state of its own (NGX, `crate::dlss`): as
+    /// for a new list ([`Self::replay`]), the next draw or dispatch sets the heaps, r
     pub(crate) fn after_foreign(&mut self, list: &HostList) {
         self.set_again(list);
     }
@@ -3147,8 +2859,6 @@ impl State {
         if self.targets_set {
             self.targets_viewed(list);
         } else {
-            // The title set none: none of ours stays set (the depth target
-            // of the pass that draws a twin into its depth plane).
             // SAFETY: an open list.
             unsafe { list.list.OMSetRenderTargets(0, None, false, None) };
         }
@@ -3258,9 +2968,8 @@ impl State {
             once!(kind, "host value: a shader reads one this build does not know, it reads 0");
             return 0;
         }
-        // The title address of the buffer view at that dword of the table,
-        // or of the ray-tracing structure a view names (the passes that walk
-        // structures read the view's address dwords as numbers).
+        // The title address of the buffer view at that dword of the table, or of the ray-tracing structure a view
+        // names (the passes that walk structures read the view's address dwords as num
         let view = match self.roots_ref(compute).get(usize::from(slot)) {
             Some(&Root::Table(table)) => crate::descriptor::view(table + u64::from(dword) * 4),
             _ => None,
@@ -3283,9 +2992,8 @@ impl State {
         }
     }
 
-    /// For a shader that reads title memory by address
-    /// ([`crate::memory`]): its directory, fault notes and view slots,
-    /// with the pages of the root views the list has set made ready.
+    /// For a shader that reads title memory by address ([`crate::memory`]): its directory, fault notes and view
+    /// slots, with the pages of the root views the list has set made ready.
     fn memory_ready(
         &mut self,
         list: &HostList,
@@ -3372,13 +3080,8 @@ impl State {
         true
     }
 
-    /// The vertex buffers the pipeline's input layout reads (`slots`) and,
-    /// for an indexed draw, the index buffer, on the host list, each brought
-    /// up to date when the list is submitted. Recorded where the title set
-    /// them anew or what a recording rests on moved ([`InputKey`]); a draw
-    /// that finds both as recorded notes its use of the copies and records
-    /// nothing. False if the index buffer has no host copy (the draw is
-    /// dropped).
+    /// The vertex buffers the pipeline's input layout reads (`slots`) and, for an indexed draw, the index
+    /// buffer, on the host list, each brought up to date when the list is submitted.
     fn input_buffers(&mut self, list: &HostList, slots: u32, indexed: bool) -> bool {
         let l = &list.list;
         // Before the finds: a change they do not see moves the count after.
@@ -3501,10 +3204,8 @@ impl State {
         true
     }
 
-    /// The render targets and the depth texture noted as the draw uses
-    /// them (`HostList::uses`: the title's barriers have them in the
-    /// layouts it needs), unless the list's last uses are as the last note
-    /// of these targets left them.
+    /// The render targets and the depth texture noted as the draw uses them (`HostList::uses`: the title's
+    /// barriers have them in the layouts it needs), unless the list's last uses are as
     fn targets_used(&mut self, list: &HostList) {
         #[cfg(feature = "diagnostics")]
         use crate::descriptor::host::drawstat;
@@ -3529,9 +3230,8 @@ impl State {
         drawstat::add(drawstat::TARGETS_NOTED, 1);
     }
 
-    /// Diagnostics builds, at skipped notes: each target and the
-    /// depth texture looked up in the list's last uses; one whose last use
-    /// is another than the draw's counted, the first 16 said.
+    /// Diagnostics builds, at skipped notes: each target and the depth texture looked up in the list's last
+    /// uses; one whose last use is another than the draw's counted, the first 16 said.
     #[cfg(feature = "diagnostics")]
     fn check_targets(&self, list: &HostList, target_state: u32, depth_state: u32) {
         use crate::descriptor::host::drawstat;
@@ -3563,13 +3263,8 @@ impl State {
         }
     }
 
-    /// A descriptor a shader reads through a table: its host slot made if
-    /// it changed, constant data copied, textures made readable.
-    /// What draws and dispatches share: heaps, our root signature, the
-    /// pipeline, and per stage the user data, root views and the
-    /// descriptors its tables hold.
-    /// False if the draw or dispatch must not run: a root SRV it reads
-    /// could not be given a view.
+    /// A descriptor a shader reads through a table: its host slot made if it changed, constant data copied,
+    /// textures made readable.
     pub(crate) fn bind(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
         let _zone = mivc_tracy::zone_fine!("draw: bind (pipeline, roots, tables)");
         let t_pipe = std::time::Instant::now();
@@ -3633,6 +3328,16 @@ impl State {
             }
         }
         crate::host::add_record_ns(crate::host::RL_DRAW_PIPE, t_pipe.elapsed().as_nanos() as u64);
+        #[cfg(not(feature = "diagnostics"))]
+        self.root_cache.prepare(
+            (
+                list.id(),
+                crate::descriptor::stage::seq(),
+                crate::bufobj::opened(),
+                crate::frame::current(),
+            ),
+            list.refresh_key().1,
+        );
         for stage in &p.stages {
             let t = stage.translated();
             let plan = &stage.plan;
@@ -3703,9 +3408,8 @@ impl State {
             let writes = t.stores;
             // Title memory by address: what the shader finds it by.
             let memory = if plan.memory {
-                // A shader that stores only through its views declares no copy of title memory
-                // by address written (every one was, each list: GBs a frame compared on the
-                // CPU).
+                // A shader that stores only through its views declares no copy of title memory by address written (every
+                // one was, each list: GBs a frame compared on the CPU).
                 let writes = writes && t.stores_by_address;
                 let Some(ready) = self.memory_ready(list, compute, writes) else {
                     crate::host::add_record_ns(crate::host::RL_DESC_TABLES, t_tables.elapsed().as_nanos() as u64);
@@ -3761,17 +3465,6 @@ impl State {
                 }
             }
             let mut _roots_timer = RootsTimer { start: std::time::Instant::now(), rt_ns: 0 };
-            #[cfg(not(feature = "diagnostics"))]
-            self.root_cache.prepare(
-                (
-                    list.id(),
-                    crate::descriptor::stage::seq(),
-                    crate::bufobj::opened(),
-                    crate::frame::current(),
-                ),
-                list.refresh_key().1,
-            );
-            // The instance arrays of the top levels bound to the structure views (`crate::rt`).
             let mut arrays = [None; mivc_shader::emit::sites::RTAS_VIEWS as usize];
             for (views, srv) in [(&stage.root_cbvs, false), (&stage.root_srvs, true)] {
                 for &(slot, param) in views {
@@ -3824,9 +3517,8 @@ impl State {
                         continue;
                     }
                     if srv && slot == mivc_shader::emit::SLOT_SHIFTS {
-                        // Ours, not the title's: the bytes each raw buffer
-                        // view of the bound view heap begins before the
-                        // title's view, which the shader adds to its offsets.
+                        // Ours, not the title's: the bytes each raw buffer view of the bound view heap begins before the title's
+                        // view, which the shader adds to its offsets.
                         match self.view_shifts(list) {
                             // SAFETY: an open list; the list holds the table.
                             Some(gpu) => unsafe { self.sent.set(list, compute, param, Arg::Srv, gpu) },
@@ -3947,14 +3639,8 @@ impl State {
         true
     }
 
-    /// Binds a root UAV: a raw unordered access view of the title buffer's
-    /// host copy from `address` on, as a one-view table (a null view
-    /// without an address, without a host copy shaders can write, or at an
-    /// address not on 16 bytes). With `writes`, what the shader stored is copied
-    /// back into title memory when the list has run. False if the draw
-    /// must be dropped.
-    /// shortcut: a root view has no size: the view, the refresh and the
-    /// copy back cover all that is left of the title's buffer.
+    /// Binds a root UAV: a raw unordered access view of the title buffer's host copy from `address` on, as a
+    /// one-view table (a null view without an address, without a host copy shaders ca
     fn root_uav(&mut self, list: &HostList, address: Option<u64>, param: u32, compute: bool, writes: bool) -> bool {
         const UNORDERED: i32 = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0;
         let find = |a: u64| {
@@ -3984,11 +3670,24 @@ impl State {
             return false;
         };
         let key = (std::ptr::from_ref(heap) as usize, address.unwrap_or(0), 0);
-        let index = if let Some(&(index, ref shadow)) = self.root_uav_slots.get(&key) {
+        let refresh_epoch = list.refresh_key().1;
+        let index = if let Some((index, shadow, last_refresh, wrote_declared)) =
+            self.root_uav_slots.get_mut(&key)
+        {
             if let (Some(a), Some(s)) = (address, shadow.as_ref()) {
-                ready(a, s);
+                if *last_refresh != refresh_epoch {
+                    let len = s.left(a);
+                    #[cfg(feature = "diagnostics")]
+                    crate::rootsize::used(true, a, 0, len, s.left(a));
+                    s.refresh(list, a, len, Ask::sizeless(Who::RootUav));
+                    *last_refresh = refresh_epoch;
+                }
+                if writes && !*wrote_declared {
+                    s.gpu_writes(list, a, s.left(a));
+                    *wrote_declared = true;
+                }
             }
-            index
+            *index
         } else {
             let shadow = address.and_then(|a| find(a).map(|s| (a, s)));
             let Some(index) = host.dynamic(1) else {
@@ -4013,11 +3712,14 @@ impl State {
                     crate::nullviews::made_null(if crate::shadow::find(a, 1).is_some() { w::NOT_WRITABLE } else { w::NO_COPY });
                 }
             }
-            if let Some((a, s)) = &shadow {
+            let wrote = if let Some((a, s)) = &shadow {
                 ready(*a, s);
-            }
+                writes
+            } else {
+                false
+            };
             self.root_uav_slots
-                .insert(key, (index, shadow.map(|(_, s)| s)));
+                .insert(key, (index, shadow.map(|(_, s)| s), refresh_epoch, wrote));
             index
         };
         let handle = host.gpu_handle(index);
@@ -4026,26 +3728,8 @@ impl State {
         true
     }
 
-    /// The host address a root SRV at `address` is bound at
-    /// ([`root_srv_at`]): of its bytes in a block the list handed out
-    /// (`UploadBlock`: the block's bytes in this host list's upload memory,
-    /// no copy of title memory, nothing to bring up to date), or in the
-    /// title buffer's host copy, brought up to date and held by the list
-    /// ([`refresh_root_srv`]); from the 16 bytes below for a shader that
-    /// adds the rest (`mivc_shader::emit::USER_VIEW_BIAS`). None, for
-    /// zeros: a null address, no host copy, or an address not on 16 bytes
-    /// of a shader that adds nothing (its every read would be shifted).
-    ///
-    /// A root descriptor, not a view: the title binds a root SRV at every
-    /// draw by its address alone, and a descriptor is that address in the
-    /// host copy, with no slot taken and no view made for a bind. Nothing
-    /// bounds the shader's reads; the copy reaches to its buffer's end.
-    /// shortcut: a root view has no size; without the engine's
-    /// (`crate::rootsize`) all that is left of its buffer is brought up to
-    /// date. (Root views were taken as 1 MiB: 1,452 of the 2,021 mesh vertex
-    /// streams of a cutscene frame reach further, and what lay past the
-    /// first megabyte was never brought up to date - meshes without bodies,
-    /// exploded triangles.)
+    /// The host address a root SRV at `address` is bound at ([`root_srv_at`]): of its bytes in a block the list
+    /// handed out (`UploadBlock`: the block's bytes in this host list's upload mem
     fn root_srv(&mut self, list: &HostList, address: u64, size: u64, biased: bool) -> Option<u64> {
         #[cfg(feature = "diagnostics")]
         let null = |why: u8| {
@@ -4114,10 +3798,8 @@ impl State {
         crate::perf_flags::fast_heap_tables()
     }
 
-    /// For a shader that reads buffers through descriptors from tables or
-    /// the view heap: the GPU address of the bound view heap's table of raw
-    /// view shifts by host slot (`mivc_shader::emit::SLOT_SHIFTS`), held
-    /// by `list`.
+    /// For a shader that reads buffers through descriptors from tables or the view heap: the GPU address of the
+    /// bound view heap's table of raw view shifts by host slot (`mivc_shader::emit
     fn view_shifts(&mut self, list: &HostList) -> Option<u64> {
         let id = list.id();
         if Self::fast_heap_tables()
@@ -4149,17 +3831,8 @@ impl State {
         Some(gpu)
     }
 
-    /// For a shader that picks buffers from the view heap by an index it
-    /// computes (SM 6.6 dynamic resources): the GPU address of the heap's
-    /// table of element strides, with every buffer view of the heap given
-    /// its host slot and its memory brought up to date when `list` is
-    /// submitted. Tables tell us which views a draw reads; nothing tells
-    /// us which of the heap's a computed index names, so all of them are
-    /// made ready, once per list.
-    /// shortcut: the buffers are read, not written: what such a shader
-    /// writes through a picked unordered access view stays in the host
-    /// copy. A list refreshes them where it first runs such a shader;
-    /// title writes recorded later in the same list are not seen.
+    /// For a shader that picks buffers from the view heap by an index it computes (SM 6.6 dynamic resources):
+    /// the GPU address of the heap's table of element strides, with every buffer vie
     fn heap_buffers(&mut self, list: &HostList) -> Option<u64> {
         let _zone = mivc_tracy::zone_fine!("draw: heap buffer views pass");
         let id = list.id();
@@ -4193,11 +3866,8 @@ impl State {
         if !list.first_use(ONCE) {
             return Some(gpu);
         }
-        // The pass itself once per frame: per list it ran up to 51 times a
-        // frame over 81,000 views and 4,100 host copies, 18 s of every
-        // frame.
-        // shortcut: what the title writes into such buffers between lists
-        // of one frame is seen a frame late.
+        // The pass itself once per frame: per list it ran up to 51 times a frame over 81,000 views and 4,100 host
+        // copies, 18 s of every frame.
         static FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
         let frame = crate::frame::current();
         if FRAME.swap(frame, Ordering::Relaxed) == frame {
@@ -4206,22 +3876,15 @@ impl State {
         let started = std::time::Instant::now();
         // Diagnostics: the pass is a phase of its own (`crate::vmcalls`).
         let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::HeapPass);
-        // Per host heap: what each slot's buffer view reads, kept from pass
-        // to pass ([`Picks`]; to look at all 83,000 slots takes 0.1 s at
-        // best). A pass looks again at the slots something named since the
-        // last one: the title wrote the slot (`HostHeap::buffer_changes`),
-        // a release ended its view (`descriptor::ended_in`), or the host
-        // copies of its memory changed (`descriptor::stage::changes_in`).
-        // At a heap's first pass, and after more releases or changes than
-        // their logs keep, it looks at all of them.
+        // Per host heap: what each slot's buffer view reads, kept from pass to pass ([`Picks`]; to look at all
+        // 83,000 slots takes 0.1 s at best).
         let mut kept = HEAP_PICKS.lock().unwrap_or_else(|e| e.into_inner());
         let picks = kept
             .get_or_insert_with(Default::default)
             .entry(std::ptr::from_ref(host) as usize)
             .or_default();
-        // The counts before anything is resolved: what this pass finds
-        // shows every change and release up to them, and a later one names
-        // its slots at the next pass.
+        // The counts before anything is resolved: what this pass finds shows every change and release up to them,
+        // and a later one names its slots at the next pass.
         let seq = crate::descriptor::stage::seq();
         let ended = crate::descriptor::ended_count();
         let changes = crate::descriptor::stage::changes_in(picks.seq, seq);
@@ -4262,14 +3925,8 @@ impl State {
         picks.seq = seq;
         picks.ended = ended;
         picks.passes += 1;
-        // In a diagnostics build, the sweep: a share of the heap's buffer
-        // slots at every pass, named or not, so that each is looked at once
-        // in `SWEEP_PASSES` passes. It checks the events above: a slot it
-        // finds changed that none of them named is counted and said
-        // (`HEAP_SWEEP_FOUND`), and brought up to date as a named one is.
-        // (One run: none found in 45 reports, 16,000 slots swept a frame.)
-        // Without it a slot is looked at when an event names it, and at no
-        // other time.
+        // In a diagnostics build, the sweep: a share of the heap's buffer slots at every pass, named or not, so
+        // that each is looked at once in `SWEEP_PASSES` passes.
         #[cfg(feature = "diagnostics")]
         let named = slots.len();
         #[cfg(feature = "diagnostics")]
@@ -4296,9 +3953,7 @@ impl State {
         let mut alive = !GONE.load(Ordering::Relaxed) && crate::descriptor::host::device_removed().is_none();
         for (n, &index) in slots.iter().enumerate() {
             let _before = picks.take(index);
-            // For a slot of the sweep's share: whether the title wrote it
-            // since the pass began, and the counts now. Taken before the
-            // look, which may make a copy itself.
+            // For a slot of the sweep's share: whether the title wrote it since the pass began, and the counts now.
             #[cfg(feature = "diagnostics")]
             let swept = (n >= named)
                 .then(|| (host.buffer_changed(index), crate::descriptor::stage::seq(), crate::descriptor::ended_count()));
@@ -4342,9 +3997,8 @@ impl State {
                 && let Some(what) = Picks::unheard(before.as_ref(), view.is_some(), now.as_ref())
                 && !written
             {
-                // Named since the pass began, for the next pass: by a
-                // change of the copies of its memory, or by a release that
-                // ended its view. (A log that lost some counts as naming.)
+                // Named since the pass began, for the next pass: by a change of the copies of its memory, or by a release
+                // that ended its view.
                 let watches = [before.as_ref().map(|p| p.watch), now.as_ref().map(|p| p.watch)];
                 let changed = crate::descriptor::stage::changes_in(seq, seq_then).is_none_or(|told| {
                     let told = joined(told);
@@ -4391,12 +4045,6 @@ impl State {
             .collect();
         drop(kept);
         // Memory that is not write-watched is copied whole by every refresh.
-        // It was once refreshed only every 120 frames (unmapped pages read
-        // one by one cost 14 GB a frame in one run, before they were
-        // remembered): streamed geometry then drew from stale buffers, and
-        // the garbage ended runs (the card stopped answering 14-90 frames
-        // into the opening cutscene; with every frame it ran on). The pass
-        // costs some 30 ms a frame this way.
         static WHOLE: std::sync::Mutex<Option<crate::host::FastMap<usize, u64>>> = std::sync::Mutex::new(None);
         let mut whole = WHOLE.lock().unwrap_or_else(|e| e.into_inner());
         let whole = whole.get_or_insert_with(Default::default);
@@ -4437,11 +4085,8 @@ impl State {
         Some(gpu)
     }
 
-    /// For the frame listing, after a dropped dispatch's line: its group
-    /// counts and the compute root arguments it was recorded with (root
-    /// constants as hex dwords, root views with the title buffer they
-    /// point into). A program that does not translate has no bindings to
-    /// list; these say which memory it would have read and written.
+    /// For the frame listing, after a dropped dispatch's line: its group counts and the compute root arguments
+    /// it was recorded with (root constants as hex dwords, root views with the titl
     #[cfg(feature = "diagnostics")]
     fn list_dropped_roots(&self, groups: [u32; 3]) {
         crate::capture::op(0, || {
@@ -4475,20 +4120,8 @@ impl State {
         });
     }
 
-    /// Diagnostics: a draw, dispatch or indirect execution was recorded
-    /// into `list` (`compute`: with the compute roots). Its unordered access
-    /// views ([`State::view_keys`]) are compared with those bound earlier in
-    /// the host list (`crate::barriers` counts):
-    /// - `indirect`, an indirect execution of the title's record: `None`
-    ///   when clamped, else the record's range. As
-    ///   [`crate::barriers::Execution`] has it: the record in a view bound
-    ///   earlier in the list, and
-    ///   whether a title barrier ordering execute-indirect stands after the
-    ///   last such bind; or bound nowhere earlier in it.
-    /// - Whether a command that may store bound one of the views earlier in
-    ///   the list with no barrier call since: on the host nothing orders the
-    ///   two (texture transitions the layer records at binds are not
-    ///   counted as barrier calls: an upper bound).
+    /// Diagnostics: a draw, dispatch or indirect execution was recorded into `list` (`compute`: with the
+    /// compute roots).
     #[cfg(feature = "diagnostics")]
     fn note_views(&mut self, list: &HostList, compute: bool, indirect: Option<Option<(u64, u64)>>) {
         let (calls, ordering) = crate::barriers::epochs(list);
@@ -4534,13 +4167,8 @@ impl State {
         self.views = views;
     }
 
-    /// Diagnostics: the unordered access views the bound pipeline's stages
-    /// name, into `keys`: root views by the title's address and the size
-    /// its setter stored (4 bytes when none), the first view of each table
-    /// entry the program reads as unordered access (buffers by the range
-    /// they view, textures by resource); the layer's own slots and the views
-    /// a program picks from the heap by index are not seen. Whether a stage
-    /// may store.
+    /// Diagnostics: the unordered access views the bound pipeline's stages name, into `keys`: root views by the
+    /// title's address and the size its setter stored (4 bytes when none), the fir
     #[cfg(feature = "diagnostics")]
     fn view_keys(&self, compute: bool, keys: &mut Vec<ViewKey>) -> bool {
         let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
@@ -4585,9 +4213,7 @@ impl State {
         stores
     }
 
-    /// Runs a dispatch on the host. `threads`: x, y and z count threads
-    /// (`DispatchX` with the hardware's `USE_THREAD_DIMENSIONS`), else
-    /// thread groups.
+    /// Runs a dispatch on the host.
     pub(crate) fn dispatch(&mut self, list: &HostList, x: u32, y: u32, z: u32, threads: bool) {
         let t_pipe = std::time::Instant::now();
         if crate::pipeline::is_skipped(self.pipeline as This) {
@@ -4650,9 +4276,7 @@ impl State {
         let t_d3d = std::time::Instant::now();
         match group_base(p) {
             Some((param, dword)) if x > crate::indirect::PART => {
-                // More than the host runs in one dimension: in parts.
-                // SAFETY: an open list with everything set; the parameter
-                // and dword are the pipeline's.
+                // SAFETY: an open list with everything set; the parameter and dword are the pipeline's.
                 unsafe {
                     let mut base = 0;
                     while base < x {
@@ -4675,10 +4299,8 @@ impl State {
         DISPATCHED.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// With the pass recorder on (`crate::passrec`), before an execution of
-    /// the bound pipeline (`what`: the command as recorded): what it reads
-    /// is recorded, and what [`crate::passrec::after`] copies of what it
-    /// writes.
+    /// With the pass recorder on (`crate::passrec`), before an execution of the bound pipeline (`what`: the
+    /// command as recorded): what it reads is recorded, and what [`crate::passrec::aft
     #[cfg(feature = "diagnostics")]
     fn record_before(&self, list: &HostList, compute: bool, what: impl FnOnce() -> String) -> Option<crate::passrec::Token> {
         if !crate::passrec::on() {
@@ -4690,11 +4312,8 @@ impl State {
         crate::passrec::before(list, p, what, || self.record_views(p, compute), targets, depth)
     }
 
-    /// The views the tables of `p`'s stages name, as the title's records
-    /// have them now: each table's entries the stage names and those it
-    /// picks by a root constant (a range of several views is named by its
-    /// first; a view the program reaches by a heap index it computes is not
-    /// here).
+    /// The views the tables of `p`'s stages name, as the title's records have them now: each table's entries
+    /// the stage names and those it picks by a root constant (a range of several view
     #[cfg(feature = "diagnostics")]
     fn record_views(&self, p: &HostPipeline, compute: bool) -> Vec<crate::passrec::Named> {
         let roots = self.roots_ref(compute);
@@ -4727,10 +4346,8 @@ impl State {
         out
     }
 
-    /// Before a draw in a frame whose targets are dumped: the grid of
-    /// pixels of its first target (`capture::probe_cells`), read now or as
-    /// the draw before it on this list left it. With the draw's line in the
-    /// frame's operations, for [`State::cells_after`].
+    /// Before a draw in a frame whose targets are dumped: the grid of pixels of its first target
+    /// (`capture::probe_cells`), read now or as the draw before it on this list left it.
     #[cfg(feature = "diagnostics")]
     fn cells_before(&self, list: &HostList) -> Option<(u64, usize, u64)> {
         let target = *self.targets.first()?;
@@ -4756,14 +4373,8 @@ impl State {
         CELLS_READ.with(|c| c.set((std::ptr::from_ref(list) as usize, target, after)));
     }
 
-    /// With `MIVC_DUMP_DRAW_BYTES`, in a frame whose targets are dumped,
-    /// after the draw's line in the frame's operations and before the draw:
-    /// for each stage whose hash the switch names, the views its program
-    /// reads, with where the host holds each one's bytes, to
-    /// `capture::draw_bytes` (`frame-<n>-bytes.txt`).
-    ///
-    /// `arguments`: an indirect execution's record, read with the first
-    /// named stage. Of a dispatch only that is read.
+    /// With `MIVC_DUMP_DRAW_BYTES`, in a frame whose targets are dumped, after the draw's line in the frame's
+    /// operations and before the draw: for each stage whose hash the switch names, t
     #[cfg(feature = "diagnostics")]
     fn draw_bytes(&self, list: &HostList, arguments: Option<crate::capture::ByteView>) {
         let Some(wanted) = crate::capture::bytes_wanted() else { return };
@@ -4790,12 +4401,8 @@ impl State {
         }
     }
 
-    /// [`State::draw_bytes`] for one stage of a draw: lines for what is not
-    /// read, and the views to read (each with its name in the op record,
-    /// its title address, and the host buffer and offset holding its bytes
-    /// as the bind found them, or why none is read). Then, per follow, the
-    /// source's word and the target's bytes at the offset it gives, or the
-    /// bytes of the view its heap pick names.
+    /// [`State::draw_bytes`] for one stage of a draw: lines for what is not read, and the views to read (each
+    /// with its name in the op record, its title address, and the host buffer and of
     #[cfg(feature = "diagnostics")]
     fn bytes_of(
         &self,
@@ -5095,9 +4702,8 @@ impl State {
         (notes, views)
     }
 
-    /// What a draw or dispatch runs, for the device-removed report of a
-    /// build without diagnostics (`HostList::note_program`): its kind and
-    /// the pipeline, whose name is its programs'.
+    /// What a draw or dispatch runs, for the device-removed report of a build without diagnostics
+    /// (`HostList::note_program`): its kind and the pipeline, whose name is its programs'.
     #[cfg(not(feature = "diagnostics"))]
     fn program_text(&self, kind: &str) -> String {
         match crate::pipeline::host_pipeline(self.pipeline as This) {
@@ -5106,10 +4712,8 @@ impl State {
         }
     }
 
-    /// What a draw or dispatch runs, for the device-removed report
-    /// (diagnostics): the pipeline, then per stage the user data it gets
-    /// (with the view at that heap index, if one is), the host addresses
-    /// of its root views and the views its tables name.
+    /// What a draw or dispatch runs, for the device-removed report (diagnostics): the pipeline, then per stage
+    /// the user data it gets (with the view at that heap index, if one is), the hos
     #[cfg(feature = "diagnostics")]
     fn op_text(&self, kind: String, compute: bool) -> String {
         use std::fmt::Write;
@@ -5128,10 +4732,8 @@ impl State {
             };
             let targets: Vec<String> = self.targets.iter().filter_map(|&t| described(t)).collect();
             let _ = write!(text, " targets {targets:?} depth {:?} state [{}]", described(self.depth), p.state);
-            // The title's scissor and viewport at this draw (the first of
-            // each): the title draws what it sees through a
-            // portal (a window, from inside a room) under the portal's
-            // rectangle, and the listing did not say which draws those are.
+            // The title's scissor and viewport at this draw (the first of each): the title draws what it sees through
+            // a portal (a window, from inside a room) under the portal's rectangle, and th
             if let Some(r) = self.scissors.first() {
                 let _ = write!(text, " scissor [{} {} {} {}]", r.left, r.top, r.right, r.bottom);
             }
@@ -5180,10 +4782,8 @@ impl State {
         text
     }
 
-    /// `MIVC_WATCH_PICKS` (`crate::pickwatch`): for a stage of `p` that
-    /// is the watched program, the slots it picks by the indices in its
-    /// table, each with what the host heap holds there now, and the four
-    /// floats of its constants.
+    /// `MIVC_WATCH_PICKS` (`crate::pickwatch`): for a stage of `p` that is the watched program, the slots it
+    /// picks by the indices in its table, each with what the host heap holds there no
     #[cfg(feature = "diagnostics")]
     fn watch_picks(&self, p: &HostPipeline, compute: bool) {
         use crate::pickwatch;
@@ -5248,16 +4848,8 @@ impl State {
         Some(crate::host::heap_kind(heap.host()?.strides_buffer()?))
     }
 
-    /// Everything a command binds, for the timing run's report on the
-    /// slowest programs (diagnostics): the command (group counts of a
-    /// dispatch; an indirect one's arguments are the card's, written
-    /// before it runs, and are not read here), then per stage its root
-    /// views and the views its tables name, each with the title range, the
-    /// host copy's range and placement ([`crate::shadow::Shadow::placement`])
-    /// and the heap its buffer was made in, whether the program may write
-    /// it, textures with their size and heap; our directory of title memory
-    /// by address with what it numbers, our fault notes and stride table;
-    /// a draw's vertex and index buffers.
+    /// Everything a command binds, for the timing run's report on the slowest programs (diagnostics): the
+    /// command (group counts of a dispatch; an indirect one's arguments are the card's
     #[cfg(feature = "diagnostics")]
     fn where_text(&self, kind: &str, compute: bool) -> String {
         use std::fmt::Write;
@@ -5376,13 +4968,8 @@ impl State {
         text
     }
 
-    /// Where the buffer memory a command reads lives (diagnostics, for the
-    /// timing run's sums by placement, `crate::copystat`): for its root
-    /// views, vertex and index buffers and the buffer views of its tables,
-    /// each host copy's [`crate::shadow::Shadow::placement`], and "up" for
-    /// constant buffer views of tables (filled in scratch memory, or on the
-    /// card behind flights). Views picked by index from the heap are not
-    /// looked at.
+    /// Where the buffer memory a command reads lives (diagnostics, for the timing run's sums by placement,
+    /// `crate::copystat`): for its root views, vertex and index buffers and the buffer
     #[cfg(feature = "diagnostics")]
     fn placements(&self, kind: &str, compute: bool) -> Vec<&'static str> {
         let mut out: Vec<&'static str> = Vec::new();
@@ -5513,9 +5100,8 @@ impl State {
         }
     }
 
-    /// The host slot of the title's slot that the table entry `u` names,
-    /// made from the title's record, and the memory of its view made
-    /// readable for the draw.
+    /// The host slot of the title's slot that the table entry `u` names, made from the title's record, and the
+    /// memory of its view made readable for the draw.
     fn table_entry(&self, list: &HostList, u: &UsedResource, compute: bool) {
         let Some(Root::Table(table)) = self.roots_ref(compute).get(usize::from(u.slot)) else {
             return;
@@ -5561,11 +5147,8 @@ impl State {
         index >= host.count()
     }
 
-    /// For a stage that reads no table through lists: the host slots of
-    /// the entries `used` names in sampler tables, made from the title's
-    /// records. (The translator reads every view descriptor of a table
-    /// through the stage's lists; such a stage reads samplers alone through
-    /// its tables.)
+    /// For a stage that reads no table through lists: the host slots of the entries `used` names in sampler
+    /// tables, made from the title's records.
     fn sampler_tables(&self, list: &HostList, used: &[UsedResource], compute: bool) {
         #[cfg(feature = "diagnostics")]
         let _whole = {
@@ -5583,14 +5166,8 @@ impl State {
         }
     }
 
-    /// The view tables the stage of `t` reads, as lists of host view slots
-    /// in the host list's scratch memory ([`Built`]). Returns the handle of
-    /// the raw view of the scratch chunk that holds them (`t<SLOT_TABLES>`)
-    /// and puts into `made`, by root parameter, each table's user-data
-    /// dword: its list's byte offset in the chunk times 8. None if the stage
-    /// cannot run (no view heap, a table nothing described, no scratch
-    /// memory, no single slot); `made` is then as it was. `plan`: the
-    /// stage's tables, as its host pipeline laid them out.
+    /// The view tables the stage of `t` reads, as lists of host view slots in the host list's scratch memory
+    /// ([`Built`]).
     fn table_lists(
         &mut self,
         list: &HostList,
@@ -5622,22 +5199,8 @@ impl State {
         handle
     }
 
-    /// [`State::table_lists`], with the bind's vectors: the words of the
-    /// stage's own lists, where it reads each table's list, the entries a
-    /// table selects.
-    ///
-    /// A table's list is built at the first bind that reads it and found at
-    /// later ones ([`State::stand`]). The stage reads it as it is, unless it
-    /// is shown the unsigned twin of a view at an entry (`crate::halves`),
-    /// reads an entry named by its bytes' place that its program does not
-    /// take so ([`bytes_word`]), or names or selects an entry at or past the
-    /// table's size: then it reads a list of its own, made at this bind, the
-    /// table's with the twins and those entries' views in place and the null
-    /// slot past the table's end.
-    ///
-    /// The stage reads its lists through one raw view of a scratch chunk: a
-    /// list that lies in another chunk than the bind's is copied into it,
-    /// its words only, and lies there from then on.
+    /// [`State::table_lists`], with the bind's vectors: the words of the stage's own lists, where it reads each
+    /// table's list, the entries a table selects.
     fn stage_lists(
         &mut self,
         list: &HostList,
@@ -5664,14 +5227,12 @@ impl State {
         let host = heap.host()?;
         let heap_key = std::ptr::from_ref(heap) as usize;
         let staged_here = crate::descriptor::stage::region_in(&host.heap);
-        // Live from here, before any look at a staged view
-        // (`crate::descriptor::stage::Live`): what the lists name and made
-        // readable stands while the state stays live.
+        // Live from here, before any look at a staged view (`crate::descriptor::stage::Live`): what the lists name
+        // and made readable stands while the state stays live.
         let live = self.live.begin();
         self.seen.begin(list, live);
-        // The counts the lists stand under, before any record's slot is
-        // loaded: a count that moves after this is found moved at the next
-        // bind.
+        // The counts the lists stand under, before any record's slot is loaded: a count that moves after this is
+        // found moved at the next bind.
         let now = {
             let moved = crate::descriptor::stage::moved();
             self.seen.refreshes_now(list);
@@ -5689,70 +5250,69 @@ impl State {
         #[cfg(not(feature = "diagnostics"))]
         {
             let frame = crate::frame::current();
-            self.stage_cache.prepare((
-                list.id(),
-                self.part,
-                self.heaps,
-                now.moved,
-                self.seen.textures,
-                self.seen.opened,
-                frame,
-            ));
-            if let Some(cached) = self.stage_cache.by_plan.get(&plan_key)
-                && cached.refresh_req.is_none_or(|r| r == self.seen.refresh)
-            {
-                let tables_ok = cached.tables.iter().all(|tk| {
-                    if !matches!(
-                        self.roots_ref(compute).get(usize::from(tk.slot)),
-                        Some(&Root::Table(t)) if t == tk.table
-                    ) {
-                        return false;
+            self.stage_cache.prepare((list.id(), self.part, self.heaps, frame));
+            if let Some(ways) = self.stage_cache.by_plan.get(&plan_key) {
+                for cached in ways.iter().rev() {
+                    if cached.moved != now.moved
+                        || cached.refresh_req.is_some_and(|r| r != self.seen.refresh)
+                        || cached.tex_req.is_some_and(|t| t != self.seen.textures)
+                        || cached.opened_req.is_some_and(|o| o != self.seen.opened)
+                    {
+                        continue;
                     }
-                    match tk.persistent {
-                        Some((idx, writes)) => {
-                            crate::tablefill::writes(idx) == writes
-                                && self.table_slots[usize::from(compute)]
-                                    .get(usize::from(tk.slot))
-                                    .is_some_and(|st| {
-                                        st.table == tk.table
-                                            && matches!(st.described, Described::Persistent(i) if i == idx)
-                                    })
-                                && self.persistent.get(&idx).is_some_and(|b| b.made && b.owed == 0)
+                    let tables_ok = cached.tables.iter().all(|tk| {
+                        if !matches!(
+                            self.roots_ref(compute).get(usize::from(tk.slot)),
+                            Some(&Root::Table(t)) if t == tk.table
+                        ) {
+                            return false;
                         }
-                        None => self.table_slots[usize::from(compute)]
-                            .get(usize::from(tk.slot))
-                            .is_some_and(|st| {
-                                st.table == tk.table
-                                    && matches!(st.described, Described::Transient(_))
-                                    && st.built.made
-                                    && !st.built.prior
-                                    && st.built.owed == 0
-                            }),
-                    }
-                });
-                let mut indexed_ok = tables_ok;
-                if indexed_ok && !cached.indexed.is_empty() {
-                    let mut idx_pos = 0usize;
-                    'check_idx: for tp in &plan.tables {
-                        for index in &tp.indexed {
-                            let constant = self.user_value(
-                                compute,
-                                index.constant_slot,
-                                RootType::Constants,
-                                index.constant_dword,
-                            );
-                            if cached.indexed.get(idx_pos).copied() != Some(constant) {
-                                indexed_ok = false;
-                                break 'check_idx;
+                        match tk.persistent {
+                            Some((idx, writes)) => {
+                                crate::tablefill::writes(idx) == writes
+                                    && self.table_slots[usize::from(compute)]
+                                        .get(usize::from(tk.slot))
+                                        .is_some_and(|st| {
+                                            st.table == tk.table
+                                                && matches!(st.described, Described::Persistent(i) if i == idx)
+                                        })
+                                    && self.persistent.get(&idx).is_some_and(|b| b.made && b.owed == 0)
                             }
-                            idx_pos += 1;
+                            None => self.table_slots[usize::from(compute)]
+                                .get(usize::from(tk.slot))
+                                .is_some_and(|st| {
+                                    st.table == tk.table
+                                        && matches!(st.described, Described::Transient(_))
+                                        && st.built.made
+                                        && !st.built.prior
+                                        && st.built.owed == 0
+                                }),
                         }
+                    });
+                    let mut indexed_ok = tables_ok;
+                    if indexed_ok && !cached.indexed.is_empty() {
+                        let mut idx_pos = 0usize;
+                        'check_idx: for tp in &plan.tables {
+                            for index in &tp.indexed {
+                                let constant = self.user_value(
+                                    compute,
+                                    index.constant_slot,
+                                    RootType::Constants,
+                                    index.constant_dword,
+                                );
+                                if cached.indexed.get(idx_pos).copied() != Some(constant) {
+                                    indexed_ok = false;
+                                    break 'check_idx;
+                                }
+                                idx_pos += 1;
+                            }
+                        }
+                        indexed_ok &= idx_pos == cached.indexed.len();
                     }
-                    indexed_ok &= idx_pos == cached.indexed.len();
-                }
-                if indexed_ok {
-                    made.extend_from_slice(&cached.made);
-                    return Some(D3D12_GPU_DESCRIPTOR_HANDLE { ptr: cached.handle_ptr });
+                    if indexed_ok {
+                        made.extend_from_slice(&cached.made);
+                        return Some(D3D12_GPU_DESCRIPTOR_HANDLE { ptr: cached.handle_ptr });
+                    }
                 }
             }
         }
@@ -5762,6 +5322,10 @@ impl State {
         let mut cache_indexed = Vec::new();
         #[cfg(not(feature = "diagnostics"))]
         let mut cache_has_buf = false;
+        #[cfg(not(feature = "diagnostics"))]
+        let mut cache_has_tex = false;
+        #[cfg(not(feature = "diagnostics"))]
+        let mut cache_has_obj = false;
         #[cfg(not(feature = "diagnostics"))]
         let mut cacheable = !plan.tables.is_empty();
         if !t.host.half_views.is_empty() {
@@ -5776,11 +5340,8 @@ impl State {
                 }
                 continue;
             };
-            // A table of another heap (samplers): as without lists, its
-            // entries' host slots made from the title's records. (The view
-            // heap is the bound heap `heap_of` asks first, and the other
-            // is a sampler heap: the table is of the view heap exactly
-            // when it lies in it.)
+            // A table of another heap (samplers): as without lists, its entries' host slots made from the title's
+            // records.
             let Some(first) = heap.index(table) else {
                 #[cfg(not(feature = "diagnostics"))]
                 {
@@ -5813,9 +5374,8 @@ impl State {
                 Described::Transient(_) => At::Slot(slot),
                 Described::Persistent(i) => At::Persistent(i),
             };
-            // The entries the stage reads beside those it names: those it
-            // selects by a root constant, those it moves halves through (a
-            // range of several views names only its first).
+            // The entries the stage reads beside those it names: those it selects by a root constant, those it moves
+            // halves through (a range of several views names only its first).
             let picks: &[u32] = if table_plan.indexed.is_empty() && table_plan.halves.last().is_none_or(|&k| k < LIST_MOST) {
                 &table_plan.halves
             } else {
@@ -5852,9 +5412,8 @@ impl State {
             };
             let built = self.built_ref(compute, at);
             let len = built.words.len();
-            // The entries named by their bytes' place that the stage reads
-            // and whose word its program takes as a slot alone
-            // (`slot_views`): each with the class the layout names it as.
+            // The entries named by their bytes' place that the stage reads and whose word its program takes as a slot
+            // alone (`slot_views`): each with the class the layout names it as.
             viewed.clear();
             if !built.bytes.is_empty() && (table_plan.every_slot || !table_plan.slot_bits.is_empty()) {
                 viewed.extend(
@@ -5876,6 +5435,8 @@ impl State {
                         cacheable = false;
                     } else {
                         cache_has_buf |= built.has_buf_lasts;
+                        cache_has_tex |= built.has_tex_lasts;
+                        cache_has_obj |= built.has_obj_lasts;
                         let persistent = match described {
                             Described::Persistent(i) => Some((i, built.writes)),
                             _ => None,
@@ -5900,10 +5461,7 @@ impl State {
                 let start = words.len();
                 words.extend_from_slice(&built.words);
                 words.resize(start + len.max(reach as usize), host.title_null());
-                // Each twin made readable as the kind the layout names its
-                // entry as. A place the layout does not name has no twin:
-                // the title wrote no record there, and it reads the null
-                // slot as in the table's list.
+                // Each twin made readable as the kind the layout names its entry as.
                 let kinds: Vec<Option<ResourceType>> = twins
                     .iter()
                     .map(|(k, ..)| built.entries.iter().find(|&&e| e & crate::tablefill::INDEX == *k).map(|&e| entry_kind(e)))
@@ -5965,12 +5523,7 @@ impl State {
                 }
             }
         }
-        // One chunk: that of the stage's own lists, written just now, else
-        // that of the first table's list. Lists elsewhere are copied into
-        // room taken for them together; if that room is in another chunk
-        // (the list's scratch memory has gone on to its next), that chunk
-        // is the bind's and the rest follow: three rounds at most, the
-        // lists in the first chunk, then those in the second.
+        // One chunk: that of the stage's own lists, written just now, else that of the first table's list.
         let mut target = starts.iter().find(|p| matches!(p.source, Source::Own(_))).unwrap_or(&starts[0]).chunk;
         for _ in 0..3 {
             let away: usize = starts.iter().filter(|p| p.chunk != target).map(|p| p.len).sum();
@@ -5985,8 +5538,7 @@ impl State {
                         Source::Table(table) => &self.built_ref(compute, table).words,
                         Source::Own(start) => &words[start..start + p.len],
                     };
-                    // SAFETY: room for `away` words at `to`, of the list's
-                    // scratch memory, which nothing else writes; `at` and
+                    // SAFETY: room for `away` words at `to`, of the list's scratch memory, which nothing else writes; `at` and
                     // the list's length are within it.
                     unsafe { std::ptr::copy_nonoverlapping(from.as_ptr(), to.add(at), p.len) };
                 }
@@ -6026,11 +5578,14 @@ impl State {
             made.extend(starts.iter().map(|p| (p.slot, (p.offset * 8) as u32)));
             #[cfg(not(feature = "diagnostics"))]
             if cacheable && cache_tables.len() == plan.tables.len() {
-                self.stage_cache.by_plan.insert(
+                self.stage_cache.insert(
                     plan_key,
                     CachedStage {
                         handle_ptr: handle.ptr,
+                        moved: now.moved,
                         refresh_req: cache_has_buf.then_some(self.seen.refresh),
+                        tex_req: cache_has_tex.then_some(self.seen.textures),
+                        opened_req: cache_has_obj.then_some(self.seen.opened),
                         made: made[before_made..].to_vec(),
                         tables: cache_tables,
                         indexed: cache_indexed,
@@ -6041,21 +5596,8 @@ impl State {
         Some(handle)
     }
 
-    /// Makes `built` the list of the view table at `table`, descriptor
-    /// `first` of `heap`, as `described` lays it out, for a bind by a stage
-    /// that reads the entries `reads`, under the counts `now` ([`Built`]).
-    /// Where the list does not stand it is built: every entry's slot taken,
-    /// the memory of those the stage reads made readable, but for the
-    /// entries carried from the list of the fill before ([`Built`]), whose
-    /// owed work is then done as a standing list's (and theirs alone: the
-    /// build did the work of the entries it found). Where it
-    /// stands, a staged slot that may have moved has every entry taken
-    /// again, and a count moved leaves owed the work of the entries whose
-    /// work lasted until it ([`Lasts`]); then, if any entry is owed, the
-    /// work owed by the entries the stage reads is done, and nothing else
-    /// is read. None (and the list not made) if the description gives no
-    /// layout, an entry needs a single slot and none is free, or there is no
-    /// scratch memory.
+    /// Makes `built` the list of the view table at `table`, descriptor `first` of `heap`, as `described` lays
+    /// it out, for a bind by a stage that reads the entries `reads`, under the count
     #[allow(clippy::too_many_arguments)]
     fn stand(
         &mut self,
@@ -6085,12 +5627,8 @@ impl State {
         let title = |k: u32| (k < in_heap).then_some(first + k);
         let handle = |k: u32| table + u64::from(k) * 32;
         if !stands {
-            // Built from the list of the fill before at this root slot
-            // ([`Built`]), where that list would stand now but for the new
-            // fill: it stood when this fill was bound, in the same part of
-            // the title's list, host list, live serial and view heap, with
-            // no staged slot moved since its words were taken, and the
-            // layout is the same one and, read now, names the same entries.
+            // Built from the list of the fill before at this root slot ([`Built`]), where that list would stand now
+            // but for the new fill: it stood when this fill was bound, in the same part of t
             let layout = match described {
                 Described::Transient(layout) => layout,
                 _ => 0,
@@ -6143,9 +5681,8 @@ impl State {
                 let slot = k as TableSlot;
                 // SAFETY: an entry of the table in the view heap, 32 bytes.
                 let record = title(k).map(|_| unsafe { (handle(k) as *const [u64; 4]).read_unaligned() });
-                // The entry of the list before, if its word was found from
-                // this very record; and whether its word names bytes by
-                // their place (the slots of those are in the entries' order).
+                // The entry of the list before, if its word was found from this very record; and whether its word names
+                // bytes by their place (the slots of those are in the entries' order).
                 let before = (from_before && record.is_some() && built.records[i] == record).then(|| built.before[i]);
                 let was_bytes = from_before && built.before_bytes.get(next_bytes) == Some(&slot);
                 next_bytes += usize::from(was_bytes);
@@ -6187,9 +5724,8 @@ impl State {
                         carried += 1;
                         continue;
                     }
-                    // A single slot of the list's own with a view of the
-                    // record: taken again for the same record, as at a walk
-                    // again. (A constant view's bytes are taken anew.)
+                    // A single slot of the list's own with a view of the record: taken again for the same record, as at a walk
+                    // again.
                     Some(old) if Own::of(old) != Own::Place => Some((Own::of(old), built.words[k as usize])),
                     _ => None,
                 };
@@ -6224,6 +5760,8 @@ impl State {
                 built.entries[i] = walked(e, &entry);
             }
             built.has_buf_lasts = any_buf_lasts;
+            built.has_tex_lasts = built.entries.iter().any(|&e| Lasts::of(e) == Lasts::Texture);
+            built.has_obj_lasts = built.entries.iter().any(|&e| Lasts::of(e) == Lasts::Opening);
             if any_owed {
                 built.owe();
             } else {
@@ -6245,38 +5783,84 @@ impl State {
             tablefill::add(N::Carries, 1);
             tablefill::add(N::Carried, carried);
             tablefill::add(N::CarriesInPlace, u64::from(!changed));
-            // (The work owed by the carried entries this stage reads: below,
-            // as a standing list's; not that of the entries found anew,
-            // whose work this build did.)
+            // (The work owed by the carried entries this stage reads: below, as a standing list's; not that of the
+            // entries found anew, whose work this build did.)
         }
         if built.counts.moved != now.moved {
-            // Taken again by the function that built it: a word that changed
-            // (a staged view's slot moved) is written with the rest anew, as
-            // the draws recorded before read the list where it lies.
             tablefill::add(N::Retaken, 1);
             let mut changed = false;
-            for e in &mut built.entries {
+            let mut any_owed = false;
+            for (i, e) in built.entries.iter_mut().enumerate() {
                 let k = *e & tablefill::INDEX;
-                // (Bytes named by their place lie there for the run.)
                 if built.bytes.contains(&(k as TableSlot)) {
                     continue;
                 }
                 let word = &mut built.words[k as usize];
+                let cached_record = built.records.get(i).copied().flatten();
+                if Own::of(*e) == Own::None
+                    && staged_here
+                    && let Some(raw_rec) = cached_record
+                    && let Some(r) = crate::descriptor::record_to_staged(raw_rec)
+                    && let Some(q) = crate::descriptor::stage::quick(&r)
+                    && q.index == *word
+                    && (!reads.has(k)
+                        || crate::descriptor::stage::numbered(q.index).is_some_and(|n| {
+                            self.seen.named.test(n)
+                                && self.seen.ready(list, n, entry_kind(*e), q.texture).is_some()
+                        }))
+                {
+                    *e &= !OWED;
+                    continue;
+                }
                 let kept = match Own::of(*e) {
                     Own::None => None,
                     own => Some((own, *word)),
                 };
-                let entry =
-                    self.list_entry(list, title(k), host, heap_key, staged_here, handle(k), entry_kind(*e), reads.has(k), kept);
+                let entry = if cached_record.is_some() {
+                    let staged_record = cached_record.and_then(crate::descriptor::record_to_staged);
+                    self.list_entry_with(
+                        list,
+                        title(k),
+                        host,
+                        heap_key,
+                        staged_here,
+                        handle(k),
+                        staged_record,
+                        entry_kind(*e),
+                        reads.has(k),
+                        kept,
+                    )
+                } else {
+                    self.list_entry(
+                        list,
+                        title(k),
+                        host,
+                        heap_key,
+                        staged_here,
+                        handle(k),
+                        entry_kind(*e),
+                        reads.has(k),
+                        kept,
+                    )
+                };
                 let Some(entry) = entry else {
                     built.made = false;
                     return None;
                 };
                 changed |= entry.word != *word;
+                any_owed |= entry.owed;
                 *word = entry.word;
                 *e = walked(*e, &entry);
             }
-            built.owe();
+            if any_owed || changed {
+                built.owe();
+            } else {
+                built.owed = 0;
+                built.owing.clear();
+                built.has_buf_lasts = built.entries.iter().any(|&e| Lasts::of(e) == Lasts::Buffer);
+                built.has_tex_lasts = built.entries.iter().any(|&e| Lasts::of(e) == Lasts::Texture);
+                built.has_obj_lasts = built.entries.iter().any(|&e| Lasts::of(e) == Lasts::Opening);
+            }
             if changed {
                 let Some(place) = self.put(list, heap_key, host, &built.words) else {
                     built.made = false;
@@ -6367,11 +5951,8 @@ impl State {
         Some(())
     }
 
-    /// Diagnostics builds: the word a build finds
-    /// for the record at `handle`, against `word`, which the list carries
-    /// for it from the list before as entry `old`. Found as a build finds it
-    /// for a stage that does not read the entry (a view not staged yet is
-    /// made, nothing is made readable). The first differences are said.
+    /// Diagnostics builds: the word a build finds for the record at `handle`, against `word`, which the list
+    /// carries for it from the list before as entry `old`.
     #[cfg(feature = "diagnostics")]
     #[allow(clippy::too_many_arguments)]
     fn carry_checked(
@@ -6398,10 +5979,8 @@ impl State {
         if found == Some(word) {
             return;
         }
-        // A slot of a set of views of per-frame memory that ended (a new
-        // frame began, or the set was full): a build makes the view again
-        // in the thread's new set, and the list's word shows the same view
-        // until the list ends (`stage::moved`), as a standing list's does.
+        // A slot of a set of views of per-frame memory that ended (a new frame began, or the set was full): a
+        // build makes the view again in the thread's new set, and the list's word shows th
         let record = crate::descriptor::staged_record(handle);
         if !was_bytes && Own::of(old) == Own::None && crate::descriptor::stage::of_ended_set(word) {
             tablefill::add(N::CarrySetEnded, 1);
@@ -6423,15 +6002,8 @@ impl State {
         }
     }
 
-    /// The memory of a list's entry made readable for a stage that reads
-    /// it, at a bind after the one that took its slot: `word` is the list's
-    /// word for the record at `handle`, an entry its layout names as `kind`,
-    /// and stands ([`Built`]). Whether nothing is owed at its next read, and
-    /// for how long: the list's bits say its staged slot is ready
-    /// ([`Seen`]), or `readable` gave a steady answer. The view is the one
-    /// the record names, found with nothing taken or made: a staged view at
-    /// the slot the record gives with one load (`stage::quick`), else the
-    /// record's own view. `title`: as for [`State::list_entry`].
+    /// The memory of a list's entry made readable for a stage that reads it, at a bind after the one that took
+    /// its slot: `word` is the list's word for the record at `handle`, an entry its
     fn read_entry(
         &mut self,
         list: &HostList,
@@ -6495,12 +6067,8 @@ impl State {
         }
     }
 
-    /// Room for `n` words of lists in `list`'s scratch memory: the chunk
-    /// they lie in (its buffer, as a number), their byte offset there and
-    /// their CPU address. The chunk's raw view, what a stage reads its
-    /// lists through (`t<SLOT_TABLES>`), is made at a single slot of the
-    /// list's own when a list first lies in the chunk. None without scratch
-    /// memory or a free slot.
+    /// Room for `n` words of lists in `list`'s scratch memory: the chunk they lie in (its buffer, as a number),
+    /// their byte offset there and their CPU address.
     fn place(
         &mut self,
         list: &HostList,
@@ -6541,33 +6109,8 @@ impl State {
         Some((chunk, offset))
     }
 
-    /// The word a table's list holds for the record at `handle`, an entry
-    /// its layout names as `kind`: the host view slot of its staged view; a
-    /// single slot of the list's own for a view not staged here; the null
-    /// slot for no view. For a constant view, where its constants lie: their
-    /// offset in the heap view, or a single slot of the list's own made a
-    /// raw view of them ([`table_constants`]). `read`: the binding stage
-    /// reads the entry, and the view's memory is made readable for `kind`.
-    /// The entry says whether that work is owed at its next read by a
-    /// stage: unless the list's bits say its staged slot is ready
-    /// ([`Seen`]), or `readable` gave a steady answer for a view at a slot
-    /// of the list's own; and how long the work done stands ([`Lasts`]). A
-    /// constant view's place owes nothing while the list stands: its bytes
-    /// were asked for when it was made. None if a single slot is needed and
-    /// none is free. `title`: the index of the record's descriptor in its
-    /// heap, none past the heap's end (the caller's [`entries_in`]).
-    ///
-    /// `kept`: at a walk again of a list, the entry's word as built when it
-    /// is the list's own ([`Own`]): taken again where the record still asks
-    /// for that kind of word, with its view's memory made readable again and
-    /// nothing made.
-    ///
-    /// A staged slot the list named already whose view the list made
-    /// readable with nothing left to do ([`Seen`]) is named with no more
-    /// work: its record's slot is found with one load
-    /// (`crate::descriptor::stage::quick`). Otherwise the view is taken
-    /// (found, or made now; nothing is held for it, [`State::live`]) and
-    /// made readable.
+    /// The word a table's list holds for the record at `handle`, an entry its layout names as `kind`: the host
+    /// view slot of its staged view; a single slot of the list's own for a view not
     fn list_entry(
         &mut self,
         list: &HostList,
@@ -6614,9 +6157,8 @@ impl State {
         let (staged_kind, constant_kind, single_kind, null_kind, elsewhere_kind, constant_made_kind) = (0, 0, 0, 0, 0, 0);
         // The word kept for the entry, if it was of this kind.
         let kept_as = |own: Own| kept.and_then(|(was, word)| (was == own).then_some(word));
-        // Diagnostics: an entry the layout names as constants whose record
-        // is another view's (the stage reads that view's slot as a raw view
-        // of constants).
+        // Diagnostics: an entry the layout names as constants whose record is another view's (the stage reads that
+        // view's slot as a raw view of constants).
         let as_constants = || {
             #[cfg(feature = "diagnostics")]
             drawstat::add(drawstat::CONSTANTS_OTHER_RECORD, u64::from(kind == ResourceType::Cbv));
@@ -6743,10 +6285,8 @@ impl State {
             return constants(word);
         }
         match view {
-            // The null constant view (no address, or no bytes): the
-            // console's view of no bytes reads zeros, so does the raw view
-            // the shader reads it through. (A raw view of its scratch would
-            // hold no fewer than four bytes, which no fill writes.)
+            // The null constant view (no address, or no bytes): the console's view of no bytes reads zeros, so does
+            // the raw view the shader reads it through.
             Some(View::Constant(address, size)) if address == 0 || size == 0 => {
                 let index = self.null_constants(heap_key, host)?;
                 count(constant_kind);
@@ -6759,10 +6299,8 @@ impl State {
             Some(View::Constant(address, size)) => match table_constants(list, host, &mut self.memo, address, size) {
                 Some(Constants::InHeap(units)) => {
                     count(constant_kind);
-                    // Diagnostics: the bytes kept for the compare once the
-                    // list has run (`crate::constcheck`); and an entry the
-                    // layout names as another kind of view, which reads the
-                    // null slot for this dword.
+                    // Diagnostics: the bytes kept for the compare once the list has run (`crate::constcheck`); and an entry
+                    // the layout names as another kind of view, which reads the null slot for this d
                     #[cfg(feature = "diagnostics")]
                     {
                         list.heap_constants(address, size, self.pipeline);
@@ -6809,13 +6347,8 @@ impl State {
         }
     }
 
-    /// A list's entry for the view whose record is at `handle`, made in a
-    /// single slot of the stage's own list, for a stage whose program takes
-    /// as a slot alone an entry named by its bytes' place ([`bytes_word`],
-    /// `slot_views`); the view's
-    /// memory made readable as `kind`, the layout's class of the entry. The
-    /// null slot where the record names no view; None if no single slot is
-    /// free.
+    /// A list's entry for the view whose record is at `handle`, made in a single slot of the stage's own list,
+    /// for a stage whose program takes as a slot alone an entry named by its bytes'
     fn view_entry(
         &mut self,
         list: &HostList,
@@ -6836,11 +6369,8 @@ impl State {
         Some(index)
     }
 
-    /// A list's entry for `view`, at a place the shader moves halves
-    /// through, shown as `twin`, its unsigned twin (`crate::halves`): a
-    /// single slot of the stage's own list; the view's memory made readable
-    /// as `kind`, the layout's class of the entry. None if no single slot is
-    /// free.
+    /// A list's entry for `view`, at a place the shader moves halves through, shown as `twin`, its unsigned
+    /// twin (`crate::halves`): a single slot of the stage's own list; the view's memor
     fn twin_entry(
         &mut self,
         list: &HostList,
@@ -6859,13 +6389,8 @@ impl State {
         Some(index)
     }
 
-    /// Diagnostics builds, at an entry of
-    /// record `r` named with no more work as a staged slot: (`refreshed`: a
-    /// buffer view made readable) the list has its refresh, or holds its
-    /// copy whose card buffer is the layer's; of a buffer object's copy, if
-    /// no write lock on an object opened since the bind's count ([`Seen`])
-    /// and one on this object is open, the list noted its use under the open
-    /// lock (the lock was open at the ask the slot's bit stands on).
+    /// Diagnostics builds, at an entry of record `r` named with no more work as a staged slot: (`refreshed`: a
+    /// buffer view made readable) the list has its refresh, or holds its copy whose
     #[cfg(feature = "diagnostics")]
     fn repeat_checked(&self, list: &HostList, r: &crate::descriptor::Record, refreshed: bool) {
         use crate::descriptor::host::drawstat;
@@ -6889,10 +6414,8 @@ impl State {
         }
     }
 
-    /// The slot of the list's own, in the view heap `heap_key`, that reads
-    /// zeros as a raw view: what a table's null constant view is read
-    /// through. Made at the list's first such entry, held with its other
-    /// dynamic slots; kept in `list_views` under no chunk.
+    /// The slot of the list's own, in the view heap `heap_key`, that reads zeros as a raw view: what a table's
+    /// null constant view is read through.
     fn null_constants(&mut self, heap_key: usize, host: &crate::descriptor::host::HostHeap) -> Option<u32> {
         if let Some(&index) = self.list_views.get(&(heap_key, 0)) {
             return Some(index);
@@ -6903,9 +6426,8 @@ impl State {
         Some(index)
     }
 
-    /// A single dynamic slot of the view heap `heap_key`
-    /// for this list, taken [`SINGLES_AT_ONCE`] at a time and held with the
-    /// list's other dynamic slots until its submission has run.
+    /// A single dynamic slot of the view heap `heap_key` for this list, taken [`SINGLES_AT_ONCE`] at a time and
+    /// held with the list's other dynamic slots until its submission has run.
     fn single(&mut self, heap_key: usize, host: &crate::descriptor::host::HostHeap) -> Option<u32> {
         if self.singles.0 != heap_key {
             self.singles = (heap_key, Vec::new());
@@ -6990,13 +6512,8 @@ impl State {
         out
     }
 
-    /// With frame generation (`crate::hudless`), before a draw into one
-    /// colour target without depth: if the target is one the title
-    /// presents, the draw is told there, where the colour without the
-    /// interface is copied in front of the title's interface composite.
-    /// `triangle`: one triangle, one instance (the composite's shape).
-    /// Only copies and barriers are recorded; the target is moved back to
-    /// a render target by the draw's own preparation.
+    /// With frame generation (`crate::hudless`), before a draw into one colour target without depth: if the
+    /// target is one the title presents, the draw is told there, where the colour with
     fn before_shown_target(&self, list: &HostList, triangle: bool) {
         if self.depth != 0 {
             return;
@@ -7096,10 +6613,8 @@ impl State {
         }
     }
 
-    /// A title draw on `list`, recorded on the host if `ran`: the title's
-    /// occlusion queries open there note it (`crate::query::drawn`), with
-    /// the host pipeline's depth, stencil and blend state and the targets
-    /// it drew into (diagnostics).
+    /// A title draw on `list`, recorded on the host if `ran`: the title's occlusion queries open there note it
+    /// (`crate::query::drawn`), with the host pipeline's depth, stencil and blend s
     pub(crate) fn queried(&self, list: &HostList, ran: bool) {
         if !list.queries().open() {
             return;
@@ -7315,26 +6830,19 @@ impl State {
                 once!(slot, "rectangles: vertices at a piece's address with no piece, not drawn");
                 return false;
             }
-            // A piece's system copy lies in the streaming allocator's arena,
-            // whose blocks' pages are decommitted at their release
-            // (`crate::pager`), which nothing orders with the submission
-            // that reads them.
+            // A piece's system copy lies in the streaming allocator's arena, whose blocks' pages are decommitted at
+            // their release (`crate::pager`), which nothing orders with the submission that
             let system_copy = from != address;
             let (from, to, stride) = (from as usize, to as usize, stride as usize);
             let n = rects as usize;
             list.defer_host_read(from as *const u8, n * 3 * stride, move || {
-                // The vertices are read in place, at submission: no change
-                // of mapping under the read (see
+                // The vertices are read in place, at submission: no change of mapping under the read (see
                 // `crate::watch::title_memory_reading`).
                 let _mapped = crate::watch::title_memory_reading(from, n * 3 * stride);
                 // SAFETY: the scratch memory is the list's.
                 let dst = unsafe { std::slice::from_raw_parts_mut(to as *mut u8, n * 6 * stride) };
                 if system_copy {
-                    // A piece's system copy may be gone by now: copied with
-                    // a read that fails instead of faulting. Gone, the
-                    // vertices are zeros: every vertex the same, triangles
-                    // of no area, nothing drawn (but by a vertex shader
-                    // that places vertices by `SV_VertexID`).
+                    // A piece's system copy may be gone by now: copied with a read that fails instead of faulting.
                     let mut src = vec![0u8; n * 3 * stride];
                     if crate::safecopy::copy_known(from as *const u8, src.as_mut_ptr(), src.len()) {
                         crate::primitive::expand_rects(&src, dst, stride, &elements);
@@ -7431,12 +6939,8 @@ impl State {
 }
 
 impl State {
-    /// Indirect execution of a one-argument signature of `kind` (PC
-    /// numbering: 0 draw, 1 indexed draw, 2 dispatch, 10 mesh dispatch) with
-    /// records `stride` bytes apart at title address `arguments`, and the
-    /// record count at `count` if the title gives one: the GPU reads them
-    /// from the buffer's host copy, where earlier dispatches may have
-    /// written them. False if it cannot run on the host.
+    /// Indirect execution of a one-argument signature of `kind` (PC numbering: 0 draw, 1 indexed draw, 2
+    /// dispatch, 10 mesh dispatch) with records `stride` bytes apart at title address `ar
     pub(crate) fn execute_indirect(
         &mut self,
         list: &HostList,
@@ -7470,14 +6974,8 @@ impl State {
             crate::pipeline::note_drop(self.pipeline as This);
             return false;
         };
-        // Indirect rectangles (the title's tiled lighting, 256
-        // indirect draws a frame, makes their corners from the vertex
-        // number) are completed by the pipeline's geometry stage: the
-        // arguments stay the title's, three vertices a rectangle. They
-        // cannot be expanded on the CPU, which does not know their count.
-        // shortcut: in a pipeline without that stage, a rectangle with no
-        // per-vertex inputs is drawn as its first triangle (three vertices,
-        // half of it), and one with vertex buffers is not drawn.
+        // Indirect rectangles (the title's tiled lighting, 256 indirect draws a frame, makes their corners from
+        // the vertex number) are completed by the pipeline's geometry stage: the argumen
         let made_rects = !p.rects
             && kind == DRAW
             && self.topology == RECTANGLES
@@ -7523,10 +7021,8 @@ impl State {
             return false;
         };
         let offset = args.offset(arguments);
-        // A dispatch by a program that takes the number of its first group,
-        // which may have more groups than the host runs in one dimension:
-        // in parts if its program's record can pass that
-        // (`crate::indirect::bounded` says no), else as the title made it.
+        // A dispatch by a program that takes the number of its first group, which may have more groups than the
+        // host runs in one dimension: in parts if its program's record can pass that (`c
         let based = if kind == DISPATCH && max == 1 && count.is_none() {
             group_base(p)
         } else {
@@ -7543,18 +7039,8 @@ impl State {
             if let Some((s, at)) = &counter {
                 s.refresh(list, *at, 4, Ask::sized(Who::Indirect, 4));
             }
-            // The title's own record is executed where it is, in its host
-            // copy: an indirect execution as the title made it. By the
-            // title's ordering a record holds what its writer put there when
-            // it is executed (its barrier to execute-indirect after the
-            // write, passed through, or its wait for the writer's value: a
-            // barrier at the start of the host list after it, `crate::list`
-            // `cut`), and the title bounds nothing itself;
-            // a clamp pass per such
-            // record changed the counts of none. The list's budget does not
-            // apply to it. Records executed in parts are clamped: a clamp
-            // binds a compute pipeline of its own and copies clamped active
-            // records into a place of a scratch buffer.
+            // The title's own record is executed where it is, in its host copy: an indirect execution as the title
+            // made it.
             let unclamped = parts.is_none();
             let bounded = if parts.is_some() {
                 crate::indirect::bound_split(list, (&args.buffer, offset))
@@ -7661,9 +7147,8 @@ impl State {
     }
 }
 
-/// The thread groups that hold `threads` threads in each dimension of a
-/// compute pipeline's program: each count divided by the console program's
-/// group size, rounded up. The host starts every lane of the last group.
+/// The thread groups that hold `threads` threads in each dimension of a compute pipeline's program: each
+/// count divided by the console program's group size, rounded up.
 fn groups_of(p: &HostPipeline, threads: [u32; 3]) -> [u32; 3] {
     let Some(stage) = p.stages.first() else { return threads };
     let Some(group) = stage.translated().threads.filter(|g| !g.contains(&0)) else {
@@ -7684,9 +7169,8 @@ static BASED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 #[cfg(feature = "diagnostics")]
 static SPLIT_BY: std::sync::Mutex<Option<std::collections::HashMap<String, u64>>> = std::sync::Mutex::new(None);
 
-/// Diagnostics: an indirect dispatch of a program with a group base,
-/// executed as made by its count's bound (`exempt`), or split (`split`,
-/// its pipeline).
+/// Diagnostics: an indirect dispatch of a program with a group base, executed as made by its count's bound
+/// (`exempt`), or split (`split`, its pipeline).
 #[cfg(feature = "diagnostics")]
 fn note_based(exempt: Option<crate::indirect::Bound>, split: Option<&crate::pipeline::host::HostPipeline>) {
     if let Some(b) = exempt {
@@ -7705,9 +7189,8 @@ fn note_based(exempt: Option<crate::indirect::Bound>, split: Option<&crate::pipe
     }
 }
 
-/// The split lines (diagnostics): indirect dispatches of programs with a
-/// group base, executed as made or in parts, and the check of those
-/// executed as made, per frame.
+/// The split lines (diagnostics): indirect dispatches of programs with a group base, executed as made or in
+/// parts, and the check of those executed as made, per frame.
 #[cfg(feature = "diagnostics")]
 fn split_report(frames: f64) {
     let [cpu, writer, screen, unread] = [0, 1, 2, 3].map(|i| BASED[i].swap(0, Ordering::Relaxed) as f64 / frames);
@@ -7736,9 +7219,8 @@ fn split_report(frames: f64) {
     );
 }
 
-/// Where a compute pipeline's program takes the number of its first thread
-/// group (`mivc_shader::emit::USER_GROUP_BASE`): the root parameter of
-/// its user data and the dword in it.
+/// Where a compute pipeline's program takes the number of its first thread group
+/// (`mivc_shader::emit::USER_GROUP_BASE`): the root parameter of its user data and the dword in it.
 fn group_base(p: &crate::pipeline::host::HostPipeline) -> Option<(u32, u32)> {
     let stage = p.stages.first().filter(|_| p.compute)?;
     let (param, _) = stage.user_data?;
@@ -7747,9 +7229,8 @@ fn group_base(p: &crate::pipeline::host::HostPipeline) -> Option<(u32, u32)> {
     Some((param, word.index))
 }
 
-/// The host command signature for one argument of `kind` with records
-/// `stride` bytes apart (no root arguments, so no root signature), made
-/// once.
+/// The host command signature for one argument of `kind` with records `stride` bytes apart (no root
+/// arguments, so no root signature), made once.
 fn host_signature(kind: u32, stride: u32) -> Option<ID3D12CommandSignature> {
     type Made = Vec<((u32, u32), ID3D12CommandSignature)>;
     // Each thread keeps the ones it asked for: the lock is taken at a
@@ -7804,10 +7285,8 @@ fn host_signature_made(kind: u32, stride: u32) -> Option<ID3D12CommandSignature>
     Some(signature)
 }
 
-/// For the table at `table`, the entries among the shader's half places
-/// there (`halves`, their dwords, `HostShader::half_views`) whose view has
-/// an unsigned twin (`crate::halves::twin`): (entry, view, twin). Each half
-/// place's view is counted by its format (`crate::halves::looked`).
+/// For the table at `table`, the entries among the shader's half places there (`halves`, their dwords,
+/// `HostShader::half_views`) whose view has an unsigned twin (`crate::halves::twin`
 fn half_twins(
     heap: &crate::descriptor::Heap,
     live: &crate::descriptor::stage::Live,
@@ -7848,15 +7327,8 @@ fn entry_kind(entry: u32) -> ResourceType {
     }
 }
 
-/// The word of the table entry at `handle` if its record carries bytes of
-/// the fed heap (`crate::descriptor::stage::carried_bytes`): their place in
-/// the heap view (`mivc_shader::emit::BYTES_IN_HEAP`), and the list's
-/// read of them noted, as for a table's constants ([`table_constants`]):
-/// they are complete before the list is closed, and its submission goes
-/// behind their copies. No view is made and nothing is held; the word
-/// stands while the list does. None for any other record, and for bytes the
-/// heap view does not show on 16 bytes (or with no heap view): that entry
-/// is a view like any other.
+/// The word of the table entry at `handle` if its record carries bytes of the fed heap
+/// (`crate::descriptor::stage::carried_bytes`): their place in the heap view (`mivc_shader::emit::B
 fn bytes_word_of(list: &HostList, host: &crate::descriptor::host::HostHeap, r: &crate::descriptor::Record) -> Option<u32> {
     let (at, len) = crate::descriptor::stage::carried_bytes(r)?;
     let units = host.heap_view(at, len)?;
@@ -7871,9 +7343,8 @@ fn bytes_word(list: &HostList, host: &crate::descriptor::host::HostHeap, handle:
     bytes_word_of(list, host, &r)
 }
 
-/// A list's entry (its index and class) with what a walk found: what its
-/// word is ([`Own`]), whether its work is owed again ([`OWED`]) and how long
-/// the work done stands ([`Lasts`]).
+/// A list's entry (its index and class) with what a walk found: what its word is ([`Own`]), whether its
+/// work is owed again ([`OWED`]) and how long the work done stands ([`Lasts`]).
 fn walked(entry: u32, found: &Entry) -> u32 {
     entry & !(3 << OWN_SHIFT | OWED | 3 << LASTS_SHIFT)
         | (found.own as u32) << OWN_SHIFT
@@ -7888,8 +7359,15 @@ impl Built {
         self.owing.resize(self.words.len().div_ceil(64), 0);
         self.owed = 0;
         self.has_buf_lasts = false;
+        self.has_tex_lasts = false;
+        self.has_obj_lasts = false;
         for &e in &self.entries {
-            self.has_buf_lasts |= Lasts::of(e) == Lasts::Buffer;
+            match Lasts::of(e) {
+                Lasts::Buffer => self.has_buf_lasts = true,
+                Lasts::Texture => self.has_tex_lasts = true,
+                Lasts::Opening => self.has_obj_lasts = true,
+                Lasts::List => {}
+            }
             if e & OWED != 0 {
                 let k = (e & crate::tablefill::INDEX) as usize;
                 self.owing[k / 64] |= 1 << (k % 64);
@@ -7910,10 +7388,8 @@ fn lasts_of(steady: Option<Steady>) -> Lasts {
     steady.map_or(Lasts::Buffer, Steady::lasts)
 }
 
-/// What a depth view does with its texture: `DEPTH_READ` if the view
-/// writes no plane the format has (the title's read-only flags, with
-/// which the host view is made), else `DEPTH_WRITE`
-/// (`State::targets_used` notes each).
+/// What a depth view does with its texture: `DEPTH_READ` if the view writes no plane the format has (the
+/// title's read-only flags, with which the host view is made), else `DEPTH_WRITE`
 fn depth_state(texture: &ID3D12Resource, desc: Option<&D3D12_DEPTH_STENCIL_VIEW_DESC>) -> u32 {
     // D16_UNORM and D32_FLOAT: depth formats without a stencil plane.
     const ONE_PLANE: [i32; 2] = [55, 40];
@@ -7937,24 +7413,7 @@ fn depth_state(texture: &ID3D12Resource, desc: Option<&D3D12_DEPTH_STENCIL_VIEW_
     }
 }
 
-/// `staged`: the staged view the list took for `view`. What its making
-/// resolved is used in place of resolving the view again: a buffer view's
-/// copy (`crate::descriptor::stage`'s `Answer`), and what a use of a texture
-/// view finds it to be (`crate::descriptor::host::TextureUse`: the view a
-/// placed one stands for, the host copy, a cast, an alias). What is left
-/// here is the list's and the command's: the note of the use, an alias's
-/// copy, the cast's read or write, the twin's hold. Returns what a later use
-/// of the view in the same list needs ([`Steady`]); none: all of this again.
-///
-/// A buffer view's copy whose card buffer is the layer's
-/// (`Shadow::only_held`: the fed heap, pieces, memory the GPU owns, a
-/// buffer object's copy) needs of the list only that it hold the copy
-/// (`Shadow::owned_use`), so the answer stands while the list does; of a
-/// buffer object's copy, until a write lock on an object opens (the use
-/// under an open lock is noted, `crate::bufobj::opened`). Any other copy
-/// gets its refresh step, which stands until the list's refreshes are
-/// emptied. Shaders' writes through a copy whose writes do not stay are
-/// declared at every use.
+/// `staged`: the staged view the list took for `view`.
 fn readable(
     list: &HostList,
     kind: ResourceType,
@@ -8043,9 +7502,7 @@ fn readable(
             ResourceType::Cbv => Who::TableCbv,
             _ => Who::TableOther,
         };
-        // Shaders' writes through it stay in the buffer, with nothing to
-        // declare: the fed heap. Through any other copy they are declared at
-        // every use.
+        // Shaders' writes through it stay in the buffer, with nothing to declare: the fed heap.
         let declared = kind == ResourceType::Uav && !shadow.writes_stay();
         if shadow.only_held() {
             let _first = shadow.owned_use(list, address, len, Ask::sized(who, len));
@@ -8101,18 +7558,16 @@ fn readable(
                 found = drawstat::TEXTURE;
             }
             let this = *resource as This;
-            // Its host side: whether it is a view the title placed in
-            // another format that is a view of the texture the host writes
-            // there (`crate::formatviews`), its host copy, and an alias.
+            // Its host side: whether it is a view the title placed in another format that is a view of the texture the
+            // host writes there (`crate::formatviews`), its host copy, and an alias.
             let side = match kept {
                 Some(kept) => &kept.side,
                 None => &*asked.insert(crate::descriptor::host::TextureSide::of(view, placed.is_some())),
             };
             #[cfg(feature = "diagnostics")]
             drawstat::add(drawstat::TEXTURE_RESOLVED, u64::from(side.copy.is_some()));
-            // A view the title placed, in another format, in the memory of
-            // a texture the host writes: that texture's texels, copied on
-            // the host (title memory does not have them).
+            // A view the title placed, in another format, in the memory of a texture the host writes: that texture's
+            // texels, copied on the host (title memory does not have them).
             let alias = side.alias.map(|source| source as This);
             let aliased = alias.is_some_and(|source| crate::texture::alias(list, this, source));
             // Diagnostics: a use of a texture the title fills.
@@ -8126,19 +7581,15 @@ fn readable(
             #[cfg(not(feature = "diagnostics"))]
             let _ = aliased;
             if let Some(copy) = &side.copy {
-                // Read through a view in another format by a command that
-                // also writes it (`CS_ScreenProbes_PrefilterRadianceMips`):
-                // the command's use of it is the write, as the console
-                // reads the memory as it is.
+                // Read through a view in another format by a command that also writes it
+                // (`CS_ScreenProbes_PrefilterRadianceMips`): the command's use of it is the write, as the console reads the mem
                 let written_here = side.cast && CAST_USE.with_borrow_mut(|c| c.read(*resource));
                 if !written_here {
                     const SHADER_READ: u32 = 0x40 | 0x80;
                     list.uses(this, copy, SHADER_READ);
                 }
-                // Read again in the list, the note stands until a texture
-                // of the list is written: but a view placed by the title,
-                // an alias's copy, and a depth texture (a draw between may
-                // write it) are asked at every use.
+                // Read again in the list, the note stands until a texture of the list is written: but a view placed by the
+                // title, an alias's copy, and a depth texture (a draw between may write it) a
                 const DEPTH_STENCIL: u32 = 0x2;
                 if placed.is_none() && alias.is_none() && copy.flags() & DEPTH_STENCIL == 0 {
                     steady = Some(Steady::Texture);
@@ -8180,10 +7631,8 @@ fn readable(
             if let Some(copy) = &side.copy {
                 list.uses(*resource as This, copy, UNORDERED_ACCESS);
                 match &side.twin {
-                    // Unordered access to a depth texture is its colour
-                    // twin's, which holds what the texture does from the
-                    // title's barrier into that layout on
-                    // (`HostList::twin_in`).
+                    // Unordered access to a depth texture is its colour twin's, which holds what the texture does from the
+                    // title's barrier into that layout on (`HostList::twin_in`).
                     Some(twin) => list.holds_twin(twin),
                     None => CAST_USE.with_borrow_mut(|c| c.wrote(*resource)),
                 }
@@ -8422,10 +7871,8 @@ mod tests {
         }
     }
 
-    /// The range guard's `first + count` is added in u32: a near-max `first`
-    /// plus a small `count` wraps to a small range, so the guard passes and
-    /// the GPU is handed a tiny vertex span for a draw whose vertices are at
-    /// the end of the buffer. The helper must add in u64 and refuse.
+    /// The range guard's `first + count` is added in u32: a near-max `first` plus a small `count` wraps to a
+    /// small range, so the guard passes and the GPU is handed a tiny vertex span for
     #[test]
     fn rectangles_vertices_fit_refuses_wrapping_range() {
         // Pre-fix, `first + count` wraps to 0x10, `0x10 * 4 = 64 <= 4096`,
@@ -8552,11 +7999,14 @@ mod state_dedup_tests {
         state.pipe_hud_cache = Some((0x1234, true, false, true));
         state.kept_psos.insert(0xDEAD_BEEF);
         state.root_cache.insert((0x1000, 256, 1), 0x2000, true);
-        state.stage_cache.by_plan.insert(
+        state.stage_cache.insert(
             0x3000,
             CachedStage {
                 handle_ptr: 0x4000,
+                moved: 0,
                 refresh_req: None,
+                tex_req: None,
+                opened_req: None,
                 made: vec![(0, 64)],
                 tables: Vec::new(),
                 indexed: Vec::new(),
@@ -8578,27 +8028,31 @@ mod state_dedup_tests {
         roots.insert((0x1000, 64, 1), 0x8000, true);
         roots.insert((0x2000, 64, 0), 0x9000, false);
         roots.prepare((1, 20, 30, 40), 11);
-        // Only volatile entries clear when refresh_epoch bumps; owned entries survive.
         assert_eq!(roots.get(&(0x1000, 64, 1)), Some(0x8000));
         assert_eq!(roots.get(&(0x2000, 64, 0)), None);
         roots.prepare((1, 21, 30, 40), 11);
         assert_eq!(roots.get(&(0x1000, 64, 1)), None);
 
         let mut stages = StageListCache::default();
-        stages.prepare((1, 0, [10, 20], 5, 7, 8, 9));
-        stages.by_plan.insert(
-            0x5000,
-            CachedStage {
-                handle_ptr: 0x6000,
-                refresh_req: None,
-                made: vec![(0, 32)],
-                tables: Vec::new(),
-                indexed: Vec::new(),
-            },
-        );
-        stages.prepare((1, 0, [10, 20], 5, 7, 8, 9));
-        assert!(stages.by_plan.contains_key(&0x5000));
-        stages.prepare((1, 0, [10, 20], 6, 7, 8, 9));
+        stages.prepare((1, 0, [10, 20], 9));
+        for tbl in [0xA000u64, 0xB000] {
+            stages.insert(
+                0x5000,
+                CachedStage {
+                    handle_ptr: tbl,
+                    moved: 5,
+                    refresh_req: None,
+                    tex_req: Some(7),
+                    opened_req: None,
+                    made: vec![(0, 32)],
+                    tables: vec![StageTableKey { slot: 0, table: tbl, persistent: None }],
+                    indexed: Vec::new(),
+                },
+            );
+        }
+        stages.prepare((1, 0, [10, 20], 9));
+        assert_eq!(stages.by_plan.get(&0x5000).map(Vec::len), Some(2));
+        stages.prepare((1, 0, [10, 20], 10));
         assert!(stages.by_plan.is_empty());
 
         for l in [Lasts::Buffer, Lasts::Opening, Lasts::List, Lasts::Texture] {
@@ -8611,7 +8065,8 @@ mod state_dedup_tests {
         built.entries.push(1 | (Lasts::List as u32) << LASTS_SHIFT);
         built.owe();
         assert!(!built.has_buf_lasts);
-        // Simulate Retaken updating an entry to Lasts::Buffer and calling owe().
+        assert!(built.has_tex_lasts);
+        assert!(!built.has_obj_lasts);
         built.entries[0] = 0 | (Lasts::Buffer as u32) << LASTS_SHIFT | OWED;
         built.owe();
         assert!(built.has_buf_lasts);

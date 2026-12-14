@@ -1,12 +1,4 @@
-//! Host descriptor heaps behind the title's shader-visible heaps (decision
-//! 0007, step 3). A view heap holds the title's slots in the title's order
-//! (slot `i` made from what the title wrote at slot `i`, when it writes it:
-//! view creation and descriptor copies), for the indices shaders compute
-//! into the heap; then the slots of the lists a draw's view tables are read
-//! through (`crate::draw`, `table_lists`): a null slot, the single slots lists and root views take, and the
-//! staged views (`super::stage`). A sampler heap holds the title's samplers
-//! in the title's order, made again when a draw reads one through a table
-//! and finds the slot changed.
+//! Host descriptor heaps behind the title's shader-visible heaps (decision 0007, step 3).
 
 use std::sync::Mutex;
 
@@ -21,11 +13,8 @@ const MADE_STRIPES: usize = 64;
 #[repr(align(64))]
 struct MadeStripe(Mutex<()>);
 
-/// Compact tag for the null descriptor kind currently resident in a title slot
-/// (`0` = non-null or texture-specific null, `1` = null CBV, `2` = null buffer
-/// SRV, `3` = null typed buffer UAV of unsigned channels, `4` = default null
-/// 2D SRV, `5` = null raw buffer UAV, `6` = null typed buffer UAV of float
-/// channels).
+/// Compact tag for the null descriptor kind currently resident in a title slot (`0` = non-null or
+/// texture-specific null, `1` = null CBV, `2` = null buffer SRV, `3` = null typed buffer
 const NULL_KIND_OTHER: u8 = 0;
 const NULL_KIND_CBV: u8 = 1;
 const NULL_KIND_BUF_SRV: u8 = 2;
@@ -46,9 +35,8 @@ fn null_kind_for(view: &View) -> u8 {
     }
 }
 
-/// The null kind of a null unordered buffer view: a raw one, a typed one of
-/// float channels and a typed one of unsigned channels are different nulls
-/// (`null_uav_buffer_desc`).
+/// The null kind of a null unordered buffer view: a raw one, a typed one of float channels and a typed one
+/// of unsigned channels are different nulls (`null_uav_buffer_desc`).
 fn null_kind_buf_uav(view: &View) -> u8 {
     if null_uav_buffer_raw(view) {
         NULL_KIND_BUF_UAV_RAW
@@ -74,22 +62,17 @@ pub(crate) struct HostHeap {
     /// title's ([`HostHeap::title_null`]).
     dynamic_base: u32,
     sampler: bool,
-    /// View heaps: the title memory the raw view at the first dynamic slot
-    /// shows, its first address and its end (both 0: no view), and under
-    /// the lock whether its making was tried ([`HostHeap::heap_view`]).
+    /// View heaps: the title memory the raw view at the first dynamic slot shows, its first address and its end
+    /// (both 0: no view), and under the lock whether its making was tried ([`HostH
     heap_view: ([std::sync::atomic::AtomicU64; 2], Mutex<bool>),
-    /// The record (view index and generation) each slot was last made from
-    /// ([`HostHeap::make_from`]). Protected per-slot by `made_locks[index & 63]`
-    /// so all 8 recording threads do not serialize on one global mutex.
+    /// The record (view index and generation) each slot was last made from ([`HostHeap::make_from`]).
     made_locks: Box<[MadeStripe]>,
     made: Box<[std::sync::atomic::AtomicU64]>,
     /// Per-slot null descriptor kind (protected by `made_locks[index & 63]`)
     /// so repeated `By::Write` buffer views skip redundant `null_for` driver calls.
     null_kind: Box<[std::sync::atomic::AtomicU8]>,
-    /// The host resource each slot views, held while the slot does: shaders
-    /// index heaps directly, so a slot the title has not rewritten since it
-    /// released the resource may still be read, and a freed host resource
-    /// read there is a GPU page fault (the console reads stale memory).
+    /// The host resource each slot views, held while the slot does: shaders index heaps directly, so a slot the
+    /// title has not rewritten since it released the resource may still be read, a
     kept: Vec<Mutex<Option<ID3D12Resource>>>,
     /// Where the search for free dynamic slots starts, and which are taken
     /// (by lists not yet reset).
@@ -97,32 +80,19 @@ pub(crate) struct HostHeap {
     /// How many dynamic slots are free (changed under `next`'s lock): with
     /// fewer than a taker needs, the search is not made.
     free: std::sync::atomic::AtomicU32,
-    /// The shortest run that found no free slots since slots were last
-    /// given back (changed under `next`'s lock; `u32::MAX`: none). Until
-    /// something is given back the free runs only shrink, so a run of that
-    /// length or longer is refused without the search, which walks the
-    /// whole ring under the lock every taker needs. (A free run that lies
-    /// across the place the search starts from is seen by neither.)
+    /// The shortest run that found no free slots since slots were last given back (changed under `next`'s lock;
+    /// `u32::MAX`: none).
     too_long: std::sync::atomic::AtomicU32,
-    /// View heaps: the bytes per element of the buffer view at each title
-    /// slot, for shaders that pick a buffer by an index they compute
-    /// (`mivc_shader::emit::SLOT_STRIDES`): an upload buffer of
-    /// `SLOT_STRIDES_COUNT` dwords, its GPU address and its mapping.
+    /// View heaps: the bytes per element of the buffer view at each title slot, for shaders that pick a buffer
+    /// by an index they compute (`mivc_shader::emit::SLOT_STRIDES`): an upload buff
     strides: Option<(ID3D12Resource, u64, usize)>,
     /// Shadow copy of `strides` in normal RAM so no-op writes skip touching
     /// write-combined GPU memory (avoiding PCIe WC buffer flushes on subsequent locks).
     strides_held: Box<[std::sync::atomic::AtomicU32]>,
-    /// View heaps: the bytes (0, 4, 8 or 12) by which the raw buffer view
-    /// at each host slot begins before the console's view it was made from
-    /// (`mivc_shader::emit::SLOT_SHIFTS`; 0 for any other view), written
-    /// with the slot's descriptor ([`HostHeap::set_shift`]): as the
-    /// stride table, `SLOT_STRIDES_COUNT` dwords, its GPU address and its
-    /// mapping ([`Shifts`]). Every slot of the heap lies below that count.
+    /// View heaps: the bytes (0, 4, 8 or 12) by which the raw buffer view at each host slot begins before the
+    /// console's view it was made from (`mivc_shader::emit::SLOT_SHIFTS`; 0 for any
     shifts: Option<(ID3D12Resource, u64, std::sync::Arc<Shifts>)>,
-    /// Title slots holding buffer views. Such a view gets its host slot
-    /// (and its memory a host copy) only when something reads it: a draw
-    /// through a table, or [`HostHeap::buffer_slots`] for shaders that pick
-    /// buffers from the whole heap.
+    /// Title slots holding buffer views.
     buffers: Mutex<std::collections::BTreeSet<u32>>,
     /// Lock-free 1-bit-per-slot shadow of `buffers` membership so non-buffer
     /// views skip locking `buffers` and `changed`.
@@ -130,18 +100,14 @@ pub(crate) struct HostHeap {
     /// Of those and of the slots that left the set: the ones written since
     /// [`HostHeap::buffer_changes`] last took them.
     changed: Mutex<std::collections::HashSet<u32>>,
-    /// Diagnostics: per slot (the title's, then the dynamic ones), why the
-    /// placed texture view it was last made from reads nothing
-    /// (`crate::nullviews`; 0: it reads its texture, or is no such view).
+    /// Diagnostics: per slot (the title's, then the dynamic ones), why the placed texture view it was last made
+    /// from reads nothing (`crate::nullviews`; 0: it reads its texture, or is no s
     #[cfg(feature = "diagnostics")]
     null_why: Vec<std::sync::atomic::AtomicU8>,
 }
 
-/// The key in `made` of a slot that shows a view made from its record while
-/// that record names another texture now ([`HostHeap::make_from`]): a key
-/// no record has (generation 0, which no record of a table entry carries
-/// and no record of another kind can: their generations carry the kind's
-/// bits), and not 0, which is a slot that shows nothing.
+/// The key in `made` of a slot that shows a view made from its record while that record names another
+/// texture now ([`HostHeap::make_from`]): a key no record has (generation 0, which n
 const REMADE_AWAY: u64 = u32::MAX as u64;
 
 /// Who makes a title slot's host slot ([`HostHeap::mirror_by`]).
@@ -171,9 +137,8 @@ pub(crate) fn is_texture_view(view: &View) -> bool {
 /// ([`buffer_view_ok`]), since the start.
 pub(crate) static REFUSED_VIEWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Whether the host device is gone, and why (the first time it is asked
-/// after that): for passes that make many views, to name the one that did
-/// it.
+/// Whether the host device is gone, and why (the first time it is asked after that): for passes that make
+/// many views, to name the one that did it.
 pub(crate) fn device_removed() -> Option<String> {
     let host = host()?;
     // SAFETY: a plain query.
@@ -186,14 +151,12 @@ pub(crate) fn device_removed() -> Option<String> {
 pub(crate) static PLACED_TEXTURE_SLOTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub(crate) static OBJECT_TEXTURE_SLOTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Slots of a view heap the title gave back to its pool
-/// ([`HostHeap::buffer_slot_freed`]), and those of them that held a buffer
-/// view, since the last frame-rate line.
+/// Slots of a view heap the title gave back to its pool ([`HostHeap::buffer_slot_freed`]), and those of
+/// them that held a buffer view, since the last frame-rate line.
 pub(crate) static FREED_SLOTS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
-/// Bytes per element of a buffer view, as the console's descriptor holds
-/// them for indexed reads (structured: the stride; raw: 1, the index is the
-/// byte; typed: the format's); `None` if `view` is not a buffer view.
+/// Bytes per element of a buffer view, as the console's descriptor holds them for indexed reads
+/// (structured: the stride; raw: 1, the index is the byte; typed: the format's); `None` if
 fn view_stride(view: &View) -> Option<u32> {
     let (stride, raw, format) = view_elements(view)?;
     Some(if stride > 0 {
@@ -205,10 +168,8 @@ fn view_stride(view: &View) -> Option<u32> {
     })
 }
 
-/// What else the table of strides says of a typed buffer view of an integer
-/// format (`mivc_shader::emit::VIEW_INTEGER`, `VIEW_SIGNED`), OR'ed into
-/// the stride; 0 for any other view. (VIctory 4243a96a, by cool_fox
-/// 9a6c829d6.)
+/// What else the table of strides says of a typed buffer view of an integer format
+/// (`mivc_shader::emit::VIEW_INTEGER`, `VIEW_SIGNED`), OR'ed into the stride; 0 for any other view.
 fn view_kind(view: &View) -> u32 {
     use mivc_shader::emit::{VIEW_INTEGER, VIEW_SIGNED};
     match view_elements(view) {
@@ -273,26 +234,12 @@ pub(crate) fn near_heaps(va: u64) -> String {
 /// tiers 1 and 2; tier 3 hardware may take more.
 const PORTABLE_VIEWS: u32 = 1_000_000;
 
-/// The size of every host view heap on a host that takes more than
-/// [`PORTABLE_VIEWS`] (AMD): the title's heap (a little over 1,000,000
-/// views in the retail game) plus the lists' slots ([`SINGLES`],
-/// [`STAGED`]) fits, and the last slot is the null slot every view index at
-/// or past it reads.
+/// The size of every host view heap on a host that takes more than [`PORTABLE_VIEWS`] (AMD): the title's
+/// heap (a little over 1,000,000 views in the retail game) plus the lists' slots
 const UNCAPPED_VIEWS: u32 = 1 << 21;
 
-/// Picks, once, the null slot at the end of every host view heap and tells
-/// the translator now (`set_view_heap_limit`) instead of when the title's
-/// heap is made: a shader keeps the limit it was translated with, and the
-/// title makes 25 pipelines (their shaders translated at once) before it
-/// makes its view heap. Called before a shader is translated and before a
-/// view heap is made.
-///
-/// Every host clamps. A host that caps view heaps at [`PORTABLE_VIEWS`]
-/// (NVIDIA) hung on a view index past the heap; one that does not (AMD
-/// RDNA3, RX 7900 XT) took a page fault and removed the device on entering
-/// the world: a compute program read view slot 16,777,088 (0xffff80) of a
-/// heap of 1,507,328, past its end. Unclamped, that index is undefined on
-/// any host.
+/// Picks, once, the null slot at the end of every host view heap and tells the translator now
+/// (`set_view_heap_limit`) instead of when the title's heap is made: a shader keeps the limi
 pub(crate) fn probe_view_limit() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -334,21 +281,14 @@ pub(crate) fn probe_view_limit() {
 }
 
 /// The dynamic slots of a view heap: single slots a list takes for a constant view or a view that is not
-/// staged, the views of the scratch chunks that hold lists, the root
-/// UAVs' one-view tables and the runs of title memory's copies
-/// (`crate::memory`). A list holds the slots it took until its submissions
-/// have run, or it is reset or released.
+/// staged, the views of the scratch chunks that hold lists, the root UAVs' one-vi
 const SINGLES: u32 = 1 << 17;
 
 /// The slots of the view heap made first that hold the staged views
 /// (`super::stage`), past the single slots.
 const STAGED: u32 = 1 << 18;
 
-/// Where the title's slots end in a host view heap of
-/// `size` slots whose last one is null. The slot there is null too, what
-/// an index a shader computes into the heap past the title's reads
-/// (`mivc_shader::emit::set_view_title_limit`); the single slots and
-/// the staged views follow it.
+/// Where the title's slots end in a host view heap of `size` slots whose last one is null.
 pub(super) fn title_end(size: u32) -> u32 {
     size.saturating_sub(2 + SINGLES + STAGED)
 }
@@ -395,9 +335,8 @@ impl HostHeap {
         // A view heap: a null slot, the single slots and the staged views
         // past the title's.
         let extra = if sampler { 0 } else { 1 + SINGLES + STAGED };
-        // A view heap ends at the null slot shaders clamp view indices to
-        // (`probe_view_limit`), whatever the title's own count: the title's
-        // slots, then the lists' ones, then null up to and with that slot.
+        // A view heap ends at the null slot shaders clamp view indices to (`probe_view_limit`), whatever the
+        // title's own count: the title's slots, then the lists' ones, then null up to and w
         if !sampler {
             probe_view_limit();
         }
@@ -407,14 +346,8 @@ impl HostHeap {
             mivc_shader::emit::view_heap_limit()
         };
         let (heap, count, size) = if sampler {
-            // A sampler heap of the most a host takes, whatever the title's
-            // count: shaders that pick a sampler by an index they compute
-            // clamp it to 2,047 (`mivc_shader::emit::Shader::heap_handle`),
-            // and an index past a smaller heap read what the host had after
-            // it. Under vkd3d-proton that stopped the card (an MMU fault in
-            // the draw of PS_DecorationBlend, whose title heap has 128
-            // samplers; its breadcrumbs named the draw). The slots past the
-            // title's hold a plain sampler.
+            // A sampler heap of the most a host takes, whatever the title's count: shaders that pick a sampler by an
+            // index they compute clamp it to 2,047 (`mivc_shader::emit::Shader::heap_handle
             let size = count.max(SAMPLERS);
             match make(size) {
                 Ok(heap) => {
@@ -538,9 +471,8 @@ impl HostHeap {
                 .map(|_| std::sync::atomic::AtomicU8::new(if sampler { NULL_KIND_OTHER } else { NULL_KIND_DEFAULT_SRV }))
                 .collect(),
             kept: (0..slots_end).map(|_| Mutex::new(None)).collect(),
-            // (A view heap's first dynamic slot is the heap view's for good:
-            // `HostHeap::heap_view`; with the loop report its second is
-            // the report's, `crate::loopreport`.)
+            // (A view heap's first dynamic slot is the heap view's for good: `HostHeap::heap_view`; with the loop
+            // report its second is the report's, `crate::loopreport`.)
             next: Mutex::new((0, (0..dynamic).map(|at| at < fixed).collect())),
             free: std::sync::atomic::AtomicU32::new(dynamic.saturating_sub(fixed)),
             too_long: std::sync::atomic::AtomicU32::new(u32::MAX),
@@ -562,10 +494,8 @@ impl HostHeap {
                 .map(|_| std::sync::atomic::AtomicU8::new(0))
                 .collect(),
         };
-        // A slot never written is undefined: shaders reading one (a slot
-        // the title wrote in a way we do not know, or a table entry no
-        // used-resource entry names) read a wild address. Every slot starts
-        // null instead.
+        // A slot never written is undefined: shaders reading one (a slot the title wrote in a way we do not know,
+        // or a table entry no used-resource entry names) read a wild address.
         let started = std::time::Instant::now();
         if let Err(e) = h.fill_null(kind, size) {
             tracing::warn!(error = %e, "host descriptor heap: its slots not made null");
@@ -643,12 +573,7 @@ fn null_sampler(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
     unsafe { host.device.CreateSampler(&desc, at) };
 }
 
-/// Diagnostics: what recording a draw's table entries costs, per frame
-/// ([`drawstat::line`]). Counted on the recording thread with no shared
-/// write (a thread's counts join the totals every 256 binds,
-/// [`drawstat::flush`]: a list's tables are given back on another thread);
-/// times are processor ticks, two reads a span, so that the counting does
-/// not show in the frame time.
+/// Diagnostics: what recording a draw's table entries costs, per frame ([`drawstat::line`]).
 #[cfg(feature = "diagnostics")]
 pub(crate) mod drawstat {
     use std::cell::Cell;
@@ -671,10 +596,8 @@ pub(crate) mod drawstat {
     /// ticks.
     pub(crate) const READABLE: usize = 8;
     pub(crate) const READABLE_T: usize = 9;
-    /// The asks by what they found: a buffer view of a copy whose card
-    /// buffer is the layer's (its copy held, nothing else), a buffer view
-    /// with a refresh step recorded, a buffer view with no host copy, a
-    /// texture view, an unordered texture view, none of these (14 unused).
+    /// The asks by what they found: a buffer view of a copy whose card buffer is the layer's (its copy held,
+    /// nothing else), a buffer view with a refresh step recorded, a buffer view with
     pub(crate) const BUFFER_OWNED: usize = 10;
     pub(crate) const BUFFER_REFRESH: usize = 11;
     pub(crate) const BUFFER_NONE: usize = 12;
@@ -685,20 +608,16 @@ pub(crate) mod drawstat {
     pub(crate) const FIND_ROOT_SRV: usize = 17;
     /// Dynamic slots taken by the one-view tables of root UAVs.
     pub(crate) const SLOTS_ROOT_UAVS: usize = 18;
-    /// Stage binds through lists (`crate::draw`, `table_lists`) and their
-    /// ticks; binds of stages that name table entries and read none through
-    /// lists; binds dropped (a table nothing described, no scratch memory,
-    /// no single slot).
+    /// Stage binds through lists (`crate::draw`, `table_lists`) and their ticks; binds of stages that name
+    /// table entries and read none through lists; binds dropped (a table nothing descri
     pub(crate) const LIST_BINDS: usize = 19;
     pub(crate) const LIST_T: usize = 20;
     pub(crate) const LIST_NONE: usize = 21;
     pub(crate) const LIST_DROPPED: usize = 22;
     /// View tables bound at those binds.
     pub(crate) const LIST_TABLES: usize = 23;
-    /// Entries built or walked again: a staged view's slot, a constant
-    /// view's place, another single slot, the null slot; and the staged
-    /// views of a view heap without the staged region (made at a single
-    /// slot).
+    /// Entries built or walked again: a staged view's slot, a constant view's place, another single slot, the
+    /// null slot; and the staged views of a view heap without the staged region (mad
     pub(crate) const LIST_STAGED: usize = 24;
     pub(crate) const LIST_CONSTANT: usize = 25;
     pub(crate) const LIST_SINGLE: usize = 26;
@@ -706,35 +625,21 @@ pub(crate) mod drawstat {
     pub(crate) const LIST_ELSEWHERE: usize = 28;
     /// Single slots taken.
     pub(crate) const LIST_SINGLES: usize = 29;
-    /// Host copies the bind path asked for by address (`crate::draw`'s
-    /// `Asker`): finds made, [`FIND_KINDS`] kinds from
-    /// here (a vertex buffer, an index buffer, a root constant view, a root
-    /// view's bias, a table's constant view, indirect arguments or count, a
-    /// table's buffer view resolved again: one or two finds; a buffer view
-    /// staged: its making's find).
+    /// Host copies the bind path asked for by address (`crate::draw`'s `Asker`): finds made, [`FIND_KINDS`]
+    /// kinds from here (a vertex buffer, an index buffer, a root constant view, a root
     pub(crate) const FINDS: usize = 30;
     pub(crate) const FIND_KINDS: usize = 8;
-    /// Answers taken from a staged view's resolved copy, and from a draw
-    /// state's memo, in place of a find; and asks for bytes of the fed
-    /// heap, answered with its one copy ([`RESOLVED_FED`]).
+    /// Answers taken from a staged view's resolved copy, and from a draw state's memo, in place of a find; and
+    /// asks for bytes of the fed heap, answered with its one copy ([`RESOLVED_FED`]
     pub(crate) const RESOLVED_STAGED: usize = 38;
     pub(crate) const RESOLVED_MEMO: usize = 39;
-    /// The check: those answers compared with a find,
-    /// and those different: with no change told since the answer's stamp
-    /// that could account for it (a staged view's: none met its range; a
-    /// memo's: none at all), and after one.
+    /// The check: those answers compared with a find, and those different: with no change told since the
+    /// answer's stamp that could account for it (a staged view's: none met its range; a m
     pub(crate) const CHECK_COMPARED: usize = 40;
     pub(crate) const CHECK_DIFFERENT: usize = 41;
     pub(crate) const CHECK_DIFFERENT_TOLD: usize = 42;
-    /// Texture reads (`crate::draw`'s `readable`) whose host side was found
-    /// (asked once, or kept by their staged view); the check:
-    /// staged views' kept textures (`super::TextureUse`) compared with what
-    /// a use finds now, and those different; draws whose targets were noted
-    /// as used, and those that skipped the note (the list's last uses
-    /// unchanged); the check: textures of skipped notes
-    /// looked up in the list's last uses, and those last used otherwise.
-    /// Asks of `readable` answered by a staged view's kept texture, of any
-    /// kind ([`TEXTURE_KEPT`]).
+    /// Texture reads (`crate::draw`'s `readable`) whose host side was found (asked once, or kept by their
+    /// staged view); the check: staged views' kept textures (`super::TextureUse`) compar
     pub(crate) const TEXTURE_RESOLVED: usize = 43;
     pub(crate) const TEXTURE_CHECK_COMPARED: usize = 44;
     pub(crate) const TEXTURE_CHECK_DIFFERENT: usize = 45;
@@ -742,49 +647,31 @@ pub(crate) mod drawstat {
     pub(crate) const TARGETS_SKIPPED: usize = 47;
     pub(crate) const TARGETS_COMPARED: usize = 48;
     pub(crate) const TARGETS_DIFFERENT: usize = 49;
-    /// Views at a bind (`crate::draw`'s `list_entry`, `Seen`; 50 to 52
-    /// unused): refresh steps asked by `readable`; host copies held by a
-    /// list (`HostList::hold_copy`,
-    /// every asker), first and again; the check: entries
-    /// named with no more work checked, and those whose refresh, copy hold
-    /// or open-lock note the list does not have.
+    /// Views at a bind (`crate::draw`'s `list_entry`, `Seen`; 50 to 52 unused): refresh steps asked by
+    /// `readable`; host copies held by a list (`HostList::hold_copy`, every asker), first a
     pub(crate) const REFRESHES: usize = 53;
     pub(crate) const COPIES_HELD: usize = 54;
     pub(crate) const COPIES_HELD_AGAIN: usize = 55;
     pub(crate) const REPEAT_COMPARED: usize = 56;
     pub(crate) const REPEAT_DIFFERENT: usize = 57;
-    /// Staged entries by `crate::draw`'s `Sight`: answered by the kept
-    /// views' table, by a carried slot, by the fallback, made now; first
-    /// and later sights in a list.
+    /// Staged entries by `crate::draw`'s `Sight`: answered by the kept views' table, by a carried slot, by the
+    /// fallback, made now; first and later sights in a list.
     pub(crate) const SIGHTS: usize = 58;
-    /// Tables' constant views (`crate::draw`'s `table_constants`): of those
-    /// read in the heap view by offset, the ones not on 256 bytes; those in
-    /// the fed heap that the heap view does not show (or off 16 bytes) and
-    /// that are not bound in its card buffer; filled into
-    /// the list's scratch memory at submission; raw views made at a single
-    /// slot (every one not read in the heap view).
+    /// Tables' constant views (`crate::draw`'s `table_constants`): of those read in the heap view by offset,
+    /// the ones not on 256 bytes; those in the fed heap that the heap view does not s
     pub(crate) const CONSTANTS_OFF_256: usize = 64;
     pub(crate) const CONSTANTS_NOT_VIEWED: usize = 65;
     pub(crate) const CONSTANTS_FILLED: usize = 66;
     pub(crate) const CONSTANTS_MADE: usize = 67;
-    /// Tables' entries built whose record and the kind the layout names them
-    /// as do not agree on constants: named as constants with another view's
-    /// record (the stage reads that view's slot as a raw view of constants);
-    /// a constant view's record in the heap view named as another kind (the
-    /// stage reads the null slot).
+    /// Tables' entries built whose record and the kind the layout names them as do not agree on constants:
+    /// named as constants with another view's record (the stage reads that view's slot
     pub(crate) const CONSTANTS_OTHER_RECORD: usize = 68;
     pub(crate) const CONSTANTS_OTHER_KIND: usize = 69;
     /// Tables' constant views with no address or no bytes (the title's
     /// null constant view), read through a raw view that reads zeros.
     pub(crate) const CONSTANTS_NULL: usize = 70;
-    /// `crate::draw`'s `readable` asked for a buffer view of a copy whose
-    /// card buffer is the layer's (a table's entry once per list and view,
-    /// standing while the list does; an unordered view whose writes are
-    /// declared, and a view outside a list, at every use): with the list's
-    /// hold of the copy new, and held already; of them, reads of a buffer
-    /// object's copy (a table's entry asked again after a write lock on an
-    /// object opens). Unordered views through a copy whose shader writes do
-    /// not stay (asked at every use), of any copy.
+    /// `crate::draw`'s `readable` asked for a buffer view of a copy whose card buffer is the layer's (a table's
+    /// entry once per list and view, standing while the list does; an unordered vi
     pub(crate) const OWNED_FIRST: usize = 71;
     pub(crate) const OWNED_AGAIN: usize = 72;
     pub(crate) const OWNED_OBJECT: usize = 73;
@@ -1001,9 +888,8 @@ pub(crate) mod drawstat {
     }
 }
 
-/// Whether the `failures`-th dynamic-slot refusal is worth a warning line:
-/// the first, and every 1024th after — exhaustion that persists stays
-/// visible in the log without a line per refused take.
+/// Whether the `failures`-th dynamic-slot refusal is worth a warning line: the first, and every 1024th
+/// after — exhaustion that persists stays visible in the log without a line per ref
 fn dynamic_refusal_due(failures: u64) -> bool {
     failures == 1 || failures.is_multiple_of(1024)
 }
@@ -1069,21 +955,8 @@ impl HostHeap {
         Some(self.dynamic_base + first as u32)
     }
 
-    /// Where the `size` bytes at title address `address` (a table's
-    /// constant view's constants, a buffer view's bytes) lie in the heap
-    /// view, in units of 16 bytes, if they lie in it on 16 bytes: what a
-    /// list's dword names with `mivc_shader::emit::CONSTANTS_IN_HEAP`
-    /// or `BYTES_IN_HEAP`.
-    ///
-    /// The heap view is a raw view of the title's graphics heap fed in the
-    /// card's memory (`crate::heapfeed`: its card buffer, from the heap's
-    /// title buffer's start), at the first dynamic slot of a view heap
-    /// (`mivc_shader::emit::heap_view_slot`, the same number in every
-    /// translated shader). It is made once, at the first ask after the card
-    /// buffer is made, and never made again or let go: an offset a list
-    /// names stands for the run. Memory outside it has no offset (none),
-    /// nor has any memory before the card buffer is made, when the heap is
-    /// not fed, or when the slot is not the one shaders know.
+    /// Where the `size` bytes at title address `address` (a table's constant view's constants, a buffer view's
+    /// bytes) lie in the heap view, in units of 16 bytes, if they lie in it on 16 b
     pub(crate) fn heap_view(&self, address: u64, size: u32) -> Option<u32> {
         use std::sync::atomic::Ordering::{Acquire, Release};
         let (range, tried) = &self.heap_view;
@@ -1121,10 +994,8 @@ impl HostHeap {
             let (end, start) = (range[1].load(Acquire), range[0].load(Acquire));
             return if end != 0 { within(start, end) } else { None };
         }
-        // The heap fed in the card's memory (`crate::heapfeed`): a raw view
-        // of its card buffer, from the heap's title buffer's start. Its
-        // callers ask only for bytes of a fed copy, so the card buffer is
-        // made; none if it is not (a later ask makes the view).
+        // The heap fed in the card's memory (`crate::heapfeed`): a raw view of its card buffer, from the heap's
+        // title buffer's start.
         let Some((buffer, from, len)) = crate::heapfeed::card_buffer() else {
             return None;
         };
@@ -1170,10 +1041,8 @@ impl HostHeap {
         self.shifts.as_ref().map(|s| &s.0)
     }
 
-    /// Host slot `index` now holds a view that begins `shift` bytes before
-    /// the console's view it was made from (0: any view but a raw buffer
-    /// view made so; see the field). Written with the slot's descriptor,
-    /// before any list that reads it is submitted.
+    /// Host slot `index` now holds a view that begins `shift` bytes before the console's view it was made from
+    /// (0: any view but a raw buffer view made so; see the field).
     pub(crate) fn set_shift(&self, index: u32, shift: u32) {
         write_shift(self.shifts.as_ref().map(|s| &*s.2), index, shift);
     }
@@ -1183,20 +1052,8 @@ impl HostHeap {
         self.strides.as_ref().map(|s| &s.0)
     }
 
-    /// Makes host slot `index` (title slot `handle`) null again if it shows
-    /// `texture` (a texture of `crate::texevents` whose memory the title
-    /// released), at the end of its linger. True if it did.
-    ///
-    /// The linger's end is decided without this lock
-    /// (`crate::texevents::lingered`), and a making on a recording thread
-    /// may come between that and this: one that begins a hold of the slot
-    /// on the released texture it shows, or makes the slot again of that
-    /// texture. Made null after it, the slot would read null to every bind
-    /// until the hold ends. Every making holds this lock from its read of
-    /// the record to the end of its judgement, so the registry is asked
-    /// again under it whether the linger is still over
-    /// (`crate::texevents::linger_over`), and the slot is made null only
-    /// then: the decision and the null are one step to every making.
+    /// Makes host slot `index` (title slot `handle`) null again if it shows `texture` (a texture of
+    /// `crate::texevents` whose memory the title released), at the end of its linger.
     pub(crate) fn unmake_shown(&self, index: u32, handle: u64, texture: &ID3D12Resource) -> bool {
         use windows::core::Interface;
         let _stripe = self.made_locks[(index as usize) & (MADE_STRIPES - 1)]
@@ -1228,9 +1085,8 @@ impl HostHeap {
         self.kept.get(index as usize).is_some_and(|k| k.lock().unwrap_or_else(|e| e.into_inner()).is_some())
     }
 
-    /// Runs `f`, a write of a slot's record, under the lock every making
-    /// holds over its read of the record and its judgement
-    /// (`super::event_record`).
+    /// Runs `f`, a write of a slot's record, under the lock every making holds over its read of the record and
+    /// its judgement (`super::event_record`).
     pub(crate) fn apart<R>(&self, index: u32, f: impl FnOnce() -> R) -> R {
         let lock = &self.made_locks[(index as usize) & (MADE_STRIPES - 1)].0;
         let _made = match lock.try_lock() {
@@ -1304,11 +1160,8 @@ impl HostHeap {
         self.changed.lock().unwrap_or_else(|e| e.into_inner()).contains(&index)
     }
 
-    /// The title gave title slot `index` back to its view pool
-    /// (`super::view_slot_freed`): if the slot is among those holding
-    /// buffer views, the next [`HostHeap::buffer_changes`] gives it, as it
-    /// does a slot written, and whatever looks at it then finds no view
-    /// there. Counted.
+    /// The title gave title slot `index` back to its view pool (`super::view_slot_freed`): if the slot is among
+    /// those holding buffer views, the next [`HostHeap::buffer_changes`] gives it
     pub(crate) fn buffer_slot_freed(&self, index: u32) {
         use std::sync::atomic::Ordering::Relaxed;
         FREED_SLOTS[0].fetch_add(1, Relaxed);
@@ -1318,9 +1171,8 @@ impl HostHeap {
         }
     }
 
-    /// Records what title slot `index` now holds for shaders that pick
-    /// buffers from the heap: its element stride in the table, and whether
-    /// it is a buffer view at all.
+    /// Records what title slot `index` now holds for shaders that pick buffers from the heap: its element
+    /// stride in the table, and whether it is a buffer view at all.
     fn note_buffer(&self, index: u32, view: Option<&View>) {
         if self.sampler {
             return;
@@ -1338,9 +1190,8 @@ impl HostHeap {
         }
         let opt = crate::perf_flags::opt_view_mirror();
         let stride = view.and_then(view_stride);
-        // The stride, and in the bits above `VIEW_STRIDE_BITS` whether the
-        // view is a typed one of an integer format (its d16 accesses move
-        // bits); readers of the stride mask them off.
+        // The stride, and in the bits above `VIEW_STRIDE_BITS` whether the view is a typed one of an integer
+        // format (its d16 accesses move bits); readers of the stride mask them off.
         let kind = view.map_or(0, view_kind);
         let stride_val = stride.unwrap_or(0) | kind;
         if let Some((_, _, data)) = &self.strides
@@ -1391,10 +1242,7 @@ impl HostHeap {
         }
     }
 
-    /// Gives back `n` dynamic slots from `first` (an index [`dynamic`]
-    /// returned).
-    ///
-    /// [`dynamic`]: HostHeap::dynamic
+    /// Gives back `n` dynamic slots from `first` (an index [`dynamic`] returned).
     pub(crate) fn release(&self, first: u32, n: u32) {
         let Some(at) = first.checked_sub(self.dynamic_base) else {
             return;
@@ -1403,14 +1251,13 @@ impl HostHeap {
             self.free.fetch_add(given, std::sync::atomic::Ordering::Relaxed);
             self.too_long.store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
         });
-        for old in old {
-            crate::host::retire(old);
+        if !old.is_empty() {
+            crate::host::retire_release_many(old.len(), 0, old);
         }
     }
 
-    /// Why slot `index` reads nothing although made from a placed texture
-    /// view or a buffer view, or that its buffer view is structured and
-    /// read raw (`crate::nullviews`; 0: it does not, or holds no such view).
+    /// Why slot `index` reads nothing although made from a placed texture view or a buffer view, or that its
+    /// buffer view is structured and read raw (`crate::nullviews`; 0: it does not, or
     #[cfg(feature = "diagnostics")]
     pub(crate) fn null_why(&self, index: u32) -> u8 {
         self.null_why.get(index as usize).map_or(0, |w| w.load(std::sync::atomic::Ordering::Relaxed))
@@ -1439,9 +1286,6 @@ impl HostHeap {
     }
 
     /// Whether slot `index` keeps nothing itself: a slot past the title's.
-    /// What a list's single slot shows is held by the list, and what
-    /// another user kept in the slot went when the slot was given back
-    /// ([`HostHeap::release`]).
     fn held_by_lists(&self, index: u32) -> bool {
         index >= self.count
     }
@@ -1482,7 +1326,6 @@ impl HostHeap {
         self.set_shift(index, 0);
     }
 
-    /// Slot `index` now views `resource` (or nothing of the host's).
     fn keep(&self, index: u32, resource: Option<ID3D12Resource>) {
         #[cfg(feature = "diagnostics")]
         if let Some(resource) = &resource {
@@ -1490,19 +1333,13 @@ impl HostHeap {
         }
         if let Some(slot) = self.kept.get(index as usize) {
             let old = std::mem::replace(&mut *slot.lock().unwrap_or_else(|e| e.into_inner()), resource);
-            // A running submission may still read the old resource through
-            // this slot.
+            // A running submission may still read the old resource through this slot.
             if let Some(old) = old {
-                crate::host::retire(old);
+                crate::host::retire_release(0, old);
             }
         }
     }
 
-    /// Slot `index` now views `resource`. A slot that held it already is
-    /// left as it is: the views made at a bind are nearly all of one buffer
-    /// (the fed heap's), and a reference taken and the old one
-    /// retired for each is a count all recording threads write, and with a
-    /// submission running a lock they share and an allocation.
     fn keep_shown(&self, index: u32, resource: &ID3D12Resource) {
         use windows::core::Interface;
         #[cfg(feature = "diagnostics")]
@@ -1516,15 +1353,13 @@ impl HostHeap {
             drop(kept);
             // As in `keep`.
             if let Some(old) = old {
-                crate::host::retire(old);
+                crate::host::retire_release(0, old);
             }
         }
     }
 
-    /// Makes slot `index` (a dynamic one) a raw buffer view of `len` bytes
-    /// of `buffer` from byte `offset` (a multiple of 16): a root SRV with a
-    /// size, whose reads past it return zeros instead of reaching whatever
-    /// the host placed after the buffer.
+    /// Makes slot `index` (a dynamic one) a raw buffer view of `len` bytes of `buffer` from byte `offset` (a
+    /// multiple of 16): a root SRV with a size, whose reads past it return zeros inst
     pub(crate) fn raw_at(&self, index: u32, buffer: &ID3D12Resource, offset: u64, len: u64) {
         let Some(host) = host() else { return };
         let elements = (len / 4).clamp(1, u64::from(u32::MAX)) as u32;
@@ -1554,10 +1389,8 @@ impl HostHeap {
         self.keep(index, None);
     }
 
-    /// Makes slot `index` (a dynamic one) a raw unordered access view of
-    /// `len` bytes of `buffer` from byte `offset` (a multiple of 16): a
-    /// root UAV with a size, whose accesses past it do nothing instead of
-    /// reaching whatever the host placed after the buffer.
+    /// Makes slot `index` (a dynamic one) a raw unordered access view of `len` bytes of `buffer` from byte
+    /// `offset` (a multiple of 16): a root UAV with a size, whose accesses past it do n
     pub(crate) fn raw_uav_at(&self, index: u32, buffer: &ID3D12Resource, offset: u64, len: u64) {
         let Some(host) = host() else { return };
         let elements = (len / 4).clamp(1, u64::from(u32::MAX)) as u32;
@@ -1630,10 +1463,8 @@ impl HostHeap {
         }
     }
 
-    /// Makes host slot `index` from the record the title has at `handle`
-    /// again, changed or not (`super::remake`), as `by` makes it: as
-    /// [`HostHeap::mirror_by`], with the record taken for changed
-    /// ([`HostHeap::make_from`]'s `again`).
+    /// Makes host slot `index` from the record the title has at `handle` again, changed or not
+    /// (`super::remake`), as `by` makes it: as [`HostHeap::mirror_by`], with the record taken for c
     pub(crate) fn remake(&self, index: u32, handle: u64, by: By) {
         #[cfg(feature = "diagnostics")]
         super::RECORDS[super::REMADE].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1646,29 +1477,14 @@ impl HostHeap {
         self.mirror_by(index, handle, if for_draw { By::Draw } else { By::Write })
     }
 
-    /// Makes host slot `index` from the record the title has at `handle`
-    /// if it changed since, and returns the view recorded there. Buffer
-    /// views are made only for draws ([`By::Draw`]), which also copy their
-    /// data: a host copy of a buffer is made on first use.
+    /// Makes host slot `index` from the record the title has at `handle` if it changed since, and returns the
+    /// view recorded there.
     pub(crate) fn mirror_by(&self, index: u32, handle: u64, by: By) -> Option<View> {
         self.make_from(index, handle, by, false)
     }
 
-    /// [`HostHeap::mirror_by`]; `again`: the record is taken for changed
-    /// whether it is or not ([`HostHeap::remake`]).
-    ///
-    /// The record is read under the lock over `made` and judged under it
-    /// to the end: a making that read it before the lock could make the
-    /// slot from a record older than the one a making on another thread
-    /// made it from meanwhile, and the layer's writes of a record the
-    /// slot's own (`super::event_record`) are made under it.
-    ///
-    /// `made` keeps the key of the record each slot was last made from: 0
-    /// for a slot null or left for later, [`REMADE_AWAY`] for one that
-    /// shows a view made from its record although that record names
-    /// another texture now (kept on it by a hold, `crate::texevents::hold`):
-    /// any making of the record makes the slot, and a record of no view
-    /// makes it null.
+    /// [`HostHeap::mirror_by`]; `again`: the record is taken for changed whether it is or not
+    /// ([`HostHeap::remake`]).
     fn make_from(&self, index: u32, handle: u64, by: By, again: bool) -> Option<View> {
         let _zone = mivc_tracy::zone_fine!("views: mirror a title slot");
         let for_draw = by == By::Draw;
@@ -1696,9 +1512,8 @@ impl HostHeap {
             }
             return None;
         }
-        // Lock-free draw fast path: a slot published via `Release` after its
-        // D3D12 descriptor and metadata are complete requires no stripe lock
-        // when the record key still matches and the view is alive.
+        // Lock-free draw fast path: a slot published via `Release` after its D3D12 descriptor and metadata are
+        // complete requires no stripe lock when the record key still matches and the view
         if !again && for_draw {
             let prev_made = self.made[index as usize].load(std::sync::atomic::Ordering::Acquire);
             if prev_made != 0 && prev_made != REMADE_AWAY {
@@ -1734,12 +1549,8 @@ impl HostHeap {
         // Generations start at 1, so a made slot's key is never 0.
         let key = u64::from(generation) << 32 | u64::from(i);
         let view = (tag == VIEW_TAG).then(|| view_at(i, generation)).flatten();
-        // A slot the title freed while it showed a texture of
-        // `crate::texevents`' registry keeps showing it until the title's
-        // pool has it back, for the lists that may pick it by an index from
-        // before the free (`crate::texevents::freed_held`; made null then
-        // by `crate::slotfree`). Asked only of a making that would change
-        // the slot.
+        // A slot the title freed while it showed a texture of `crate::texevents`' registry keeps showing it until
+        // the title's pool has it back, for the lists that may pick it by an index fro
         let current = if view.is_some() { key } else { 0 };
         if (again || prev_made != current) && crate::texevents::freed_held(handle, view.as_ref(), for_draw) {
             return view;
@@ -1846,10 +1657,8 @@ impl HostHeap {
                 crate::texevents::record_as_made(handle);
             }
         } else {
-            // A record of `crate::texevents` whose texture's copy may not
-            // have run before a list that reads this slot: the slot keeps
-            // showing the same texture at its old levels until it has
-            // (`crate::texevents::hold`; made then by the drain).
+            // A record of `crate::texevents` whose texture's copy may not have run before a list that reads this slot:
+            // the slot keeps showing the same texture at its old levels until it has (`cr
             let event = crate::texevents::takes(&view);
             let mut making = None;
             // (What the registry had for the record when that was decided:
@@ -1858,10 +1667,8 @@ impl HostHeap {
             if event {
                 match crate::texevents::hold(handle, key, &view, for_draw) {
                     crate::texevents::Hold::Keep => {
-                        // Made again and kept: the slot shows what it was
-                        // made of from this record, which names another
-                        // texture now; the making that ends the hold makes
-                        // it ([`REMADE_AWAY`]).
+                        // Made again and kept: the slot shows what it was made of from this record, which names another texture
+                        // now; the making that ends the hold makes it ([`REMADE_AWAY`]).
                         if again && prev_made == key {
                             self.made[index as usize].store(REMADE_AWAY, std::sync::atomic::Ordering::Relaxed);
                             #[cfg(feature = "diagnostics")]
@@ -1872,12 +1679,8 @@ impl HostHeap {
                     crate::texevents::Hold::Make(m, found) => (making, judged) = (m, Some(found)),
                 }
             } else {
-                // A record that is not the registry's (a buffer view, a
-                // structure view, another texture's): the slot shows no
-                // texture of the registry from here on, and a hold of it
-                // is over. (A buffer view in a slot made from nothing, as
-                // buffer views written are, showed no texture: the registry
-                // is not asked.)
+                // A record that is not the registry's (a buffer view, a structure view, another texture's): the slot shows
+                // no texture of the registry from here on, and a hold of it is over.
                 if view.is_buffer() && prev_made == 0 {
                     crate::texevents::not_held(handle);
                 } else {
@@ -1885,18 +1688,8 @@ impl HostHeap {
                 }
             }
             self.note_buffer(index, Some(&view));
-            // A view of a texture object that has no host copy yet waits
-            // for it, as buffer views wait for a draw: the slot is made
-            // when the texture gets its copy (`super::make_waiting`), or
-            // here when a draw reads the slot through a table. One the
-            // title fills and has stated written does not wait: the copy
-            // is made here, and its making queues its fill from the
-            // statement ahead of the next submission's lists
-            // (`crate::texevents` `object_made`); until then the copy holds
-            // the zeros a null slot reads. Not inside a submission's drain,
-            // whose lists that fill would be sent behind: there the slot
-            // waits and the next submission makes copy and slot
-            // (`super::stated_late`).
+            // A view of a texture object that has no host copy yet waits for it, as buffer views wait for a draw: the
+            // slot is made when the texture gets its copy (`super::make_waiting`), or here
             let waiting = if for_draw { None } else { view.waiting_texture() };
             let waiting = waiting.filter(|&texture| {
                 let object = texture as crate::object::This;
@@ -1913,10 +1706,8 @@ impl HostHeap {
             });
             if let Some(texture) = waiting {
                 super::wait_for(texture, handle);
-                // A statement recorded between the question above and the
-                // slot's waiting found no slot to make the copy for
-                // (`crate::texevents` `feed`): asked again now that the
-                // slot waits, and the next submission makes the copy.
+                // A statement recorded between the question above and the slot's waiting found no slot to make the copy
+                // for (`crate::texevents` `feed`): asked again now that the slot waits, and the
                 let object = texture as crate::object::This;
                 if by != By::Drain && crate::resource::title_fills(object) && crate::texevents::object_told(object) {
                     super::stated_late(texture);
@@ -1944,23 +1735,16 @@ impl HostHeap {
             let kept = if later {
                 None
             } else if let Some(title) = super::structure_address(&view) {
-                // A structure view: the host top level at its address
-                // (`crate::rt`, programs that pick it from the heap), its
-                // shift the mark those programs trace only a slot with.
+                // A structure view: the host top level at its address (`crate::rt`, programs that pick it from the heap),
+                // its shift the mark those programs trace only a slot with.
                 crate::rt::show(handle, title, self.cpu(index)).map(|k| (Some(k), mivc_shader::emit::SHIFT_STRUCTURE))
             } else if let Some(found) = judged {
-                // A placed texture of the registry (every such record was
-                // judged above): the texture `crate::texevents::hold` found
-                // for it, under which it noted the slot in the same step,
-                // so a mip handle's exchange or a release after the
-                // judgement finds the slot and acts on it once this making
-                // lets the lock go.
+                // A placed texture of the registry (every such record was judged above): the texture
+                // `crate::texevents::hold` found for it, under which it noted the slot in the same step, so a mip h
                 let event = make_event_found(self.cpu(index), found.take());
                 match (&event, making) {
-                    // No entry for it yet: the slot reads null and is not
-                    // counted made, so the record's event, which writes
-                    // the same words, makes it. (Or the texture could not
-                    // be shown.) It shows nothing of the registry.
+                    // No entry for it yet: the slot reads null and is not counted made, so the record's event, which writes
+                    // the same words, makes it.
                     (None, _) => {
                         publish_key = 0;
                         crate::texevents::unshown(handle);
@@ -2016,9 +1800,8 @@ impl HostHeap {
         Some(view)
     }
 
-    /// Whether host slot `index` shows `buffer`; `None` if it shows no
-    /// resource (diagnostics: a buffer view's slot must show the host copy
-    /// that is brought up to date for it).
+    /// Whether host slot `index` shows `buffer`; `None` if it shows no resource (diagnostics: a buffer view's
+    /// slot must show the host copy that is brought up to date for it).
     #[cfg(feature = "diagnostics")]
     pub(crate) fn shows(&self, index: u32, buffer: &ID3D12Resource) -> Option<bool> {
         let kept = self.kept.get(index as usize)?.lock().unwrap_or_else(|e| e.into_inner());
@@ -2026,9 +1809,8 @@ impl HostHeap {
         Some(windows::core::Interface::as_raw(shown) == windows::core::Interface::as_raw(buffer))
     }
 
-    /// The view host slot `index` was made from, in a few words, with the
-    /// title and host addresses of a buffer view (diagnostics). "null" for
-    /// a slot never made or left null.
+    /// The view host slot `index` was made from, in a few words, with the title and host addresses of a buffer
+    /// view (diagnostics).
     #[cfg(feature = "diagnostics")]
     pub(crate) fn describe_slot(&self, index: u32) -> Option<String> {
         let _stripe = self.made_locks[(index as usize) & (MADE_STRIPES - 1)]
@@ -2048,23 +1830,8 @@ impl HostHeap {
         Some(text)
     }
 
-    /// What a shader that picks title slot `index` of this view heap reads
-    /// there, in a line (diagnostics, `MIVC_DUMP_DRAW_BYTES` `slot@`):
-    /// whether the host slot is null (it holds no resource: a null view,
-    /// which reads zeros), else the resource it views (dimension, size,
-    /// levels, format); the view it was made from, and whether that is the
-    /// one the title's slot (`handle`) holds now; why a placed texture view
-    /// reads nothing; and for a texture of `crate::texevents` whether its
-    /// first copy has drained. As now, on the
-    /// thread that records the draw; slots that wait for a texture's host
-    /// copy are made at submission (`crate::descriptor::make_waiting`).
-    /// What [`HostHeap::describe_pick`] says of title slot `index`, as
-    /// numbers to tell a change by (`crate::pickwatch`): the view the host
-    /// slot was made from (0 none), the resource it holds (0 none), the
-    /// view the title's slot (`handle`) holds now (0 none of ours), and its
-    /// texture's state if the registry's (1 its first copy drained, 2 not,
-    /// 3 no entry; 0 not the registry's). All 0 with 4 for a slot past the
-    /// title's or a sampler heap.
+    /// What a shader that picks title slot `index` of this view heap reads there, in a line (diagnostics,
+    /// `MIVC_DUMP_DRAW_BYTES` `slot@`): whether the host slot is null (it holds no resou
     #[cfg(feature = "diagnostics")]
     pub(crate) fn pick_key(&self, index: u32, handle: Option<u64>) -> (u64, usize, u64, u8) {
         let end = mivc_shader::emit::view_title_limit();
@@ -2231,9 +1998,8 @@ fn uav_desc(words: &[u32; 10]) -> D3D12_UNORDERED_ACCESS_VIEW_DESC {
     }
 }
 
-/// A buffer view of title memory at `address` on its host copy: the first
-/// element moves by the copy's offset.
-/// Bytes per element of a buffer view.
+/// A buffer view of title memory at `address` on its host copy: the first element moves by the copy's
+/// offset.
 fn element_size(desc: &D3D12_SHADER_RESOURCE_VIEW_DESC) -> u64 {
     // SAFETY: a buffer view's union member.
     let buffer = unsafe { desc.Anonymous.Buffer };
@@ -2278,10 +2044,8 @@ pub(crate) fn buffer_range(view: &View) -> Option<(u64, u64)> {
     ))
 }
 
-/// The title memory the host slot of buffer view `view` is made on
-/// (address, bytes): the whole buffer the view is of, which is what
-/// [`make`] finds the host copy by. [`buffer_range`] is the part of it the
-/// view reads.
+/// The title memory the host slot of buffer view `view` is made on (address, bytes): the whole buffer the
+/// view is of, which is what [`make`] finds the host copy by.
 pub(crate) fn buffer_extent(view: &View) -> Option<(u64, u64)> {
     match view {
         View::Shader(r, Some(_)) | View::Unordered(r, _, Some(_)) => {
@@ -2300,17 +2064,8 @@ pub(crate) fn buffer_extent(view: &View) -> Option<(u64, u64)> {
     }
 }
 
-/// The host copy buffer view `view` reads, and the title range (address,
-/// bytes) it reads there; `None` for other views and empty ranges.
-///
-/// The copy is the one the view's slot shows: [`make`] finds it by the
-/// whole buffer the view is of ([`buffer_extent`]). Looked up by the range
-/// the view reads, as it was, the copy is another one wherever the two
-/// lookups differ: for memory outside buffer objects, a view of a part of a
-/// buffer that crosses a window line (the buffer's window is two cells, the
-/// part's one), and for buffer objects, a part that also lies in a smaller
-/// buffer object. The slot then showed a copy nothing brought up to date,
-/// and what shaders wrote through it was looked for in the other copy.
+/// The host copy buffer view `view` reads, and the title range (address, bytes) it reads there; `None` for
+/// other views and empty ranges.
 pub(crate) fn buffer_copy(view: &View) -> Option<(crate::shadow::Found, u64, u64)> {
     buffer_copy_by(view).map(|(copy, _)| copy)
 }
@@ -2321,12 +2076,8 @@ pub(crate) fn buffer_copy_by(view: &View) -> Option<((crate::shadow::Found, u64,
     buffer_copy_watched(view)?.0
 }
 
-/// The host copy as [`buffer_copy_by`] gives it, if the view's memory has
-/// one, with the title memory `[start, end)` whose host copies decide the
-/// answer: the range the view reads together with the whole buffer it is
-/// of. While no change of the copies there is told
-/// (`super::stage::changed`), the answer stands. `None` for other views and
-/// empty ranges.
+/// The host copy as [`buffer_copy_by`] gives it, if the view's memory has one, with the title memory
+/// `[start, end)` whose host copies decide the answer: the range the view reads toget
 #[allow(clippy::type_complexity)]
 pub(crate) fn buffer_copy_watched(
     view: &View,
@@ -2373,26 +2124,8 @@ fn unordered_range(base: u64, words: &[u32; 10]) -> Option<(u64, u64)> {
 /// The host resource a slot made by [`make`] views, if any.
 pub(super) type Kept = Option<ID3D12Resource>;
 
-/// An untyped buffer view (`first`, `count` elements of `element` bytes,
-/// `offset` bytes into its host copy: a structured view and its stride, or
-/// the title's raw view and 4) as a raw view: its first dword, its dwords,
-/// and the bytes (0, 4, 8 or 12) by which it begins before the view's own.
-/// Translated shaders read every untyped buffer through raw handles, at
-/// `element * stride + offset` for a structured access (the stride from
-/// the used-resource entry, or from the table by heap slot for a buffer
-/// picked by index), and D3D12 leaves a raw read through a structured view
-/// undefined. A raw view must begin on 16 bytes of its buffer
-/// (`D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT`); the console's untyped views begin
-/// on any dword (the instance culling's index lists begin on 4). So the raw
-/// view begins
-/// on the 16 bytes at or below the view's start, with as many more dwords,
-/// and the shader adds that shift to every byte offset through the slot and
-/// takes it from the sizes it reports (`mivc_shader::emit::SLOT_SHIFTS`,
-/// [`HostHeap::set_shift`]): it reads the view's own bytes, and the ones
-/// before them are outside it. `None` where the bytes do not start on 4 or
-/// are not whole dwords. A view of no elements has no dwords (and is
-/// refused: left null, as the console's descriptor of no records reads
-/// nothing).
+/// An untyped buffer view (`first`, `count` elements of `element` bytes, `offset` bytes into its host copy:
+/// a structured view and its stride, or the title's raw view and 4) as a raw v
 fn raw_window(offset: u64, first: u64, count: u32, element: u32) -> Option<(u64, u32, u32)> {
     if element == 0 {
         return None;
@@ -2407,16 +2140,8 @@ fn raw_window(offset: u64, first: u64, count: u32, element: u32) -> Option<(u64,
     Some(((start - shift) / 4, dwords, shift as u32))
 }
 
-/// A view heap's table of raw view shifts ([`HostHeap::set_shift`]): the
-/// dwords shaders read, mapped, and what each of them holds, in memory of
-/// ours.
-///
-/// The mapping is write-combined (the card's memory over the bus, or an
-/// upload buffer). A store to it stays in the processor's write-combining
-/// buffer, and the next locked instruction waits until that buffer has gone
-/// out: the unlock of the lock its maker holds, at every view made. So a
-/// dword is stored only when its slot's shift changes, and the table is
-/// never read back.
+/// A view heap's table of raw view shifts ([`HostHeap::set_shift`]): the dwords shaders read, mapped, and
+/// what each of them holds, in memory of ours.
 pub(crate) struct Shifts {
     card: *mut u32,
     /// The shift each dword holds (0, 4, 8 or 12: `raw_window`).
@@ -2441,10 +2166,8 @@ impl Shifts {
     }
 }
 
-/// Host slot `index` of the heap whose table is `shifts` (none: no table)
-/// holds a view that begins `shift` bytes early ([`HostHeap::set_shift`]).
-/// By the slot's one maker at a time: the thread a staging slot is with, a
-/// list's own slot, the title's writer of a slot of its heap.
+/// Host slot `index` of the heap whose table is `shifts` (none: no table) holds a view that begins `shift`
+/// bytes early ([`HostHeap::set_shift`]).
 pub(super) fn write_shift(shifts: Option<&Shifts>, index: u32, shift: u32) {
     use std::sync::atomic::Ordering::Relaxed;
     let Some((shifts, held)) = shifts.and_then(|s| Some((s, s.held.get(index as usize)?))) else {
@@ -2458,9 +2181,8 @@ pub(super) fn write_shift(shifts: Option<&Shifts>, index: u32, shift: u32) {
         return;
     }
     held.store(shift as u8, Relaxed);
-    // SAFETY: inside the mapping; shaders read it while we write (a
-    // dword, written with the slot's descriptor, which they read at the
-    // same time likewise).
+    // SAFETY: inside the mapping; shaders read it while we write (a dword, written with the slot's descriptor,
+    // which they read at the same time likewise).
     unsafe { shifts.card.add(index as usize).write_volatile(shift) };
 }
 
@@ -2474,13 +2196,7 @@ pub(super) fn shifts_line(frames: f64) {
     );
 }
 
-/// Whether the host accepts a buffer view with these fields of a buffer of
-/// `width` bytes. It removes the device for one it does not (view creation
-/// returns nothing), and the console is laxer: the title's heap holds
-/// views past their memory's end, of no elements, of typeless formats
-/// without the raw flag, with strides the host has no structured buffers
-/// for. Since every buffer view of the heap is made for shaders that pick
-/// them by index, one such view ended the run.
+/// Whether the host accepts a buffer view with these fields of a buffer of `width` bytes.
 fn buffer_view_ok(
     format: DXGI_FORMAT,
     first: u64,
@@ -2590,10 +2306,8 @@ fn buffer_format_support(format: DXGI_FORMAT) -> D3D12_FORMAT_SUPPORT1 {
     })
 }
 
-/// How many of `count` elements of `element` bytes from `first` on lie in
-/// `width` bytes: the console lets a view reach past its buffer's end, the
-/// host refuses one (and the slot was left null: every read of it zero). A
-/// view with no element inside keeps its count (and is refused).
+/// How many of `count` elements of `element` bytes from `first` on lie in `width` bytes: the console lets a
+/// view reach past its buffer's end, the host refuses one (and the slot was le
 fn elements_inside(first: u64, count: u32, element: u64, width: u64) -> u32 {
     let room = (width / element.max(1)).saturating_sub(first);
     match u32::try_from(room) {
@@ -2602,9 +2316,8 @@ fn elements_inside(first: u64, count: u32, element: u64, width: u64) -> u32 {
     }
 }
 
-/// Diagnostics: a buffer view left null, and why (one of [`buffer_null`],
-/// named as `crate::nullviews` names it). Told at each doubling of the
-/// distinct views of a kind.
+/// Diagnostics: a buffer view left null, and why (one of [`buffer_null`], named as `crate::nullviews` names
+/// it).
 fn left_null(_why: u8, _unordered: bool, _address: u64, _len: u64, _element: u64, _first: u64) {
     #[cfg(feature = "diagnostics")]
     {
@@ -2627,18 +2340,8 @@ fn left_null(_why: u8, _unordered: bool, _address: u64, _len: u64, _element: u64
     }
 }
 
-/// Why a buffer view's host slot reads nothing, as `crate::nullviews`
-/// counts it (its names there): no host copy of its memory; a typed view
-/// not on an element of its copy, the copy a buffer of its own; the same
-/// in the fed heap, with no buffer of those bytes on the
-/// element's grid (`crate::shadow::Shadow::on_element`); a typeless typed view of channels under
-/// 32 bits; no element; no element inside the copy; a raw view the host
-/// refuses; another view the host refuses (format, stride); unordered
-/// access to a copy shaders cannot write. Then two that are not made by
-/// [`make`]: a structured view made structured as its bytes do not start
-/// on 16 of its copy, which is not null but read through raw handles
-/// (`crate::nullviews::MISMATCH`); a root view not on 16 bytes whose
-/// program adds no bias to its offsets (`crate::draw`, root SRVs).
+/// Why a buffer view's host slot reads nothing, as `crate::nullviews` counts it (its names there): no host
+/// copy of its memory; a typed view not on an element of its copy, the copy a b
 pub(crate) mod buffer_null {
     pub(crate) const NO_COPY: u8 = 10;
     pub(crate) const OFF_ELEMENT: u8 = 11;
@@ -2655,18 +2358,15 @@ pub(crate) mod buffer_null {
     pub(crate) const ROOT_OFF_16: u8 = 20;
 }
 
-/// Diagnostics: why the buffer view being made reads nothing
-/// (`crate::nullviews`, one of [`buffer_null`]), counted for the path
-/// making it.
+/// Diagnostics: why the buffer view being made reads nothing (`crate::nullviews`, one of [`buffer_null`]),
+/// counted for the path making it.
 fn null_buffer(_why: u8) {
     #[cfg(feature = "diagnostics")]
     crate::nullviews::made_null(_why);
 }
 
-/// Whether a structured view (`first`, `count` elements of `stride` bytes,
-/// `offset` bytes into its host copy) is left structured by
-/// [`raw_window`] for its start alone: whole dwords, but not starting on
-/// 16 bytes.
+/// Whether a structured view (`first`, `count` elements of `stride` bytes, `offset` bytes into its host
+/// copy) is left structured by [`raw_window`] for its start alone: whole dwords, b
 #[cfg(feature = "diagnostics")]
 fn structured_off_16(offset: u64, first: u64, count: u32, stride: u32) -> bool {
     let bytes = u64::from(count) * u64::from(stride);
@@ -2679,14 +2379,8 @@ fn structured_off_16(offset: u64, first: u64, count: u32, stride: u32) -> bool {
             .is_some_and(|start| !start.is_multiple_of(16))
 }
 
-/// Diagnostics: a buffer view made (`crate::nullviews::BUFFER_HOW`), from
-/// the title's description `title` with `format`: as a raw view from the
-/// 16 bytes at or below an untyped view's bytes, by the bytes it begins
-/// early (`shift`, see `raw_window`), a structured view's and the title's
-/// raw view's apart; else by the description. A structured view left
-/// structured for its start alone (none is: `raw_window` takes any start on
-/// 4) is noted as read through raw handles (`crate::nullviews::MISMATCH`)
-/// for the stage that reads it.
+/// Diagnostics: a buffer view made (`crate::nullviews::BUFFER_HOW`), from the title's description `title`
+/// with `format`: as a raw view from the 16 bytes at or below an untyped view's
 #[cfg(feature = "diagnostics")]
 fn made_how(unordered: bool, format: DXGI_FORMAT, title: (u64, u32, u32, bool), shift: Option<u32>, offset: u64) {
     use crate::nullviews as n;
@@ -2724,15 +2418,8 @@ fn refusal(format: DXGI_FORMAT, first: u64, count: u32, raw: bool, unit: u64, wi
     }
 }
 
-/// The typed format a typed shader view of a typeless format is made in,
-/// for the typeless formats of 32-bit channels (R32G32B32A32, R32G32B32,
-/// R32G32, R32): its float one. The host takes no typeless typed view;
-/// translated shaders declare every typed buffer they read with float
-/// channels (`mivc-shader` `emit/lower.rs`, `buffer_load_format_*`),
-/// and a load of 32-bit channels converts nothing whatever the number
-/// format, so the float format gives the shader the title's bits as any
-/// of the family would. Narrower typeless formats (whose number format
-/// changes the values) are left refused.
+/// The typed format a typed shader view of a typeless format is made in, for the typeless formats of 32-bit
+/// channels (R32G32B32A32, R32G32B32, R32G32, R32): its float one.
 fn typeless_as_float(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     Some(match format {
         DXGI_FORMAT_R32G32B32A32_TYPELESS => DXGI_FORMAT_R32G32B32A32_FLOAT,
@@ -2761,33 +2448,13 @@ fn buffer_srv(
 pub(super) enum NotFed {
     /// Typed: the title gave it a format.
     Typed,
-    /// The buffer it is of, or the bytes it reads, not wholly in the fed
-    /// heap (or no heap fed, or before its card buffer is made);
-    /// or it reads no bytes.
+    /// The buffer it is of, or the bytes it reads, not wholly in the fed heap (or no heap fed, or before its
+    /// card buffer is made); or it reads no bytes.
     Outside,
 }
 
-/// The bytes the view `resource`, `desc` reads (a placed shader view of a
-/// buffer), their address and length, if the title describes it as raw or
-/// structured and its buffer and they lie in the graphics heap fed in the
-/// card's memory (`crate::heapfeed`).
-///
-/// Every title buffer that lies in the fed heap answers with the fed heap's
-/// one copy (`crate::shadow`'s lookup: a buffer of the heap shares it,
-/// `crate::heapfeed::holding`), made once and kept for the run. The other
-/// classes a lookup answers first lie in other reservations of the title's
-/// (buffer objects and taken buffers in the write-combined and coherent
-/// heaps, the alias pool, the pager's window), and the heap's own title
-/// buffer, registered over all of it, holds the view's buffer. So the bytes
-/// such a view reads are that copy's, at their place in it, whatever the
-/// title registers or releases meanwhile: a list names them by their place
-/// in the heap view (`mivc_shader::emit::BYTES_IN_HEAP`, `crate::draw`)
-/// with no view made and no lookup, and no change can meet them.
-///
-/// Typed views are left to [`make`]: a shader reads them through a typed
-/// handle. The views the title makes at every draw are the raw ones of a
-/// table's fill; its
-/// address binders' are raw, structured or typed as their caller says.
+/// The bytes the view `resource`, `desc` reads (a placed shader view of a buffer), their address and
+/// length, if the title describes it as raw or structured and its buffer and they lie
 pub(super) fn fed_bytes(resource: &[u32; 14], desc: &[u32; 16]) -> Result<(u64, u32), NotFed> {
     let words: &[u32; 10] = desc[..10].try_into().unwrap_or(&[0; 10]);
     let desc_host = srv_desc(words);
@@ -2816,11 +2483,8 @@ pub(super) fn fed_bytes(resource: &[u32; 14], desc: &[u32; 16]) -> Result<(u64, 
     }
 }
 
-/// [`buffer_srv`] on `shadow`, the copy of the title buffer `[address,
-/// address + len)`: the buffer of the host's on the element grid it was
-/// made on instead of the copy's own (a typed view off the copy's elements,
-/// `crate::shadow::Shadow::on_element`), and the bytes its raw view begins
-/// early by.
+/// [`buffer_srv`] on `shadow`, the copy of the title buffer `[address, address + len)`: the buffer of the
+/// host's on the element grid it was made on instead of the copy's own (a typed
 fn buffer_srv_on(
     shadow: &crate::shadow::Shadow,
     address: u64,
@@ -2832,8 +2496,6 @@ fn buffer_srv_on(
     let offset = shadow.offset(address);
     #[cfg(feature = "diagnostics")]
     let title_format = desc.Format;
-    // A structured view, or the title's raw view, as a raw view from the
-    // 16 bytes at or below its bytes (see `raw_window`).
     // SAFETY: a buffer view's union member.
     let structured = unsafe { desc.Anonymous.Buffer };
     let title_raw = desc.Format == DXGI_FORMAT_R32_TYPELESS && structured.Flags.0 & D3D12_BUFFER_SRV_FLAG_RAW.0 != 0;
@@ -2853,8 +2515,6 @@ fn buffer_srv_on(
         };
     }
     let shift = window.map_or(0, |w| w.2);
-    // A typed view of a typeless format: in its float format, if it has one
-    // for shaders (`typeless_as_float`).
     // SAFETY: a buffer view's union member.
     let typed = window.is_none() && {
         let b = unsafe { desc.Anonymous.Buffer };
@@ -2868,10 +2528,8 @@ fn buffer_srv_on(
     let element = element_size(&desc);
     // SAFETY: a buffer view's union member.
     let buffer = unsafe { &mut desc.Anonymous.Buffer };
-    // The host buffer the view is made on: the copy, or for a typed view
-    // not on an element of it, a buffer of the same bytes on the element's
-    // grid where the copy has one (`Shadow::on_element`: title memory in
-    // place, the fed heap), with its bytes.
+    // The host buffer the view is made on: the copy, or for a typed view not on an element of it, a buffer of
+    // the same bytes on the element's grid where the copy has one (`Shadow::on_ele
     let mut on_grid: Option<(ID3D12Resource, u64)> = None;
     if window.is_none() {
         let mut start = offset;
@@ -2960,11 +2618,8 @@ fn buffer_srv_on(
     Some((on_grid, shift))
 }
 
-/// An unordered access view of title buffer memory at `address` (`len`
-/// bytes) on its host copy, as [`buffer_srv`]; false if the copy cannot be
-/// written by shaders (upload memory).
-/// shortcut: what shaders write stays in the host copy; title memory (and
-/// so the CPU, and copies run on the CPU) does not see it.
+/// An unordered access view of title buffer memory at `address` (`len` bytes) on its host copy, as
+/// [`buffer_srv`]; false if the copy cannot be written by shaders (upload memory).
 fn buffer_uav(
     address: u64,
     len: u64,
@@ -3080,14 +2735,6 @@ fn buffer_uav(
 }
 
 /// Whether the mips and slices a view names are ones `texture` has.
-/// `words` is the view's description in the host's layout, `at` the dword
-/// its union starts on (4 for a shader view, 2 for an unordered access
-/// view), `unordered` which of the two it is. The console takes a view of
-/// a mip its texture does not have; the host makes a view of memory that
-/// is not the texture's, and a shader that reads or writes through it
-/// stops the card (under vkd3d-proton an MMU fault and a submission that
-/// never ends; breadcrumbs named a dispatch of CS_MinMaxDilate5x5 with
-/// seven unordered access views of two 128x512 textures).
 pub(crate) fn in_texture(texture: &ID3D12Resource, words: &[u32; 10], at: usize, unordered: bool) -> bool {
     // SAFETY: a live resource.
     let d = unsafe { texture.GetDesc() };
@@ -3142,16 +2789,8 @@ pub(crate) fn view_words<T>(desc: &T) -> [u32; 10] {
     words
 }
 
-/// Whether the host can make a shader (or unordered access) view of
-/// `texture` in `format` (none: the texture's own). The console allows any
-/// view; the host refuses (and removes the device for) views without the
-/// resource's permission, of typed depth, and in another format than a
-/// typed resource's. A view in a format the texture was made castable to
-/// (`casts`, `crate::formatviews`) keeps it. A view of a typed texture in
-/// another format of its family takes the texture's format.
-/// shortcut: such a view (sRGB of UNORM, say) reads without its
-/// conversion; cast with castable formats if colors come out wrong
-/// (counted by pair in the format views' line).
+/// Whether the host can make a shader (or unordered access) view of `texture` in `format` (none: the
+/// texture's own).
 fn fits(texture: &ID3D12Resource, mut format: Option<&mut DXGI_FORMAT>, unordered: bool, casts: &[u32]) -> bool {
     use crate::resource::{DEPTH_FORMATS, family};
     // SAFETY: a live resource.
@@ -3244,10 +2883,8 @@ fn typed_store(format: u32) -> bool {
     ok
 }
 
-/// Whether an unordered view in `format` can be made (any other view can):
-/// a host without typed stores to that format removes the device for one
-/// (NVIDIA and B5G5R5A1_UNORM: DXGI_ERROR_INVALID_CALL). Such a view is null
-/// instead: its writes are dropped.
+/// Whether an unordered view in `format` can be made (any other view can): a host without typed stores to
+/// that format removes the device for one (NVIDIA and B5G5R5A1_UNORM: DXGI_ERROR
 fn stores(format: u32, unordered: bool) -> bool {
     if !unordered || typed_store(format) {
         return true;
@@ -3256,17 +2893,8 @@ fn stores(format: u32, unordered: bool) -> bool {
     false
 }
 
-/// The title's unordered access view of a depth texture, as a view of the
-/// texture's colour twin `twin` ([`crate::resource::Twin`]): the same mip
-/// and slices, in the colour format of the twin's family for a depth or
-/// typeless format (R16_UNORM for 16-bit depth, R32_FLOAT for 32-bit; the
-/// bits are the same). Without a description: mip 0 of every slice.
-/// The twin of a stencil plane (R8) stands for the views of that plane
-/// only, which become R8_UINT views of its one plane; `None` for a view of
-/// the depth plane, which the twin does not stand for. The depth plane has
-/// a twin of its own, viewed as a depth texture's without stencil: a view
-/// in the format of the depth plane of a depth-stencil format (21, 46)
-/// takes the twin's colour format too.
+/// The title's unordered access view of a depth texture, as a view of the texture's colour twin `twin`
+/// ([`crate::resource::Twin`]): the same mip and slices, in the colour format of th
 fn twin_uav(
     twin: &ID3D12Resource,
     desc: Option<&D3D12_UNORDERED_ACCESS_VIEW_DESC>,
@@ -3312,9 +2940,8 @@ fn twin_uav(
         desc.Format.0 = 62;
         return Some(desc);
     }
-    // None, typeless and depth formats (R16: 0, 53, 55; R32: 0, 39, 40),
-    // and those of a depth-stencil format's depth plane (19 to 21, 44 to
-    // 46), for the twin of such a plane.
+    // None, typeless and depth formats (R16: 0, 53, 55; R32: 0, 39, 40), and those of a depth-stencil format's
+    // depth plane (19 to 21, 44 to 46), for the twin of such a plane.
     desc.Format.0 = match (desc.Format.0, d.Format.0) {
         (0 | 53 | 55 | 19..=21 | 44..=46, 53) => 56,
         (0 | 39 | 40 | 19..=21 | 44..=46, 39) => 41,
@@ -3323,23 +2950,15 @@ fn twin_uav(
     Some(desc)
 }
 
-/// The bytes of the host's constant buffer view for a title's of `size`:
-/// whole 256s, and at most the 64 KiB a shader can index. The host removes
-/// the device for a larger view, and the title's heap holds such sizes in
-/// slots it does not use.
+/// The bytes of the host's constant buffer view for a title's of `size`: whole 256s, and at most the 64 KiB
+/// a shader can index.
 fn constant_bytes(size: u32) -> u32 {
     const LARGEST: u32 = 64 << 10;
     size.min(LARGEST).next_multiple_of(256)
 }
 
-/// A sampler's record in a heap of views: the title's view heap lies in
-/// its frame allocator memory, so a slot can hold a sampler record left
-/// from earlier use. D3D12 allows `CreateSampler` only in a sampler heap;
-/// on AMD (RX 9070 XT) it writes over a CPU descriptor entry in a
-/// GPU-invisible heap, and the later copy faults. A sampler is never read
-/// through a view-heap slot, so give a null view there instead.
-/// Ported from ReVIctory c8e29fa (staticman256, 2026-12-03,
-/// victory-gpu/src/descriptor/host.rs).
+/// A sampler's record in a heap of views: the title's view heap lies in its frame allocator memory, so a
+/// slot can hold a sampler record left from earlier use.
 fn sampler_in_views(view: &View, place: &'static str) -> bool {
     if !matches!(view, View::Sampler(_) | View::ConsoleSampler(_)) {
         return false;
@@ -3352,11 +2971,8 @@ fn sampler_in_views(view: &View, place: &'static str) -> bool {
     true
 }
 
-/// Makes the host descriptor for `view` at `at`: the host resource it
-/// views, and for a raw buffer view the bytes by which it begins before
-/// the title's view (`raw_window`; 0 for any other view), which the slot's
-/// entry in its heap's table of shifts must say ([`HostHeap::set_shift`]);
-/// or `None` if it cannot.
+/// Makes the host descriptor for `view` at `at`: the host resource it views, and for a raw buffer view the
+/// bytes by which it begins before the title's view (`raw_window`; 0 for any ot
 pub(super) fn make(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<(Kept, u32)> {
     let host = host()?;
     let device = &host.device;
@@ -3384,12 +3000,8 @@ pub(super) fn make(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<(Kept
             let resource = *resource as crate::object::This;
             if let Some(copy) = crate::resource::host_copy(resource) {
                 let texture = &copy.texture;
-                // The title's views of textures with a stencil plane, as it
-                // describes them (format, dimension, component mapping, a
-                // pad, then first level, levels, plane): each distinct one
-                // once. They say how its shaders read the stencil plane
-                // (the lighting takes each pixel's material class and its
-                // "inside a room" bit from it).
+                // The title's views of textures with a stencil plane, as it describes them (format, dimension, component
+                // mapping, a pad, then first level, levels, plane): each distinct one once.
                 #[cfg(feature = "diagnostics")]
                 {
                     // SAFETY: a live resource.
@@ -3445,9 +3057,8 @@ pub(super) fn make(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<(Kept
                     _ => None,
                 };
             };
-            // The first such views of depth textures are logged as the
-            // title describes them (format, dimension, then mip, slices and
-            // plane): they say which planes shaders write, and as what.
+            // The first such views of depth textures are logged as the title describes them (format, dimension, then
+            // mip, slices and plane): they say which planes shaders write, and as what.
             if crate::resource::depth_and_unordered(resource) {
                 static LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                 if LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 512 {
@@ -3537,9 +3148,8 @@ pub(super) fn make(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<(Kept
                 crate::nullviews::made(crate::nullviews::OLD_NO_RESOURCE);
             }
             if resource[0] != BUFFER {
-                // shortcut: unordered access to a texture the title placed
-                // itself is not mirrored; give it a resource as shader
-                // views of such textures get when a dispatch writes one.
+                // shortcut: unordered access to a texture the title placed itself is not mirrored; give it a resource as
+                // shader views of such textures get when a dispatch writes one.
                 once!(dimension = resource[0], "unordered texture view: of a texture the title placed, not mirrored, not made");
                 return None;
             }
@@ -3556,10 +3166,8 @@ pub(super) fn make(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<(Kept
     }
 }
 
-/// The host view of a placed texture of `crate::texevents`: of its entry's
-/// texture, with the view's levels moved to those it holds; with the entry's
-/// texture. `None` (a null view): no entry of the view's description at its
-/// address, or a view the host refuses.
+/// The host view of a placed texture of `crate::texevents`: of its entry's texture, with the view's levels
+/// moved to those it holds; with the entry's texture.
 fn make_event(
     view: &View,
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
@@ -3567,9 +3175,8 @@ fn make_event(
     make_event_found(at, crate::texevents::lookup(view))
 }
 
-/// [`make_event`] of what the registry had for the view when it was read
-/// (`crate::texevents` `lookup`; a title slot's making: what
-/// `crate::texevents::hold` judged).
+/// [`make_event`] of what the registry had for the view when it was read (`crate::texevents` `lookup`; a
+/// title slot's making: what `crate::texevents::hold` judged).
 fn make_event_found(
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
     found: Result<(std::sync::Arc<crate::texevents::Hosted>, [u32; 10]), crate::texevents::Miss>,
@@ -3609,10 +3216,8 @@ fn make_event_found(
     Some((Some(texture.clone()), hosted))
 }
 
-/// A shader view of a texture the title placed in memory itself, as a view
-/// of the resource made for that memory (on first use); one in another
-/// format, of the memory of a texture the host writes, that the pair table
-/// casts (`crate::formatviews`), as a view of that texture.
+/// A shader view of a texture the title placed in memory itself, as a view of the resource made for that
+/// memory (on first use); one in another format, of the memory of a texture the h
 pub(crate) fn placed_texture(view: &View) -> Option<View> {
     placed_texture_with(view, false)
 }
@@ -3654,20 +3259,8 @@ fn placed_texture_with(view: &View, making: bool) -> Option<View> {
     Some(View::Shader(texture as usize, words))
 }
 
-/// What a use of a texture view finds the view to be (`crate::draw`'s
-/// `readable`): the view a placed one stands for, and that view's texture on
-/// the host. A staged view of a texture keeps it from its making
-/// (`super::stage`'s `Kept`), and a use of it does only what belongs to the
-/// list. It is a property of the view while the staged view answers:
-/// - a placed view's answer, a cast, an alias and whether the title's
-///   events take the view are found by what lies at the view's address (a
-///   texture the host writes, a texture object), and each change there is
-///   told (`crate::resource`'s `object_changed`), which makes the staged
-///   views of that address again (`super::stage::changed`);
-/// - a host copy is made once, with its twin, before the staged view's own
-///   host view is made of it, and is kept until the title releases the
-///   texture, which ends the views of it (`super::stage::forgot`; the
-///   textures made for placed views are kept for the run).
+/// What a use of a texture view finds the view to be (`crate::draw`'s `readable`): the view a placed one
+/// stands for, and that view's texture on the host.
 pub(crate) struct TextureUse {
     /// A view the title placed, as a view of the texture made for its
     /// memory or cast over it ([`placed_texture`]); none for any other view.
@@ -3687,16 +3280,14 @@ pub(crate) struct TextureSide {
     /// Of an unordered view of a depth texture: its colour twin, which the
     /// writes go to (`crate::resource::Twin`).
     pub(crate) twin: Option<std::sync::Arc<crate::resource::Twin>>,
-    /// Of a shader view of a texture made for a placed view: the texture the
-    /// host writes in the same memory, whose texels it shows
-    /// (`crate::resource::alias_of`).
+    /// Of a shader view of a texture made for a placed view: the texture the host writes in the same memory,
+    /// whose texels it shows (`crate::resource::alias_of`).
     pub(crate) alias: Option<usize>,
 }
 
 impl TextureSide {
-    /// Of `view`, a view as [`placed_texture`] leaves it (`placed`: one it
-    /// gave), found as a use finds it: the host copy is made if it is not
-    /// yet. Empty for a view of neither kind.
+    /// Of `view`, a view as [`placed_texture`] leaves it (`placed`: one it gave), found as a use finds it: the
+    /// host copy is made if it is not yet.
     pub(crate) fn of(view: &View, placed: bool) -> Self {
         match view {
             View::Shader(resource, _) => {
@@ -3733,10 +3324,8 @@ impl TextureSide {
     }
 }
 
-/// What a use of `view` finds it to be ([`TextureUse`]), asked as a use asks,
-/// if it is a view of a texture: a shader or unordered view of one, or a
-/// view the title placed in a texture's memory. None for a view of a buffer
-/// and of nothing.
+/// What a use of `view` finds it to be ([`TextureUse`]), asked as a use asks, if it is a view of a texture:
+/// a shader or unordered view of one, or a view the title placed in a texture'
 pub(crate) fn texture_use(view: &View) -> Option<TextureUse> {
     const BUFFER: u32 = 1;
     let placed = placed_texture(view);
@@ -3755,12 +3344,8 @@ pub(crate) fn texture_use(view: &View) -> Option<TextureUse> {
     Some(TextureUse { placed, side })
 }
 
-/// Diagnostics builds: at every use of a
-/// staged view's kept [`TextureUse`], it is compared with the one a use
-/// finds now ([`texture_use`]); differences counted (`drawstat`), the first
-/// few said. What a use finds now is asked as a use asks: the host copy of
-/// a texture the kept one does not name is made if it is not yet, as the
-/// use would have made it without the kept one.
+/// Diagnostics builds: at every use of a staged view's kept [`TextureUse`], it is compared with the one a
+/// use finds now ([`texture_use`]); differences counted (`drawstat`), the first
 #[cfg(feature = "diagnostics")]
 pub(crate) mod texture_check {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -3799,9 +3384,8 @@ pub(crate) mod texture_check {
     }
 }
 
-/// A null view of the kind `view` is, for a slot whose view the host
-/// cannot make: unordered access (to a buffer or a 2D texture) or a shader
-/// view. Writes to it are dropped, reads give zeros.
+/// A null view of the kind `view` is, for a slot whose view the host cannot make: unordered access (to a
+/// buffer or a 2D texture) or a shader view.
 pub(super) fn null_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) {
     let Some(host) = host() else { return };
     let is_buffer = |r: &usize| crate::resource::buffer_bytes(*r as crate::object::This).is_some();
@@ -3812,10 +3396,8 @@ pub(super) fn null_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) {
             desc.map(|d| d[1]),
         ),
         View::Placed(true, resource, desc) => (resource[0] == 1, Some(desc[1])),
-        // Shader views of buffers read nothing through a null buffer view:
-        // a null 2D view where the shader expects a buffer is a mismatch
-        // the hardware does not survive in general (GPU-based validation
-        // reports it).
+        // Shader views of buffers read nothing through a null buffer view: a null 2D view where the shader expects
+        // a buffer is a mismatch the hardware does not survive in general (GPU-based
         View::Shader(r, desc) if is_buffer(r) || desc.is_some_and(|d| d[1] == 1) => {
             return null_buffer_view(at);
         }
@@ -3862,11 +3444,7 @@ enum Channels {
     Signed,
 }
 
-/// The channel class of a view in the title's `format`. Depth formats are
-/// read as their colour formats and a typeless format as floats (as
-/// `twin_uav` and `typeless_as_float` show them); a stencil plane is
-/// unsigned. `None` for no format, and for block-compressed, video and
-/// other formats no unordered or buffer view has.
+/// The channel class of a view in the title's `format`.
 fn channels(format: u32) -> Option<Channels> {
     Some(match crate::resource::pc_format(format) {
         // UINT, then SINT (as `view_kind`), with the stencil planes.
@@ -3879,9 +3457,8 @@ fn channels(format: u32) -> Option<Channels> {
     })
 }
 
-/// The format the title names for unordered view `view`: its description's,
-/// or the resource description's for a placed view that names none. `None`
-/// where it names none.
+/// The format the title names for unordered view `view`: its description's, or the resource description's
+/// for a placed view that names none.
 fn unordered_format(view: &View) -> Option<u32> {
     let format = match view {
         View::Unordered(_, _, Some(desc)) => desc[0],
@@ -3892,18 +3469,8 @@ fn unordered_format(view: &View) -> Option<u32> {
     (format != 0).then_some(format)
 }
 
-/// The format of the null typed unordered view (of a buffer or a texture)
-/// standing for a view in the title's `format`: of float channels where
-/// that format's are float or normalized, R32_UINT for every other and for
-/// none. A shader's handle names its channels' class and the view under it
-/// must be of that class, a null one too: GPU-based validation reports an
-/// R32_UINT null under a float handle ("UAV resource format channel class
-/// differs ... Component Type Expected: FLOAT/UNORM/SNORM, Component Type
-/// In Descriptor: UINT"). Translated shaders read and write float and
-/// normalized views through float handles; their integer handles (atomics,
-/// halves) are unsigned, so a signed view's null stays unsigned. Never the
-/// title's own format: the host refuses a null view in most of them
-/// (typeless, depth, sRGB, formats it cannot store) and removes the device.
+/// The format of the null typed unordered view (of a buffer or a texture) standing for a view in the
+/// title's `format`: of float channels where that format's are float or normalized, R
 fn null_uav_format(format: Option<u32>) -> DXGI_FORMAT {
     match format.and_then(channels) {
         Some(Channels::Float) => DXGI_FORMAT_R32_FLOAT,
@@ -3911,20 +3478,14 @@ fn null_uav_format(format: Option<u32>) -> DXGI_FORMAT {
     }
 }
 
-/// Whether the null unordered buffer view standing for `view` is raw: it is
-/// unless `view` is typed (a format, no stride, not raw). Raw and
-/// structured views are made raw on the host (`buffer_uav`) and translated
-/// shaders read untyped buffers through raw handles. A view with no
-/// description is taken as raw, as most buffer reads are.
+/// Whether the null unordered buffer view standing for `view` is raw: it is unless `view` is typed (a
+/// format, no stride, not raw).
 fn null_uav_buffer_raw(view: &View) -> bool {
     !matches!(view_elements(view), Some((0, false, format)) if format != 0)
 }
 
-/// The null unordered buffer view standing for `view`, of the kind its own
-/// view would be ([`null_uav_buffer_raw`]): GPU-based validation reports a
-/// typed null under a raw handle ("UAV Dimension Expected: RawBuffer,
-/// UAV Dimension In Descriptor: TypedBuffer"). A typed one has the channel
-/// class of the view's format ([`null_uav_format`]).
+/// The null unordered buffer view standing for `view`, of the kind its own view would be
+/// ([`null_uav_buffer_raw`]): GPU-based validation reports a typed null under a raw handle ("UAV
 fn null_uav_buffer_desc(view: &View) -> D3D12_UNORDERED_ACCESS_VIEW_DESC {
     if null_uav_buffer_raw(view) {
         D3D12_UNORDERED_ACCESS_VIEW_DESC {
@@ -3947,12 +3508,8 @@ fn null_uav_buffer_desc(view: &View) -> D3D12_UNORDERED_ACCESS_VIEW_DESC {
     }
 }
 
-/// A null texture UAV of the title's view dimension (1D, 1D or 2D arrays,
-/// 3D), 2D if it names none: a 2D null view where the shader writes a 3D
-/// texture is a mismatch GPU-based validation reports (the world's wind
-/// field, CS_CopyWindFieldBeforeUpdateWithSmooth). Its channels are of the
-/// class of the title's view `format` ([`null_uav_format`]), unsigned if it
-/// names none.
+/// A null texture UAV of the title's view dimension (1D, 1D or 2D arrays, 3D), 2D if it names none: a 2D
+/// null view where the shader writes a 3D texture is a mismatch GPU-based validat
 fn null_uav_desc(dimension: Option<u32>, format: Option<u32>) -> D3D12_UNORDERED_ACCESS_VIEW_DESC {
     let mut desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
         Format: null_uav_format(format),
@@ -4033,9 +3590,7 @@ fn null_like(words: &[u32; 10], at: D3D12_CPU_DESCRIPTOR_HANDLE) {
     crate::shows::wrote(at, None, "null");
 }
 
-/// [`null_like`]'s description; `None` if `words` names no texture
-/// dimension. Its channels are normalized whatever the title's format:
-/// translated shaders read every texture through a float handle.
+/// [`null_like`]'s description; `None` if `words` names no texture dimension.
 fn null_like_desc(words: &[u32; 10]) -> Option<D3D12_SHADER_RESOURCE_VIEW_DESC> {
     const TEXTURES: std::ops::RangeInclusive<u32> = 2..=10;
     if !TEXTURES.contains(&words[1]) {
@@ -4057,9 +3612,6 @@ fn null_like_desc(words: &[u32; 10]) -> Option<D3D12_SHADER_RESOURCE_VIEW_DESC> 
 }
 
 /// A view that reads zeros, for slots whose view the host cannot make.
-/// shortcut: slots with no view at all (kind unknown) get this null 2D
-/// view; null buffer views there did not stop the world's low-address
-/// page faults, so they are not the cause.
 pub(super) fn null_view(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
     let Some(host) = host() else { return };
     let desc = null_view_desc();
@@ -4086,16 +3638,8 @@ fn null_view_desc() -> D3D12_SHADER_RESOURCE_VIEW_DESC {
     }
 }
 
-/// Marks the dynamic slots `at..at + n` (from `base` on in `kept`) free
-/// and returns what they kept, for the caller to retire; `given` is told,
-/// under `next`'s lock, how many of them were taken.
-///
-/// A list's slots keep nothing (the list holds what they show): what
-/// another user of the slots kept goes here, not when the slot is next
-/// written. It is taken while the slots still read taken and `next` is
-/// held: once they read free, another taker may get them and keep its own
-/// resources there, which a later take here would retire from under it.
-/// Only slots that were taken are emptied.
+/// Marks the dynamic slots `at..at + n` (from `base` on in `kept`) free and returns what they kept, for the
+/// caller to retire; `given` is told, under `next`'s lock, how many of them we
 fn give_back<T>(
     next: &Mutex<(u32, Vec<bool>)>,
     kept: &[Mutex<Option<T>>],
@@ -4143,9 +3687,8 @@ mod tests {
         assert!(dynamic_refusal_due(2048));
     }
 
-    /// Typed buffer views of integer formats are marked in the table of
-    /// strides; float, normalized, raw and structured ones are not, and the
-    /// mark leaves the stride as it was. (After cool_fox 9a6c829d6.)
+    /// Typed buffer views of integer formats are marked in the table of strides; float, normalized, raw and
+    /// structured ones are not, and the mark leaves the stride as it was.
     #[test]
     fn integer_typed_buffer_views_are_marked_in_the_table_of_strides() {
         use mivc_shader::emit::{VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS};
@@ -4169,11 +3712,8 @@ mod tests {
         assert_eq!(VIEW_STRIDE_BITS & (VIEW_INTEGER | VIEW_SIGNED), 0);
     }
 
-    /// A null unordered buffer view is of the kind the view it stands for
-    /// would have been made: raw for a raw or structured view (made raw on
-    /// the host, and read through raw handles), typed for a typed one. A
-    /// typed null under a raw handle is what GPU-based validation reports
-    /// as "UAV Dimension Expected: RawBuffer, In Descriptor: TypedBuffer".
+    /// A null unordered buffer view is of the kind the view it stands for would have been made: raw for a raw
+    /// or structured view (made raw on the host, and read through raw handles), type
     #[test]
     fn a_null_unordered_buffer_view_is_raw_where_its_view_is() {
         // Format, dimension (buffer), first element, count, stride, counter, flags.
@@ -4246,10 +3786,8 @@ mod tests {
     /// element, raw.
     const RAW_NULL: [u32; 9] = [39, 1, 0, 0, 1, 0, 0, 0, 1];
 
-    /// The channel class of each view format: float for the float,
-    /// normalized, depth and typeless ones, unsigned and signed for the
-    /// integer ones, none for no format and for the formats no unordered
-    /// view has (block-compressed, video, numbers that are no format).
+    /// The channel class of each view format: float for the float, normalized, depth and typeless ones,
+    /// unsigned and signed for the integer ones, none for no format and for the formats no
     #[test]
     fn a_view_format_has_the_channel_class_shaders_take_it_in() {
         use Channels::{Float, Signed, Unsigned};
@@ -4271,11 +3809,8 @@ mod tests {
         // UINT, then SINT.
         all(&[3, 7, 12, 17, 25, 30, 36, 42, 50, 57, 62], Some(Unsigned));
         all(&[4, 8, 14, 18, 32, 38, 43, 52, 59, 64], Some(Signed));
-        // Depth, as the colour a shader reads it as (D32_FLOAT_S8X24_UINT,
-        // R32_FLOAT_X8X24, D32_FLOAT, D24_UNORM_S8_UINT, R24_UNORM_X8,
-        // D16_UNORM, the console's D16_UNORM_S8_UINT and R16_UNORM_X8);
-        // the stencil planes (X32_G8X24_UINT, X24_G8_UINT, the console's
-        // X16_G8_UINT).
+        // Depth, as the colour a shader reads it as (D32_FLOAT_S8X24_UINT, R32_FLOAT_X8X24, D32_FLOAT,
+        // D24_UNORM_S8_UINT, R24_UNORM_X8, D16_UNORM, the console's D16_UNORM_S8_UINT and R16_UNO
         all(&[20, 21, 40, 45, 46, 55, 118, 119], Some(Float));
         all(&[22, 47, 120], Some(Unsigned));
         // Typeless: read as floats.
@@ -4296,17 +3831,12 @@ mod tests {
         }
     }
 
-    /// The null standing for an unordered view has the dimension of the
-    /// view and channels of its format's class, for a typed buffer view and
-    /// for a texture view of every dimension (1D, 1D array, 2D, 2D array,
-    /// 3D): float where the view's are float or normalized, unsigned where
-    /// they are integers. Nothing else of the description moves with the
-    /// format.
+    /// The null standing for an unordered view has the dimension of the view and channels of its format's
+    /// class, for a typed buffer view and for a texture view of every dimension (1D, 1D
     #[test]
     fn a_null_unordered_view_has_the_dimension_and_channel_class_of_its_view() {
-        // The description's words past the format, by dimension: a typed
-        // buffer of no elements; one slice of an array; every slice of a 3D
-        // texture.
+        // The description's words past the format, by dimension: a typed buffer of no elements; one slice of an
+        // array; every slice of a 3D texture.
         let rest = |dimension: u32| -> [u32; 8] {
             match dimension {
                 3 | 5 => [dimension, 0, 0, 1, 0, 0, 0, 0],
@@ -4315,11 +3845,8 @@ mod tests {
             }
         };
         for dimension in [1, 2, 3, 4, 5, 8] {
-            // R16G16B16A16_FLOAT, R11G11B10_FLOAT, R8G8B8A8_UNORM, sRGB,
-            // R16_SNORM, B5G5R5A1_UNORM, D32_FLOAT, R32_TYPELESS (not raw),
-            // R8G8B8A8_TYPELESS: R32_FLOAT. R32_UINT, R16G16B16A16_UINT,
-            // R8_UINT, a stencil plane, and the signed R32_SINT and
-            // R16G16B16A16_SINT (no handle is signed): R32_UINT.
+            // R16G16B16A16_FLOAT, R11G11B10_FLOAT, R8G8B8A8_UNORM, sRGB, R16_SNORM, B5G5R5A1_UNORM, D32_FLOAT,
+            // R32_TYPELESS (not raw), R8G8B8A8_TYPELESS: R32_FLOAT.
             let float = [10, 26, 28, 29, 58, 86, 40, 39, 27].map(|f| (f, DXGI_FORMAT_R32_FLOAT));
             let unsigned = [42, 12, 62, 47, 43, 14].map(|f| (f, DXGI_FORMAT_R32_UINT));
             for (format, null) in float.into_iter().chain(unsigned) {
@@ -4347,10 +3874,8 @@ mod tests {
         assert_eq!(null_unordered(&placed(1, 0, 2, 1)).ViewDimension, D3D12_UAV_DIMENSION_BUFFER);
     }
 
-    /// Where the title's view names no format, or one of no known class,
-    /// the null is the one made before the class was looked at: R32_UINT in
-    /// the view's dimension, 2D if it names none, and a raw buffer view for
-    /// a buffer view with no description.
+    /// Where the title's view names no format, or one of no known class, the null is the one made before the
+    /// class was looked at: R32_UINT in the view's dimension, 2D if it names none, an
     #[test]
     fn a_null_unordered_view_of_no_known_channel_class_is_unsigned_as_before() {
         const R32_UINT: u32 = 42;
@@ -4382,11 +3907,8 @@ mod tests {
         assert_eq!(words(&null_unordered(&structured)), RAW_NULL);
     }
 
-    /// No null description is in the title's own format: the host refuses a
-    /// null view in a typeless, depth, sRGB or block-compressed format, or
-    /// one it cannot store, and removes the device. Whatever number the
-    /// title's description holds, in whatever dimension, the null is in
-    /// R32_FLOAT or R32_UINT, or raw in R32_TYPELESS.
+    /// No null description is in the title's own format: the host refuses a null view in a typeless, depth,
+    /// sRGB or block-compressed format, or one it cannot store, and removes the device
     #[test]
     fn a_null_unordered_view_is_in_no_format_the_host_refuses() {
         for format in (0..=300).chain([u32::MAX]) {
@@ -4407,10 +3929,8 @@ mod tests {
         }
     }
 
-    /// The slot's null kind tells the nulls apart: every kind has a code of
-    /// its own, and a typed buffer view of float channels has another than
-    /// one of integers, so a slot that holds the null of one is made again
-    /// when the title writes the other there. The kind is the null's.
+    /// The slot's null kind tells the nulls apart: every kind has a code of its own, and a typed buffer view of
+    /// float channels has another than one of integers, so a slot that holds the n
     #[test]
     fn null_kinds_are_distinct_and_tell_float_channels_from_unsigned() {
         let kinds = [
@@ -4460,25 +3980,18 @@ mod tests {
         assert_eq!(null_kind_for(&unordered(10, 4)), NULL_KIND_OTHER);
     }
 
-    /// GPU-based validation, #819: "UAV resource format channel class
-    /// differs from that expected by shader: Component Type Expected:
-    /// FLOAT/UNORM/SNORM, Component Type In Descriptor: UINT". Translated
-    /// shaders store to float and normalized views through float handles;
-    /// the null under one was R32_UINT, for a typed buffer view and for a
-    /// texture view of any dimension.
+    /// GPU-based validation, #819: "UAV resource format channel class differs from that expected by shader:
+    /// Component Type Expected: FLOAT/UNORM/SNORM, Component Type In Descriptor: UINT"
     #[test]
     fn gbv_uav_channel_class_float_expected_uint_in_descriptor() {
         let class = |view: &View| channels(null_unordered(view).Format.0 as u32);
-        // A typed buffer view (R32G32B32A32_FLOAT, R16G16B16A16_FLOAT,
-        // R32_FLOAT), as the title's own null buffer view where a pass
-        // binds nothing.
+        // A typed buffer view (R32G32B32A32_FLOAT, R16G16B16A16_FLOAT, R32_FLOAT), as the title's own null buffer
+        // view where a pass binds nothing.
         for format in [2, 10, 41] {
             assert_eq!(class(&unordered(format, 1)), Some(Channels::Float), "format {format}");
         }
-        // 2D targets a dispatch writes (R16G16B16A16_FLOAT, R11G11B10_FLOAT,
-        // R8G8B8A8_UNORM, and B5G5R5A1_UNORM, which a host that cannot
-        // store it leaves null), their arrays, and a 3D one (the wind
-        // field).
+        // 2D targets a dispatch writes (R16G16B16A16_FLOAT, R11G11B10_FLOAT, R8G8B8A8_UNORM, and B5G5R5A1_UNORM,
+        // which a host that cannot store it leaves null), their arrays, and a 3D one (t
         for format in [10, 26, 28, 86] {
             for dimension in [4, 5, 8] {
                 assert_eq!(class(&unordered(format, dimension)), Some(Channels::Float), "format {format}");
@@ -4489,11 +4002,8 @@ mod tests {
         assert_eq!(class(&unordered(40, 4)), Some(Channels::Float));
     }
 
-    /// GPU-based validation's other pair, "Component Type Expected: UINT,
-    /// Component Type In Descriptor: SINT" (or FLOAT), is not made in its
-    /// place: the integer handles of translated shaders (atomics, halves)
-    /// are unsigned, and the null of an integer view, signed or not, stays
-    /// unsigned.
+    /// GPU-based validation's other pair, "Component Type Expected: UINT, Component Type In Descriptor: SINT"
+    /// (or FLOAT), is not made in its place: the integer handles of translated shade
     #[test]
     fn gbv_uav_channel_class_uint_expected_meets_an_unsigned_null() {
         // R32_UINT and R32G32_UINT (atomics), R16G16B16A16_UINT and R16_UINT
@@ -4506,12 +4016,7 @@ mod tests {
         }
     }
 
-    /// GPU-based validation, #819: "SRV resource format channel class
-    /// differs ... Component Type Expected: FLOAT/UNORM/SNORM, Component
-    /// Type In Descriptor: UINT" names no null view. A null shader view is
-    /// a texture view of normalized channels in the title's dimension, or a
-    /// raw buffer view, whatever the title's format: none has integer
-    /// channels.
+    /// GPU-based validation, #819: "SRV resource format channel class differs ...
     #[test]
     fn gbv_srv_channel_class_uint_in_descriptor_is_no_null_view() {
         let float = |desc: D3D12_SHADER_RESOURCE_VIEW_DESC| channels(desc.Format.0 as u32) == Some(Channels::Float);
@@ -4537,9 +4042,8 @@ mod tests {
         assert_ne!(unsafe { buffer.Anonymous.Buffer }.Flags.0 & D3D12_BUFFER_SRV_FLAG_RAW.0, 0);
     }
 
-    /// The host takes every null view the layer makes: with the debug layer
-    /// on it says nothing of any, for every format number and dimension a
-    /// title's description may hold, and the device stays.
+    /// The host takes every null view the layer makes: with the debug layer on it says nothing of any, for
+    /// every format number and dimension a title's description may hold, and the device
     #[test]
     #[ignore = "requires D3D12 with the debug layer (Graphics Tools)"]
     fn the_host_takes_every_null_view_description() {
@@ -4593,9 +4097,8 @@ mod tests {
         }
     }
 
-    /// A slot given back and taken again at once keeps what its new taker
-    /// put there: the release takes the old resource before the slot reads
-    /// free, never the new one after (one slot, two threads, many rounds).
+    /// A slot given back and taken again at once keeps what its new taker put there: the release takes the old
+    /// resource before the slot reads free, never the new one after (one slot, two
     #[test]
     fn a_released_slot_taken_again_keeps_the_new_takers_resource() {
         use std::sync::{Arc, Barrier};
@@ -4691,13 +4194,8 @@ mod tests {
         assert!(!sampler_in_views(&View::Unordered(0, 0, None), "test"));
     }
 
-    /// A sampler's record at a slot of a heap of views, through both ways a
-    /// slot is made (`make_held`, a list's single slot; `make_from`, a title
-    /// slot mirrored, by each of its callers): no sampler is made there and
-    /// the slot gets a null view, which the debug layer says nothing of.
-    /// (A `CreateSampler` at a view slot ends this process on an RX 9070 XT,
-    /// debug layer on: the fault this guards against.) Run alone: the host is
-    /// made with the debug layer on.
+    /// A sampler's record at a slot of a heap of views, through both ways a slot is made (`make_held`, a list's
+    /// single slot; `make_from`, a title slot mirrored, by each of its callers): n
     #[test]
     #[ignore = "requires D3D12 with the debug layer (Graphics Tools); run alone"]
     fn a_sampler_record_in_a_heap_of_views_makes_no_sampler() {
@@ -4721,9 +4219,6 @@ mod tests {
         }
         // SAFETY: the device made above.
         assert!(unsafe { host.device.GetDeviceRemovedReason() }.is_ok());
-        // The control, last (the layer then removes the device): the layer
-        // was on and reports a shader view of neither a resource nor a
-        // description.
         // SAFETY: a valid slot of a live heap.
         unsafe { host.device.CreateShaderResourceView(None::<&ID3D12Resource>, None, heap.cpu(0)) };
         assert!(host.log_messages().is_some(), "the debug layer is not on: the test told nothing");
