@@ -264,34 +264,51 @@ static OUTPUT_FUNCTIONS: Table<32> = {
 
 // --- Host Swapchain Latency Helpers ---
 
-fn waitable_enabled(external_proxy_fg: bool, env_raw: Option<&str>) -> bool {
-    if external_proxy_fg {
+fn waitable_enabled(
+    external_proxy_fg: bool,
+    mfg_proxy: bool,
+    tearing: bool,
+    env_raw: Option<&str>,
+) -> bool {
+    if external_proxy_fg || mfg_proxy || !tearing {
         return false;
     }
     !matches!(env_raw.map(str::trim), Some("0" | "false" | "off"))
 }
 
-/// Returns `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT` unless an external FG proxy owns pacing.
+/// Returns true iff waitable swapchain latency is safe (disabled on non-tearing VSync, MFG, or external FG proxies).
+#[allow(dead_code)]
+pub(crate) fn should_use_waitable_swapchain(
+    external_proxy_fg: bool,
+    mfg_proxy: bool,
+    tearing: bool,
+) -> bool {
+    let env = mivc_core::env("MIVC_WAITABLE_SWAPCHAIN").ok();
+    waitable_enabled(external_proxy_fg, mfg_proxy, tearing, env.as_deref())
+}
+
+/// Returns `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT` only when waitable pacing is safe.
 pub(crate) fn swapchain_waitable_flag(
     external_proxy_fg: bool,
 ) -> windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_FLAG {
     use windows::Win32::Graphics::Dxgi::{
-        DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT,
+        DXGI_PRESENT_ALLOW_TEARING, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT,
     };
-    let env = mivc_core::env("MIVC_WAITABLE_SWAPCHAIN").ok();
-    if waitable_enabled(external_proxy_fg, env.as_deref()) {
+    let mfg_proxy = crate::mfg::external_loaded() || crate::mfg::sm86_loaded();
+    let tearing = crate::host::present_flags().0 == DXGI_PRESENT_ALLOW_TEARING.0;
+    if should_use_waitable_swapchain(external_proxy_fg, mfg_proxy, tearing) {
         DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT
     } else {
         DXGI_SWAP_CHAIN_FLAG(0)
     }
 }
 
-/// Target DXGI frame latency (`1` without FG to avoid 3-frame batching; `2..=4` with FG pacer).
+/// Target DXGI frame latency (`1` without FG; `2..=3` with FG so it never exceeds 3-buffer swapchains).
 pub(crate) fn target_frame_latency(fg_active: bool, generated_each: u32) -> u32 {
     if !fg_active {
         1
     } else {
-        generated_each.saturating_add(1).clamp(2, 4)
+        generated_each.saturating_add(1).clamp(2, 3)
     }
 }
 
@@ -354,18 +371,20 @@ mod tests {
 
     #[test]
     fn waitable_flag_skips_external_proxy_fg_and_respects_opt_out() {
-        assert!(waitable_enabled(false, None));
-        assert!(!waitable_enabled(true, None));
-        assert!(!waitable_enabled(false, Some("0")));
-        assert!(!waitable_enabled(false, Some("off")));
-        assert!(waitable_enabled(false, Some("1")));
+        assert!(waitable_enabled(false, false, true, None));
+        assert!(!waitable_enabled(true, false, true, None));
+        assert!(!waitable_enabled(false, true, true, None));
+        assert!(!waitable_enabled(false, false, false, None));
+        assert!(!waitable_enabled(false, false, true, Some("0")));
+        assert!(!waitable_enabled(false, false, true, Some("off")));
+        assert!(waitable_enabled(false, false, true, Some("1")));
     }
 
     #[test]
     fn frame_latency_bounds_match_fg_mode() {
         assert_eq!(target_frame_latency(false, 0), 1);
         assert_eq!(target_frame_latency(true, 1), 2);
-        assert_eq!(target_frame_latency(true, 3), 4);
-        assert_eq!(target_frame_latency(true, 7), 4);
+        assert_eq!(target_frame_latency(true, 3), 3);
+        assert_eq!(target_frame_latency(true, 7), 3);
     }
 }

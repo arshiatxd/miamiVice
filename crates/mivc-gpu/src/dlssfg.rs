@@ -1115,9 +1115,10 @@ fn late_pacer_skips_only_superseded_generated_pictures() {
     assert!(q.is_empty());
 }
 
-const MAX_QUEUED_FRAMES: usize = 2;
-const MAX_STALLED_FRAMES: usize = 4;
-const BACKPRESSURE_STALL_US: u64 = 25_000;
+const MAX_QUEUED_FRAMES: usize = 3;
+const MAX_STALLED_FRAMES: usize = 5;
+const BACKPRESSURE_QUEUE_PRESENT_US: u64 = 22_000;
+const BACKPRESSURE_STALL_US: u64 = 34_000;
 
 /// One generated title frame waiting to be shown by `pacer` on `present_queue`.
 struct PendingFrame {
@@ -2546,7 +2547,9 @@ pub(crate) fn present(
     }
     if p.frames.len() >= MAX_QUEUED_FRAMES {
         let now = Instant::now();
-        for frame in &mut p.frames {
+        // Only compress the excess oldest frame(s) beyond MAX_QUEUED_FRAMES - 1 so newer frames stay full-rate.
+        let excess = p.frames.len() + 1 - MAX_QUEUED_FRAMES;
+        for frame in p.frames.iter_mut().take(excess) {
             if !frame.started {
                 if frame.each != 0 {
                     DROPPED.fetch_add(u64::from(frame.each), Relaxed);
@@ -2646,25 +2649,18 @@ fn should_skip_generated_for_backpressure_with(
     tearing: bool,
     last_present_us: u64,
     queued_frames: usize,
-    gpu_interval: Duration,
-    each: u32,
 ) -> bool {
     if tearing {
         return false;
     }
-    let slot_us = (gpu_interval.as_micros() as u64 / u64::from(each.max(1) + 1)).max(8_000);
-    (queued_frames > 1 && last_present_us >= slot_us) || last_present_us >= BACKPRESSURE_STALL_US
+    (queued_frames >= MAX_QUEUED_FRAMES && last_present_us >= BACKPRESSURE_QUEUE_PRESENT_US)
+        || last_present_us >= BACKPRESSURE_STALL_US
 }
 
-/// True when non-tearing swapchain saturation (not a single vblank wait) backs up `Present`.
-fn should_skip_generated_for_backpressure(
-    last_present_us: u64,
-    queued_frames: usize,
-    gpu_interval: Duration,
-    each: u32,
-) -> bool {
+/// True only when non-tearing `Present` sustains multi-vblank blocking or saturates 3+ queued frames.
+fn should_skip_generated_for_backpressure(last_present_us: u64, queued_frames: usize) -> bool {
     let tearing = crate::host::present_flags().0 == DXGI_PRESENT_ALLOW_TEARING.0;
-    should_skip_generated_for_backpressure_with(tearing, last_present_us, queued_frames, gpu_interval, each)
+    should_skip_generated_for_backpressure_with(tearing, last_present_us, queued_frames)
 }
 
 /// Builds `Generated(1..each)` + `Kept` schedule spaced by `gpu_interval / (each + 1)`.
@@ -2741,12 +2737,7 @@ fn pacer() {
             let interval = p.gpu_interval;
             let queued_frames = p.frames.len();
             if front.each == 0
-                || should_skip_generated_for_backpressure(
-                    LAST_PRESENT_US.load(Acquire),
-                    queued_frames,
-                    interval,
-                    front.each,
-                )
+                || should_skip_generated_for_backpressure(LAST_PRESENT_US.load(Acquire), queued_frames)
             {
                 let done = p.frames.pop_front().unwrap();
                 if done.each != 0 {
@@ -2791,7 +2782,9 @@ fn pacer() {
                 WAITING.notify_all();
                 continue;
             }
-            if fence_reached(gen_done, next.gen_value) {
+            if (p.frames.len() >= MAX_QUEUED_FRAMES || front.waiting.len() <= 1)
+                && fence_reached(gen_done, next.gen_value)
+            {
                 if let Some(done) = p.frames.pop_front() {
                     let skipped = done.waiting.iter().filter(|(_, s)| matches!(s, Shown::Generated(_))).count() as u64;
                     if skipped != 0 {
@@ -3171,14 +3164,14 @@ mod pacing_tests {
 
     #[test]
     fn backpressure_helper_ignores_normal_vblank_and_flags_saturation() {
-        let interval = Duration::from_micros(33_333);
-        // Normal non-tearing vblank waits (240/144/120/60 Hz) with no backlog stay active.
-        for us in [4_200, 6_950, 8_350, 16_700] {
-            assert!(!should_skip_generated_for_backpressure_with(false, us, 1, interval, 1));
+        // Normal non-tearing vblank waits (240/144/120/60 Hz) even at 2 pipelined frames stay full-rate FG.
+        for us in [4_200, 6_950, 8_350, 17_500] {
+            assert!(!should_skip_generated_for_backpressure_with(false, us, 1));
+            assert!(!should_skip_generated_for_backpressure_with(false, us, 2));
         }
-        // Queue backlog + slot-exceeding Present or multi-vblank stall triggers skip; tearing stays off.
-        assert!(should_skip_generated_for_backpressure_with(false, 16_700, 2, interval, 1));
-        assert!(should_skip_generated_for_backpressure_with(false, BACKPRESSURE_STALL_US, 1, interval, 1));
-        assert!(!should_skip_generated_for_backpressure_with(true, BACKPRESSURE_STALL_US, 2, interval, 1));
+        // Only >=3 queued frames with >=22 ms Present or >=34 ms multi-vblank stall skips; tearing stays off.
+        assert!(should_skip_generated_for_backpressure_with(false, 22_000, 3));
+        assert!(should_skip_generated_for_backpressure_with(false, BACKPRESSURE_STALL_US, 1));
+        assert!(!should_skip_generated_for_backpressure_with(true, BACKPRESSURE_STALL_US, 3));
     }
 }

@@ -107,7 +107,16 @@ pub fn status() -> String {
     }
 }
 
-fn effective_wanted(wanted: u8, streamline: bool, asked_fg: u32) -> u8 {
+fn effective_wanted(
+    wanted: u8,
+    streamline: bool,
+    asked_fg: u32,
+    running_external_fg: bool,
+    sleep_override: Option<bool>,
+) -> u8 {
+    if !streamline && running_external_fg && sleep_override != Some(true) {
+        return Mode::Off as u8;
+    }
     if wanted == Mode::Off as u8 && streamline && asked_fg != 0 {
         return Mode::On as u8;
     }
@@ -115,12 +124,23 @@ fn effective_wanted(wanted: u8, streamline: bool, asked_fg: u32) -> u8 {
 }
 
 // --- Driver Mode & Sleep Override ---
-/// Returns the active Reflex mode (at least `On` when Streamline FG is running; keeps `Boost` and markers on external FG).
+
+/// Returns active Reflex mode; pauses to `Off` under non-Streamline external FG unless `MIVC_REFLEX_SLEEP=1`.
 fn wanted_now() -> u8 {
     let wanted = WANTED.load(Relaxed);
     let streamline = crate::slfg::live();
     let asked_fg = crate::dlssfg::asked_count();
-    effective_wanted(wanted, streamline, asked_fg)
+    let running_external_fg = !streamline && crate::dlssfg::generated_each() != 0;
+    let effective = effective_wanted(wanted, streamline, asked_fg, running_external_fg, sleep_override());
+    if !streamline && running_external_fg && effective == Mode::Off as u8 && wanted != Mode::Off as u8 {
+        static PAUSED_SAID: AtomicBool = AtomicBool::new(false);
+        if !PAUSED_SAID.swap(true, Relaxed) {
+            tracing::info!(
+                "Reflex: paused while external frame generation is active (set MIVC_REFLEX_SLEEP=1 to force on)"
+            );
+        }
+    }
+    effective
 }
 
 fn api() -> Option<&'static Api> {
@@ -489,11 +509,13 @@ mod tests {
         assert!(should_sleep(Some(true), false, true));
         assert!(!should_sleep(Some(false), true, false));
 
-        // Preserve requested mode (including Boost clocks and markers) during external FG.
-        assert_eq!(effective_wanted(Mode::Boost as u8, false, 0), Mode::Boost as u8);
-        assert_eq!(effective_wanted(Mode::Boost as u8, false, 3), Mode::Boost as u8);
-        assert_eq!(effective_wanted(Mode::On as u8, false, 3), Mode::On as u8);
+        // External FG off -> preserve requested mode.
+        assert_eq!(effective_wanted(Mode::Boost as u8, false, 0, false, None), Mode::Boost as u8);
         // Streamline FG forces at least On even when requested Off.
-        assert_eq!(effective_wanted(Mode::Off as u8, true, 1), Mode::On as u8);
+        assert_eq!(effective_wanted(Mode::Off as u8, true, 1, false, None), Mode::On as u8);
+        // External FG pauses Reflex cleanly to Off unless MIVC_REFLEX_SLEEP=1 forces it on.
+        assert_eq!(effective_wanted(Mode::Boost as u8, false, 1, true, None), Mode::Off as u8);
+        assert_eq!(effective_wanted(Mode::On as u8, false, 1, true, Some(false)), Mode::Off as u8);
+        assert_eq!(effective_wanted(Mode::Boost as u8, false, 1, true, Some(true)), Mode::Boost as u8);
     }
 }
