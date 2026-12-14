@@ -18,6 +18,11 @@ const K_COPY: u8 = 1;
 const K_FILL: u8 = 2;
 const K_HOST: u8 = 3;
 
+#[inline]
+fn copy_or_fill_weight(len: usize) -> u64 {
+    4 + (len >> 14) as u64
+}
+
 /// Aligns `[from, to)` outward to `crate::watch::PAGE` (64 KiB) boundaries.
 #[inline]
 fn page_align(from: usize, to: usize) -> (usize, usize) {
@@ -50,10 +55,9 @@ fn summary(
         let d = h.deferred();
         s.weight += 1;
         for step in &d.copies {
-            s.weight += 1;
             match step {
                 &Step::Copy(dst, src, len, _) => {
-                    s.weight += (len >> 16) as u64;
+                    s.weight += copy_or_fill_weight(len);
                     let src_end = src.saturating_add(len);
                     let dst_end = dst.saturating_add(len);
                     let (sa, sb) = page_align(src, src_end);
@@ -68,15 +72,19 @@ fn summary(
                     }
                 }
                 &Step::Fill(_, src, len, _) => {
-                    s.weight += (len >> 16) as u64;
+                    s.weight += copy_or_fill_weight(len);
                     let (sa, sb) = page_align(src, src.saturating_add(len));
                     s.reads.push((0, sa, sb, K_FILL));
                 }
                 &Step::HostRead(src, len, _) => {
+                    s.weight += 4;
                     let (sa, sb) = page_align(src, src.saturating_add(len));
                     s.reads.push((0, sa, sb, K_HOST));
                 }
                 Step::Refresh(copy, address, len, _) | Step::Exact(copy, address, len, _) => {
+                    if matches!(step, Step::Exact(..)) {
+                        s.weight += 1;
+                    }
                     let (from, to) = (*address, address.saturating_add(*len));
                     let (pa, pb) = page_align(from, to);
                     let mine = std::sync::Arc::as_ptr(copy) as usize;
@@ -238,15 +246,34 @@ fn reaches_min_weight(hosts: &[Vec<&super::HostList>]) -> bool {
     let mut weight = 0u64;
     for group in hosts {
         for h in group {
+            if !h.has_steps.load(std::sync::atomic::Ordering::Relaxed) {
+                weight += 1;
+                if weight >= MIN_WEIGHT {
+                    return true;
+                }
+                continue;
+            }
             let d = h.deferred();
-            weight += 1 + d.copies.len() as u64;
+            weight += 1;
             if weight >= MIN_WEIGHT {
                 return true;
             }
             for step in &d.copies {
                 match step {
                     &super::Step::Copy(_, _, len, _) | &super::Step::Fill(_, _, len, _) => {
-                        weight += (len >> 16) as u64;
+                        weight += copy_or_fill_weight(len);
+                        if weight >= MIN_WEIGHT {
+                            return true;
+                        }
+                    }
+                    super::Step::HostRead(_, _, _) | super::Step::Run(_) => {
+                        weight += 4;
+                        if weight >= MIN_WEIGHT {
+                            return true;
+                        }
+                    }
+                    super::Step::Exact(..) => {
+                        weight += 1;
                         if weight >= MIN_WEIGHT {
                             return true;
                         }
@@ -307,6 +334,13 @@ fn execute_locked(host: &super::Host, submitted: &mut [u64; 2], lists: &[This], 
 #[cfg(test)]
 mod tests {
     use super::{K_COPY, K_REFRESH, Summary, page_align, plan_bounds};
+
+    #[test]
+    fn copy_or_fill_weight_scales_with_bytes_above_base() {
+        assert_eq!(super::copy_or_fill_weight(0), 4);
+        assert_eq!(super::copy_or_fill_weight(1 << 14), 5);
+        assert_eq!(super::copy_or_fill_weight(256 << 10), 20);
+    }
 
     #[test]
     fn splits_independent_heavy_lists_into_groups() {

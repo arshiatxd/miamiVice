@@ -641,12 +641,21 @@ fn parse_skip_hashes(value: &str) -> Vec<String> {
         .collect()
 }
 
-fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
+fn skipped_hashes() -> &'static [String] {
     static HASHES: OnceLock<Vec<String>> = OnceLock::new();
-    let hashes = HASHES.get_or_init(|| {
+    HASHES.get_or_init(|| {
         let value = mivc_core::env("MIVC_SKIP_PIPELINES").unwrap_or_default();
-        parse_skip_hashes(&value)
-    });
+        let parsed = parse_skip_hashes(&value);
+        SKIP_ACTIVE.store(if parsed.is_empty() { 1 } else { 2 }, std::sync::atomic::Ordering::Release);
+        parsed
+    })
+}
+
+/// Fast-path state of `MIVC_SKIP_PIPELINES`: 0 uninitialized, 1 empty, 2 active.
+static SKIP_ACTIVE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
+    let hashes = skipped_hashes();
     if hashes.is_empty() {
         return None;
     }
@@ -656,8 +665,16 @@ fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
         .map(|shader| shader.hash.as_str())
 }
 
+#[inline]
 pub(crate) fn is_skipped(this: This) -> bool {
-    !this.is_null() && skipped_shader(&pipeline(this).shaders).is_some()
+    if this.is_null() {
+        return false;
+    }
+    match SKIP_ACTIVE.load(std::sync::atomic::Ordering::Acquire) {
+        1 => false,
+        2 => skipped_shader(&pipeline(this).shaders).is_some(),
+        _ => skipped_shader(&pipeline(this).shaders).is_some(),
+    }
 }
 
 /// Counts a draw or dispatch of `this` intentionally skipped or dropped
@@ -1094,6 +1111,13 @@ pub(crate) fn live_quads_report() {
 #[cfg(test)]
 mod stream_tests {
     use super::{subobject_data_size, subobject_end};
+
+    #[test]
+    fn is_skipped_null_and_parse_skip_hashes() {
+        assert!(!super::is_skipped(std::ptr::null()));
+        let parsed = super::parse_skip_hashes("7c649c422f6208e4, bad, AAAA111122223333");
+        assert_eq!(parsed, vec!["7c649c422f6208e4", "aaaa111122223333"]);
+    }
 
     #[test]
     fn stream_subobject_bounds_allow_only_missing_final_padding() {

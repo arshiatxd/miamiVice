@@ -2661,6 +2661,7 @@ fn anchor_wait_cap(interval: Duration, each: u32) -> Duration {
 /// and `Kept` evenly across the measured GPU-to-GPU frame interval.
 fn pacer() {
     crate::host::frame_thread();
+    crate::host::raise_critical_thread_priority();
     let Some(host) = crate::host::host() else { return };
     // Auto-reset Win32 event for low-latency wake when `gen_fence` completes.
     // SAFETY: plain Win32 event creation.

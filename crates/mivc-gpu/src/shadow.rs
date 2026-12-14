@@ -1000,6 +1000,9 @@ static SNAPS: Mutex<Vec<(usize, usize, usize)>> = Mutex::new(Vec::new());
 
 /// When a submission's refreshes are done and before its lists go to the
 /// card: takes the snapshots [`Shadow::writing`] noted.
+/// Minimum total snapshot copy bytes before `take_snapshots` wakes worker threads.
+const SNAPSHOT_WIDE_MIN_BYTES: usize = 256 << 10;
+
 pub(crate) fn take_snapshots() {
     let _zone = mivc_tracy::zone!("snapshots of ranges shaders may write");
     let snaps = std::mem::take(&mut *SNAPS.lock().unwrap_or_else(|e| e.into_inner()));
@@ -1011,6 +1014,15 @@ pub(crate) fn take_snapshots() {
     let _timed = Timed(std::time::Instant::now(), 9);
     #[cfg(feature = "diagnostics")]
     SNAP_STATS[8].fetch_add(1, Ordering::Relaxed);
+    let total_bytes: usize = snaps.iter().map(|&(_, _, len)| len).sum();
+    if total_bytes < SNAPSHOT_WIDE_MIN_BYTES {
+        for (src, dst, len) in snaps {
+            // SAFETY: the caller's ranges: a host copy's mapping and
+            // its snapshot, which do not overlap.
+            unsafe { std::ptr::copy_nonoverlapping(src as *const u8, dst as *mut u8, len) };
+        }
+        return;
+    }
     wide(copy_jobs(snaps));
 }
 
@@ -1844,6 +1856,13 @@ impl Shadow {
         if self.window {
             crate::host::note_used(&self.used);
         }
+    }
+
+    /// Returns `true` when `used_by` has no side effects (neither a loose window
+    /// nor a buffer-object copy with lock tracking).
+    #[inline]
+    pub(crate) fn used_by_noop(&self) -> bool {
+        !self.window && self.uploaded.is_none()
     }
 
     /// A use by `list` of `len` bytes at `address` of a copy it asked for

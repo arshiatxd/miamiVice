@@ -516,6 +516,10 @@ pub(crate) struct State {
     /// the copy, the address and bytes asked): a draw that records nothing
     /// again still notes its use of each ([`crate::shadow::Shadow::used_by`]).
     input_copies: Vec<(bool, std::sync::Arc<crate::shadow::Shadow>, u64, u64)>,
+    /// True if any copy in `input_copies` requires `used_by` notifications
+    /// (window or uploaded buffer object); when false, cache-hit draws skip
+    /// scanning `input_copies` completely.
+    input_used_active: bool,
 }
 
 /// What a recording of the vertex buffers or the index buffer on a host list
@@ -2330,6 +2334,7 @@ impl State {
             input_vertex,
             input_index,
             input_copies,
+            input_used_active,
         } = self;
         for &(heap, first, n) in dynamic.iter() {
             crate::descriptor::release_dynamic(heap, first, n);
@@ -2411,6 +2416,7 @@ impl State {
         *input_vertex = None;
         *input_index = None;
         input_copies.reuse();
+        *input_used_active = false;
     }
 
     /// The list handed `[at, at + len)` out to the title (`list.rs`,
@@ -3234,11 +3240,13 @@ impl State {
         let index_key = (at.0, at.1, at.2, 0);
         let vertex_stands = self.input_vertex == Some(vertex_key);
         let index_stands = !indexed || self.input_index == Some(index_key);
-        // What stands: its copies' use noted.
-        for (index, shadow, address, len) in &self.input_copies {
-            let (stands, who) = if *index { (indexed && index_stands, Who::Index) } else { (vertex_stands, Who::Vertex) };
-            if stands {
-                shadow.used_by(list, *address, *len, Ask::sized(who, *len));
+        // What stands: its copies' use noted (skipped when no copy tracks per-draw uses).
+        if self.input_used_active {
+            for (index, shadow, address, len) in &self.input_copies {
+                let (stands, who) = if *index { (indexed && index_stands, Who::Index) } else { (vertex_stands, Who::Vertex) };
+                if stands && !shadow.used_by_noop() {
+                    shadow.used_by(list, *address, *len, Ask::sized(who, *len));
+                }
             }
         }
         #[cfg(feature = "diagnostics")]
@@ -3334,6 +3342,9 @@ impl State {
             self.input_copies.push((true, shadow, v.address, u64::from(v.size)));
             self.input_index = Some(index_key);
         }
+        if !vertex_stands || !index_stands {
+            self.input_used_active = self.input_copies.iter().any(|(_, s, _, _)| !s.used_by_noop());
+        }
         true
     }
 
@@ -3346,7 +3357,7 @@ impl State {
         use crate::descriptor::host::drawstat;
         const RENDER_TARGET: u32 = 0x4;
         let depth_state = if self.depth == 0 { 0 } else { self.depth_state };
-        if self.targets_noted == Some((list.uses_key(), depth_state)) {
+        if self.targets_noted == Some((list.uses_key_targets(), depth_state)) {
             #[cfg(feature = "diagnostics")]
             {
                 drawstat::add(drawstat::TARGETS_SKIPPED, 1);
@@ -3360,7 +3371,7 @@ impl State {
         if self.depth != 0 {
             crate::list::uses(list, self.depth as This, depth_state);
         }
-        self.targets_noted = Some((list.uses_key(), depth_state));
+        self.targets_noted = Some((list.uses_key_targets(), depth_state));
         #[cfg(feature = "diagnostics")]
         drawstat::add(drawstat::TARGETS_NOTED, 1);
     }

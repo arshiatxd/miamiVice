@@ -685,6 +685,15 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
     if lists.is_null() {
         return;
     }
+    crate::host::raise_critical_thread_priority();
+    let exec_t0 = std::time::Instant::now();
+    struct ExecTimer(std::time::Instant);
+    impl Drop for ExecTimer {
+        fn drop(&mut self) {
+            crate::host::note_queue_execute_us(self.0.elapsed().as_micros() as u64);
+        }
+    }
+    let _exec_timer = ExecTimer(exec_t0);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Execute);
     if let Some(host) = crate::host::host() {
         // SAFETY: the title passes `count` lists.
@@ -1000,6 +1009,7 @@ extern "system" fn present(
     plane_parameters: *const Plane,
     _parameters: *const u8,
 ) -> HRESULT {
+    crate::host::raise_critical_thread_priority();
     mivc_tracy::title_thread_name("title: presents");
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Present);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Present);

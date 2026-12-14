@@ -680,11 +680,20 @@ fn tag_stub(s: &Subrender) -> Vec<u8> {
     stub
 }
 
+/// Default recording worker count from hardware thread count: caps at 6 on
+/// 6-core/12-thread CPUs (and lower) so recording workers match physical cores
+/// without starving submit/relay/pacer/driver threads, while allowing 8 on 8C+.
+fn default_workers(most: usize, hw_threads: usize) -> usize {
+    if hw_threads <= 12 { most.min(6) } else { most }
+}
+
 /// The recording threads to run, if more than the build's: what
-/// `MIVC_SUBRENDER_WORKERS` asks for, else `most`.
+/// `MIVC_SUBRENDER_WORKERS` asks for, else [`default_workers`].
 fn asked(most: usize) -> Option<usize> {
     let Ok(text) = mivc_core::env("MIVC_SUBRENDER_WORKERS") else {
-        return (most > BUILT).then_some(most);
+        let hw = std::thread::available_parallelism().map_or(8, |n| n.get());
+        let picked = default_workers(most, hw);
+        return (picked > BUILT).then_some(picked);
     };
     match text.trim().parse::<usize>() {
         Ok(n) if n == BUILT => None,
@@ -862,6 +871,14 @@ fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_workers_respects_physical_core_headroom() {
+        assert_eq!(default_workers(8, 12), 6);
+        assert_eq!(default_workers(8, 8), 6);
+        assert_eq!(default_workers(8, 16), 8);
+        assert_eq!(default_workers(5, 16), 5);
+    }
 
     #[test]
     fn track_cell_tls_cache_returns_same_pointer_and_observes_zeroing() {

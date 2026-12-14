@@ -970,7 +970,7 @@ fn recording_priority() {
         use std::cell::Cell;
         use windows::Win32::System::Threading::{
             GetCurrentThread, GetCurrentThreadId, GetThreadPriority, SetThreadPriority,
-            THREAD_PRIORITY, THREAD_PRIORITY_HIGHEST,
+            THREAD_PRIORITY, THREAD_PRIORITY_ABOVE_NORMAL,
         };
         const UNSEEN: i32 = i32::MIN;
         const LEFT: i32 = i32::MAX;
@@ -983,20 +983,21 @@ fn recording_priority() {
             if was == LEFT || (!want && was == UNSEEN) {
                 return;
             }
-            // SAFETY: current-thread pseudo-handle; priority is only raised up to HIGHEST.
+            // SAFETY: current-thread pseudo-handle; recording threads run at
+            // ABOVE_NORMAL so submit/relay/pacer threads at HIGHEST are never starved.
             unsafe {
                 let thread = GetCurrentThread();
                 if want && was == UNSEEN {
                     let now = GetThreadPriority(thread);
-                    let raised = now < THREAD_PRIORITY_HIGHEST.0
-                        && SetThreadPriority(thread, THREAD_PRIORITY_HIGHEST).is_ok();
+                    let raised = now < THREAD_PRIORITY_ABOVE_NORMAL.0
+                        && SetThreadPriority(thread, THREAD_PRIORITY_ABOVE_NORMAL).is_ok();
                     from.set(if raised { now } else { LEFT });
                     if !NAMED.with(|n| n.replace(true)) {
                         tracing::info!(
                             thread = GetCurrentThreadId(),
                             priority = now,
                             "recording threads: a thread that records the title's lists {}",
-                            if raised { "raised to HIGHEST" } else { "left as it is" },
+                            if raised { "raised to ABOVE_NORMAL" } else { "left as it is" },
                         );
                     }
                 } else if !want && was != UNSEEN && SetThreadPriority(thread, THREAD_PRIORITY(was)).is_ok() {
