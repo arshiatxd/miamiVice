@@ -1438,29 +1438,88 @@ fn block_counts() -> (u64, u64, u64, u64) {
 
 // --- Heap slots (title view-heap slots show built TLAS or empty TLAS until built) ---
 
-/// A top level, as a heap slot shows it and keeps it: its buffer, the span of its bytes in a
-/// reserved block, and the bottom levels it holds.
+/// Host TLAS state held by a heap slot and recording lists: buffer, sparse byte span, and pinned BLAS holds.
 #[derive(Clone)]
-struct Shown {
-    resource: ID3D12Resource,
+struct Shown<R = ID3D12Resource, S = Arc<Span>, H = Arc<Holds>> {
+    resource: R,
     gpu: u64,
-    span: Option<Arc<Span>>,
-    holds: Option<Arc<Holds>>,
+    span: Option<S>,
+    holds: Option<H>,
 }
 
-/// The slots, by the title slot's handle: the title address of the top level its view names,
-/// and what it shows (`None`: a null view, made before [`Ready`]).
-#[derive(Default)]
-struct Slots {
-    by_handle: HashMap<u64, (u64, Option<Shown>)>,
+enum RetiredSlot<R, S, H> {
+    Shown(Shown<R, S, H>),
+    Span(S),
+    Holds(H),
+}
+
+/// View-heap slot state keyed by handle: target title TLAS address and active/built host TLAS tracking.
+struct Slots<R = ID3D12Resource, S = Arc<Span>, H = Arc<Holds>> {
+    by_handle: HashMap<u64, (u64, Option<Shown<R, S, H>>)>,
     /// Verified `(record_key, view_epoch)` per handle for lock-free steady validation.
     verified: HashMap<u64, ([u32; 2], u64)>,
     /// Submitted TLAS builds not yet retired, used only for newly created view slots.
-    submitted: HashMap<u64, (Shown, u64)>,
+    submitted: HashMap<u64, (Shown<R, S, H>, u64)>,
     /// Retired TLAS builds by title address, with monotonic sequence number.
-    built: HashMap<u64, (Shown, u64)>,
+    built: HashMap<u64, (Shown<R, S, H>, u64)>,
     /// Monotonic sequence of the latest `ended` removal per title address.
     ended_seq: HashMap<u64, u64>,
+}
+
+impl<R, S, H> Default for Slots<R, S, H> {
+    fn default() -> Self {
+        Self {
+            by_handle: HashMap::default(),
+            verified: HashMap::default(),
+            submitted: HashMap::default(),
+            built: HashMap::default(),
+            ended_seq: HashMap::default(),
+        }
+    }
+}
+
+impl<R: Clone, S: Clone, H: Clone> Slots<R, S, H> {
+    /// Applies retired build `(dest, seq, shown)` to `built`/`submitted` and syncs matching `by_handle` slots.
+    /// Returns `(handles_needing_srv_remake, replaced_items_to_retire)`.
+    fn retire_built(
+        &mut self,
+        dest: u64,
+        seq: u64,
+        shown: Shown<R, S, H>,
+    ) -> (Vec<u64>, Vec<RetiredSlot<R, S, H>>) {
+        let mut retired = Vec::new();
+        if self.ended_seq.get(&dest).copied().unwrap_or(0) >= seq
+            || self.built.get(&dest).is_some_and(|&(_, prev)| prev >= seq)
+        {
+            return (Vec::new(), retired);
+        }
+        if self.submitted.get(&dest).is_some_and(|&(_, sub_seq)| sub_seq <= seq) {
+            self.submitted.remove(&dest);
+        }
+        let gpu = shown.gpu;
+        let mut remakes = Vec::new();
+        for (&h, (title, now)) in &mut self.by_handle {
+            if *title != dest {
+                continue;
+            }
+            match now.as_mut() {
+                Some(n) if n.gpu == gpu => {
+                    n.resource = shown.resource.clone();
+                    if let Some(old) = std::mem::replace(&mut n.holds, shown.holds.clone()) {
+                        retired.push(RetiredSlot::Holds(old));
+                    }
+                    if let Some(old) = std::mem::replace(&mut n.span, shown.span.clone()) {
+                        retired.push(RetiredSlot::Span(old));
+                    }
+                }
+                _ => remakes.push(h),
+            }
+        }
+        if let Some((old, _)) = self.built.insert(dest, (shown, seq)) {
+            retired.push(RetiredSlot::Shown(old));
+        }
+        (remakes, retired)
+    }
 }
 
 // SAFETY: D3D12 objects are free-threaded.
@@ -1536,12 +1595,17 @@ fn shown_built(
     {
         let mut s = heap_slots();
         if let Some(s) = s.as_mut()
+            && !s.submitted.contains_key(&dest)
             && s.built.get(&dest).is_some_and(|(b, _)| b.gpu == gpu)
             && !s
                 .by_handle
                 .values()
                 .any(|(t, now)| *t == dest && now.as_ref().is_none_or(|n| n.gpu != gpu))
         {
+            let seq = BUILT_SEQ.fetch_add(1, Ordering::Relaxed);
+            if let Some(entry) = s.built.get_mut(&dest) {
+                entry.1 = seq;
+            }
             let shown = s.built.get_mut(&dest).map(|e| &mut e.0).into_iter().chain(
                 s.by_handle.values_mut().filter(|(t, _)| *t == dest).filter_map(|(_, now)| now.as_mut()),
             );
@@ -1584,28 +1648,18 @@ impl Drop for Remake {
     fn drop(&mut self) {
         let Some(shown) = self.shown.take() else { return };
         H[H_RUN].fetch_add(1, Ordering::Relaxed);
-        let handles: Vec<u64> = {
+        let (handles, retired): (Vec<u64>, Vec<RetiredSlot<ID3D12Resource, Arc<Span>, Arc<Holds>>>) = {
             let mut s = heap_slots();
             let s = s.get_or_insert_with(Slots::default);
-            if s.ended_seq.get(&self.dest).copied().unwrap_or(0) >= self.seq {
-                return;
-            }
-            if s.built.get(&self.dest).is_some_and(|&(_, prev)| prev >= self.seq) {
-                return;
-            }
-            if s.submitted.get(&self.dest).is_some_and(|&(_, sub_seq)| sub_seq <= self.seq) {
-                s.submitted.remove(&self.dest);
-            }
-            let gpu = shown.gpu;
-            if let Some((old, _)) = s.built.insert(self.dest, (shown, self.seq)) {
-                crate::host::retire(old);
-            }
-            s.by_handle
-                .iter()
-                .filter(|(_, (title, now))| *title == self.dest && now.as_ref().is_none_or(|n| n.gpu != gpu))
-                .map(|(&h, _)| h)
-                .collect()
+            s.retire_built(self.dest, self.seq, shown)
         };
+        for item in retired {
+            match item {
+                RetiredSlot::Shown(old) => crate::host::retire(old),
+                RetiredSlot::Span(old) => crate::host::retire(old),
+                RetiredSlot::Holds(old) => crate::host::retire(old),
+            }
+        }
         let (now, stale): (Vec<u64>, Vec<u64>) =
             handles.into_iter().partition(|&h| crate::descriptor::structure_view_at(h) == Some(self.dest));
         if !stale.is_empty() {
@@ -4826,5 +4880,44 @@ mod live_parts_tests {
         assert!(!needs_build_barrier(true, false, 0x2000, 0xB000, 0xC000, &[0x1000], &[(0xA000, 0xB000)]));
         assert!(needs_build_barrier(false, false, 0x1000, 0xB000, 0xC000, &[0x1000], &[(0xA000, 0xB000)]));
         assert!(needs_build_barrier(false, false, 0x2000, 0xA800, 0xB800, &[0x1000], &[(0xA000, 0xB000)]));
+    }
+
+    #[test]
+    fn remake_refreshes_by_handle_holds_and_span_when_gpu_is_unchanged() {
+        use super::{RetiredSlot, Shown, Slots};
+        let dest = 0xDEAD_0000u64;
+        let other = 0xBEEF_0000u64;
+        let empty_gpu = 0x1000u64;
+        let shown_1 = Shown { resource: "res1", gpu: dest, span: Some("span1"), holds: Some("holds1") };
+        let shown_2 = Shown { resource: "res2", gpu: dest, span: Some("span2"), holds: Some("holds2") };
+        let mut slots: Slots<&'static str, &'static str, &'static str> = Slots::default();
+        slots.submitted.insert(dest, (shown_1.clone(), 1));
+        // Slot h1 already sees shown_1 via `show()`, h2 still holds empty, h3 points to another TLAS.
+        slots.by_handle.insert(1, (dest, Some(shown_1.clone())));
+        slots.by_handle.insert(
+            2,
+            (dest, Some(Shown { resource: "empty", gpu: empty_gpu, span: None, holds: None })),
+        );
+        slots.by_handle.insert(
+            3,
+            (other, Some(Shown { resource: "other", gpu: other, span: Some("s_o"), holds: Some("h_o") })),
+        );
+
+        let (remakes, retired) = slots.retire_built(dest, 2, shown_2.clone());
+        assert_eq!(remakes, [2]);
+        assert!(!slots.submitted.contains_key(&dest));
+        assert_eq!(slots.built[&dest].0.holds, Some("holds2"));
+        let (_, slot1) = &slots.by_handle[&1];
+        let slot1 = slot1.as_ref().unwrap();
+        assert_eq!((slot1.resource, slot1.span, slot1.holds), ("res2", Some("span2"), Some("holds2")));
+        assert_eq!(
+            retired.iter().filter(|r| matches!(r, RetiredSlot::Holds("holds1") | RetiredSlot::Span("span1"))).count(),
+            2
+        );
+
+        // Stale older seq after a newer build must be ignored without downgrading slot1.
+        let (stale_remakes, _) = slots.retire_built(dest, 1, shown_1);
+        assert!(stale_remakes.is_empty());
+        assert_eq!(slots.by_handle[&1].1.as_ref().unwrap().holds, Some("holds2"));
     }
 }
