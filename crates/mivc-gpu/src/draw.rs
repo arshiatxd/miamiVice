@@ -69,6 +69,7 @@ thread_local! {
     /// first slot. The next draw there takes it as its "before".
     #[cfg(feature = "diagnostics")]
     static CELLS_READ: std::cell::Cell<(usize, usize, u64)> = const { std::cell::Cell::new((0, 0, 0)) };
+    static CAST_DIRTY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// While a draw or dispatch is prepared (`State::bind`): the title
     /// textures its views move to unordered access, and those it reads
     /// through a view in another format that is a view of the texture
@@ -533,22 +534,45 @@ pub(crate) struct State {
 
 #[derive(Default)]
 struct RootCache {
-    epoch: (u64, u64, u64, u64, u64),
-    entries: crate::host::FastMap<(u64, u64, u8), u64>,
+    base_epoch: (u64, u64, u64, u64),
+    refresh_epoch: u64,
+    owned: crate::host::FastMap<(u64, u64, u8), u64>,
+    volatile: crate::host::FastMap<(u64, u64, u8), u64>,
 }
 
 impl RootCache {
     #[inline]
-    fn prepare(&mut self, epoch: (u64, u64, u64, u64, u64)) {
-        if self.epoch != epoch {
-            self.epoch = epoch;
-            self.entries.clear();
+    fn prepare(&mut self, base_epoch: (u64, u64, u64, u64), refresh_epoch: u64) {
+        if self.base_epoch != base_epoch {
+            self.base_epoch = base_epoch;
+            self.refresh_epoch = refresh_epoch;
+            self.owned.clear();
+            self.volatile.clear();
+        } else if self.refresh_epoch != refresh_epoch {
+            self.refresh_epoch = refresh_epoch;
+            self.volatile.clear();
+        }
+    }
+
+    #[inline]
+    fn get(&self, key: &(u64, u64, u8)) -> Option<u64> {
+        self.owned.get(key).or_else(|| self.volatile.get(key)).copied()
+    }
+
+    #[inline]
+    fn insert(&mut self, key: (u64, u64, u8), gpu: u64, only_held: bool) {
+        if only_held {
+            self.owned.insert(key, gpu);
+        } else {
+            self.volatile.insert(key, gpu);
         }
     }
 
     fn clear(&mut self) {
-        self.epoch = Default::default();
-        self.entries.clear();
+        self.base_epoch = Default::default();
+        self.refresh_epoch = 0;
+        self.owned.clear();
+        self.volatile.clear();
     }
 }
 
@@ -560,6 +584,7 @@ struct StageTableKey {
 
 struct CachedStage {
     handle_ptr: u64,
+    refresh_req: Option<u64>,
     made: Vec<(u8, u32)>,
     tables: Vec<StageTableKey>,
     indexed: Vec<u32>,
@@ -567,13 +592,13 @@ struct CachedStage {
 
 #[derive(Default)]
 struct StageListCache {
-    epoch: (u64, u64, [usize; 2], u64, u64, u64, u64, u64),
+    epoch: (u64, u64, [usize; 2], u64, u64, u64, u64),
     by_plan: crate::host::FastMap<usize, CachedStage>,
 }
 
 impl StageListCache {
     #[inline]
-    fn prepare(&mut self, epoch: (u64, u64, [usize; 2], u64, u64, u64, u64, u64)) {
+    fn prepare(&mut self, epoch: (u64, u64, [usize; 2], u64, u64, u64, u64)) {
         if self.epoch != epoch {
             self.epoch = epoch;
             self.by_plan.clear();
@@ -652,7 +677,7 @@ impl Asker {
 }
 
 /// Slots of a [`Memo`].
-const MEMO_SLOTS: usize = 64;
+const MEMO_SLOTS: usize = 256;
 
 /// The host copies `crate::shadow::find` gave a list's draws, by (address,
 /// length), one per slot by a hash of the two (a later answer takes the
@@ -1065,6 +1090,8 @@ struct Built {
     /// By slot of the table, its entry's place in `entries` plus one (0: the
     /// layout names none there).
     at: Vec<u16>,
+    /// Whether any entry in `entries` currently uses [`Lasts::Buffer`].
+    has_buf_lasts: bool,
     /// The list: a word per slot, at least one.
     words: Vec<u32>,
     /// The slots whose word names bytes of the fed heap by their place
@@ -1155,6 +1182,7 @@ impl Built {
         self.made = false;
         self.prior = false;
         self.owed = 0;
+        self.has_buf_lasts = false;
         reuse_built_vec(&mut self.entries);
         reuse_built_vec(&mut self.owing);
         reuse_built_vec(&mut self.at);
@@ -1207,17 +1235,20 @@ const LASTS_SHIFT: u32 = 27;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 enum Lasts {
-    Counts = 0,
+    Buffer = 0,
     Opening = 1,
     List = 2,
+    Texture = 3,
 }
 
 impl Lasts {
+    #[inline]
     fn of(entry: u32) -> Lasts {
         match entry >> LASTS_SHIFT & 3 {
             1 => Lasts::Opening,
             2 => Lasts::List,
-            _ => Lasts::Counts,
+            3 => Lasts::Texture,
+            _ => Lasts::Buffer,
         }
     }
 }
@@ -1335,10 +1366,12 @@ enum Steady {
 }
 
 impl Steady {
+    #[inline]
     fn lasts(self) -> Lasts {
         match self {
-            Steady::Read | Steady::Any | Steady::Texture => Lasts::Counts,
-            Steady::Held { .. } => Lasts::List,
+            Steady::Read => Lasts::Buffer,
+            Steady::Texture => Lasts::Texture,
+            Steady::Any | Steady::Held { .. } => Lasts::List,
             Steady::Object => Lasts::Opening,
         }
     }
@@ -1388,13 +1421,13 @@ impl Seen {
                 self.textures_now(list);
                 self.texture.test(n)
             })
-            .then_some(Lasts::Counts)
+            .then_some(Lasts::Texture)
         } else if kind == ResourceType::Uav {
             if self.owned_write.test(n) {
                 return Some(Lasts::List);
             }
             self.refreshes_now(list);
-            self.write.test(n).then_some(Lasts::Counts)
+            self.write.test(n).then_some(Lasts::Buffer)
         } else {
             if self.owned_read.test(n) {
                 return Some(Lasts::List);
@@ -1403,7 +1436,7 @@ impl Seen {
                 return Some(Lasts::Opening);
             }
             self.refreshes_now(list);
-            self.read.test(n).then_some(Lasts::Counts)
+            self.read.test(n).then_some(Lasts::Buffer)
         }
     }
 
@@ -1970,36 +2003,32 @@ pub(crate) fn dispatched() -> u64 {
 /// (cut at their buffer's end).
 ///
 /// `size`: what the engine's setter stored for the view (0: nothing).
-/// Returns `(gpu, cacheable)` where `cacheable` is true only when resolved via
-/// a 256-byte-aligned host shadow copy (`Shadow`), never for scratch/card copies.
-fn root_view_cached(list: &HostList, memo: &mut Memo, address: u64, size: u64) -> Option<(u64, bool)> {
-    // A root view at a null address: a buffer of zeros, what a null view
-    // reads, and no copy of the memory from 0 on.
+/// Returns `(gpu, cacheable, only_held)` where `cacheable` is true only when
+/// resolved via a 256-byte-aligned host shadow copy (`Shadow`), and `only_held`
+/// indicates a copy unaffected by mid-list `refresh_epoch` bumps.
+fn root_view_cached(list: &HostList, memo: &mut Memo, address: u64, size: u64) -> Option<(u64, bool, bool)> {
     if crate::shadow::in_null_page(address) {
-        return crate::shadow::zeros().map(|gpu| (gpu, false));
+        return crate::shadow::zeros().map(|gpu| (gpu, false, false));
     }
     let Some(shadow) = memo.find_ref(address, 1, Asker::RootCbv) else { return None };
     let len = shadow.left(address).min(1 << 16);
     let gpu = shadow.gpu(address);
-    // Who asks: with the engine's size, it is what the reader may read.
     let ask = if size != 0 { Ask::sized(Who::RootCbv, size) } else { Ask::sizeless(Who::RootCbv) };
     if gpu % 256 == 0 {
         shadow.refresh(list, address, len, ask);
-        return Some((gpu, true));
+        return Some((gpu, true, shadow.only_held()));
     }
-    // Memory the GPU owns: from its host copy, on the card where the list
-    // stands.
     if shadow.owned() {
         shadow.refresh(list, address, len, ask);
         if let Some(gpu) = list.card_constants(&shadow, address, len) {
             crate::host::CARD_CONSTANTS[6].fetch_add(1, Ordering::Relaxed);
-            return Some((gpu, false));
+            return Some((gpu, false, false));
         }
         crate::regions::refused(crate::regions::Refused::Constants, address as usize, len as usize);
     }
     let (gpu, to) = list.scratch(len)?;
     list.defer_fill(to, address as *const u8, len as usize, crate::host::StepFrom::FillRoot);
-    Some((gpu, false))
+    Some((gpu, false, false))
 }
 
 /// The user-data dword `USER_VIEW_BIAS` of the root view at `slot` of
@@ -2520,36 +2549,32 @@ impl State {
         }
     }
 
-    /// Whether `address` lies in a block the list handed out.
-    fn in_upload_block(&self, address: u64) -> bool {
-        self.upload_blocks.iter().any(|b| b.start <= address && address - b.start < b.len)
-    }
-
-    /// For a root view at `address` inside a block the list handed out:
-    /// the buffer of `list`'s upload memory that holds the block's bytes,
-    /// the offset of `address` there, its host GPU address and the bytes
-    /// of the block from there on. The bytes are filled when the list is
-    /// submitted, once per block and host list.
-    /// Lock-free upload-block GPU address lookup without cloning `ID3D12Resource`.
+    /// Resolves `address` against `upload_blocks` in one pass: `Outside`, `Unready`, or `Ready(offset, gpu)`.
     #[inline]
-    fn upload_gpu(&mut self, list: &HostList, address: u64) -> Option<(u64, u64)> {
+    fn lookup_upload(&mut self, list: &HostList, address: u64) -> UploadLookup {
         if self.upload_blocks.is_empty() {
-            return None;
+            return UploadLookup::Outside;
         }
-        let block = self.upload_blocks.iter_mut().find(|b| b.start <= address && address - b.start < b.len)?;
+        let Some(block) = self.upload_blocks.iter_mut().find(|b| b.start <= address && address - b.start < b.len) else {
+            return UploadLookup::Outside;
+        };
         if block.copy.is_none() {
-            let (buffer, offset, gpu, to) = list.scratch_view(block.len)?;
+            let Some((buffer, offset, gpu, to)) = list.scratch_view(block.len) else {
+                return UploadLookup::Unready;
+            };
             list.defer_fill(to, block.start as *const u8, block.len as usize, crate::host::StepFrom::FillUpload);
             block.copy = Some((buffer.to_owned(), offset, gpu));
         }
-        let (_, offset, gpu) = block.copy.as_ref()?;
+        let Some((_, offset, gpu)) = block.copy.as_ref() else {
+            return UploadLookup::Unready;
+        };
         let into = address - block.start;
         #[cfg(feature = "diagnostics")]
         {
             UPLOAD_VIEWS[0].fetch_add(1, Ordering::Relaxed);
             UPLOAD_VIEWS[1].fetch_add(block.len - into, Ordering::Relaxed);
         }
-        Some((offset + into, gpu + into))
+        UploadLookup::Ready(offset + into, gpu + into)
     }
 
     /// The title's topology; console-only ones become host lists (see
@@ -2580,6 +2605,12 @@ impl State {
     }
 
     pub(crate) fn set_pipeline(&mut self, pipeline: This) {
+        if crate::perf_flags::opt_state_dedup()
+            && self.pipeline == pipeline as usize
+            && self.quad_mask.is_none()
+        {
+            return;
+        }
         self.pipeline = pipeline as usize;
         // A pipeline set puts its own sample mask back on the four pixels of
         // the quad.
@@ -3553,7 +3584,9 @@ impl State {
             crate::cardzones::mark(list, self.targets_key | 2, || self.targets_name());
         }
         let l = &list.list;
-        CAST_USE.with_borrow_mut(CastUse::clear);
+        if CAST_DIRTY.replace(false) {
+            CAST_USE.with_borrow_mut(CastUse::clear);
+        }
         #[cfg(feature = "diagnostics")]
         self.watch_picks(p, compute);
         // Heaps first: a root signature with directly indexed heaps must be
@@ -3729,16 +3762,15 @@ impl State {
             }
             let mut _roots_timer = RootsTimer { start: std::time::Instant::now(), rt_ns: 0 };
             #[cfg(not(feature = "diagnostics"))]
-            {
-                let root_epoch = (
+            self.root_cache.prepare(
+                (
                     list.id(),
-                    list.refresh_key().1,
                     crate::descriptor::stage::seq(),
                     crate::bufobj::opened(),
                     crate::frame::current(),
-                );
-                self.root_cache.prepare(root_epoch);
-            }
+                ),
+                list.refresh_key().1,
+            );
             // The instance arrays of the top levels bound to the structure views (`crate::rt`).
             let mut arrays = [None; mivc_shader::emit::sites::RTAS_VIEWS as usize];
             for (views, srv) in [(&stage.root_cbvs, false), (&stage.root_srvs, true)] {
@@ -3825,31 +3857,34 @@ impl State {
                     }
                     // A constant buffer view inside a block the list handed
                     // out: the block's bytes (on 256 bytes of it only).
-                    let block = self
-                        .upload_gpu(list, address)
-                        .map(|(_, gpu)| gpu)
-                        .filter(|gpu| gpu % 256 == 0);
-                    let gpu = if let Some(gpu) = block {
-                        gpu
-                    } else {
-                        #[cfg(not(feature = "diagnostics"))]
-                        let cached = (!self.in_upload_block(address))
-                            .then(|| self.root_cache.entries.get(&(address, size, 0)).copied())
-                            .flatten();
-                        #[cfg(feature = "diagnostics")]
-                        let cached = None;
-                        if let Some(gpu) = cached {
-                            gpu
-                        } else {
-                            let Some((gpu, cacheable)) = root_view_cached(list, &mut self.memo, address, size) else {
+                    let gpu = match self.lookup_upload(list, address) {
+                        UploadLookup::Ready(_, gpu) if gpu % 256 == 0 => gpu,
+                        UploadLookup::Ready(..) | UploadLookup::Unready => {
+                            let Some((gpu, _, _)) = root_view_cached(list, &mut self.memo, address, size) else {
                                 continue;
                             };
-                            #[cfg(not(feature = "diagnostics"))]
-                            if cacheable && !self.in_upload_block(address) {
-                                self.root_cache.entries.insert((address, size, 0), gpu);
-                            }
-                            let _ = cacheable;
                             gpu
+                        }
+                        UploadLookup::Outside => {
+                            #[cfg(not(feature = "diagnostics"))]
+                            let cached = self.root_cache.get(&(address, size, 0));
+                            #[cfg(feature = "diagnostics")]
+                            let cached = None;
+                            if let Some(gpu) = cached {
+                                gpu
+                            } else {
+                                let Some((gpu, cacheable, only_held)) =
+                                    root_view_cached(list, &mut self.memo, address, size)
+                                else {
+                                    continue;
+                                };
+                                #[cfg(not(feature = "diagnostics"))]
+                                if cacheable {
+                                    self.root_cache.insert((address, size, 0), gpu, only_held);
+                                }
+                                let _ = (cacheable, only_held);
+                                gpu
+                            }
                         }
                     };
                     // SAFETY: an open list; the address is in live memory.
@@ -4022,26 +4057,35 @@ impl State {
         if crate::shadow::in_null_page(address) {
             return None;
         }
+        #[cfg(not(feature = "diagnostics"))]
         let cache_key = (address, size, 1 + u8::from(biased));
-        let (gpu, offset) = if let Some((offset, gpu)) = self.upload_gpu(list, address) {
-            (gpu, offset)
-        } else if self.in_upload_block(address) {
-            #[cfg(feature = "diagnostics")]
-            null(buffer_null::NO_COPY);
-            return None;
-        } else {
-            #[cfg(not(feature = "diagnostics"))]
-            if let Some(&gpu) = self.root_cache.entries.get(&cache_key) {
-                return Some(gpu);
+        let mut cache_only_held = false;
+        let mut from_upload = false;
+        let (gpu, offset) = match self.lookup_upload(list, address) {
+            UploadLookup::Ready(offset, gpu) => {
+                from_upload = true;
+                (gpu, offset)
             }
-            let Some(s) = self.memo.find_ref(address, 1, Asker::RootSrv) else {
+            UploadLookup::Unready => {
                 #[cfg(feature = "diagnostics")]
                 null(buffer_null::NO_COPY);
                 return None;
-            };
-            refresh_root_srv(list, &s, address, size, s.left(address));
-            let gpu = s.gpu(address);
-            (gpu, gpu - s.buffer_gpu())
+            }
+            UploadLookup::Outside => {
+                #[cfg(not(feature = "diagnostics"))]
+                if let Some(gpu) = self.root_cache.get(&cache_key) {
+                    return Some(gpu);
+                }
+                let Some(s) = self.memo.find_ref(address, 1, Asker::RootSrv) else {
+                    #[cfg(feature = "diagnostics")]
+                    null(buffer_null::NO_COPY);
+                    return None;
+                };
+                refresh_root_srv(list, &s, address, size, s.left(address));
+                cache_only_held = s.only_held();
+                let gpu = s.gpu(address);
+                (gpu, gpu - s.buffer_gpu())
+            }
         };
         let resolved = match (biased, offset & 15) {
             (true, bias) => Some(gpu - bias),
@@ -4055,10 +4099,11 @@ impl State {
         };
         #[cfg(not(feature = "diagnostics"))]
         if let Some(out_gpu) = resolved
-            && !self.in_upload_block(address)
+            && !from_upload
         {
-            self.root_cache.entries.insert(cache_key, out_gpu);
+            self.root_cache.insert(cache_key, out_gpu, cache_only_held);
         }
+        let _ = (from_upload, cache_only_held);
         resolved
     }
 
@@ -5649,12 +5694,13 @@ impl State {
                 self.part,
                 self.heaps,
                 now.moved,
-                self.seen.refresh,
                 self.seen.textures,
                 self.seen.opened,
                 frame,
             ));
-            if let Some(cached) = self.stage_cache.by_plan.get(&plan_key) {
+            if let Some(cached) = self.stage_cache.by_plan.get(&plan_key)
+                && cached.refresh_req.is_none_or(|r| r == self.seen.refresh)
+            {
                 let tables_ok = cached.tables.iter().all(|tk| {
                     if !matches!(
                         self.roots_ref(compute).get(usize::from(tk.slot)),
@@ -5714,6 +5760,8 @@ impl State {
         let mut cache_tables = Vec::new();
         #[cfg(not(feature = "diagnostics"))]
         let mut cache_indexed = Vec::new();
+        #[cfg(not(feature = "diagnostics"))]
+        let mut cache_has_buf = false;
         #[cfg(not(feature = "diagnostics"))]
         let mut cacheable = !plan.tables.is_empty();
         if !t.host.half_views.is_empty() {
@@ -5827,6 +5875,7 @@ impl State {
                     if built.owed != 0 || built.prior {
                         cacheable = false;
                     } else {
+                        cache_has_buf |= built.has_buf_lasts;
                         let persistent = match described {
                             Described::Persistent(i) => Some((i, built.writes)),
                             _ => None,
@@ -5981,6 +6030,7 @@ impl State {
                     plan_key,
                     CachedStage {
                         handle_ptr: handle.ptr,
+                        refresh_req: cache_has_buf.then_some(self.seen.refresh),
                         made: made[before_made..].to_vec(),
                         tables: cache_tables,
                         indexed: cache_indexed,
@@ -6074,12 +6124,15 @@ impl State {
             }
             // What lasted until a count that moved is owed again by a
             // carried entry, as by a standing list's below.
-            let emptied = (built.counts.buffers, built.counts.textures) != (now.buffers, now.textures);
+            let buf_emptied = built.counts.buffers != now.buffers;
+            let tex_emptied = built.counts.textures != now.textures;
             let opened = built.counts.objects != now.objects;
             // Whether a word is another than the list before had there (the
             // draws recorded before read that list where it lies).
             let mut changed = !from_before;
             let (mut carried, mut next_bytes) = (0u64, 0);
+            let mut any_owed = false;
+            let mut any_buf_lasts = false;
             built.found.clear();
             if from_before {
                 built.found.resize(built.words.len().div_ceil(64), 0);
@@ -6107,11 +6160,27 @@ impl State {
                     Some(old) if carries(old) => {
                         #[cfg(feature = "diagnostics")]
                         self.carry_checked(list, title(k), host, heap_key, staged_here, handle(k), old, built.words[k as usize], was_bytes);
-                        built.entries[i] = match Lasts::of(old) {
-                            Lasts::Counts if emptied => old | OWED,
-                            Lasts::Opening if opened => old | OWED,
-                            _ => old,
+                        let lasts = Lasts::of(old);
+                        any_buf_lasts |= lasts == Lasts::Buffer;
+                        let next_e = match lasts {
+                            Lasts::Buffer if buf_emptied => {
+                                any_owed = true;
+                                old | OWED
+                            }
+                            Lasts::Texture if tex_emptied => {
+                                any_owed = true;
+                                old | OWED
+                            }
+                            Lasts::Opening if opened => {
+                                any_owed = true;
+                                old | OWED
+                            }
+                            _ => {
+                                any_owed |= old & OWED != 0;
+                                old
+                            }
                         };
+                        built.entries[i] = next_e;
                         if was_bytes {
                             built.bytes.push(slot);
                         }
@@ -6150,9 +6219,17 @@ impl State {
                 built.words[k as usize] = entry.word;
                 built.at[k as usize] = i as u16 + 1;
                 built.records[i] = record;
+                any_owed |= entry.owed;
+                any_buf_lasts |= entry.lasts == Lasts::Buffer;
                 built.entries[i] = walked(e, &entry);
             }
-            built.owe();
+            built.has_buf_lasts = any_buf_lasts;
+            if any_owed {
+                built.owe();
+            } else {
+                built.owed = 0;
+                built.owing.clear();
+            }
             if changed {
                 (built.chunk, built.offset) = self.put(list, heap_key, host, &built.words)?;
             }
@@ -6211,24 +6288,36 @@ impl State {
             return Some(());
         }
         if built.counts != now {
-            // What lasted until a count that moved is owed again: bits
-            // emptied, a write lock on a buffer object opened.
-            let emptied = (built.counts.buffers, built.counts.textures) != (now.buffers, now.textures);
+            let buf_emptied = built.counts.buffers != now.buffers;
+            let tex_emptied = built.counts.textures != now.textures;
             let opened = built.counts.objects != now.objects;
-            if emptied {
+            if buf_emptied || tex_emptied {
                 tablefill::add(N::Emptied, 1);
             }
             if opened {
                 tablefill::add(N::Opened, 1);
             }
+            let mut newly_owed = false;
             for e in &mut built.entries {
                 match Lasts::of(*e) {
-                    Lasts::Counts if emptied => *e |= OWED,
-                    Lasts::Opening if opened => *e |= OWED,
+                    Lasts::Buffer if buf_emptied => {
+                        *e |= OWED;
+                        newly_owed = true;
+                    }
+                    Lasts::Texture if tex_emptied => {
+                        *e |= OWED;
+                        newly_owed = true;
+                    }
+                    Lasts::Opening if opened => {
+                        *e |= OWED;
+                        newly_owed = true;
+                    }
                     _ => {}
                 }
             }
-            built.owe();
+            if newly_owed {
+                built.owe();
+            }
             built.counts = now;
         }
         // Nothing owed by any entry: nothing to read.
@@ -6551,7 +6640,7 @@ impl State {
                 count_view(Sight::Repeat);
                 count(staged_kind);
                 as_constants();
-                let lasts = ready.unwrap_or(Lasts::Counts);
+                let lasts = ready.unwrap_or(if q.texture { Lasts::Texture } else { Lasts::Buffer });
                 return Some(Entry { word: q.index, owed: ready.is_none(), lasts, own: Own::None });
             }
         }
@@ -6614,7 +6703,7 @@ impl State {
                     let ready = n.and_then(|n| self.seen.ready(list, n, kind, texture));
                     count(staged_kind);
                     as_constants();
-                    let lasts = ready.unwrap_or(Lasts::Counts);
+                    let lasts = ready.unwrap_or(if texture { Lasts::Texture } else { Lasts::Buffer });
                     return Some(Entry { word: index, owed: ready.is_none(), lasts, own: Own::None });
                 }
                 Got::Direct(view) | Got::Other(view) => Some(view),
@@ -7815,7 +7904,7 @@ impl Built {
 /// How long the work of `readable`'s answer stands; with none, it is owed
 /// at every read.
 fn lasts_of(steady: Option<Steady>) -> Lasts {
-    steady.map_or(Lasts::Counts, Steady::lasts)
+    steady.map_or(Lasts::Buffer, Steady::lasts)
 }
 
 /// What a depth view does with its texture: `DEPTH_READ` if the view
@@ -8189,6 +8278,7 @@ impl CastUse {
         {
             self.read.push(texture);
             self.both |= written;
+            CAST_DIRTY.set(true);
         }
         written
     }
@@ -8196,11 +8286,18 @@ impl CastUse {
     /// The command moves `texture` to unordered access.
     fn wrote(&mut self, texture: usize) {
         self.written.push(texture);
+        CAST_DIRTY.set(true);
         #[cfg(feature = "diagnostics")]
         if !self.read.is_empty() && self.read.contains(&texture) {
             self.both = true;
         }
     }
+}
+
+enum UploadLookup {
+    Outside,
+    Unready,
+    Ready(u64, u64),
 }
 
 /// Fixed-function state, straight onto the host list.
@@ -8451,11 +8548,12 @@ mod state_dedup_tests {
         state.hud_target_cache = Some((42, true));
         state.pipe_hud_cache = Some((0x1234, true, false, true));
         state.kept_psos.insert(0xDEAD_BEEF);
-        state.root_cache.entries.insert((0x1000, 256, 1), 0x2000);
+        state.root_cache.insert((0x1000, 256, 1), 0x2000, true);
         state.stage_cache.by_plan.insert(
             0x3000,
             CachedStage {
                 handle_ptr: 0x4000,
+                refresh_req: None,
                 made: vec![(0, 64)],
                 tables: Vec::new(),
                 indexed: Vec::new(),
@@ -8465,29 +8563,43 @@ mod state_dedup_tests {
         assert!(state.hud_target_cache.is_none());
         assert!(state.pipe_hud_cache.is_none());
         assert!(state.kept_psos.is_empty());
-        assert!(state.root_cache.entries.is_empty());
+        assert!(state.root_cache.owned.is_empty());
+        assert!(state.root_cache.volatile.is_empty());
         assert!(state.stage_cache.by_plan.is_empty());
     }
 
     #[test]
     fn root_and_stage_caches_invalidate_on_epoch_change() {
         let mut roots = RootCache::default();
-        roots.prepare((1, 10, 20, 30, 40));
-        roots.entries.insert((0x1000, 64, 1), 0x8000);
-        roots.prepare((1, 10, 20, 30, 40));
-        assert_eq!(roots.entries.get(&(0x1000, 64, 1)), Some(&0x8000));
-        roots.prepare((1, 11, 20, 30, 40));
-        assert!(roots.entries.is_empty());
+        roots.prepare((1, 20, 30, 40), 10);
+        roots.insert((0x1000, 64, 1), 0x8000, true);
+        roots.insert((0x2000, 64, 0), 0x9000, false);
+        roots.prepare((1, 20, 30, 40), 11);
+        // Only volatile entries clear when refresh_epoch bumps; owned entries survive.
+        assert_eq!(roots.get(&(0x1000, 64, 1)), Some(0x8000));
+        assert_eq!(roots.get(&(0x2000, 64, 0)), None);
+        roots.prepare((1, 21, 30, 40), 11);
+        assert_eq!(roots.get(&(0x1000, 64, 1)), None);
 
         let mut stages = StageListCache::default();
-        stages.prepare((1, 0, [10, 20], 5, 6, 7, 8, 9));
+        stages.prepare((1, 0, [10, 20], 5, 7, 8, 9));
         stages.by_plan.insert(
             0x5000,
-            CachedStage { handle_ptr: 0x6000, made: vec![(0, 32)], tables: Vec::new(), indexed: Vec::new() },
+            CachedStage {
+                handle_ptr: 0x6000,
+                refresh_req: None,
+                made: vec![(0, 32)],
+                tables: Vec::new(),
+                indexed: Vec::new(),
+            },
         );
-        stages.prepare((1, 0, [10, 20], 5, 6, 7, 8, 9));
+        stages.prepare((1, 0, [10, 20], 5, 7, 8, 9));
         assert!(stages.by_plan.contains_key(&0x5000));
-        stages.prepare((1, 0, [10, 20], 6, 6, 7, 8, 9));
+        stages.prepare((1, 0, [10, 20], 6, 7, 8, 9));
         assert!(stages.by_plan.is_empty());
+
+        for l in [Lasts::Buffer, Lasts::Opening, Lasts::List, Lasts::Texture] {
+            assert!(Lasts::of((l as u32) << LASTS_SHIFT) == l);
+        }
     }
 }
