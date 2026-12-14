@@ -28,21 +28,21 @@ MiamiVice is a Windows / DirectX 12 compatibility runtime (`MiamiViceRuntime.exe
 
 **Graphics**
 - Upscaling: NVIDIA DLSS, AMD FSR (FSR 4 on AMD cards that have it, else FSR 3.1), Intel XeSS (any card), or the game's own.
-- Dynamic Resolution: the render scale follows a frame rate you pick, with a lowest scale you set. It lowers the scale only while the card is the limit and steps back up when the CPU is, changes at most every 10 seconds, and resets the upscaler's history on the frame the size changes, so no bright or blank frame shows.
 - Frame generation: NVIDIA DLSS FG (RTX 40/50, and RTX 20/30 through [dlssg_sm86](https://github.com/sdli1995/dlssg_for_sm86)), AMD FSR 3 FG, Intel XeSS FG (2x to 4x on any card) and MiamiVice MVFG (2x to 8x on any card). The HUD is kept out of generated frames.
 - NVIDIA Reflex, AMD Anti-Lag 2, HDR, borderless or windowed, any resolution your screen offers.
-- Auto-Optimize: reads your card (the one Windows ranks high-performance, so an integrated GPU is not taken for the discrete one), video memory, CPU, RAM, screen and drive, and sets resolution, upscaler, frame generation paced to your refresh rate, Dynamic Resolution, shadows, world density, streaming and the advanced in-game options.
+- Auto-Optimize: reads your card (the one Windows ranks high-performance, so an integrated GPU is not taken for the discrete one), video memory, CPU, RAM, screen and drive, and sets resolution, upscaler, frame generation paced to your refresh rate, shadows, world density, streaming and the advanced in-game options.
 - An Advanced dropdown in each Graphics section with every in-game option that belongs there.
 
 **Performance and streaming**
 - Built-in shader translator with separate NVIDIA and AMD caches, pipeline warm-up before play, and Pause / Resume / Cancel for every job.
 - Pipeline workers sized to your CPU and RAM: extra workers pause when free memory runs low, and AMD cards get at most eight at once (their shader compiler is less stable with more).
-- HDD mode: while loading, reads sweep one way across a mechanical disk instead of seeking back and forth, and an optional HDD layout copies streamed data in read order to an SSD cache.
-- Slow-drive Auto-Optimize: on an HDD it lowers streaming load and can keep the pipeline cache on an SSD (Pipelines On SSD).
+- HDD mode: while loading, reads sweep one way across a mechanical disk instead of seeking back and forth; during play and cutscenes, audio and cutscene/Bink reads are isolated ahead of world texture streaming with sequential read-ahead, and an optional HDD layout copies streamed data in read order to an SSD cache.
+- Slow-drive Auto-Optimize: classifies NVMe SSD, SATA SSD, HDD, and mixed storage tiers, lowers streaming load on HDDs, and keeps the pipeline cache on an SSD when available (Pipelines On SSD).
+- Client-preflight advisor: a faint, dismissible (`F9`) in-game banner and launcher Home strip warn with exact fixes if the Windows page file is too small, upscaler/FG DLLs are missing, NVIDIA shader heap is below 2048 MiB, the GPU driver is outdated, cache is on an HDD when an SSD is available, or stray proxy DLLs exist beside the runtime.
 - A disk texture store, so decoded textures load without being decoded again.
 
 **Launcher**
-- Controller and keyboard remapping for DualSense, DualShock 4, Xbox Series, Xbox 360 and RDR2 + GTA V hybrid PC keyboard & mouse defaults (`LShift` sprint, `LCtrl` crouch, `F`/`E` vehicle/interact, `Q` cover/radio, `Tab` holster/wheel, `CapsLock` focus, `C`/`Mouse3` look behind, `M` map), with tap, hold, two binds per action, and matching live on-screen keyboard key-cap overlays (`Controls > Sensitivity & Hotkeys > On-Screen Prompts`).
+- Controller and keyboard remapping for DualSense, DualShock 4, Xbox Series, Xbox 360 and RDR2 + GTA V hybrid PC keyboard & mouse defaults (`LShift` sprint, `LCtrl` crouch, `F`/`E` vehicle/interact, `Q` cover/radio & radio-wheel advance, `Tab` holster/wheel, `CapsLock` focus, `C`/`Mouse3` look behind, `M` map, `W/A/S/D` & `I/J/K/L` out-of-the-box carjacking/hotwiring with `G` pure-stick toggle), with tap, hold, two binds per action, and matching live on-screen keyboard key-cap overlays (`Controls > Sensitivity & Hotkeys > On-Screen Prompts`).
 - In game, F10 > Controls > Gamepad: pad button binds, vibration strength (0 to 200 %), stick dead zone and a vibration test. The F3 overlay shows the pad type and battery.
 - Save Manager: save list, Save Garage editor (cash, Criminal Status, Love Meter, Skill Stat Booster, health, armour, ammo, Leonida Teleport, map fog reveal, Vehicle Tracker removal, parked vehicle viewer, time of day, cheats), bidirectional **PS5 <-> Xbox Series <-> MiamiVice (v2)** save converter, one-click backups and restore, and Xbox cloud saves (experimental).
 - Mod Manager: install, switch on or off, update and remove mods and script hooks (see [Mods](#mods)). Every download is checked against a fixed SHA-256 and scanned with Windows Defender.
@@ -54,7 +54,7 @@ MiamiVice is a Windows / DirectX 12 compatibility runtime (`MiamiViceRuntime.exe
 
 ## Quick Start
 
-1. Download `MiamiVice-Setup-v1.1.5.exe` or `MiamiVice-v1.1.5-win64.zip` from [Releases](https://github.com/arshiatxd/miamiVice/releases) and install it, preferably on an SSD.
+1. Download `MiamiVice-Setup-v1.1.6.exe` or `MiamiVice-v1.1.6-win64.zip` from [Releases](https://github.com/arshiatxd/miamiVice/releases) and install it, preferably on an SSD.
 2. Start `MiamiVice.exe`. A short tour shows where everything is.
 3. Click **Play** and pick the folder with `game_scarlett_master.exe`. Cache and save folders go to your fastest SSD unless you choose others.
 4. *(Optional)* In **Performance > Upscaler SDKs**, fetch NVIDIA DLSS, AMD FSR, the Intel XeSS SDK or, on RTX 20/30, dlssg_sm86.
@@ -137,16 +137,15 @@ Windows 10/11 64-bit and a DirectX 12 graphics card are needed on every tier. Th
 
 ## Release Notes
 
-Patch notes for each version are on the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (latest: [v1.1.5 release notes](docs/release-notes/v1.1.5.md), archive in [docs/release-notes](docs/release-notes)).
+Patch notes for each version are on the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (latest: [v1.1.6 release notes](docs/release-notes/v1.1.6.md), archive in [docs/release-notes](docs/release-notes)).
 
-### Verified v1.1.4 Hardware Benchmark (Ryzen 5 3600X 6C/12T · 16 GB RAM · RTX 3080 10 GB · 7200 RPM HDD, 1080p DLSS Quality)
+### Verified v1.1.6 Hardware Benchmark (Ryzen 5 3600X 6C/12T · 16 GB RAM · RTX 3080 10 GB · 7200 RPM HDD, 1440p + 4x DLSS FG)
 
-| Profile | World Entry | Raw FPS (Median / Peak Traversal) | Shown FPS (2x DLSS FG) | 10th-Pct Low | Max Frame Hitch | DRS Flashes / Slow-Audio Storms |
-|---|---|---|---|---|---|---|
-| Raw 1080p Auto-Optimize | `187 s` | `17.1` (`p90 20.6`) | - | `10.5` | `6427 ms` (`MIVC_TEXTURE_AT_CACHE=0`) | - |
-| Raw 1080p + AT Cache Fix | `187 s` | `17.1` (`p90 20.0`) | - | `13.8` (`+31%`) | `1846 ms` (`3.5x` better) | `0` / `0` |
-| Winning v1.1.4 + 2x DLSS FG | `137 s` | `16.7` (peak `19.7-22.2`) | **`31-44 FPS`** | - | Smooth pacing (`3212` draws/frame) | `0` / `0` |
-| DRS (`target 45`, DLAA, HDD) | `107 s` | `16.6` (`p90 17.5`) | - | GPU `62%` (`p90 76%`) | CPU-bound guard active | `0` / `0` |
+| Mode (Scale / Preset) | Raw FPS (Median / Mean / Peak) | Prepare Median | Draws / Frame | Visual / Stability Checks |
+|---|---|---|---|---|
+| DLSS Quality (`0.67`, `1712x960`, Preset K) | `16.75` / `19.03` (peak `31.80`) | `9.80 ms` | `3636 - 3965` | Crisp shadows, zero banding |
+| DLSS Balanced (`0.58`, `1488x832`, Preset K) | `17.10` / `18.94` (peak `32.90`) | `8.80 ms` | `4234 - 4443` | Zero pixelated shadows, stable night & interior |
+| DLSS Performance (`0.50`, `1280x720`, Preset M) | `17.10` / `19.27` (peak `34.80`) | `9.60 ms` | `3645 - 3970` | Clean shadow edges, zero oil-painting banding |
 
 ---
 
