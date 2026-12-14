@@ -1,44 +1,4 @@
 //! Compiled host pipelines kept on disk, one cached blob each.
-//!
-//! Each host pipeline's own cache, `GetCachedBlob`, is kept in a file of
-//! its own, named by a hash of all that its host description holds
-//! ([`name`]: kind, root signature, the translated shaders' code, which
-//! changes when a translation does, and the graphics state), and handed
-//! back at creation as `D3D12_CACHED_PIPELINE_STATE`. A pipeline is
-//! written once, when it is made, and nothing written is written again.
-//!
-//! The host's pipeline library, which this replaced, is written whole at
-//! every save: 5.35 GB with the pipelines of earlier translations in it,
-//! over 79 s under Proton, and a run that ended before a save did lost all
-//! it had compiled (two runs compiled the same 2,500 one after
-//! the other).
-//!
-//! - An entry's name is split into its first two hex digits and the rest.
-//!   Native Windows uses a directory for the adapter, driver and PIX mode,
-//!   or keeps blobs in process if that identity is unavailable.
-//!   Each file has a header of ours (a tag, the blob's length and a hash
-//!   of it), then the host's blob. A file that is short, of another tag or
-//!   whose hash does not match is counted as damaged and taken as absent.
-//! - Entries are written once, by one writer thread below normal priority
-//!   fed by a channel, to a temporary name and renamed when complete: a
-//!   file under an entry's name is always whole. The one lock shared with
-//!   creation is the map of blobs still queued, held for a lookup, an
-//!   insert or a removal and never over a disk call. What the queue holds
-//!   when the process is killed is lost and compiled again by the next run.
-//! - The host refuses a blob of another adapter, driver or vkd3d-proton
-//!   build (`D3D12_ERROR_ADAPTER_NOT_FOUND`, `D3D12_ERROR_DRIVER_VERSION_MISMATCH`,
-//!   also for a blob it finds damaged) or of another description
-//!   (`E_INVALIDARG`): vkd3d-proton's `d3d12_cached_pipeline_state_validate`.
-//!   The pipeline is then created without it, the code counted, and the
-//!   entry replaced.
-//!   Under vkd3d-proton each such host has a folder of its own
-//!   ([`vkd3d_host`]), so only a blob it finds damaged is refused there.
-//! - Under vkd3d-proton a pipeline made without a library has a
-//!   `VkPipelineCache` of its own, and its blob holds that cache's data and
-//!   the pipeline's SPIR-V, while vkd3d-proton keeps no cache of its own
-//!   ([`prepare_host`]); with its own cache a blob holds no driver data.
-//! - The list of the title's creations (`created`) is appended to by the
-//!   writer (at most every 20 s, from the sweep), and at the end.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -152,12 +112,8 @@ fn store() -> Option<&'static Store> {
     }))
 }
 
-/// Whether compiled pipelines are kept on disk and loaded from there
-/// (`MIVC_PIPELINE_BLOBS=0` turns that off). Off, every pipeline is made
-/// without a blob and none is kept, while the lists of the title's
-/// creations are still read and written. Under Wine with Mesa RADV on
-/// RDNA2, pipelines made from their blobs drew corrupted geometry and hung
-/// the GPU where the same pipelines made anew did not (#732).
+/// Whether compiled pipelines are kept on disk and loaded from there (`MIVC_PIPELINE_BLOBS=0`
+/// turns that off).
 fn blobs_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -175,12 +131,8 @@ fn blobs_switch(value: Option<&str>) -> bool {
     !value.map(str::trim).is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("off"))
 }
 
-/// Builds a byte slice from a raw blob pointer and length: empty when `ptr` is null, `len` is
-/// 0, or `len` is over `isize::MAX` (more than a slice may hold).
-///
-/// # Safety
-/// When `ptr` is non-null and `0 < len <= isize::MAX as usize`, `ptr` must point to `len`
-/// readable, initialized bytes valid for `'a`.
+/// Builds a byte slice from a raw blob pointer and length: empty when `ptr` is null, `len` is 0,
+/// or `len` is over `isize::MAX` (more than a slice may hold).
 unsafe fn raw_blob_bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
     if ptr.is_null() || len == 0 || len > isize::MAX as usize {
         &[]
@@ -190,34 +142,15 @@ unsafe fn raw_blob_bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
     }
 }
 
-/// `blob`'s bytes, for as long as `blob` is borrowed: empty when its pointer is null or its
-/// size is 0 or over `isize::MAX`. Callers treat empty as no blob.
-///
-/// # Safety
-/// The blob's pointer and size, where they pass those checks, describe bytes the blob keeps
-/// readable and unmoved while it is alive (the `ID3DBlob` contract).
+/// `blob`'s bytes, for as long as `blob` is borrowed: empty when its pointer is null or its size
+/// is 0 or over `isize::MAX`.
 unsafe fn blob_bytes(blob: &windows::Win32::Graphics::Direct3D::ID3DBlob) -> &[u8] {
     // SAFETY: caller ensures `blob` is live; null/zero/oversize pointers yield an empty slice.
     unsafe { raw_blob_bytes(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()) }
 }
 
-/// Under vkd3d-proton, what it takes a cached blob by, as 16 hex digits:
-/// a hash of the blob header's version, vendor and device, its build, its
-/// shader interface key and the driver's cache UUID
-/// (`struct vkd3d_pipeline_blob`, `d3d12_cached_pipeline_state_validate`:
-/// a blob that differs in one of them is refused), read from the blob of
-/// a pipeline of our own (`crate::indirect::own_pipeline`). `None` on
-/// Windows, where a blob's layout is the driver's own, and if that
-/// pipeline or its blob is not to be had.
-///
-/// The entries of each such host are in a folder of their own, so a run
-/// of one neither is refused the other's nor writes its own over them:
-/// the interface key differs by `VKD3D_CONFIG` (`fault`,
-/// `descriptor_qa_checks`) and by the extensions left to vkd3d-proton
-/// (`VKD3D_DISABLE_EXTENSIONS`), the UUID by driver version. In one folder,
-/// 818 compute pipelines of one run were refused the blobs an earlier run
-/// of another interface key had written under their names, and compiled
-/// for 5 s each at the load.
+/// Under vkd3d-proton, what it takes a cached blob by, as 16 hex digits: a hash of the blob
+/// header's version, vendor and device, its build, its shader interface...
 fn vkd3d_host() -> Option<&'static str> {
     static HOST: OnceLock<Option<String>> = OnceLock::new();
     HOST.get_or_init(|| {
@@ -272,28 +205,8 @@ pub(crate) fn save_created() {
 /// pipelines in the application's library.
 const APP_CACHE: &str = "pipeline_library_app_cache";
 
-/// Called before the host device is made: under Wine (vkd3d-proton), with
-/// pipelines kept on disk, asks vkd3d-proton to keep no cache of its own,
-/// so that a pipeline's cached blob holds what it is made from.
-///
-/// vkd3d-proton keeps a shader cache of its own (`vkd3d-proton.cache` in
-/// the working folder) and then gives the application a library of names
-/// only: it enforces `global_pipeline_cache` (`device_workarounds.c`,
-/// "shader_cache is used, global_pipeline_cache is enforced"), with which
-/// `CreatePipelineLibrary` stores neither the SPIR-V nor the driver's
-/// compiled pipeline (`d3d12_device_CreatePipelineLibrary`). Its own cache
-/// on an NVIDIA card holds shader module identifiers only (2,407 entries of
-/// 200 bytes in one), which answer only while the driver's cache
-/// still has the pipeline; else the DXIL is converted and compiled again.
-/// Measured offline under Proton on the RTX 5090 with the driver's cache
-/// off, 11 compute pipelines, made by one process and loaded by the next:
-/// as before, a library of 1,816 bytes and every load as slow as a compile
-/// (1.7-2.6 s for the 300 KB programs); with this option, 4.2 MB and each
-/// load 1-23 ms. A pipeline made without a library then has a
-/// `VkPipelineCache` of its own, and its cached blob holds that cache's
-/// data and the pipeline's SPIR-V (`vkd3d_serialize_pipeline_state`).
-/// vkd3d-proton reads `VKD3D_CONFIG` once, when the first
-/// device is made, from this process's environment.
+/// Called before the host device is made: under Wine (vkd3d-proton), with pipelines kept on disk,
+/// asks vkd3d-proton to keep no cache of its own, so that a pipel...
 pub(crate) fn prepare_host() {
     if DIR.get().is_none() || !crate::host::on_wine() {
         return;
@@ -303,9 +216,8 @@ pub(crate) fn prepare_host() {
         return;
     }
     let config = if config.trim().is_empty() { APP_CACHE.to_owned() } else { format!("{config},{APP_CACHE}") };
-    // SAFETY: on Windows the standard library sets the variable under its
-    // own lock with SetEnvironmentVariableW, which is safe to call while
-    // other threads run; nothing holds a pointer into the environment.
+    // SAFETY: on Windows the standard library sets the variable under its own lock with
+    // SetEnvironmentVariableW, which is safe to call while other threads run; not...
     unsafe { std::env::set_var("VKD3D_CONFIG", &config) };
     tracing::info!(
         config,
@@ -424,12 +336,8 @@ thread_local! {
     static IN_PLAY_NOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// `make`'s result and whether it was passed over: with `warming`, a
-/// graphics or mesh pipeline [`pipeline`] is asked for on this thread
-/// meanwhile is not created if its entry is on disk or queued for the
-/// writer ([`Store::on_disk`]); `make` then sees the creation fail, and says
-/// nothing of it ([`passed_over`]). For a pipeline made at the menu for
-/// its blob alone (`super::make`): at a start after the first, every one.
+/// `make`'s result and whether it was passed over: with `warming`, a graphics or mesh pipeline
+/// [`pipeline`] is asked for on this thread meanwhile is not created...
 pub(crate) fn unless_on_disk<T>(warming: bool, make: impl FnOnce() -> T) -> (T, bool) {
     WARMING.set((warming, false));
     let made = make();
@@ -437,9 +345,8 @@ pub(crate) fn unless_on_disk<T>(warming: bool, make: impl FnOnce() -> T) -> (T, 
     (made, passed)
 }
 
-/// Whether [`pipeline`] passed over the creation it was last asked for on
-/// this thread ([`unless_on_disk`]): not a failure, and not to be tried
-/// another way.
+/// Whether [`pipeline`] passed over the creation it was last asked for on this thread
+/// ([`unless_on_disk`]): not a failure, and not to be tried another way.
 pub(crate) fn passed_over() -> bool {
     WARMING.get().1
 }
@@ -458,9 +365,8 @@ pub(crate) fn in_play<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// Counts a creation towards the in-play split when this thread is in
-/// [`in_play`]: with its blob or compiled without one, and the time in the
-/// driver's creation call.
+/// Counts a creation towards the in-play split when this thread is in [`in_play`]: with its blob
+/// or compiled without one, and the time in the driver's creation...
 fn note_in_play(from_blob: bool, driver: Duration) {
     if !IN_PLAY_NOW.with(std::cell::Cell::get) {
         return;
@@ -484,6 +390,40 @@ enum Found {
 }
 
 /// The entry named `name`: still in the writer's queue, or on disk.
+fn read_blob_file(path: &Path) -> Found {
+    use std::io::Read;
+    let mut file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Found::Absent,
+        Err(_) => return Found::Damaged,
+    };
+    let Ok(meta_len) = file.metadata().map(|m| m.len()) else {
+        return Found::Damaged;
+    };
+    if meta_len <= HEADER as u64 {
+        return Found::Damaged;
+    }
+    let mut hdr = [0u8; HEADER];
+    if file.read_exact(&mut hdr).is_err() || &hdr[..8] != TAG {
+        return Found::Damaged;
+    }
+    let payload_len = u64::from_le_bytes(hdr[8..16].try_into().unwrap_or_default());
+    if payload_len == 0 || payload_len != meta_len - HEADER as u64 {
+        return Found::Damaged;
+    }
+    let Ok(payload_usize) = usize::try_from(payload_len) else {
+        return Found::Damaged;
+    };
+    let mut payload = vec![0u8; payload_usize];
+    if file.read_exact(&mut payload).is_err() {
+        return Found::Damaged;
+    }
+    if hdr[16..HEADER] != blake3::hash(&payload).as_bytes()[..16] {
+        return Found::Damaged;
+    }
+    Found::Blob(Arc::from(payload))
+}
+
 fn read(store: &Store, name: &str) -> Found {
     if let Some(blob) = store.pending.lock().unwrap_or_else(|e| e.into_inner()).get(name) {
         return Found::Blob(blob.clone());
@@ -491,18 +431,7 @@ fn read(store: &Store, name: &str) -> Found {
     let Some(dir) = &store.entries else { return Found::Absent };
     let _zone = mivc_tracy::zone!("pipeline blob: read");
     let began = Instant::now();
-    let bytes = std::fs::read(path_of(dir, name));
-    let found = match bytes {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Found::Absent,
-        Err(_) => Found::Damaged,
-        Ok(bytes) => {
-            let whole = bytes.len() > HEADER
-                && &bytes[..8] == TAG
-                && u64::from_le_bytes(bytes[8..16].try_into().unwrap_or_default()) == (bytes.len() - HEADER) as u64
-                && bytes[16..HEADER] == blake3::hash(&bytes[HEADER..]).as_bytes()[..16];
-            if whole { Found::Blob(Arc::from(&bytes[HEADER..])) } else { Found::Damaged }
-        }
-    };
+    let found = read_blob_file(&path_of(dir, name));
     COUNTS.read.add(began.elapsed());
     found
 }
@@ -699,9 +628,8 @@ fn reclaim_unused_in_dir(
     (files, bytes)
 }
 
-/// The pipeline named `name`, of `kind`: by `create` with its cached blob
-/// if there is one, else (or if the host refuses it) by `create(None)`,
-/// its blob then queued for the writer. Returned at once in every case.
+/// The pipeline named `name`, of `kind`: by `create` with its cached blob if there is one, else
+/// (or if the host refuses it) by `create(None)`, its blob then que...
 pub(crate) fn pipeline(
     name: &str,
     kind: &str,
@@ -940,10 +868,8 @@ fn write(dir: &Path, name: &str, blob: &[u8], replace: bool) {
     }
 }
 
-/// Called once a second by the host's sweep: at most
-/// every 20 s, when the title created pipelines the list lacks or
-/// entries were written since the last time, the writer appends to the
-/// list and says the counts.
+/// Called once a second by the host's sweep: at most every 20 s, when the title created pipelines
+/// the list lacks or entries were written since the last time, th...
 pub(crate) fn save_soon() {
     static LAST: AtomicU64 = AtomicU64::new(0);
     static WRITTEN: AtomicU64 = AtomicU64::new(0);
@@ -1020,4 +946,48 @@ fn say(at: &str) {
 #[cfg(feature = "diagnostics")]
 pub(crate) fn report() {
     say("the diagnostics report");
+}
+
+#[cfg(test)]
+mod read_tests {
+    use super::*;
+
+    #[test]
+    fn read_blob_file_validates_header_size_and_hash_before_loading() {
+        let dir = std::env::temp_dir().join(format!("mivc-blobs-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        assert!(matches!(read_blob_file(&dir.join("missing.bin")), Found::Absent));
+
+        let payload = b"compiled-pso-payload";
+        let mut valid = header(payload).to_vec();
+        valid.extend_from_slice(payload);
+        let valid_path = dir.join("valid.bin");
+        std::fs::write(&valid_path, &valid).unwrap();
+        match read_blob_file(&valid_path) {
+            Found::Blob(b) => assert_eq!(&*b, payload),
+            _ => panic!("expected valid blob"),
+        }
+
+        let mut bad_tag = valid.clone();
+        bad_tag[0] = b'X';
+        let bad_tag_path = dir.join("bad_tag.bin");
+        std::fs::write(&bad_tag_path, &bad_tag).unwrap();
+        assert!(matches!(read_blob_file(&bad_tag_path), Found::Damaged));
+
+        let mut bad_len = valid.clone();
+        bad_len.push(0);
+        let bad_len_path = dir.join("bad_len.bin");
+        std::fs::write(&bad_len_path, &bad_len).unwrap();
+        assert!(matches!(read_blob_file(&bad_len_path), Found::Damaged));
+
+        let mut bad_hash = valid;
+        bad_hash[HEADER + 2] ^= 0xff;
+        let bad_hash_path = dir.join("bad_hash.bin");
+        std::fs::write(&bad_hash_path, &bad_hash).unwrap();
+        assert!(matches!(read_blob_file(&bad_hash_path), Found::Damaged));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

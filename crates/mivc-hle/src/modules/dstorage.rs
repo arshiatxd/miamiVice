@@ -1,25 +1,5 @@
-//! The console's DirectStorage (`XCRDAPI.dll`): a factory that opens files
-//! and creates request queues and status arrays the title polls. Its
-//! interfaces have grown since 2020 (new interface ids, new slots); the
-//! slots here are the ones the title calls, read from its call
-//! sites. Slots nobody has needed yet log their offset.
-//!
-//! Submitted requests of every queue run on one pool of workers, as the
-//! console's hardware runs them: in parallel, started in queue order,
-//! queues served by weighted round robin over their priorities (about 10x
-//! per level, counted in bytes), with at most the staging buffer's worth of
-//! compressed source in flight. Each request reads its source (a file or
-//! memory), inflates zlib data and/or unpacks BCPack data, and writes the
-//! destination, an address (a request whose destination is physical pages
-//! fails, [`execute`]). Completion is what stays
-//! in order: a status entry is written once every request enqueued before
-//! it on its queue has finished, with the first failure (in queue order)
-//! since the previous status entry, or success.
-//!
-//! A BCPack request from a file is served from the decoded-result store
-//! when it holds the same request's bytes, and its decoded bytes are kept
-//! there when not ([`store`]); every other request is decoded.
-//! Diagnostics builds count the requests and their time ([`stats`]).
+//! The console's DirectStorage (`XCRDAPI.dll`): a factory that opens files and creates request
+//! queues and status arrays the title polls.
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
@@ -33,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, A
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 
 use mivc_formats::bcpack::{self, Tables};
-use mivc_gpu::mips::Destination;
+use mivc_gpu::mips::{Destination, MipPriority};
 
 mod destinations;
 pub mod layout;
@@ -135,10 +115,12 @@ const FILE_FLAG_RANDOM_ACCESS: u32 = 0x1000_0000;
 const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
 const HDD_MERGE_MAX_SPAN: u64 = 8 << 20;
 const HDD_PLAY_MERGE_MAX_SPAN: u64 = 1 << 20;
+const HDD_AUDIO_ACTIVE_MERGE_SPAN: u64 = 512 << 10;
 const HDD_CUTSCENE_MERGE_MAX_SPAN: u64 = 4 << 20;
 const HDD_STAGING: u64 = 64 << 20;
 const SEQ_MAX_REQ: usize = 1 << 20;
 const SEQ_WINDOW_BYTES: usize = 2 << 20;
+const SEQ_PLAY_WINDOW_BYTES: usize = 1 << 20;
 const SEQ_CUTSCENE_WINDOW_BYTES: usize = 4 << 20;
 const SEQ_FORWARD_GAP: u64 = 64 << 10;
 
@@ -181,7 +163,7 @@ static WORLD_ENTERED: AtomicBool = AtomicBool::new(false);
 fn hdd_load_only() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        // `mivc_core::env` also looks up the `LARP_` name.
+        // `mivc_core::env` also looks up the `MIVC_` name.
         parse_load_only(mivc_core::env("MIVC_HDD_LOAD_ONLY").ok().as_deref())
     })
 }
@@ -227,9 +209,7 @@ pub(crate) fn hdd_mode() -> bool {
     hdd_override().unwrap_or_else(|| ROTATIONAL_VOLUME_SEEN.load(Ordering::Relaxed))
 }
 
-/// Whether `path` names one of the title's real-time audio archives (`audio*.rpf`
-/// or `*.awc`). `movies.rpf` is classified separately via [`is_cutscene_archive`]
-/// so cutscene video streams receive sequential read-ahead and coalescing.
+/// Whether `path` names one of the title's real-time audio archives (`audio*.rpf` or `*.awc`).
 pub(crate) fn is_audio_archive(path: &str) -> bool {
     let name = path.rsplit(['\\', '/']).next().unwrap_or(path).to_ascii_lowercase();
     (name.starts_with("audio") && name.ends_with(".rpf")) || name.ends_with(".awc")
@@ -252,10 +232,8 @@ pub(crate) fn is_cutscene_archive(path: &str) -> bool {
         || lower.contains("\\cuts\\")
 }
 
-/// Whether HDD mode leaves the audio archives alone: our DirectStorage
-/// opens of them get no read-ahead flag, are not treated as HDD batch/store
-/// targets, and bypass `MergedRead` so sound reads never wait behind batch
-/// reads. On unless `MIVC_HDD_AUDIO_PLAIN=0` (or `LARP_HDD_AUDIO_PLAIN=0`).
+/// Whether HDD mode leaves the audio archives alone: our DirectStorage opens of them get no
+/// read-ahead flag, are not treated as HDD batch/store targets, and byp...
 fn hdd_audio_plain() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| parse_default_on(mivc_core::env("MIVC_HDD_AUDIO_PLAIN").ok().as_deref()))
@@ -282,9 +260,7 @@ fn request_is_cutscene(request: &Request) -> bool {
     unsafe { &*request.source.cast::<Instance<File>>() }.state.cutscene
 }
 
-/// Gives `file`'s reads the low I/O priority hint. For background reads
-/// (the startup warm read and the prefetcher) that must not hold up the
-/// title's own reads from the same disk.
+/// Gives `file`'s reads the low I/O priority hint.
 pub(crate) fn lower_io_priority(file: &std::fs::File) {
     #[repr(C)]
     struct PriorityHint {
@@ -572,30 +548,44 @@ fn hdd_overlapped_qd() -> usize {
 // --- HDD Priority Tiers & Guards ---
 
 /// Strict HDD I/O priority tiers (higher value = higher priority).
-/// Audio banks never starve; cutscene/movie/high-priority queues preempt
-/// normal asset reads and background world mip texture streaming.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(u8)]
 pub(crate) enum HddTier {
     Background = 0,
-    Mip = 1,
-    Normal = 2,
-    Cutscene = 3,
-    Audio = 4,
+    MipBulk = 1,
+    Mip = 2,
+    Normal = 3,
+    MipHigh = 4,
+    Cutscene = 5,
+    Audio = 6,
 }
 
-fn hdd_tier_for(audio: bool, cutscene: bool, lane_class: usize, is_mip: bool) -> HddTier {
+fn hdd_tier_for_mip(
+    audio: bool,
+    cutscene: bool,
+    lane_class: usize,
+    mip_priority: Option<MipPriority>,
+) -> HddTier {
     if audio {
         HddTier::Audio
     } else if cutscene || lane_class >= 2 {
         HddTier::Cutscene
-    } else if is_mip {
-        HddTier::Mip
+    } else if let Some(prio) = mip_priority {
+        match prio {
+            MipPriority::Critical | MipPriority::High => HddTier::MipHigh,
+            MipPriority::Normal => HddTier::Mip,
+            MipPriority::Bulk => HddTier::MipBulk,
+        }
     } else if lane_class >= 1 {
         HddTier::Normal
     } else {
         HddTier::Background
     }
+}
+
+#[cfg(test)]
+fn hdd_tier_for(audio: bool, cutscene: bool, lane_class: usize, is_mip: bool) -> HddTier {
+    hdd_tier_for_mip(audio, cutscene, lane_class, is_mip.then_some(MipPriority::Normal))
 }
 
 static HDD_IO_LOCK: OnceLock<(Mutex<usize>, Condvar)> = OnceLock::new();
@@ -615,9 +605,8 @@ impl HddIoPermit {
         Self::acquire_for(rotational, false)
     }
 
-    /// Bounds concurrent non-audio HDD reads during loading and whenever audio or
-    /// cutscenes stream so real-time audio and cutscene reads never stall behind
-    /// queued world/texture seeks.
+    /// Bounds concurrent non-audio HDD reads during loading and whenever audio or cutscenes stream so
+    /// real-time audio and cutscene reads never stall behind queued w...
     pub(crate) fn acquire_for(rotational: bool, audio: bool) -> Option<Self> {
         let tier = if audio { HddTier::Audio } else { HddTier::Background };
         Self::acquire_for_tier(rotational, tier)
@@ -662,9 +651,8 @@ impl Drop for HddIoPermit {
     }
 }
 
-/// Slots [`HddIoPermit`] allows: one more for an audio archive read, and
-/// no more than [`OTHER_READS_DURING_AUDIO`] for lower-tier reads while sound
-/// or cutscenes stream.
+/// Slots [`HddIoPermit`] allows: one more for an audio archive read, and no more than
+/// [`OTHER_READS_DURING_AUDIO`] for lower-tier reads while sound or cutscenes...
 #[cfg(test)]
 fn permit_limit(concurrency: usize, audio: bool, sound_streaming: bool) -> usize {
     let tier = if audio { HddTier::Audio } else { HddTier::Normal };
@@ -686,7 +674,7 @@ fn permit_limit_for(
                 concurrency
             }
         }
-        HddTier::Normal | HddTier::Mip | HddTier::Background => {
+        HddTier::Normal | HddTier::MipBulk | HddTier::Mip | HddTier::MipHigh | HddTier::Background => {
             if sound_streaming || cutscene_active {
                 concurrency.min(OTHER_READS_DURING_AUDIO)
             } else {
@@ -697,7 +685,7 @@ fn permit_limit_for(
 }
 
 /// Whether other HDD reads hold back while sound streams. On unless
-/// `MIVC_HDD_AUDIO_GUARD` (or `LARP_HDD_AUDIO_GUARD`) is 0/off.
+/// `MIVC_HDD_AUDIO_GUARD` (or `MIVC_HDD_AUDIO_GUARD`) is 0/off.
 fn hdd_audio_guard() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -722,11 +710,7 @@ static AUDIO_LAST_END: AtomicU64 = AtomicU64::new(0);
 static CUTSCENE_READS: AtomicUsize = AtomicUsize::new(0);
 static CUTSCENE_LAST_END: AtomicU64 = AtomicU64::new(0);
 
-/// How long after an audio read other reads stay held back. The title
-/// reads the next block of a playing sound well within this. The title's
-/// own sound reads are synchronous and never pass our queue, so on an HDD
-/// they waited behind every texture read already sent to the disk (up to
-/// the overlapped queue depth), heard as noise and crackle.
+/// How long after an audio read other reads stay held back.
 const AUDIO_QUIET_MS: u64 = 600;
 /// How long after a cutscene/movie read background texture reads yield so
 /// sequential cutscene streaming keeps contiguous disk access.
@@ -1050,9 +1034,8 @@ static FACTORY_VTABLE: Methods<16> = Methods([
 
 struct File {
     file: std::fs::File,
-    /// Whether this file's backing volume incurs rotational seek penalties
-    /// (per-volume classification; non-rotational files stay on the default
-    /// SSD/NVMe path even when another open archive resides on an HDD).
+    /// Whether this file's backing volume incurs rotational seek penalties (per-volume
+    /// classification; non-rotational files stay on the default SSD/NVMe path even w...
     rotational: bool,
     /// One of the title's real-time audio archives ([`is_audio_archive`]).
     audio: bool,
@@ -1143,11 +1126,8 @@ impl Drop for SeqWindowGuard<'_> {
     }
 }
 
-/// Handles reopened from a file's own (`ReOpenFile`, read-only: separate
-/// file objects) and given back after each read. A synchronous handle runs
-/// one read at a time, so workers sharing it waited for each other's reads.
-/// Only for files on a drive that does not seek (or plain direct audio reads):
-/// a rotational archive keeps its one handle and the sorted order.
+/// Handles reopened from a file's own (`ReOpenFile`, read-only: separate file objects) and given
+/// back after each read.
 #[derive(Default)]
 struct Readers {
     pool: Mutex<Vec<std::fs::File>>,
@@ -1389,9 +1369,8 @@ struct Lanes {
     starved: bool,
     /// Blocked minimum-virtual-time winner and its bypass count for HoL fairness.
     blocked: Option<BlockedWinner>,
-    /// Weighted round robin: each class's virtual time (bytes × cost), and
-    /// the time of the last start; within a class, the lane clock of the
-    /// last start.
+    /// Weighted round robin: each class's virtual time (bytes × cost), and the time of the last
+    /// start; within a class, the lane clock of the last start.
     clock: [u64; PRIORITY_CLASSES],
     now: u64,
     lane_now: [u64; PRIORITY_CLASSES],
@@ -1423,10 +1402,8 @@ struct Lane {
     clock: u64,
     /// Enqueued, not yet submitted.
     unsubmitted: Vec<Command>,
-    /// Submitted, by sequence number: reads not started (with when they
-    /// were submitted, their destination: [`Command::Read`], and any
-    /// merged HDD read batch), status entries not written, reads
-    /// running, and failures not yet reported.
+    /// Submitted, by sequence number: reads not started (with when they were submitted, their
+    /// destination: [`Command::Read`], and any merged HDD read batch), status...
     reads: VecDeque<QueuedRead>,
     statuses: VecDeque<(u64, Status)>,
     /// Reads running, each with its destination range if it names an
@@ -1436,9 +1413,8 @@ struct Lane {
     closed: bool,
 }
 
-// SAFETY: requests point into title memory and our own objects, which stay
-// valid until the title has seen them complete; status arrays count their
-// references atomically.
+// SAFETY: requests point into title memory and our own objects, which stay valid until the title
+// has seen them complete; status arrays count their references a...
 unsafe impl Send for Lane {}
 
 /// A read a worker runs.
@@ -1597,10 +1573,8 @@ fn depth_now() -> (usize, usize) {
         .fold((0, 0), |(w, r), l| (w + l.reads.len(), r + l.running.len()))
 }
 
-/// For a stall report (`mivc_gpu::on_stall`): the queues' reads waiting
-/// and running by priority class, commands enqueued and not submitted, the
-/// staging held and its limit, and any blocked winner. Read with
-/// `try_lock`, so a report never waits for a scheduler that is stuck itself.
+/// For a stall report (`mivc_gpu::on_stall`): the queues' reads waiting and running by priority
+/// class, commands enqueued and not submitted, the staging held and...
 fn stall_lines() -> Vec<String> {
     let Some(scheduler) = scheduler() else { return Vec::new() };
     let lanes = match scheduler.lanes.try_lock() {
@@ -1702,12 +1676,8 @@ fn work(scheduler: &'static Scheduler) {
                 scheduler.work.notify_all();
             }
         }
-        // A read into a mip handle's transient buffer: its bytes are in
-        // (or failed), and the buffer it completes is detiled and its copy
-        // queued here, before the status entry after it is written
-        // (`Lanes::finish`): a view the title writes after the status never
-        // names a level whose copy is not queued. Its hold on the buffer's
-        // memory goes with it.
+        // A read into a mip handle's transient buffer: its bytes are in (or failed), and the buffer it
+        // completes is detiled and its copy queued here, before the status...
         if let Some(into) = job.into.take() {
             mivc_gpu::mips::landed(into, result.is_ok());
         }
@@ -1827,6 +1797,7 @@ fn is_coalesceable_file_read(req: &Request) -> bool {
 }
 
 fn hdd_merge_span_for(tier: HddTier) -> u64 {
+    let active_stream = audio_streaming() || cutscene_streaming();
     match tier {
         HddTier::Audio => 0,
         HddTier::Cutscene => {
@@ -1836,8 +1807,19 @@ fn hdd_merge_span_for(tier: HddTier) -> u64 {
                 HDD_MERGE_MAX_SPAN
             }
         }
-        HddTier::Normal | HddTier::Mip | HddTier::Background => {
-            if world_entered() || audio_streaming() || cutscene_streaming() {
+        HddTier::MipBulk | HddTier::Background => {
+            if active_stream {
+                0
+            } else if world_entered() {
+                HDD_AUDIO_ACTIVE_MERGE_SPAN
+            } else {
+                HDD_MERGE_MAX_SPAN
+            }
+        }
+        HddTier::Normal | HddTier::Mip | HddTier::MipHigh => {
+            if active_stream {
+                HDD_AUDIO_ACTIVE_MERGE_SPAN
+            } else if world_entered() {
                 HDD_PLAY_MERGE_MAX_SPAN
             } else {
                 HDD_MERGE_MAX_SPAN
@@ -1938,9 +1920,6 @@ fn sort_and_merge_hdd_segment(segment: &mut [Option<QueuedRead>], gap_bytes: u64
     }
 }
 
-/// Sorts submitted rotational file reads by `(source, offset)` within each status-barrier
-/// segment and links close-by rotational runs within `gap_bytes` (capped at `HDD_MERGE_MAX_SPAN`)
-/// via a shared [`MergedRead`]. Non-rotational (SSD/NVMe) reads keep strict FIFO order.
 fn sort_and_merge_hdd_batches(lane: &mut Lane, gap_bytes: u64) {
     if lane.reads.len() < 2 || !lane.reads.iter().any(|r| r.rotational) {
         return;
@@ -1963,6 +1942,41 @@ fn sort_and_merge_hdd_batches(lane: &mut Lane, gap_bytes: u64) {
     lane.reads.extend(items.into_iter().flatten());
 }
 
+/// Reorders non-overlapping SSD/NVMe reads by priority tier within each status fence segment.
+fn sort_ssd_priority_batches(lane: &mut Lane) {
+    if lane.reads.len() < 2 {
+        return;
+    }
+    let Some(first_tier) = lane.reads.front().map(|r| r.tier) else {
+        return;
+    };
+    if lane.reads.iter().all(|r| r.tier == first_tier) {
+        return;
+    }
+    let mut items: Vec<Option<QueuedRead>> = lane.reads.drain(..).map(Some).collect();
+    let fence_seqs: Vec<u64> = lane.statuses.iter().map(|(seq, _)| *seq).collect();
+    let mut start = 0usize;
+    for fence_seq in fence_seqs.into_iter().chain(std::iter::once(u64::MAX)) {
+        let end = start
+            + items[start..]
+                .partition_point(|slot| slot.as_ref().is_some_and(|r| r.seq < fence_seq));
+        if end - start >= 2 && !has_destination_overlap(&items[start..end]) {
+            let seg = &mut items[start..end];
+            if !seg.iter().flatten().any(|r| r.merged.is_some()) {
+                seg.sort_by_key(|slot| {
+                    let r = slot.as_ref().expect("segment slot occupied");
+                    (std::cmp::Reverse(r.tier), r.seq)
+                });
+            }
+        }
+        start = end;
+        if start >= items.len() {
+            break;
+        }
+    }
+    lane.reads.extend(items.into_iter().flatten());
+}
+
 impl Lanes {
     fn effective_staging_limit(&self, rotational: bool) -> u64 {
         if rotational && staging_override().is_none() {
@@ -1972,13 +1986,8 @@ impl Lanes {
         }
     }
 
-    /// Starts the next read of the class with the least virtual time, from
-    /// its lane that has started the fewest bytes, if the staging buffer
-    /// has room for it (or nothing else holds any). If the winning lane's
-    /// front request exceeds remaining staging, allows up to `MAX_HOL_BYPASS`
-    /// smaller front requests from other lanes to bypass, then pauses bypasses
-    /// until in-flight staging drains enough for the blocked winner (or
-    /// `staged == 0` for oversized requests).
+    /// Starts the next read of the class with the least virtual time, from its lane that has started
+    /// the fewest bytes, if the staging buffer has room for it (or not...
     fn start(&mut self) -> Option<Job> {
         if let Some(blocked) = self.blocked {
             let still_front = self
@@ -2156,8 +2165,11 @@ impl Lanes {
                     let rotational = request_is_rotational(&request) && !hdd_play_phase();
                     let audio = rotational && request_is_audio(&request);
                     let cutscene = rotational && request_is_cutscene(&request);
-                    let is_mip = matches!(into, Some(Destination::Buffer(_)));
-                    let tier = hdd_tier_for(audio, cutscene, class, is_mip);
+                    let mip_priority = match &into {
+                        Some(Destination::Buffer(hold)) => Some(hold.priority()),
+                        _ => None,
+                    };
+                    let tier = hdd_tier_for_mip(audio, cutscene, class, mip_priority);
                     saw_rotational |= rotational;
                     lane.reads.push_back(QueuedRead {
                         seq,
@@ -2178,6 +2190,8 @@ impl Lanes {
         }
         if saw_rotational {
             sort_and_merge_hdd_batches(lane, hdd_merge_gap_bytes());
+        } else {
+            sort_ssd_priority_batches(lane);
         }
         lane.flush();
         stats::depth(self.lanes.values().map(|l| l.reads.len()).sum());
@@ -2226,9 +2240,8 @@ impl Lane {
     }
 }
 
-/// Staging bytes a request holds while it runs: what it buffers between
-/// the file and the destination. Plain file reads have a bounce buffer too;
-/// zlib before BCPack also holds the inflated source alongside the input.
+/// Staging bytes a request holds while it runs: what it buffers between the file and the
+/// destination.
 fn staging_bytes(request: &Request) -> u64 {
     let file = request.options & MEMORY_SOURCE == 0;
     let two_stages = request.options & ZLIB != 0 && request.options & BCPACK != 0;
@@ -2236,9 +2249,8 @@ fn staging_bytes(request: &Request) -> u64 {
         + u64::from(two_stages) * u64::from(request.intermediate_size)
 }
 
-/// Notifies `mivc_gpu::mips` that an unrun read's transient mip buffer failed
-/// so its buffer and open mip-change counter are released. Must be called
-/// without holding the scheduler lock.
+/// Notifies `mivc_gpu::mips` that an unrun read's transient mip buffer failed so its buffer and
+/// open mip-change counter are released.
 fn drop_unrun(command: Command) {
     if let Command::Read(_, Some(into), _) = command {
         mivc_gpu::mips::landed(into, false);
@@ -2318,10 +2330,8 @@ impl Request {
     }
 }
 
-/// Whether a read the layer serves, enqueued and not finished or dropped,
-/// writes title memory in `[at, at + len)` by address: the streaming
-/// allocator's question before it hands a released block out again
-/// (`mivc_gpu::pager` `install`).
+/// Whether a read the layer serves, enqueued and not finished or dropped, writes title memory in
+/// `[at, at + len)` by address: the streaming allocator's question...
 pub fn destination_in_flight(at: usize, len: usize) -> bool {
     let Some(scheduler) = scheduler() else {
         return false;
@@ -2334,23 +2344,16 @@ pub fn destination_in_flight(at: usize, len: usize) -> bool {
 const ZLIB: u64 = 1;
 /// Bits 1-4: decode BCPack data of this BC format number (0: none).
 const BCPACK: u64 = 0xf << 1;
-/// The destination is physical pages: the title's streaming pager's pool
-/// named its pages so, and it does not run (`mivc_gpu::pager`), so every
-/// read names its destination by address. A request with it fails, said
-/// once ([`execute`]).
+/// The destination is physical pages: the title's streaming pager's pool named its pages so, and
+/// it does not run (`mivc_gpu::pager`), so every read names its de...
 const PAGE_DESTINATION: u64 = 1 << 21;
 const MEMORY_SOURCE: u64 = 1 << 22;
 // Bits 5-20 select a further transform, bit 23 a source in physical pages;
 // The title's packages need neither, so requests with them fail.
 
 enum Command {
-    /// A read, with where its address destination lies, asked at its
-    /// enqueue (`mivc_gpu::mips::destination`; none for page
-    /// destinations), plus any merged HDD read batch assigned at submit:
-    /// from then on the request names that memory, and one
-    /// in a mip handle's transient buffer holds the buffer's memory until
-    /// the request has run (`mivc_gpu::mips::landed`) or is dropped
-    /// unrun (a queue closed).
+    /// A read, with where its address destination lies, asked at its enqueue
+    /// (`mivc_gpu::mips::destination`; none for page destinations), plus any merged HDD read b...
     Read(Request, Option<Destination>, Option<Arc<MergedRead>>),
     Status(Status),
 }
@@ -2409,30 +2412,7 @@ extern "system" fn enqueue_status(this: QueueRef, array: Array, index: u32) {
     );
 }
 
-/// Adds a command to the queue; blocks while the queue is full. A queue's
-/// requests start at the title's Submit and not before.
-///
-/// The title fills a batch of up to 4,095 requests into a queue of 4,159
-/// (`g_xmem_stream_batch_request_limit` 4095, set by sub_1428CB7D0; the
-/// queue line in the log says its capacity) and only at its own Submit
-/// (`xmem_pager_submit_vfn` 0x1400E88F0) makes their destinations: first
-/// `xmem_pager_flush` 0x140F2C470 maps the batch's pages in its CPU window
-/// (`XMemMapPhysicalPagesScatter`) and its GPU window (the page-mapping
-/// copies) and writes each mapped page's physical frame into
-/// `g_xmem_pager_page_frames` (`xmem_pager_set_page_frame` 0x1455AA6A0,
-/// called only there), the array a page-destination request names; then
-/// it enqueues the status entry and submits. A request started before
-/// that reads the page array of the last mapping of those pages (no code
-/// clears an entry when a page is unmapped: `xmem_pager_take_page_frame`
-/// 0x14221BA60 leaves it) or zeros (`filled`), and an address destination
-/// in the CPU window is written before its pages are mapped there: the
-/// bytes go to the pages of the range's previous owner, and the pages the
-/// title's resource gets keep what they held. The title sees the request
-/// complete all the same and places the resource.
-///
-/// A queue submits on its own only when it is full and the title could
-/// otherwise wait for room forever (never with the title's batches, which
-/// fit).
+/// Adds a command to the queue; blocks while the queue is full.
 fn queue(this: QueueRef, command: Command) {
     // SAFETY: a queue we created and the title still holds.
     let id = unsafe { &*this }.state.id;
@@ -2487,9 +2467,8 @@ extern "system" fn submit(this: QueueRef) {
     scheduler.work.notify_all();
 }
 
-/// Ends the queue whatever its reference count: what was not started never
-/// completes, and this returns once the reads already running have
-/// finished. The title calls this, not `Release`.
+/// Ends the queue whatever its reference count: what was not started never completes, and this
+/// returns once the reads already running have finished.
 extern "system" fn close(this: QueueRef) {
     // SAFETY: as above.
     close_lane(unsafe { &*this }.state.id);
@@ -2605,16 +2584,8 @@ fn execute_inner(
         if !matches!(into, Some(Destination::Title | Destination::Buffer(_))) {
             return Err(fail(E_INVALIDARG, "copying"));
         }
-        // A file read into a title address is the kernel's write, and the
-        // kernel does not fault into the GPU side's guard: a block guarded
-        // again between `kernel_write_begins` and the read (the guard over all
-        // the views of a page protects other views from other threads) made
-        // the read fail with ERROR_INVALID_USER_BUFFER, and the title stops
-        // at the failed request (runs amd-C and amd-C2, seconds after the
-        // world's first frame). It is read beside and copied in: our copy
-        // faults into the guard like the title's own writes.
-        // Opening title pages before file I/O leaves them exposed throughout
-        // the disk wait, and reports a write even if no bytes could be read.
+        // A file read into a title address is the kernel's write, and the kernel does not fault into the
+        // GPU side's guard: a block guarded again between `kernel_write_...
         let wanted = (options & MEMORY_SOURCE == 0)
             .then(|| store::wanted(request, file_id(request)))
             .flatten();
@@ -2656,9 +2627,8 @@ fn execute_inner(
     }
     if options & ZLIB != 0 && options & MEMORY_SOURCE == 0 {
         record_zlib(request, bc);
-        // Unpacked archives: the inflated bytes are read from the folder
-        // the launcher unpacked them to, with no read of the archive and
-        // no inflate.
+        // Unpacked archives: the inflated bytes are read from the folder the launcher unpacked them to,
+        // with no read of the archive and no inflate.
         if bc == 0
             && let Some(inflated) = unpacked_hit(request)
         {
@@ -2825,9 +2795,7 @@ fn unpack(request: &Request, bc: u8, tables: Option<&Tables>, source: &[u8], out
     }
 }
 
-/// Inflates a zlib stream into `out`, returning the bytes written. A stream
-/// that ends short of `out` passes: the title's chunks fill it exactly, and
-/// nothing says that is required.
+/// Inflates a zlib stream into `out`, returning the bytes written.
 fn inflate(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
     let _zone = mivc_tracy::zone!("dstorage: inflate");
     stats::timed(Phase::Inflate, || inflate_into(source, out))
@@ -2840,9 +2808,8 @@ fn inflate_into(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
     }
     INFLATE.with_borrow_mut(|state| {
         state.reset(true);
-        // `Inflate::decompress` cannot distinguish a valid empty stream from
-        // an insufficient buffer when `avail_out == 0`, so use a 1-byte scratch
-        // destination and verify `written <= out_len` afterward.
+        // `Inflate::decompress` cannot distinguish a valid empty stream from an insufficient buffer when
+        // `avail_out == 0`, so use a 1-byte scratch destination and veri...
         let out_len = out.len();
         let mut scratch = [0u8; 1];
         let dest = if out_len == 0 { &mut scratch[..] } else { out };
@@ -3051,6 +3018,8 @@ fn read_with_seq_ahead(file: &File, offset: u64, out: &mut [u8], tier: HddTier) 
             if avail >= need_after as u64 {
                 let target = if file.cutscene && !audio_streaming() {
                     SEQ_CUTSCENE_WINDOW_BYTES
+                } else if world_entered() {
+                    SEQ_PLAY_WINDOW_BYTES
                 } else {
                     SEQ_WINDOW_BYTES
                 };
@@ -3158,23 +3127,16 @@ fn read_from(
 
 type NcqReply = Arc<(Mutex<Option<Result<Vec<u8>, HRESULT>>>, Condvar)>;
 
-/// NCQ issue order: an audio archive's reads first, then reads into
-/// buffers the title waits on, then the rest. Within a tier, by file and
-/// offset. Before, audio reads had no tier of their own and, sorted by
-/// file handle, could wait behind every other file's batch.
+/// NCQ issue order: an audio archive's reads first, then reads into buffers the title waits on,
+/// then the rest.
 const NCQ_NORMAL: u8 = 0;
 const NCQ_URGENT: u8 = 1;
 const NCQ_AUDIO: u8 = 2;
 
-/// Slots of the HDD queue that texture and world reads leave to audio and
-/// urgent reads. With every slot full of long texture reads, a sound bank
-/// read waited for one of them to finish, heard as crackle and lag.
+/// Slots of the HDD queue that texture and world reads leave to audio and urgent reads.
 const NCQ_RESERVED: usize = 2;
 
 /// Whether a read of `tier` may take a slot with `in_flight` of `qd` taken.
-/// While sound streams, texture and world reads keep at most
-/// [`OTHER_READS_DURING_AUDIO`] in flight, so the title's own sound reads
-/// (which never pass this queue) find the disk nearly free.
 #[cfg(test)]
 fn ncq_may_issue(tier: u8, in_flight: usize, qd: usize, sound_streaming: bool) -> bool {
     ncq_may_issue_for(tier, in_flight, qd, sound_streaming, false)
@@ -3236,9 +3198,7 @@ fn sort_ncq_backlog(backlog: &mut [NcqJob]) {
 }
 
 /// Orders the backlog so that `.pop()` issues the highest tier first and, within a tier, sweeps
-/// the disk one way (C-SCAN): from `head` (where the last read issued ended) upward in
-/// `(file_handle, offset)`, then from the lowest again. Sorted plainly ascending, a read below the
-/// head that came in while the head was further on went next, and the head went back and forth.
+/// the disk one way (C-SCAN): from `head` (where the last read issu...
 fn sort_ncq_backlog_from(backlog: &mut [NcqJob], head: Option<(usize, u64)>) {
     let behind = |j: &NcqJob| head.is_some_and(|h| (j.file_handle, j.offset) < h);
     backlog.sort_unstable_by(|a, b| {
@@ -3253,9 +3213,7 @@ struct NcqDispatcher {
     pending: Arc<Mutex<Vec<NcqJob>>>,
 }
 
-/// Counts an NCQ read in [`hdd_io_active`]. It takes no [`HddIoPermit`]: the dispatcher's queue
-/// depth and [`ncq_may_issue`] bound what reaches the disk, and it issues in sweep order, which
-/// the drive's own queue keeps or improves on.
+/// Counts an NCQ read in [`hdd_io_active`].
 struct NcqActiveGuard;
 impl NcqActiveGuard {
     fn new() -> Self {
@@ -3556,14 +3514,7 @@ fn ncq_read(raw_handle: usize, offset: u64, out: &mut [u8], tier: u8) -> Result<
     Ok(())
 }
 
-/// Runs `fill` on the destination's first `len` bytes; `fill` returns how
-/// many it produced. GPU-visible destinations are host memory like the
-/// rest (GPU address = CPU address), so the address is written in place.
-/// `into` is where the destination lies, asked at the request's enqueue
-/// ([`Command::Read`]). One inside a mip handle's transient buffer
-/// (`mivc_gpu::mips::read_into`) is the layer's own memory: written
-/// there, with nothing announced. One that is a handle, or that runs past
-/// such a buffer, is no memory to write: the request fails.
+/// Runs `fill` on the destination's first `len` bytes; `fill` returns how many it produced.
 fn into_destination(
     request: &Request,
     into: Option<&Destination>,
@@ -3574,9 +3525,8 @@ fn into_destination(
     match into {
         Some(Destination::Title) => {}
         Some(Destination::Buffer(_)) => {
-            // SAFETY: the buffer holds the request's `destination_size`
-            // bytes, at least `len`, and the request's hold keeps them until
-            // it has run.
+            // SAFETY: the buffer holds the request's `destination_size` bytes, at least `len`, and the
+            // request's hold keeps them until it has run.
             let whole = request.destination_size as usize;
             let out = unsafe { std::slice::from_raw_parts_mut(request.destination.cast::<u8>(), whole) };
             let written = fill(&mut out[..len])?;
@@ -3587,18 +3537,14 @@ fn into_destination(
         // (None: a page destination, which `execute` fails before.)
         Some(Destination::Refused) | None => return Err(E_INVALIDARG),
     }
-    // Opens the guarded blocks. `fill` writes from user mode (a file read is
-    // read beside first, see `execute`), so a block guarded again meanwhile
-    // faults into the guard instead of failing the write.
+    // Opens the guarded blocks.
     mivc_gpu::kernel_write_begins(request.destination as usize, len);
     // SAFETY: the title's destination holds `destination_size` bytes, at
     // least `len`, and nothing else writes it until completion.
     let out = unsafe { std::slice::from_raw_parts_mut(request.destination.cast::<u8>(), len) };
     let done = fill(out);
-    // The GPU side is told the bytes changed once they are in: `fill` reads
-    // the file and decodes, and told before it a submission or a texture
-    // drain that began meanwhile took the destination half written, with
-    // nothing to tell it again. (After a failure too: part may be written.)
+    // The GPU side is told the bytes changed once they are in: `fill` reads the file and decodes,
+    // and told before it a submission or a texture drain that began mea...
     mivc_gpu::kernel_wrote(request.destination as usize, len);
     done.map(drop)
 }
@@ -3610,10 +3556,8 @@ fn zero_rest(out: &mut [u8], written: usize) {
     }
 }
 
-/// Slots by the 2020 order, which the argument shapes at
-/// the title's call sites match (0x18, 0x20, 0x30 and 0x40 are called).
-/// Spare slots follow, as on the factory: a method a newer interface adds
-/// logs its offset instead of jumping into whatever lies past the table.
+/// Slots by the 2020 order, which the argument shapes at the title's call sites match (0x18,
+/// 0x20, 0x30 and 0x40 are called).
 static QUEUE_VTABLE: Methods<16> = Methods([
     missing::<0> as *const (),
     add_ref_instance::<Queue> as *const (),
@@ -4162,9 +4106,7 @@ mod queue_tests {
                 lane.reads[3].merged.as_ref().unwrap()
             ));
 
-            // 2. Per-request staging policy: base staging = 32 MiB, hold 10 MiB in flight.
-            //    A 30 MiB SSD read (10 + 30 > 32 MiB) must be refused, while a 30 MiB HDD
-            //    read (10 + 30 <= 64 MiB) is allowed under the HDD staging ceiling.
+            // 2.
             let mut staging_lanes = test_lanes(STAGING);
             staging_lanes.lanes.insert(1, Lane::new(0, 16));
             staging_lanes.lanes.insert(2, Lane::new(0, 16));
@@ -4238,9 +4180,8 @@ mod queue_tests {
         push_read(&mut lanes, 1, 1 << 20);
         push_read(&mut lanes, 2, 1 << 20);
         push_read(&mut lanes, 3, 1 << 20);
-        // The first high request ties at virtual time zero and starts before
-        // real-time; once high's clock has moved, real-time goes before the
-        // other high lane (the three-class clamp merged the two).
+        // The first high request ties at virtual time zero and starts before real-time; once high's
+        // clock has moved, real-time goes before the other high lane (the thr...
         let high = lanes.start().expect("a high-priority request starts");
         assert_eq!(high.lane, 1);
         lanes.finish(&high, Ok(()));
@@ -4910,5 +4851,49 @@ mod ncq_sweep_tests {
         let mut backlog = vec![job(1, 0, NCQ_NORMAL), job(1, 4096, NCQ_NORMAL), job(1, 8192, NCQ_NORMAL)];
         sort_ncq_backlog_from(&mut backlog, Some((1, 4096)));
         assert_eq!(backlog.pop().map(|j| j.offset), Some(4096));
+    }
+
+    #[test]
+    fn mip_priority_tiers_and_ssd_segment_reordering_prioritize_critical_mips() {
+        let high = hdd_tier_for_mip(false, false, 1, Some(MipPriority::Critical));
+        let normal = hdd_tier_for_mip(false, false, 1, Some(MipPriority::Normal));
+        let bulk = hdd_tier_for_mip(false, false, 1, Some(MipPriority::Bulk));
+        assert!(high > HddTier::Normal);
+        assert!(HddTier::Normal > normal);
+        assert!(normal > bulk);
+
+        let mut dst = [0u8; 256];
+        let base = dst.as_mut_ptr();
+        let req = |off: u64, dst_off: usize| Request {
+            options: 0,
+            // SAFETY: distinct 16-byte slices within `dst`.
+            destination: unsafe { base.add(dst_off) }.cast(),
+            _page_offset: 0,
+            destination_size: 16,
+            source: 0x1000usize as *const c_void,
+            offset: off,
+            source_size: 16,
+            intermediate_size: 0,
+            tag: 0,
+            name: std::ptr::null(),
+        };
+        let stamp = Stamp::now();
+        let mut lane = Lane::new(0, 32);
+        let make_read = |seq: u64, off: u64, dst_off: usize, tier: HddTier| QueuedRead {
+            seq,
+            request: req(off, dst_off),
+            queued: stamp,
+            into: Some(Destination::Title),
+            merged: None,
+            rotational: false,
+            audio: false,
+            tier,
+        };
+        lane.reads.push_back(make_read(1, 1000, 0, HddTier::MipBulk));
+        lane.reads.push_back(make_read(2, 2000, 16, HddTier::MipHigh));
+        lane.reads.push_back(make_read(3, 3000, 32, HddTier::Mip));
+        sort_ssd_priority_batches(&mut lane);
+        let order: Vec<u64> = lane.reads.iter().map(|r| r.request.offset).collect();
+        assert_eq!(order, [2000, 3000, 1000]);
     }
 }

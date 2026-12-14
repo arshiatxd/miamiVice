@@ -1,9 +1,4 @@
-//! Idle boot/menu RAM prefetcher and load-range recorder for HDD mode.
-//!
-//! Records file ranges read from disk (outside the SSD store) before 3D world
-//! entry, coalesces and sorts them into `<cache>\load-prefetch.bin`, and warms
-//! Windows Standby RAM sequentially during the idle boot/menu window on the
-//! next run without growing process private RAM or SSD usage.
+//! HDD boot/menu Standby RAM prefetcher and load-range recorder.
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
@@ -18,7 +13,7 @@ use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORY
 
 const PREFETCH_MAGIC: &[u8; 8] = b"MIVCPREF";
 const PREFETCH_VERSION: u32 = 1;
-const COALESCE_GAP: u64 = 256 << 10;
+const COALESCE_GAP: u64 = 512 << 10;
 const COALESCE_MAX_SPAN: u64 = 8 << 20;
 const EXTRA_RAM_MARGIN_BYTES: u64 = 512 << 20;
 const DEFAULT_RAM_FLOOR_MB: u64 = 768;
@@ -29,9 +24,8 @@ static RECORDED: Mutex<Vec<(String, u64, u32)>> = Mutex::new(Vec::new());
 static STARTED: OnceLock<Instant> = OnceLock::new();
 static LOAD_READ_BYTES: AtomicU64 = AtomicU64::new(0);
 
-/// The time from the runtime's start to the world's first frame, with the
-/// DirectStorage bytes read from disk on the way, to compare loads with the
-/// HDD sequential order and the HDD layout on and off.
+/// The time from the runtime's start to the world's first frame, with the DirectStorage bytes
+/// read from disk on the way, to compare loads with the HDD sequentia...
 fn log_load_time() {
     let Some(t0) = STARTED.get() else {
         return;
@@ -317,7 +311,7 @@ fn run_prefetch(cache_root: &Path) {
     let Some((paths, ranges)) = decode_prefetch(&bytes) else {
         return;
     };
-    let mut scratch = vec![0u8; 2 << 20];
+    let mut scratch = vec![0u8; 4 << 20];
     let mut open_idx: Option<(u32, File)> = None;
     let (mut done_ranges, mut done_bytes) = (0usize, 0u64);
 
@@ -329,7 +323,7 @@ fn run_prefetch(cache_root: &Path) {
             if ENTERED_3D.load(Ordering::Acquire) {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(2));
         }
         if ENTERED_3D.load(Ordering::Acquire) {
             break;
