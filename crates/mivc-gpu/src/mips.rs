@@ -187,8 +187,7 @@ struct Buffer {
 }
 
 // --- Transient Memory Pool ---
-/// A transient buffer's bytes, freed with the last reference to them: the map's, and one per
-/// storage request that names memory in them, from the request's enque...
+
 const MEMORY_POOL_MAX_BYTES: usize = 64 << 20;
 const MEMORY_POOL_MAX_BUF: usize = 16 << 20;
 const MEMORY_POOL_MAX_COUNT: usize = 24;

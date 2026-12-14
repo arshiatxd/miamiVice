@@ -118,8 +118,8 @@ impl Pending {
     }
 
     // --- Panic-Safe Worker Make ---
-    /// Makes the host pipeline, and keeps it if it is a compute pipeline, if a draw has asked for it
-    /// or if it cannot be made (which is kept as the answer); a graphi...
+
+    /// Compiles and stores or disk-warms the pipeline, keeping compute and asked draws resident.
     fn make(&self) {
         self.catch_make(|| self.make_inner());
     }
@@ -2023,8 +2023,7 @@ fn worker_count() -> (usize, usize) {
     };
     let (workers, while_held) = resolve_worker_counts_capped(logical, ram_gib, asked, hold_pipelines_enabled(), workers_forced());
     // --- AMD worker cap ---
-    // The launcher always sets MIVC_PIPELINE_WORKERS, so a count being asked for is no reason to
-    // skip the cap (1.1.2 logs: amd=false on an RX 6700 XT).
+    // Applied even when MIVC_PIPELINE_WORKERS is set; MIVC_AMD_WORKER_CAP=0 lifts it.
     let is_amd = crate::host::host().is_some_and(|h| h.is_amd());
     let lifted = mivc_core::env("MIVC_AMD_WORKER_CAP").ok().is_some_and(|v| v.trim() == "0");
     let (capped, capped_held) = amd_worker_cap(workers, while_held, is_amd && !lifted);
