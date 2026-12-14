@@ -526,8 +526,11 @@ impl RootCache {
     }
 }
 
-const STAGE_CACHE_WAYS: usize = 4;
+const STAGE_CACHE_WAYS: usize = 2;
+const STAGE_NONE: u32 = u32::MAX;
+const STAGE_CACHE_MAX_ENTRIES: usize = 8192;
 
+#[derive(Clone, Copy)]
 struct StageTableKey {
     slot: u8,
     table: u64,
@@ -537,6 +540,7 @@ struct StageTableKey {
 }
 
 impl StageTableKey {
+    #[inline]
     fn matches(
         &self,
         root: Option<&Root>,
@@ -573,53 +577,98 @@ impl StageTableKey {
     }
 }
 
+#[derive(Clone, Copy)]
 struct CachedStage {
     handle_ptr: u64,
     moved: u64,
     refresh_req: Option<u64>,
     tex_req: Option<u64>,
     opened_req: Option<u64>,
-    made: Vec<(u8, u32)>,
-    tables: Vec<StageTableKey>,
-    indexed: Vec<u32>,
+    made: (u32, u32),
+    tables: (u32, u32),
+    indexed: (u32, u32),
 }
 
 #[derive(Default)]
 struct StageListCache {
     epoch: (u64, u64, [usize; 2], u64),
-    by_plan: crate::host::FastMap<usize, Vec<CachedStage>>,
+    by_plan: crate::host::FastMap<usize, [u32; STAGE_CACHE_WAYS]>,
+    entries: Vec<CachedStage>,
+    pool_made: Vec<(u8, u32)>,
+    pool_tables: Vec<StageTableKey>,
+    pool_indexed: Vec<u32>,
 }
 
 impl StageListCache {
     #[inline]
+    fn reset_entries(&mut self) {
+        self.by_plan.clear();
+        self.entries.clear();
+        self.pool_made.clear();
+        self.pool_tables.clear();
+        self.pool_indexed.clear();
+    }
+
+    #[inline]
     fn prepare(&mut self, epoch: (u64, u64, [usize; 2], u64)) {
         if self.epoch != epoch {
             self.epoch = epoch;
-            self.by_plan.clear();
+            self.reset_entries();
         }
     }
 
-    fn insert(&mut self, plan_key: usize, entry: CachedStage) {
-        let ways = self.by_plan.entry(plan_key).or_default();
-        if let Some(pos) = ways.iter().position(|existing| {
-            existing.tables.len() == entry.tables.len()
-                && existing.indexed == entry.indexed
-                && existing
-                    .tables
-                    .iter()
-                    .zip(&entry.tables)
-                    .all(|(a, b)| a.slot == b.slot && a.table == b.table)
-        }) {
-            ways.remove(pos);
-        } else if ways.len() >= STAGE_CACHE_WAYS {
-            ways.remove(0);
+    fn insert(
+        &mut self,
+        plan_key: usize,
+        handle_ptr: u64,
+        moved: u64,
+        refresh_req: Option<u64>,
+        tex_req: Option<u64>,
+        opened_req: Option<u64>,
+        made: &[(u8, u32)],
+        tables: &[StageTableKey],
+        indexed: &[u32],
+    ) {
+        if self.entries.len() >= STAGE_CACHE_MAX_ENTRIES {
+            self.reset_entries();
         }
-        ways.push(entry);
+        let made_start = self.pool_made.len() as u32;
+        self.pool_made.extend_from_slice(made);
+        let tables_start = self.pool_tables.len() as u32;
+        self.pool_tables.extend_from_slice(tables);
+        let indexed_start = self.pool_indexed.len() as u32;
+        self.pool_indexed.extend_from_slice(indexed);
+        let idx = self.entries.len() as u32;
+        self.entries.push(CachedStage {
+            handle_ptr,
+            moved,
+            refresh_req,
+            tex_req,
+            opened_req,
+            made: (made_start, made.len() as u32),
+            tables: (tables_start, tables.len() as u32),
+            indexed: (indexed_start, indexed.len() as u32),
+        });
+        let slots = self.by_plan.entry(plan_key).or_insert([STAGE_NONE; STAGE_CACHE_WAYS]);
+        let same_as_0 = slots[0] != STAGE_NONE && {
+            let e = &self.entries[slots[0] as usize];
+            let ts = &self.pool_tables[e.tables.0 as usize..(e.tables.0 + e.tables.1) as usize];
+            let ix = &self.pool_indexed[e.indexed.0 as usize..(e.indexed.0 + e.indexed.1) as usize];
+            ts.len() == tables.len()
+                && ix == indexed
+                && ts.iter().zip(tables).all(|(a, b)| a.slot == b.slot && a.table == b.table)
+        };
+        if same_as_0 {
+            slots[0] = idx;
+        } else {
+            slots[1] = slots[0];
+            slots[0] = idx;
+        }
     }
 
     fn clear(&mut self) {
         self.epoch = Default::default();
-        self.by_plan.clear();
+        self.reset_entries();
     }
 }
 
@@ -896,12 +945,26 @@ struct Scratch {
     starts: Vec<Placed>,
     selected: Vec<u32>,
     viewed: Vec<(u32, ResourceType)>,
+    cache_tables: Vec<StageTableKey>,
+    cache_indexed: Vec<u32>,
 }
 
 impl Scratch {
     fn clear(&mut self) {
         use crate::host::Reuse;
-        let Scratch { values, made, addresses, constants, rtvs, words, starts, selected, viewed } = self;
+        let Scratch {
+            values,
+            made,
+            addresses,
+            constants,
+            rtvs,
+            words,
+            starts,
+            selected,
+            viewed,
+            cache_tables,
+            cache_indexed,
+        } = self;
         values.reuse();
         made.reuse();
         addresses.reuse();
@@ -911,6 +974,8 @@ impl Scratch {
         starts.reuse();
         selected.reuse();
         viewed.reuse();
+        cache_tables.reuse();
+        cache_indexed.reuse();
     }
 }
 
@@ -5227,14 +5292,20 @@ impl State {
         let mut starts = std::mem::take(&mut self.scratch.starts);
         let mut selected = std::mem::take(&mut self.scratch.selected);
         let mut viewed = std::mem::take(&mut self.scratch.viewed);
+        let mut cache_tables = std::mem::take(&mut self.scratch.cache_tables);
+        let mut cache_indexed = std::mem::take(&mut self.scratch.cache_indexed);
         words.clear();
         starts.clear();
-        let lists = (&mut words, &mut starts, &mut selected, &mut viewed);
+        cache_tables.clear();
+        cache_indexed.clear();
+        let lists = (&mut words, &mut starts, &mut selected, &mut viewed, &mut cache_tables, &mut cache_indexed);
         let handle = self.stage_lists(list, t, plan, compute, made, lists);
         self.scratch.words = words;
         self.scratch.starts = starts;
         self.scratch.selected = selected;
         self.scratch.viewed = viewed;
+        self.scratch.cache_tables = cache_tables;
+        self.scratch.cache_indexed = cache_indexed;
         #[cfg(feature = "diagnostics")]
         if handle.is_none() {
             drawstat::add(drawstat::LIST_DROPPED, 1);
@@ -5244,6 +5315,7 @@ impl State {
 
     /// [`State::table_lists`], with the bind's vectors: the words of the stage's own lists, where it reads each
     /// table's list, the entries a table selects.
+    #[allow(unused_variables)]
     fn stage_lists(
         &mut self,
         list: &HostList,
@@ -5251,11 +5323,13 @@ impl State {
         plan: &crate::pipeline::host::Plan,
         compute: bool,
         made: &mut Vec<(u8, u32)>,
-        (words, starts, selected, viewed): (
+        (words, starts, selected, viewed, cache_tables, cache_indexed): (
             &mut Vec<u32>,
             &mut Vec<Placed>,
             &mut Vec<u32>,
             &mut Vec<(u32, ResourceType)>,
+            &mut Vec<StageTableKey>,
+            &mut Vec<u32>,
         ),
     ) -> Option<D3D12_GPU_DESCRIPTOR_HANDLE> {
         #[cfg(feature = "diagnostics")]
@@ -5294,8 +5368,12 @@ impl State {
         {
             let frame = crate::frame::current();
             self.stage_cache.prepare((list.id(), self.part, self.heaps, frame));
-            if let Some(ways) = self.stage_cache.by_plan.get(&plan_key) {
-                for cached in ways.iter().rev() {
+            if let Some(&slots) = self.stage_cache.by_plan.get(&plan_key) {
+                for &idx in &slots {
+                    if idx == STAGE_NONE {
+                        break;
+                    }
+                    let cached = self.stage_cache.entries[idx as usize];
                     if cached.moved != now.moved
                         || cached.refresh_req.is_some_and(|r| r != self.seen.refresh)
                         || cached.tex_req.is_some_and(|t| t != self.seen.textures)
@@ -5303,17 +5381,21 @@ impl State {
                     {
                         continue;
                     }
-                    let tables_ok = cached.tables.iter().all(|tk| {
+                    let tbl_slice =
+                        &self.stage_cache.pool_tables[cached.tables.0 as usize..(cached.tables.0 + cached.tables.1) as usize];
+                    let tables_ok = tbl_slice.iter().all(|tk| {
                         let root = self.roots_ref(compute).get(usize::from(tk.slot));
                         let st = self.table_slots[usize::from(compute)].get(usize::from(tk.slot));
                         let (persistent, writes_now) = match tk.persistent {
-                            Some((idx, _)) => (self.persistent.get(&idx), crate::tablefill::writes(idx)),
+                            Some((i, _)) => (self.persistent.get(&i), crate::tablefill::writes(i)),
                             None => (None, 0),
                         };
                         tk.matches(root, st, persistent.map(|v| &**v), writes_now)
                     });
                     let mut indexed_ok = tables_ok;
-                    if indexed_ok && !cached.indexed.is_empty() {
+                    if indexed_ok && cached.indexed.1 != 0 {
+                        let idx_slice = &self.stage_cache.pool_indexed
+                            [cached.indexed.0 as usize..(cached.indexed.0 + cached.indexed.1) as usize];
                         let mut idx_pos = 0usize;
                         'check_idx: for tp in &plan.tables {
                             for index in &tp.indexed {
@@ -5323,26 +5405,24 @@ impl State {
                                     RootType::Constants,
                                     index.constant_dword,
                                 );
-                                if cached.indexed.get(idx_pos).copied() != Some(constant) {
+                                if idx_slice.get(idx_pos).copied() != Some(constant) {
                                     indexed_ok = false;
                                     break 'check_idx;
                                 }
                                 idx_pos += 1;
                             }
                         }
-                        indexed_ok &= idx_pos == cached.indexed.len();
+                        indexed_ok &= idx_pos == idx_slice.len();
                     }
                     if indexed_ok {
-                        made.extend_from_slice(&cached.made);
+                        let made_slice = &self.stage_cache.pool_made
+                            [cached.made.0 as usize..(cached.made.0 + cached.made.1) as usize];
+                        made.extend_from_slice(made_slice);
                         return Some(D3D12_GPU_DESCRIPTOR_HANDLE { ptr: cached.handle_ptr });
                     }
                 }
             }
         }
-        #[cfg(not(feature = "diagnostics"))]
-        let mut cache_tables = Vec::new();
-        #[cfg(not(feature = "diagnostics"))]
-        let mut cache_indexed = Vec::new();
         #[cfg(not(feature = "diagnostics"))]
         let mut cache_has_buf = false;
         #[cfg(not(feature = "diagnostics"))]
@@ -5613,16 +5693,14 @@ impl State {
             if cacheable && cache_tables.len() == plan.tables.len() {
                 self.stage_cache.insert(
                     plan_key,
-                    CachedStage {
-                        handle_ptr: handle.ptr,
-                        moved: now.moved,
-                        refresh_req: cache_has_buf.then_some(self.seen.refresh),
-                        tex_req: cache_has_tex.then_some(self.seen.textures),
-                        opened_req: cache_has_obj.then_some(self.seen.opened),
-                        made: made[before_made..].to_vec(),
-                        tables: cache_tables,
-                        indexed: cache_indexed,
-                    },
+                    handle.ptr,
+                    now.moved,
+                    cache_has_buf.then_some(self.seen.refresh),
+                    cache_has_tex.then_some(self.seen.textures),
+                    cache_has_obj.then_some(self.seen.opened),
+                    &made[before_made..],
+                    cache_tables,
+                    cache_indexed,
                 );
             }
         }
@@ -5831,11 +5909,11 @@ impl State {
                 }
                 let word = &mut built.words[k as usize];
                 let cached_record = built.records.get(i).copied().flatten();
+                let staged_record = cached_record.and_then(crate::descriptor::record_to_staged);
                 if Own::of(*e) == Own::None
                     && staged_here
-                    && let Some(raw_rec) = cached_record
-                    && let Some(r) = crate::descriptor::record_to_staged(raw_rec)
-                    && let Some(q) = crate::descriptor::stage::quick(&r)
+                    && let Some(r) = staged_record.as_ref()
+                    && let Some(q) = crate::descriptor::stage::quick(r)
                     && q.index == *word
                     && (!reads.has(k)
                         || crate::descriptor::stage::numbered(q.index).is_some_and(|n| {
@@ -5851,7 +5929,6 @@ impl State {
                     own => Some((own, *word)),
                 };
                 let entry = if cached_record.is_some() {
-                    let staged_record = cached_record.and_then(crate::descriptor::record_to_staged);
                     self.list_entry_with(
                         list,
                         title(k),
@@ -8036,16 +8113,14 @@ mod state_dedup_tests {
         state.root_cache.insert((0x1000, 256, 1), 0x2000, true);
         state.stage_cache.insert(
             0x3000,
-            CachedStage {
-                handle_ptr: 0x4000,
-                moved: 0,
-                refresh_req: None,
-                tex_req: None,
-                opened_req: None,
-                made: vec![(0, 64)],
-                tables: Vec::new(),
-                indexed: Vec::new(),
-            },
+            0x4000,
+            0,
+            None,
+            None,
+            None,
+            &[(0, 64)],
+            &[],
+            &[],
         );
         state.clear();
         assert!(state.hud_target_cache.is_none());
@@ -8073,22 +8148,23 @@ mod state_dedup_tests {
         for tbl in [0xA000u64, 0xB000] {
             stages.insert(
                 0x5000,
-                CachedStage {
-                    handle_ptr: tbl,
-                    moved: 5,
-                    refresh_req: None,
-                    tex_req: Some(7),
-                    opened_req: None,
-                    made: vec![(0, 32)],
-                    tables: vec![StageTableKey { slot: 0, table: tbl, persistent: None, place: (1, 64), build_seq: 1 }],
-                    indexed: Vec::new(),
-                },
+                tbl,
+                5,
+                None,
+                Some(7),
+                None,
+                &[(0, 32)],
+                &[StageTableKey { slot: 0, table: tbl, persistent: None, place: (1, 64), build_seq: 1 }],
+                &[],
             );
         }
         stages.prepare((1, 0, [10, 20], 9));
-        assert_eq!(stages.by_plan.get(&0x5000).map(Vec::len), Some(2));
+        let slots = stages.by_plan.get(&0x5000).copied().unwrap();
+        assert_ne!(slots[0], STAGE_NONE);
+        assert_ne!(slots[1], STAGE_NONE);
         stages.prepare((1, 0, [10, 20], 10));
         assert!(stages.by_plan.is_empty());
+        assert!(stages.entries.is_empty());
 
         for l in [Lasts::Buffer, Lasts::Opening, Lasts::List, Lasts::Texture] {
             assert!(Lasts::of((l as u32) << LASTS_SHIFT) == l);

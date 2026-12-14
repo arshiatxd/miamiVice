@@ -83,16 +83,19 @@ impl Figures {
         self.budget > 0 && self.budget < (7_500 << 20)
     }
 
-    /// Shared (NON_LOCAL) usage above this threshold indicates WDDM eviction spill.
+    /// Shared (NON_LOCAL) usage above this threshold during local pressure indicates WDDM spill.
     pub(crate) fn shared_spill_limit(&self) -> u64 {
-        if self.budget < (9 << 30) { 128 << 20 } else { 256 << 20 }
+        if self.budget < (9 << 30) { 1_536 << 20 } else { 2_560 << 20 }
     }
 
     pub(crate) fn pressure(&self) -> Pressure {
         let spill = self.shared_spill_limit();
-        if self.used > self.budget || self.shared >= spill {
+        if self.used > self.budget
+            || (self.used >= self.target() && self.shared >= spill)
+            || self.shared >= spill.saturating_mul(2)
+        {
             Pressure::Spilling
-        } else if self.used >= self.target() || self.shared >= spill / 2 {
+        } else if self.used >= self.target() {
             Pressure::Tight
         } else {
             Pressure::Normal
@@ -244,7 +247,7 @@ pub(crate) fn may_place_scratch(bytes: u64) -> bool {
 }
 
 fn scratch_blocked(f: Figures, bytes: u64) -> bool {
-    if f.pressure() != Pressure::Normal || f.shared >= (64 << 20) {
+    if f.pressure() != Pressure::Normal {
         return true;
     }
     if f.small_budget() && f.used.saturating_add(bytes) > f.budget / 4 * 3 {
@@ -409,20 +412,33 @@ mod placement_budget_tests {
 
     #[test]
     fn shared_spill_and_tight_scratch_pressure_gates() {
+        let normal_8g = Figures {
+            budget: 8_400 << 20,
+            system: 8_400 << 20,
+            used: 6_650 << 20,
+            shared: 1_100 << 20,
+        };
+        assert_eq!(normal_8g.pressure(), Pressure::Normal);
+        assert!(!scratch_blocked(normal_8g, 4 << 20));
+
         let laptop_6g = Figures {
             budget: 5_100 << 20,
             system: 5_100 << 20,
             used: 4_000 << 20,
-            shared: 0,
+            shared: 900 << 20,
         };
         assert_eq!(laptop_6g.pressure(), Pressure::Normal);
         assert!(scratch_blocked(laptop_6g, 4 << 20));
 
-        let spilling = Figures {
-            shared: 160 << 20,
-            ..laptop_6g
-        };
-        assert_eq!(spilling.pressure(), Pressure::Spilling);
-        assert!(scratch_blocked(spilling, 4 << 20));
+        let tight_6g = Figures { used: 4_850 << 20, ..laptop_6g };
+        assert_eq!(tight_6g.pressure(), Pressure::Tight);
+        assert!(scratch_blocked(tight_6g, 4 << 20));
+
+        let spilling_6g = Figures { shared: 1_600 << 20, ..tight_6g };
+        assert_eq!(spilling_6g.pressure(), Pressure::Spilling);
+        assert!(scratch_blocked(spilling_6g, 4 << 20));
+
+        let extreme_shared = Figures { shared: 3_200 << 20, ..laptop_6g };
+        assert_eq!(extreme_shared.pressure(), Pressure::Spilling);
     }
 }

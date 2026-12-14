@@ -337,13 +337,6 @@ pub(crate) fn available_physical_ram() -> Option<u64> {
     host_memory_status().map(|(phys, ..)| phys)
 }
 
-pub(crate) fn low_ram_system() -> bool {
-    static LOW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *LOW.get_or_init(|| {
-        host_memory_status().is_some_and(|(_, _, total)| total > 0 && total <= (17 << 30))
-    })
-}
-
 pub(crate) fn ram_idle_ms(avail_phys: Option<u64>) -> u64 {
     const GIB: u64 = 1024 * 1024 * 1024;
     const NORMAL_MS: u64 = 10_000;
@@ -380,7 +373,7 @@ fn host_ram_ok_for(avail: Option<u64>, floor_mb: u64) -> bool {
 }
 
 fn host_commit_ok_for(avail_commit: Option<u64>, floor_mb: u64) -> bool {
-    floor_mb == 0 || avail_commit.map_or(true, |c| (c >> 20) >= floor_mb.saturating_mul(2))
+    floor_mb == 0 || avail_commit.map_or(true, |c| (c >> 20) >= floor_mb)
 }
 
 /// False when free physical RAM or commit headroom falls below the safe floor.
@@ -453,11 +446,12 @@ fn sweep() {
     let finished = finished();
     crate::shadow::trim_uploads(finished, now);
     crate::heapfeed::trim_uploads(finished, now);
-    let card_pressure = crate::cardmem::pressure() != crate::cardmem::Pressure::Normal;
+    let pressure = crate::cardmem::pressure();
+    let card_pressure = pressure != crate::cardmem::Pressure::Normal;
     let ram_pressure = !host_ram_ok();
     crate::heaps::trim_empty(card_pressure, ram_pressure);
     crate::pager::settle_resting_idle();
-    if card_pressure || ram_pressure {
+    if pressure == crate::cardmem::Pressure::Spilling {
         trim_spare_chunks(0);
     } else {
         trim_spare_chunks(spare_limit());
@@ -2859,7 +2853,10 @@ const SPARE_MOST: u64 = 128 << 20;
 const SPARE_TIGHT: u64 = 48 << 20;
 
 fn spare_limit() -> u64 {
-    if crate::cardmem::is_small_vram() || low_ram_system() {
+    if crate::cardmem::is_small_vram()
+        || crate::cardmem::pressure() != crate::cardmem::Pressure::Normal
+        || !host_ram_ok()
+    {
         SPARE_TIGHT
     } else {
         SPARE_MOST
@@ -13138,6 +13135,8 @@ impl Host {
         if !streamline
             && !crate::xefg::presents()
             && !crate::fsrfg::proxy()
+            && !(crate::mfg::external_loaded() || crate::mfg::sm86_loaded())
+            && WAITABLE_SWAPCHAIN.load(Ordering::Relaxed)
             && let Some(lat) = p.latency.as_ref()
         {
             let _ = lat.wait(16);
@@ -13531,7 +13530,13 @@ impl Host {
             OVERSIZED_SWAPCHAIN.store(oversized, Ordering::Relaxed);
             TEARING.store(!no_tearing && !oversized && asked.is_ok() && tearing.as_bool(), Ordering::Relaxed);
             let external_proxy_fg = crate::xefg::on() || crate::slfg::ready() || crate::fsrfg::proxy_asked();
-            let waitable_flag = crate::dxgi::swapchain_waitable_flag(external_proxy_fg);
+            let mfg_proxy = crate::mfg::external_loaded() || crate::mfg::sm86_loaded();
+            let tearing_now = TEARING.load(Ordering::Relaxed);
+            let waitable_flag = if crate::dxgi::should_use_waitable_swapchain(external_proxy_fg, mfg_proxy, tearing_now) {
+                crate::dxgi::swapchain_waitable_flag(external_proxy_fg)
+            } else {
+                DXGI_SWAP_CHAIN_FLAG(0)
+            };
             WAITABLE_SWAPCHAIN.store(waitable_flag.0 != 0, Ordering::Relaxed);
             let desc = DXGI_SWAP_CHAIN_DESC1 {
                 Width: width,
@@ -13630,7 +13635,7 @@ impl Host {
                 }
                 _ => {}
             }
-            let proxy_owned = streamline || xess || crate::fsrfg::proxy();
+            let proxy_owned = streamline || xess || crate::fsrfg::proxy() || mfg_proxy;
             let initial_fg_each = if proxy_owned { 0 } else { crate::dlssfg::asked_count() };
             let initial_latency = crate::dxgi::target_frame_latency(initial_fg_each > 0, initial_fg_each);
             let latency = (!proxy_owned && WAITABLE_SWAPCHAIN.load(Ordering::Relaxed))
