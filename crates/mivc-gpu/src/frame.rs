@@ -1,15 +1,7 @@
-//! Frame pacing: the title sets a frame interval and waits for each frame
-//! to begin. Ours is a clock started by the first interval set, ticking
-//! once per interval; the token is the frame number. Each event kind
-//! (origin, vblank, flip) happens once per tick, so two waits for the same
-//! kind never end on the same tick: the title polls the origin
-//! with "token on time-out" (starting its next frame at once) and is paced
-//! by a blocking wait for the flip before each present.
-//!
-//! shortcut: event offsets are ignored (every event is at the tick); tie
-//! the clock to presentation if a title paces by them.
+// --- Console Frame Event Clock & Wait Pacing ---
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+use std::cell::RefCell;
 use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -57,9 +49,7 @@ fn effective_interval(title_interval: Duration) -> Duration {
     }
 }
 
-/// What a frame of the world draws at least: menus, loading and black
-/// screens draw a handful (`cargo xtask logstats` takes under 50 a frame
-/// for a loading screen and 500 or more for the world).
+/// Minimum world draws per frame separating loading/menus from active gameplay.
 const NO_WORLD_DRAWS: u64 = 50;
 
 /// The loading floor's rate when `MIVC_LOADING_FPS` is not set.
@@ -69,13 +59,7 @@ const DEFAULT_LOADING_FPS: u64 = 60;
 /// so that a gap between two batches does not lift the floor for a moment.
 const MAKING_LINGER: Duration = Duration::from_secs(2);
 
-/// The shortest frame interval while pipelines are being made and no world
-/// is on screen: `MIVC_LOADING_FPS` frames a second (60 by default, `0` or
-/// `off` for none; junk reads as the default). A run with an empty cache
-/// showed its title screen at 500 to 940 frames a second with every
-/// processor busy making some 60,000 pipelines; held to the title's usual
-/// rate, those processors make pipelines. Loading with nothing to make
-/// keeps the rate `MIVC_FRAME_RATE` gives it.
+/// Frame interval floor (`MIVC_LOADING_FPS`, default 60) while pipelines compile off-world.
 fn parse_loading_floor(raw: Option<&str>) -> Option<Duration> {
     let per_second = |fps: u64| Some(Duration::from_micros(1_000_000 / fps.clamp(10, 1000)));
     let Some(text) = raw.map(|t| t.trim().to_ascii_lowercase()) else {
@@ -115,9 +99,7 @@ pub(crate) fn note_second(frames: f64, draws_per_frame: f64) {
     }
 }
 
-/// The interval the clock ticks at: the title's (`asked`, after the
-/// environment's cap), or the loading floor when that is longer, while
-/// pipelines are being made and the last second drew no world.
+/// Effective tick interval (`asked` clamped up to `floor` during off-world pipeline builds).
 fn wanted_interval(asked: Duration, floor: Option<Duration>, draws_per_frame: u64, making: bool) -> Duration {
     match floor {
         Some(floor) if making && draws_per_frame < NO_WORLD_DRAWS => asked.max(floor),
@@ -128,9 +110,7 @@ fn wanted_interval(asked: Duration, floor: Option<Duration>, draws_per_frame: u6
 struct Clock {
     start: Instant,
     interval: Duration,
-    /// The title's interval after the environment's cap
-    /// ([`effective_interval`]); `interval` is this or the loading floor
-    /// ([`wanted_interval`]).
+    /// Title interval after `MIVC_FRAME_RATE` cap.
     asked: Duration,
     /// The tick number at `start` (ticks go on across interval changes).
     first: u64,
@@ -145,9 +125,7 @@ fn clock() -> std::sync::MutexGuard<'static, Option<Clock>> {
     CLOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Device method: a frame every `length` microseconds. The period is how
-/// many intervals a frame may take to reach the display (pipeline depth),
-/// not part of the rate.
+/// Device method: configures the title's frame interval (`length` in microseconds).
 pub(crate) extern "system" fn set_interval(
     _: This,
     _output: This,
@@ -206,9 +184,7 @@ fn last(kind: u32) -> &'static AtomicU64 {
     &LAST[(kind as usize).min(LAST.len() - 1)]
 }
 
-/// The next tick after now and after the last one a wait for `kind` ended
-/// on (an event happens once per tick: a wait woken a little early must not
-/// let the next one end on the same tick), and how long until it.
+/// Computes the next monotonic tick and wait duration for event `kind`.
 fn next_tick(kind: u32) -> (u64, Duration) {
     let mut clock = clock();
     let c = clock.get_or_insert_with(|| {
@@ -255,10 +231,83 @@ fn next_tick(kind: u32) -> (u64, Duration) {
     )
 }
 
-/// Device method: blocks until the next tick (or the time-out); an origin
-/// wait then hands out the new frame's token. Other events keep the token
-/// the title passes. Ticks are absolute (start plus whole intervals), so
-/// lateness never accumulates.
+// --- High-Resolution Frame Wait ---
+
+struct HighResTimer(windows::Win32::Foundation::HANDLE);
+
+impl HighResTimer {
+    fn new() -> Option<Self> {
+        use windows::Win32::System::Threading::{
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, TIMER_ALL_ACCESS,
+        };
+        // SAFETY: creating a thread-local anonymous waitable timer.
+        let handle = unsafe {
+            CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0)
+        }
+        .ok()?;
+        (!handle.is_invalid()).then_some(Self(handle))
+    }
+
+    fn wait(&self, dur: Duration) -> bool {
+        use windows::Win32::Foundation::WAIT_OBJECT_0;
+        use windows::Win32::System::Threading::{SetWaitableTimer, WaitForSingleObject};
+        let due_100ns = -((dur.as_nanos() / 100).clamp(1, i64::MAX as u128) as i64);
+        // SAFETY: valid owned timer handle and valid relative due-time pointer.
+        unsafe {
+            if SetWaitableTimer(self.0, &due_100ns, 0, None, None, false).is_err() {
+                return false;
+            }
+            WaitForSingleObject(self.0, u32::MAX) == WAIT_OBJECT_0
+        }
+    }
+}
+
+impl Drop for HighResTimer {
+    fn drop(&mut self) {
+        // SAFETY: owned waitable timer handle.
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+thread_local! {
+    static FRAME_TIMER: RefCell<Option<HighResTimer>> = RefCell::new(HighResTimer::new());
+}
+
+fn high_res_sleep(dur: Duration) {
+    if dur.is_zero() {
+        return;
+    }
+    let deadline = Instant::now() + dur;
+    let margin = Duration::from_micros(450);
+    if dur > margin {
+        let coarse = dur - margin;
+        let waited = FRAME_TIMER.with(|cell| {
+            cell.borrow().as_ref().is_some_and(|t| t.wait(coarse))
+        });
+        if !waited {
+            std::thread::sleep(coarse);
+        }
+    }
+    while Instant::now() < deadline {
+        std::hint::spin_loop();
+    }
+}
+
+/// Resolves `(tick, sleep_duration, signalled)` so missed ticks fire immediately without sleeping.
+fn resolve_tick_wait(tick: u64, last_tick: u64, wait: Duration, limit: Duration) -> (u64, Duration, bool) {
+    if tick > last_tick + 1 {
+        return (tick - 1, Duration::ZERO, true);
+    }
+    if wait > limit {
+        (tick, limit, false)
+    } else {
+        (tick, wait, true)
+    }
+}
+
+/// Device method: waits until the next tick (or timeout) and returns an origin token.
 pub(crate) extern "system" fn wait(
     _: This,
     kind: u32,
@@ -270,33 +319,22 @@ pub(crate) extern "system" fn wait(
     mivc_tracy::title_thread_name("title: waits for frame events");
     let _zones = crate::submitzones::enter(crate::submitzones::Place::FrameWait);
     let origin = kind == ORIGIN;
-    let (mut tick, mut wait) = next_tick(kind);
+    let (next, raw_wait) = next_tick(kind);
     let limit = Duration::from_millis(u64::from(timeout_ms));
-    // A poll: its time is up before the clock's next tick can come.
     let _timed = crate::framewaits::call(if limit < clock_interval() {
         crate::framewaits::Call::EventPoll
     } else {
         crate::framewaits::Call::EventWait
     });
-    // A blocking wait for an event that has happened since the last wait
-    // for it ended (a frame took longer than a tick) ends at once, on the
-    // tick that passed: sleeping on to the next one cost 17 ms of every
-    // 730 ms frame (one run: "2.0 frame waits sleeping 16.8 ms"). Polls (a
-    // time-out shorter than a tick) answer as before.
-    if limit >= wait
-        && tick > last(kind).load(Ordering::Relaxed) + 1
-    {
-        tick -= 1;
-        wait = Duration::ZERO;
-    }
-    crate::framewaits::slept(wait.min(limit).as_micros() as u64);
-    let hr = if wait > limit {
-        std::thread::sleep(limit);
-        TIMEOUT
-    } else {
-        std::thread::sleep(wait);
+    let prev = last(kind).load(Ordering::Relaxed);
+    let (tick, wait, signalled) = resolve_tick_wait(next, prev, raw_wait, limit);
+    crate::framewaits::slept(wait.as_micros() as u64);
+    high_res_sleep(wait);
+    let hr = if signalled {
         last(kind).fetch_max(tick, Ordering::Relaxed);
         S_OK
+    } else {
+        TIMEOUT
     };
     #[cfg(feature = "diagnostics")]
     {
@@ -388,5 +426,30 @@ mod tests {
         // A title paced at 30 is never sped up.
         let thirty = Duration::from_micros(33_333);
         assert_eq!(wanted_interval(thirty, floor, 11, true), thirty);
+    }
+
+    #[test]
+    fn resolve_tick_wait_fires_elapsed_ticks_immediately() {
+        use super::resolve_tick_wait;
+        let wait = Duration::from_millis(12);
+        // Missed tick (next > prev + 1): signals immediately even for short poll timeouts.
+        assert_eq!(
+            resolve_tick_wait(5, 2, wait, Duration::from_millis(4)),
+            (4, Duration::ZERO, true)
+        );
+        assert_eq!(
+            resolve_tick_wait(5, 2, wait, Duration::ZERO),
+            (4, Duration::ZERO, true)
+        );
+        // Next tick on schedule with shorter poll limit: times out after limit.
+        assert_eq!(
+            resolve_tick_wait(3, 2, wait, Duration::from_millis(5)),
+            (3, Duration::from_millis(5), false)
+        );
+        // Next tick within limit: waits and signals.
+        assert_eq!(
+            resolve_tick_wait(3, 2, wait, Duration::from_millis(20)),
+            (3, wait, true)
+        );
     }
 }

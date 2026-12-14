@@ -1,62 +1,4 @@
-//! Reflex (NVIDIA's low latency mode): the driver holds the title's update
-//! thread at the start of a game tick until the card can take the frame that
-//! tick makes, so the frame's input is read as late as it can be and no
-//! frame waits in the queue behind another.
-//!
-//! The driver needs two things from an application: a call in which it may
-//! sleep, just before a frame's simulation reads its input, and markers that
-//! say where a frame's simulation, its submission and its present begin and
-//! end, each with the frame's number. The title has neither (a console has
-//! no such driver), so the layer gives both from what it knows of the
-//! title's frame:
-//!
-//! - The sleep and the simulation's markers stand around the title's
-//!   in-game tick (`mivc_game::hooks::Hooks::ingame_tick`), on its update
-//!   thread: the tick runs the job graph that reads the pads, updates the
-//!   game, then waits for the render thread and builds the frame's draws.
-//! - The submission begins where the title's submit thread begins a frame
-//!   (the origin event, [`crate::frame`]) and ends at its present; the
-//!   present's markers stand around the layer's present of it. With frame
-//!   generation that is where the frame is handed over: the driver puts the
-//!   number on the swap chain's next present, whichever picture that shows.
-//!
-//! A frame's number is given at its tick and has to stand on its present,
-//! which another thread makes a tick or two later. It goes there with the
-//! frame, by the three places where the title hands a frame on:
-//!
-//! - The update thread flips the frame heaps once in the tick, when the
-//!   render thread has finished the frame before and before it is let into
-//!   this one ([`frame_built`]): the tick's number waits there for the
-//!   render thread. A number still waiting from an earlier flip is of a
-//!   frame the render thread never began.
-//! - The render thread begins a frame by posting its token item to the
-//!   submit thread ([`frame_posted`], `Hooks::post_frame_token`): the
-//!   number joins a queue in the items' order, or with no number waiting
-//!   (a frame no tick built: the loading screen) a new one does.
-//! - The submit thread runs that item as the origin event and takes the
-//!   queue's oldest number; the present that follows carries it.
-//!
-//! A tick that builds no frame (a change of the game's state) marks a
-//! simulation whose number no present takes.
-//!
-//! The calls are NVAPI's (`nvapi64.dll`): the driver's own on Windows, and
-//! under Proton dxvk-nvapi's, which hands them to vkd3d-proton's low latency
-//! device (`VK_NV_low_latency2`). dxvk-nvapi numbers the frames anew in the
-//! order it first sees each; vkd3d-proton takes the number 0 as none,
-//! expects the presents' numbers to rise, and gives each submission the
-//! lowest number of a simulation start above the last present's end. Numbers
-//! from one counter, first marked at their ticks and presented in the ticks'
-//! order, meet all of it; where frames of ticks and frames of none mix (into
-//! and out of the loading screen) a present can come out of order, and
-//! vkd3d-proton then leaves it without a number.
-//!
-//! The mode is asked for ([`set`]: off, on, or on with boost, which also
-//! holds the card at its highest clock whatever the load) by the layer's
-//! settings, at the start and from its menu while the title runs. What is
-//! asked for is given to the driver by the title's thread that next comes
-//! to a tick, an origin event or a present, so NVAPI is first called where
-//! the host device is sure to be there, and is not loaded at all while the
-//! mode stays off.
+// --- NVIDIA Reflex low-latency sleep & PCL frame markers ---
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
@@ -165,43 +107,20 @@ pub fn status() -> String {
     }
 }
 
-fn effective_wanted(
-    wanted: u8,
-    streamline: bool,
-    asked_fg: u32,
-    running_external_fg: bool,
-    sleep_override: Option<bool>,
-) -> u8 {
+fn effective_wanted(wanted: u8, streamline: bool, asked_fg: u32) -> u8 {
     if wanted == Mode::Off as u8 && streamline && asked_fg != 0 {
         return Mode::On as u8;
-    }
-    if !streamline && running_external_fg && sleep_override != Some(true) {
-        return Mode::Off as u8;
     }
     wanted
 }
 
-/// The calls while the mode is on. A change of what is asked for is given
-/// to the driver first.
-/// The mode asked for; at least on while Streamline generates frames,
-/// which needs Reflex; paused while external non-Streamline frame generation
-/// is active unless `MIVC_REFLEX_SLEEP=1` forces it on.
+// --- Driver Mode & Sleep Override ---
+/// Returns the active Reflex mode (at least `On` when Streamline FG is running; keeps `Boost` and markers on external FG).
 fn wanted_now() -> u8 {
     let wanted = WANTED.load(Relaxed);
     let streamline = crate::slfg::live();
     let asked_fg = crate::dlssfg::asked_count();
-    let external_fg = !streamline && crate::dlssfg::generated_each() != 0;
-    let ov = sleep_override();
-    let effective = effective_wanted(wanted, streamline, asked_fg, external_fg, ov);
-    if external_fg && wanted != Mode::Off as u8 && effective == Mode::Off as u8 {
-        static PAUSED_SAID: AtomicBool = AtomicBool::new(false);
-        if !PAUSED_SAID.swap(true, Relaxed) {
-            tracing::info!(
-                "Reflex: paused while external frame generation is active (set MIVC_REFLEX_SLEEP=1 to force on)"
-            );
-        }
-    }
-    effective
+    effective_wanted(wanted, streamline, asked_fg)
 }
 
 fn api() -> Option<&'static Api> {
@@ -242,9 +161,7 @@ fn give(wanted: u8) {
                 use_min_queue_time: 0,
                 reserved: [0; 30],
             };
-            // SAFETY: the host device and a structure of the version it
-            // names. The mode is the device's: a swap chain made later
-            // takes it.
+            // SAFETY: host device and versioned `SleepMode`.
             let status = if api.streamline {
                 crate::slfg::reflex_set(u32::from(on) + u32::from(boost))
             } else {
@@ -353,9 +270,7 @@ struct Submitting {
     current: Option<Frame>,
 }
 
-/// The render thread ends a frame only when the submit thread has made the
-/// present before last (one present is in flight), so more posted frames
-/// than this are of items that did not come to the origin event.
+/// Maximum posted frames retained before dropping stale entries.
 const POSTED: usize = 4;
 
 fn submitting() -> std::sync::MutexGuard<'static, Submitting> {
@@ -363,10 +278,7 @@ fn submitting() -> std::sync::MutexGuard<'static, Submitting> {
     SUBMITTING.get_or_init(Mutex::default).lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Since the last line: sleeps, their microseconds and the longest; presents
-/// that carried a tick's number and those that carried their own; built
-/// frames the render thread did not begin and posted ones the submit thread
-/// did not; calls NVAPI refused.
+// --- Telemetry Counters & PCL Markers ---
 static SLEEPS: AtomicU64 = AtomicU64::new(0);
 static SLEPT_US: AtomicU64 = AtomicU64::new(0);
 static LONGEST_US: AtomicU64 = AtomicU64::new(0);
@@ -409,10 +321,7 @@ fn should_sleep(override_val: Option<bool>, streamline: bool, external_fg_active
     }
 }
 
-/// Optional explicit override for pre-tick Reflex sleep (`MIVC_REFLEX_SLEEP` /
-/// `MIVC_REFLEX_SLEEP`). When unset, pre-tick sleep stays enabled normally and
-/// under Streamline DLSS FG, and is skipped during external FSR/MVFG frame
-/// generation because out-of-band pacer presents confuse NVAPI sleep timing.
+/// Optional `MIVC_REFLEX_SLEEP` override (auto-skips sleep during external FG while keeping `SetSleepMode`/markers on).
 fn sleep_override() -> Option<bool> {
     static OVERRIDE: OnceLock<Option<bool>> = OnceLock::new();
     *OVERRIDE.get_or_init(|| {
@@ -470,9 +379,7 @@ pub fn tick_end() {
     }
 }
 
-/// The update thread flips the frame heaps: the tick it is in has a frame
-/// for the render thread. Outside a tick (the title's start and end) and at
-/// a tick's second flip, nothing.
+/// Records that the update thread flipped frame heaps for the render thread.
 pub fn frame_built() {
     let frame = TICK.load(Relaxed);
     if frame != 0 && FLIPPED.swap(frame, Relaxed) != frame && BUILT.swap(frame, Relaxed) != 0 {
@@ -480,10 +387,7 @@ pub fn frame_built() {
     }
 }
 
-/// The render thread posts a frame's token item, with the token the frame's
-/// record has: 0 for a new frame, whose item the submit thread runs as the
-/// origin event. A record that has its token is shown again with no origin
-/// event; its present takes a number of its own.
+/// Queues the frame number when the render thread posts a frame token (`token == 0` = new frame).
 pub fn frame_posted(token: u64) {
     let built = BUILT.swap(0, Relaxed);
     if token != 0 {
@@ -585,13 +489,11 @@ mod tests {
         assert!(should_sleep(Some(true), false, true));
         assert!(!should_sleep(Some(false), true, false));
 
-        // External FG off -> preserve requested mode.
-        assert_eq!(effective_wanted(Mode::Boost as u8, false, 0, false, None), Mode::Boost as u8);
+        // Preserve requested mode (including Boost clocks and markers) during external FG.
+        assert_eq!(effective_wanted(Mode::Boost as u8, false, 0), Mode::Boost as u8);
+        assert_eq!(effective_wanted(Mode::Boost as u8, false, 3), Mode::Boost as u8);
+        assert_eq!(effective_wanted(Mode::On as u8, false, 3), Mode::On as u8);
         // Streamline FG forces at least On even when requested Off.
-        assert_eq!(effective_wanted(Mode::Off as u8, true, 1, false, None), Mode::On as u8);
-        // External FG pauses Reflex cleanly to Off unless MIVC_REFLEX_SLEEP=1 forces it on.
-        assert_eq!(effective_wanted(Mode::Boost as u8, false, 1, true, None), Mode::Off as u8);
-        assert_eq!(effective_wanted(Mode::On as u8, false, 1, true, Some(false)), Mode::Off as u8);
-        assert_eq!(effective_wanted(Mode::Boost as u8, false, 1, true, Some(true)), Mode::Boost as u8);
+        assert_eq!(effective_wanted(Mode::Off as u8, true, 1), Mode::On as u8);
     }
 }

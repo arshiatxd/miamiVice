@@ -1,87 +1,13 @@
-//! Frame generation between the title's presented frames, by one of two
-//! generators: NVIDIA's DLSS frame generation, or AMD's FSR frame
-//! generation ([`crate::fsrfg`]). How many frames are generated to each of
-//! the title's (none, or one to five: 2x to 6x) and by which
-//! generator are asked for at any time ([`ask`], [`ask_generator`], from the
-//! layer's settings: at the start and from its menu), within what the
-//! generator offers ([`offered`]: DLSS up to five, FSR one); off until
-//! asked. Unless one is named, DLSS generates where NGX offers frame
-//! generation, else FSR where AMD's runtime does. Either generator works
-//! with either of the layer's upscalers: both answer the title's upscaler
-//! dispatch, which gives frame generation its inputs.
-//!
-//! DittoSR's generator ([`Generator::Ditto`]) is the FSR path
-//! ([`crate::fsrfg`]) on DittoSR's runtime ([`crate::ffx::Library::Ditto`]),
-//! one frame to each of the title's. It is named, never the default.
-//!
-//! DLSS's feature is NGX's frame generation, made and evaluated through the
-//! same core the upscaler uses ([`crate::dlss`]); nothing of NVIDIA's is
-//! linked. FSR's context is made and driven through AMD's runtime
-//! ([`crate::ffx`]). Both write into the same pictures of ours, and need
-//! the same three things of each of the title's frames:
-//!
-//! - its depth and motion vectors, which the title names in its upscaler
-//!   dispatch and may write again before its present: [`dispatched`] copies
-//!   them, in the title's list where the dispatch stands, into textures of
-//!   ours;
-//! - its camera, read from the title's viewport record at the same point
-//!   (through what `apps/mivc` set with [`set_camera_source`]);
-//! - its final picture, which is what the title presents: [`present`].
-//!
-//! The title records a frame's dispatch, submits its lists and presents on
-//! different threads, and it records the next frame while this one is still
-//! to be presented; so what [`dispatched`] gathers waits by title list until
-//! that list is submitted ([`submitted`], on the thread that also presents).
-//!
-//! At a present the frames between the last picture and this one are
-//! generated on a list of ours and the first is shown at once; the others
-//! and the title's own picture, kept in a texture of ours, are shown at
-//! even steps of the title's frame time by a thread of ours ([`pacer`]).
-//! The title's present call never waits for any of it.
-//!
-//! Where the title presents more planes than its picture (`crate::planes`:
-//! its interface, of another size), frames are generated from the picture
-//! alone, at its own size. The other planes are copied into textures of
-//! ours at the present, since the title draws into its own again before
-//! the last of the frame's pictures is shown, and every picture shown is
-//! drawn over the window with those copies blended over it: the generated
-//! ones carry the interface of the frame they lead up to, and no interface
-//! goes through the generation.
-//!
-//! A count asked for is taken at the title's next present ([`switch`]),
-//! the one point where nothing of ours is between two of its frames but
-//! what still waits to be shown of the last, which every present catches
-//! up with:
-//!
-//! - on: the presenting side ([`Presenting`]) is made there and the pacer
-//!   started; inputs gathered before are let go, so the first frame
-//!   generated to is one whose dispatch was copied after; the feature is
-//!   made at the first frame with inputs;
-//! - off: what waits of the last frame is caught up with, our lists are
-//!   waited for, and the presenting side, the feature, our pictures and
-//!   input copies are released; the title's presents go the plain way, as
-//!   in a run that never had frame generation;
-//! - from one count to another: the feature stays, since the count is
-//!   given to it with each evaluation (`DLSSG.MultiFrameCount`), not at its
-//!   making; our pictures are made again for the new count and its next
-//!   evaluation starts anew;
-//! - from one generator to the other: the other's feature is made at the
-//!   next frame with inputs, and the one before goes once the lists that
-//!   named it have run; the generation starts anew.
-//!
-//! A generator given up after failures ([`give_up`]) goes off at the next
-//! present and stays off: a count asked of it later is not taken, and
-//! [`offered`] says why; unless one is named, the other generates if it
-//! can. A feature a generator refuses to make is not asked of it again
-//! for the same picture, render size and flags; it steps aside meanwhile,
-//! and the other does not take over.
+// --- External & built-in frame generation (DLSS-G / FSR-FG / DittoSR / MVFG) ---
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, OnceLock};
 use std::time::{Duration, Instant};
 
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_FENCE_FLAG_NONE, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES,
     D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_TEXTURE2D,
@@ -92,8 +18,11 @@ use windows::Win32::Graphics::Direct3D12::{
     ID3D12GraphicsCommandList, ID3D12Resource,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC};
-use windows::Win32::Graphics::Dxgi::IDXGISwapChain3;
-use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows::Win32::Graphics::Dxgi::{DXGI_PRESENT_ALLOW_TEARING, IDXGISwapChain3};
+use windows::Win32::System::Threading::{
+    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateEventW, CreateWaitableTimerExW, SetEvent, SetWaitableTimer,
+    TIMER_ALL_ACCESS, WaitForMultipleObjects, WaitForSingleObject,
+};
 use windows::core::Interface;
 
 use crate::dlss::{Map, Params, init_result_text, result_text, succeeded};
@@ -109,15 +38,11 @@ const MOST_GENERATED: u32 = 7;
 /// The state our input copies are in between the lists that use them.
 const INPUT_REST: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 
-/// The state our pictures (the kept frame and the generated ones) are in
-/// between the lists that use them: the two they are shown from, a copy
-/// where a picture has the window's size and nothing lies over it, a draw
-/// where not.
+/// Rest state of kept and generated picture textures.
 const PICTURE_REST: D3D12_RESOURCE_STATES =
     D3D12_RESOURCE_STATES(D3D12_RESOURCE_STATE_COPY_SOURCE.0 | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE.0);
 
-/// The state our copies of the planes over the picture are in between the
-/// lists that use them: the one they are drawn from.
+/// Rest state of copied overlay plane textures.
 const OVER_REST: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 
 /// Evaluations that fail in a row before a generator is given up for the
@@ -173,10 +98,7 @@ static ASKED: AtomicU32 = AtomicU32::new(0);
 /// 4 DittoSR, 0 the default.
 static ASKED_GENERATOR: AtomicU32 = AtomicU32::new(0);
 
-/// [`prepare`]'s findings by generator: the raw hardware/driver most frames
-/// each generates to one of the title's, or why it is not there.
-/// (`crate::mfg::effective_max_generated` is applied dynamically so late
-/// `nvngx_dlssg.dll` loads on Ada/Blackwell are never frozen at 2x.)
+/// Hardware/driver max generated frames per generator (`crate::mfg` applies dynamically).
 static OFFERED: [OnceLock<Result<u32, String>>; 4] = [const { OnceLock::new() }; 4];
 
 /// The versions of FSR frame generation AMD's runtime offers on the card,
@@ -225,11 +147,7 @@ fn chosen() -> Generator {
     }
 }
 
-/// The generator that generates when frames are asked for, and the most
-/// frames it can generate to one of the title's (DLSS 1 to 3, FSR 1); or
-/// why there is no frame generation in this run (no upscaler of the
-/// layer's, no camera hook, an old driver, no AMD runtime, given up after
-/// failures, ...).
+/// Selected generator and max generated count (`offered`).
 pub fn offered() -> Result<(Generator, u32), String> {
     let generator = chosen();
     offered_by(generator).map(|most| (generator, most)).map_err(|why| {
@@ -242,17 +160,13 @@ pub fn offered() -> Result<(Generator, u32), String> {
     })
 }
 
-/// Asks for `count` frames generated to each of the title's (0: off), from
-/// any thread at any time; taken at the title's next present. What will be
-/// generated: `count` within what [`offered`] says, 0 where it offers none.
+/// Requests `count` generated frames per title frame (`0` disables).
 pub fn ask(count: u32) -> u32 {
     ASKED.store(count.min(MOST_GENERATED), Relaxed);
     wanted().1
 }
 
-/// Asks for a generator (1 DLSS, 2 FSR, 3 MVFG, 4 DittoSR; `None`: the
-/// default, DLSS where it can generate, else FSR), from any thread at any
-/// time; taken at the title's next present.
+/// Requests generator (`1` DLSS, `2` FSR, `3` MVFG, `4` DittoSR, `None` auto).
 pub fn ask_generator(which: Option<u32>) {
     ASKED_GENERATOR.store(
         match which {
@@ -306,9 +220,7 @@ pub fn status() -> String {
     said
 }
 
-/// The version of FSR frame generation that runs: the one AMD's runtime
-/// named for the last context made, else the newest it offers, which it
-/// makes unless told otherwise.
+/// Active FSR FG version string (current context or newest offered).
 fn fsr_version() -> String {
     held(&FSR_RUNS).clone().unwrap_or_else(|| {
         FSR_VERSIONS.get().and_then(|v| v.first()).map_or_else(|| "?".to_owned(), |v| format!("{v} (offered)"))
@@ -329,10 +241,7 @@ fn wanted() -> (Generator, u32) {
     }
 }
 
-/// The frames generated to each of the title's as of its last present (0:
-/// off), and the generator (its index and one; 0: off); changed only by
-/// [`switch`], under the lock of [`PRESENTING`], which holds a presenting
-/// side exactly while they are not 0.
+/// Active generated frame count and generator id (changed only by `switch` under `PRESENTING`).
 static GENERATED_EACH: AtomicU32 = AtomicU32::new(0);
 static RUNNING: AtomicU32 = AtomicU32::new(0);
 
@@ -350,10 +259,7 @@ fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The title's camera for the frame it is drawing: its camera matrix (rows
-/// right, up, back and position in the world; a point of the camera's
-/// space times the matrix is the point in the world) and its projection's
-/// near and far distance, vertical field of view in degrees and aspect.
+/// Title camera snapshot (row-major axes/position plus projection parameters).
 #[derive(Clone, Copy, Debug)]
 pub struct Camera {
     pub matrix: [[f32; 4]; 4],
@@ -365,16 +271,12 @@ pub struct Camera {
 
 static CAMERA_SOURCE: OnceLock<fn() -> Option<Camera>> = OnceLock::new();
 
-/// Sets what reads the title's camera on the thread that records its
-/// upscaler dispatch. Without one no frame is generated.
+/// Registers the camera getter invoked during upscaler dispatch recording.
 pub fn set_camera_source(source: fn() -> Option<Camera>) {
     let _ = CAMERA_SOURCE.set(source);
 }
 
-/// Asks each generator whether it is there, and keeps the answers for
-/// [`offered`]: NGX, once [`crate::dlss::prepare`] made it ready, and AMD's
-/// runtime, once [`crate::ffx::prepare`] loaded it. The lines to print:
-/// each generator's answer, and what frame generation starts with.
+/// Probes available FG backends once and returns startup summary lines.
 pub fn prepare() -> Vec<String> {
     let mut lines = Vec::new();
     for generator in Generator::ALL {
@@ -672,9 +574,7 @@ mod dlssg_version_tests {
     }
 }
 
-/// The most frames FSR generates to one of the title's, or why it is not
-/// there: AMD's runtime, and a version of its frame generation for the card.
-/// The layer's own generator needs only the frame's inputs, which come with the title's upscaler dispatch.
+/// Returns max generated frames MVFG supports, or why camera source is missing.
 fn available_mvfg() -> Result<u32, String> {
     if CAMERA_SOURCE.get().is_none() {
         return Err(NO_CAMERA_HOOK.to_owned());
@@ -697,9 +597,7 @@ fn available_fsr() -> Result<u32, String> {
     Ok(FSR_MOST)
 }
 
-/// The most frames DittoSR generates to one of the title's, or why it is
-/// not there: its runtime. It lists no frame generation versions; whether
-/// it makes a context (its ini's `frame_gen=1`) is found when one is made.
+/// Returns max generated frames DittoSR supports, or why runtime is missing.
 fn available_ditto() -> Result<u32, String> {
     crate::ffx::prepare(crate::ffx::Library::Ditto).map_err(|why| format!("DittoSR is not there: {why}"))?;
     if CAMERA_SOURCE.get().is_none() {
@@ -848,9 +746,7 @@ fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<
     Some(made)
 }
 
-/// The title's upscaler dispatch was answered on `list`, the host side of
-/// `title_list`: the frame's depth and motion vectors are copied where the
-/// dispatch stands, and its camera is read.
+/// Records depth, motion vectors, and camera from the title's upscaler dispatch.
 pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     // Streamline's frame generation (`crate::slfg`) tags the same copies.
     if generated_each() == 0 && !(crate::slfg::live() && asked() != 0) && !crate::xefg::on() {
@@ -864,10 +760,7 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     const COPY_SOURCE: u32 = 0x800;
     crate::list::uses(list, d.depth, COPY_SOURCE);
     crate::list::uses(list, d.vectors, COPY_SOURCE);
-    // SAFETY: an open host list; the title's two textures in the layouts
-    // it hands them to its upscaler in, which shaders read and so a copy
-    // may (`crate::barriers`); our two, which every list leaves in their
-    // state of rest.
+    // SAFETY: open host list, title textures in upscaler-read layout, and rest-state copies.
     unsafe {
         list.list.ResourceBarrier(&[
             transition(&copies.depth, INPUT_REST, D3D12_RESOURCE_STATE_COPY_DEST),
@@ -938,9 +831,7 @@ pub(crate) fn discard_recording(list: This) {
     PENDING_ANY.store(!pending.is_empty(), Relaxed);
 }
 
-/// The title submits `lists`, in this order, on the thread that presents:
-/// on the card's queue now, or held by their queue and run by the next
-/// present at the latest (`crate::queue::release_held`).
+/// Moves inputs for submitted `lists` from `PENDING` into `SUBMITTED`.
 pub(crate) fn submitted(lists: &[This]) {
     if !PENDING_ANY.load(Relaxed) {
         return;
@@ -983,9 +874,7 @@ fn a_second_dispatch_on_a_list_keeps_the_first_ones_reset() {
     assert_eq!(take_pending(&mut full, 0), None);
 }
 
-/// What XeSS frame generation ([`crate::xefg`]) takes of the frame the title presents next: our copies of its depth
-/// and motion vectors, the part of the motion vectors used, their scale, the jitter, a reset, the flags, and the
-/// camera as world-to-view and view-to-clip matrices, if the title's record is its camera.
+/// Per-frame depth, motion vector, and camera inputs passed to Intel XeSS FG.
 pub(crate) struct XefgInputs {
     pub(crate) depth: ID3D12Resource,
     pub(crate) vectors: ID3D12Resource,
@@ -1054,9 +943,7 @@ struct View {
 }
 
 impl View {
-    /// From the title's camera, if it is one: finite, its axes of length
-    /// one and at right angles, and its projection the one the dispatch
-    /// names.
+    /// Builds camera view from viewport record if orthogonal and matching dispatch projection.
     fn of(camera: &Camera, inputs: &Inputs) -> Option<View> {
         let m = camera.matrix;
         let axis = |i: usize| [f64::from(m[i][0]), f64::from(m[i][1]), f64::from(m[i][2])];
@@ -1132,9 +1019,7 @@ struct OwnList {
     sent: u64,
 }
 
-/// The pictures of ours a frame goes through: the title's own, kept until
-/// it is shown, and the generated ones; and our copies of the planes the
-/// title lays over its picture, each with the format it is read in.
+/// Kept frame, generated frames, and copied overlay planes for one title frame.
 struct Pictures {
     kept: ID3D12Resource,
     generated: Vec<ID3D12Resource>,
@@ -1178,9 +1063,7 @@ impl Drop for NgxFeature {
     fn drop(&mut self) {
         let Some(ngx) = crate::dlss::ngx() else { return };
         let _held = crate::dlss::lock();
-        // SAFETY: a handle and a map from the core; every list of ours that
-        // evaluated the feature has run ([`Presenting::retire`], or waited
-        // for when frame generation goes off: [`switch`]).
+        // SAFETY: valid NGX handles dropped only after all evaluating command lists finish.
         unsafe {
             let result = (ngx.release)(self.handle as *mut c_void);
             if !succeeded(result) {
@@ -1232,209 +1115,265 @@ fn late_pacer_skips_only_superseded_generated_pictures() {
     assert!(q.is_empty());
 }
 
-/// One generated title frame waiting to be shown by [`pacer`] on the present
-/// queue. Holding `Arc<Pictures>` keeps its textures alive and prevents
-/// [`Presenting::pictures_for`] from reusing the slot until both generation on
-/// `GRAPHICS` and all `show()` copies on `present_queue` have finished.
+const MAX_QUEUED_FRAMES: usize = 2;
+const BACKPRESSURE_PRESENT_US: u64 = 4_000;
+
+/// One generated title frame waiting to be shown by `pacer` on `present_queue`.
 struct PendingFrame {
+    swap_chain: IDXGISwapChain3,
     pictures: Arc<Pictures>,
     window: ([u32; 2], DXGI_FORMAT),
-    /// `gen_fence` value signalled on `queues[GRAPHICS]` behind FG evaluation.
     gen_value: u64,
-    /// Number of generated pictures in `pictures.generated` (1 for 2x, etc.).
     each: u32,
-    /// False until `gen_fence >= gen_value` and `Generated(0)` has been shown.
     started: bool,
-    /// Remaining pictures (`Generated(1..each)` then `Kept`) with target times.
     waiting: VecDeque<(Instant, Shown)>,
 }
 
-/// Everything the presenting side has, under one lock: the thread that
-/// presents the title's frames and [`pacer`] take turns.
+/// CPU/generation-side state under `PRESENTING` (never held across `Present()` or long waits).
 struct Presenting {
     swap_chain: IDXGISwapChain3,
-    /// The size and format of the swap chain's buffers.
     window: ([u32; 2], DXGI_FORMAT),
-    /// Signalled on `queues[GRAPHICS]` behind each FG generation list.
     gen_fence: ID3D12Fence,
     gen_sent: u64,
     gen_lists: Vec<OwnList>,
-    /// Resources referenced by FG generation lists until `gen_fence` passes.
     gen_retiring: Vec<(u64, Box<dyn std::any::Any + Send>)>,
-    /// Signalled on `present_queue` (or `GRAPHICS` fallback) behind each `show()`.
     present_fence: ID3D12Fence,
-    present_sent: u64,
-    present_lists: Vec<OwnList>,
-    /// Resources referenced by `show()` lists until `present_fence` passes.
-    present_retiring: Vec<(u64, Box<dyn std::any::Any + Send>)>,
-    /// Ring pool of `Pictures` slots. A slot is idle and reusable iff
-    /// `Arc::strong_count == 1` after reclaiming completed fence entries.
     pictures_pool: Vec<Arc<Pictures>>,
     feature: Option<Arc<Feature>>,
-    /// What a feature that could not be made was asked for: not asked again.
     refused: Option<Made>,
-    /// Where AMD's swap chain last saw the scene in its back buffer.
     proxy_rect: Option<[i32; 4]>,
-    /// Generated title frames awaiting presentation on `present_queue`.
     frames: VecDeque<PendingFrame>,
-    /// The title's last CPU present instant (used for FSR `frame_ms`).
     last: Option<Instant>,
-    /// Smoothed GPU-to-GPU title frame completion interval measured when
-    /// `gen_fence` finishes each frame.
     gpu_interval: Duration,
     last_gpu_ready: Option<Instant>,
-    /// The last frame's camera, if the frame before this one was generated to.
     earlier: Option<View>,
-    /// The next evaluation starts anew: the frame before it was not given
-    /// to the feature.
     anew: bool,
-    /// The time between the title's last two presents (for FSR `frame_ms`).
     step: Duration,
     failures: u32,
 }
 
-// SAFETY: host objects that are free-threaded (a swap chain, fences, lists
-// used by whoever holds the lock) and plain values.
+/// Present-queue and swap-chain state under `SWAP_PRESENTER` (decoupled from `PRESENTING`).
+struct SwapPresenter {
+    swap_chain: IDXGISwapChain3,
+    gen_fence: ID3D12Fence,
+    present_fence: ID3D12Fence,
+    present_sent: u64,
+    present_lists: Vec<OwnList>,
+}
+
+// SAFETY: free-threaded COM interfaces and state owned behind module mutexes.
 unsafe impl Send for Presenting {}
+unsafe impl Send for SwapPresenter {}
 // SAFETY: two integers that name NGX objects, used under `crate::dlss::lock`.
 unsafe impl Send for NgxFeature {}
-// SAFETY: as above.
 unsafe impl Sync for NgxFeature {}
 
 static PRESENTING: Mutex<Option<Presenting>> = Mutex::new(None);
-
-/// Told when [`Presenting::frames`] gains or drains a frame.
+static SWAP_PRESENTER: Mutex<Option<SwapPresenter>> = Mutex::new(None);
+static PRESENT_RETIRING: Mutex<Vec<(u64, Box<dyn std::any::Any + Send>)>> = Mutex::new(Vec::new());
+static LAST_PRESENT_US: AtomicU64 = AtomicU64::new(0);
 static WAITING: Condvar = Condvar::new();
+static PACER_WAKE: OnceLock<usize> = OnceLock::new();
 
-impl Presenting {
-    fn new(host: &Host, swap_chain: &IDXGISwapChain3, window: ([u32; 2], DXGI_FORMAT)) -> Option<Presenting> {
-        // SAFETY: plain object creation.
-        let gen_fence = unsafe { host.device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE) }.ok()?;
-        // SAFETY: plain object creation.
-        let present_fence = unsafe { host.device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE) }.ok()?;
-        Some(Presenting {
-            swap_chain: swap_chain.clone(),
-            window,
-            gen_fence,
-            gen_sent: 0,
-            gen_lists: Vec::new(),
-            gen_retiring: Vec::new(),
-            present_fence,
-            present_sent: 0,
-            present_lists: Vec::new(),
-            present_retiring: Vec::new(),
-            pictures_pool: Vec::new(),
-            feature: None,
-            refused: None,
-            proxy_rect: None,
-            frames: VecDeque::new(),
-            last: None,
-            gpu_interval: Duration::from_micros(33_333),
-            last_gpu_ready: None,
-            earlier: None,
-            anew: true,
-            step: Duration::from_micros(33_333),
-            failures: 0,
-        })
-    }
+fn pacer_wake_handle() -> Option<HANDLE> {
+    let raw = *PACER_WAKE.get_or_init(|| {
+        // SAFETY: creating an auto-reset Win32 event for waking `pacer`.
+        unsafe { CreateEventW(None, false, false, None) }.map_or(0, |h| h.0 as usize)
+    });
+    (raw != 0).then(|| HANDLE(raw as *mut c_void))
+}
 
-    /// Drops retired objects whose GPU fences have already completed.
-    fn reclaim(&mut self) {
-        // SAFETY: reading fence completion values.
-        let gen_done = unsafe { self.gen_fence.GetCompletedValue() };
-        self.gen_retiring.retain(|(value, _)| *value > gen_done);
-        // SAFETY: reading fence completion value.
-        let pres_done = unsafe { self.present_fence.GetCompletedValue() };
-        self.present_retiring.retain(|(value, _)| *value > pres_done);
-    }
-
-    /// Acquires a recycled or newly created DIRECT command list from `lists`
-    /// whose last submission is `<= finished`.
-    fn acquire_list(host: &Host, lists: &mut Vec<OwnList>, finished: u64) -> Option<usize> {
-        if let Some(i) = lists.iter().position(|l| l.sent <= finished) {
-            return Some(i);
+fn wake_pacer() {
+    if let Some(ev) = pacer_wake_handle() {
+        // SAFETY: `ev` is a process-lifetime Win32 event handle.
+        unsafe {
+            let _ = SetEvent(ev);
         }
-        // SAFETY: plain object creation.
-        let made = unsafe {
-            (|| -> windows::core::Result<OwnList> {
-                let allocator: ID3D12CommandAllocator = host.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
-                let list: ID3D12GraphicsCommandList =
-                    host.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)?;
-                list.Close()?;
-                Ok(OwnList { allocator, list, sent: 0 })
-            })()
-        };
-        match made {
-            Ok(list) => {
-                lists.push(list);
-                Some(lists.len() - 1)
+    }
+    WAITING.notify_all();
+}
+
+struct HighResTimer(HANDLE);
+
+impl HighResTimer {
+    fn new() -> Option<Self> {
+        // SAFETY: creating a thread-local high-resolution waitable timer.
+        let handle = unsafe {
+            CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0)
+        }
+        .ok()?;
+        (!handle.is_invalid()).then_some(Self(handle))
+    }
+
+    fn wait_or_wake(&self, dur: Duration, wake: Option<HANDLE>) {
+        let due_100ns = -((dur.as_nanos() / 100).clamp(1, i64::MAX as u128) as i64);
+        // SAFETY: owned waitable timer handle and optional process-lifetime wake event.
+        unsafe {
+            if SetWaitableTimer(self.0, &due_100ns, 0, None, None, false).is_err() {
+                std::thread::sleep(dur);
+                return;
             }
-            Err(e) => {
-                tracing::warn!(error = %e, "frame generation: no host list");
-                None
+            if let Some(ev) = wake {
+                let handles = [self.0, ev];
+                let _ = WaitForMultipleObjects(&handles, false, 32);
+            } else {
+                let _ = WaitForSingleObject(self.0, 32);
             }
         }
     }
+}
 
-    /// Records with `record` into a recycled generation list, runs it on
-    /// `queues[GRAPHICS]`, and signals `gen_fence`.
-    fn run_gen(&mut self, host: &Host, record: impl FnOnce(&ID3D12GraphicsCommandList)) -> bool {
-        // SAFETY: our fence.
-        let finished = unsafe { self.gen_fence.GetCompletedValue() };
-        if finished == u64::MAX {
-            return false;
+impl Drop for HighResTimer {
+    fn drop(&mut self) {
+        // SAFETY: owned waitable timer handle.
+        unsafe {
+            let _ = CloseHandle(self.0);
         }
-        self.gen_retiring.retain(|(value, _)| *value > finished);
-        let Some(index) = Self::acquire_list(host, &mut self.gen_lists, finished) else {
-            return false;
-        };
-        let own = &mut self.gen_lists[index];
-        // SAFETY: the list's last run has finished; `record` records into
-        // an open list; the list is closed before it runs.
-        let ran = unsafe {
-            (|| -> windows::core::Result<()> {
-                own.allocator.Reset()?;
-                own.list.Reset(&own.allocator, None)?;
-                record(&own.list);
-                own.list.Close()?;
-                host.run_own(&own.list, &self.gen_fence, self.gen_sent + 1)
-            })()
-        };
-        match ran {
-            Ok(()) => {
-                self.gen_sent += 1;
-                own.sent = self.gen_sent;
+    }
+}
+
+thread_local! {
+    static PACER_TIMER: RefCell<Option<HighResTimer>> = RefCell::new(HighResTimer::new());
+}
+
+fn wait_until_or_wake(deadline: Instant) {
+    let now = Instant::now();
+    if deadline <= now {
+        return;
+    }
+    let remaining = deadline - now;
+    let margin = Duration::from_micros(450);
+    if remaining > margin {
+        let coarse = remaining - margin;
+        let wake = pacer_wake_handle();
+        let waited = PACER_TIMER.with(|cell| {
+            let borrow = cell.borrow();
+            if let Some(timer) = borrow.as_ref() {
+                timer.wait_or_wake(coarse, wake);
                 true
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, "frame generation: a generation list did not run");
+            } else {
                 false
             }
+        });
+        if !waited {
+            if let Some(ev) = wake {
+                let ms = (coarse.as_millis() as u32).max(1);
+                // SAFETY: `ev` is a process-lifetime Win32 event handle.
+                unsafe {
+                    let _ = WaitForSingleObject(ev, ms);
+                }
+            } else {
+                std::thread::sleep(coarse);
+            }
+        }
+        if pacer_wake_handle().is_some() && Instant::now() < deadline - margin {
+            return;
         }
     }
+    while Instant::now() < deadline {
+        std::hint::spin_loop();
+    }
+}
 
-    /// Records with `record` into a recycled present list, runs it on
-    /// `present_queue` (waiting for `wait_gen` on GPU if given), and signals
-    /// `present_fence`.
+fn wait_fence_reached(fence: &ID3D12Fence, target: u64, timeout: Duration) -> bool {
+    let until = Instant::now() + timeout;
+    loop {
+        // SAFETY: valid D3D12 fence.
+        let done = unsafe { fence.GetCompletedValue() };
+        if done == u64::MAX {
+            return false;
+        }
+        if fence_reached(done, target) {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_micros(200));
+    }
+}
+
+fn drain_present_retiring(pres_done: u64) {
+    let mut retiring = held(&PRESENT_RETIRING);
+    retiring.retain(|(value, _)| *value > pres_done);
+}
+
+fn clear_present_retiring() {
+    held(&PRESENT_RETIRING).clear();
+}
+
+static PACER_SHOWING: AtomicBool = AtomicBool::new(false);
+
+fn show_on_swap_presenter(
+    host: &Host,
+    swap_chain: &IDXGISwapChain3,
+    pictures: &Arc<Pictures>,
+    window: ([u32; 2], DXGI_FORMAT),
+    shown: Shown,
+    wait_gen: Option<u64>,
+) {
+    let mut presenter = held(&SWAP_PRESENTER);
+    if let Some(sp) = presenter.as_mut() {
+        sp.show_pictures(host, swap_chain, pictures, window, shown, wait_gen);
+    }
+}
+
+fn flush_kept_on_swap_presenter(
+    host: &Host,
+    kept: Vec<(IDXGISwapChain3, Arc<Pictures>, ([u32; 2], DXGI_FORMAT), u64)>,
+) {
+    if kept.is_empty() {
+        return;
+    }
+    let mut presenter = held(&SWAP_PRESENTER);
+    let Some(sp) = presenter.as_mut() else { return };
+    for (swap_chain, pictures, window, gen_value) in kept {
+        sp.show_pictures(host, &swap_chain, &pictures, window, Shown::Kept, Some(gen_value));
+    }
+}
+
+fn wait_all_fences(gen_target: Option<(ID3D12Fence, u64)>) -> bool {
+    let gen_ok = match gen_target {
+        Some((fence, target)) => wait_fence_reached(&fence, target, Duration::from_secs(2)),
+        None => true,
+    };
+    let pres_target = {
+        let presenter = held(&SWAP_PRESENTER);
+        presenter.as_ref().map(|sp| (sp.present_fence.clone(), sp.present_sent))
+    };
+    let pres_ok = match pres_target {
+        Some((fence, target)) => wait_fence_reached(&fence, target, Duration::from_secs(2)),
+        None => true,
+    };
+    gen_ok && pres_ok
+}
+
+fn wait_pacer_show_idle() {
+    while PACER_SHOWING.load(Acquire) {
+        std::thread::sleep(Duration::from_micros(200));
+    }
+}
+
+impl SwapPresenter {
+    /// Records into a recycled present list, waits on `wait_gen` if given, and signals `present_fence`.
     fn run_show(
         &mut self,
         host: &Host,
         wait_gen: Option<u64>,
         record: impl FnOnce(&ID3D12GraphicsCommandList),
     ) -> bool {
-        // SAFETY: our fence.
+        // SAFETY: valid D3D12 fence.
         let finished = unsafe { self.present_fence.GetCompletedValue() };
         if finished == u64::MAX {
             return false;
         }
-        self.present_retiring.retain(|(value, _)| *value > finished);
-        let Some(index) = Self::acquire_list(host, &mut self.present_lists, finished) else {
+        drain_present_retiring(finished);
+        let Some(index) = Presenting::acquire_list(host, &mut self.present_lists, finished) else {
             return false;
         };
         let own = &mut self.present_lists[index];
         let wait = wait_gen.map(|v| (&self.gen_fence, v));
-        // SAFETY: the list's last run has finished; `record` records into
-        // an open list; the list is closed before it runs.
+        // SAFETY: list last submission finished; closed before submit.
         let ran = unsafe {
             (|| -> windows::core::Result<()> {
                 own.allocator.Reset()?;
@@ -1457,37 +1396,19 @@ impl Presenting {
         }
     }
 
-    /// Keeps `thing` alive until the last generation list finishes on `GRAPHICS`.
-    fn retire_gen(&mut self, thing: Box<dyn std::any::Any + Send>) {
-        self.gen_retiring.push((self.gen_sent, thing));
-    }
-
-    /// Keeps `thing` alive until the last present list finishes on `present_queue`.
-    fn retire_present(&mut self, thing: Box<dyn std::any::Any + Send>) {
-        self.present_retiring.push((self.present_sent, thing));
-    }
-
-    /// Takes FSR's context off AMD's swap chain, if it is on it
-    /// (`crate::fsrfg::Context::pause_proxy`).
-    fn pause_fsr_proxy(&self) {
-        if let Some(feature) = &self.feature
-            && let Of::Fsr(context) = &feature.of
-        {
-            context.pause_proxy();
-        }
-    }
-
-    /// Shows one picture from `pictures`: copies/composites into the swap
-    /// chain's current back buffer on `present_queue`, then calls `Present`.
+    /// Blits/composites one picture onto the swap chain's current back buffer and calls `Present`.
     fn show_pictures(
         &mut self,
         host: &Host,
+        swap_chain: &IDXGISwapChain3,
         pictures: &Arc<Pictures>,
         window: ([u32; 2], DXGI_FORMAT),
         shown: Shown,
         wait_gen: Option<u64>,
     ) {
-        // Anti-Lag 2 is told each picture's kind before its present (AMD's SDK for frame generation).
+        if self.swap_chain != *swap_chain {
+            self.swap_chain = swap_chain.clone();
+        }
         crate::antilag::frame_type(matches!(shown, Shown::Generated(_)));
         let source = match shown {
             Shown::Kept => &pictures.kept,
@@ -1500,29 +1421,21 @@ impl Presenting {
         };
         let Ok(back) = back else { return };
         let (size, format) = window;
-        // Copied where it has the window's size, drawn stretched where not.
         let whole = [pictures.made_for.0, pictures.made_for.1] == size
             && !crate::planes::exposure_active()
             && crate::planes::aspect_viewport(size).is_none();
-        // Under AMD's swap chain the planes over the picture (the interface)
-        // are drawn by its present callback over every picture it shows
-        // (`crate::fsrfg::set_interface`), so they go through no
-        // generation: here only the picture.
         let amd_ui = crate::fsrfg::proxy() && running() == Some(Generator::Fsr);
-        // The layer's panel over the picture, if one shows: its buffer.
         let mut panel = None;
         let ran = self.run_show(host, wait_gen, |list| {
             let mut state = D3D12_RESOURCE_STATE_PRESENT;
             let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
                 if *state != next {
-                    // SAFETY: an open list of ours and the swap chain's
-                    // current buffer, in the state the list left it in.
+                    // SAFETY: open list and current back buffer in `*state`.
                     unsafe { list.ResourceBarrier(&[transition(&back, *state, next)]) };
                     *state = next;
                 }
             };
-            // SAFETY: an open list of ours, the swap chain's current buffer
-            // and textures of ours in their states of rest.
+            // SAFETY: open list, back buffer, and textures in rest states.
             unsafe {
                 if whole {
                     to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -1547,11 +1460,8 @@ impl Presenting {
             }
         });
         if ran {
-            // Keep `pictures` (and any overlay upload buffer) alive until `present_queue` finishes reading them.
-            self.retire_present(Box::new((pictures.clone(), panel)));
+            held(&PRESENT_RETIRING).push((self.present_sent, Box::new((pictures.clone(), panel))));
             if amd_ui {
-                // For this Present's callbacks (the real frame and the one
-                // generated before it), with the viewport it was drawn in.
                 crate::fsrfg::set_interface(Some(crate::fsrfg::UiPlanes {
                     planes: pictures.over.clone(),
                     size,
@@ -1565,77 +1475,160 @@ impl Presenting {
 
     fn present(&self) {
         let _zone = mivc_tracy::zone!("frame generation: swap chain Present");
-        // SAFETY: our swap chain, whose current buffer a list on the queue writes.
+        let start = Instant::now();
+        // SAFETY: swap chain whose current back buffer has just been rendered.
         crate::host::presented(unsafe { self.swap_chain.Present(0, crate::host::present_flags()) });
+        let elapsed_us = start.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
+        LAST_PRESENT_US.store(elapsed_us, Release);
         PRESENTED.fetch_add(1, Relaxed);
     }
+}
 
-    /// Finishes a pending frame immediately: drops any remaining generated
-    /// pictures and presents its title picture (`Kept`).
-    fn finish_frame(&mut self, host: &Host, frame: PendingFrame) {
-        let skipped = if frame.started {
-            frame.waiting.iter().filter(|(_, s)| matches!(s, Shown::Generated(_))).count() as u64
-        } else {
-            u64::from(frame.each)
+impl Presenting {
+    fn new(host: &Host, swap_chain: &IDXGISwapChain3, window: ([u32; 2], DXGI_FORMAT)) -> Option<Presenting> {
+        // SAFETY: plain D3D12 fence creation.
+        let gen_fence = unsafe { host.device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE) }.ok()?;
+        let present_fence = unsafe { host.device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE) }.ok()?;
+        *held(&SWAP_PRESENTER) = Some(SwapPresenter {
+            swap_chain: swap_chain.clone(),
+            gen_fence: gen_fence.clone(),
+            present_fence: present_fence.clone(),
+            present_sent: 0,
+            present_lists: Vec::new(),
+        });
+        LAST_PRESENT_US.store(0, Relaxed);
+        Some(Presenting {
+            swap_chain: swap_chain.clone(),
+            window,
+            gen_fence,
+            gen_sent: 0,
+            gen_lists: Vec::new(),
+            gen_retiring: Vec::new(),
+            present_fence,
+            pictures_pool: Vec::new(),
+            feature: None,
+            refused: None,
+            proxy_rect: None,
+            frames: VecDeque::new(),
+            last: None,
+            gpu_interval: Duration::from_micros(33_333),
+            last_gpu_ready: None,
+            earlier: None,
+            anew: true,
+            step: Duration::from_micros(33_333),
+            failures: 0,
+        })
+    }
+
+    fn reclaim(&mut self) {
+        // SAFETY: valid D3D12 fences.
+        let gen_done = unsafe { self.gen_fence.GetCompletedValue() };
+        self.gen_retiring.retain(|(value, _)| *value > gen_done);
+        let pres_done = unsafe { self.present_fence.GetCompletedValue() };
+        drain_present_retiring(pres_done);
+    }
+
+    /// Acquires a recycled or new DIRECT command list whose last submission is `<= finished`.
+    fn acquire_list(host: &Host, lists: &mut Vec<OwnList>, finished: u64) -> Option<usize> {
+        if let Some(i) = lists.iter().position(|l| l.sent <= finished) {
+            return Some(i);
+        }
+        // SAFETY: plain D3D12 command allocator/list creation.
+        let made = unsafe {
+            (|| -> windows::core::Result<OwnList> {
+                let allocator: ID3D12CommandAllocator = host.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
+                let list: ID3D12GraphicsCommandList =
+                    host.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)?;
+                list.Close()?;
+                Ok(OwnList { allocator, list, sent: 0 })
+            })()
         };
-        if skipped != 0 {
-            DROPPED.fetch_add(skipped, Relaxed);
-        }
-        let needs_kept = !frame.started || frame.waiting.iter().any(|(_, s)| *s == Shown::Kept);
-        if needs_kept {
-            LATE.fetch_add(1, Relaxed);
-            self.show_pictures(host, &frame.pictures, frame.window, Shown::Kept, Some(frame.gen_value));
+        match made {
+            Ok(list) => {
+                lists.push(list);
+                Some(lists.len() - 1)
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "frame generation: no host list");
+                None
+            }
         }
     }
 
-    /// Drains every pending frame in order (used when switching off FG or
-    /// falling back to a plain present).
-    fn flush_all(&mut self, host: &Host) {
-        let frames = std::mem::take(&mut self.frames);
-        for frame in frames {
-            self.finish_frame(host, frame);
+    /// Records into a recycled generation list, submits on `GRAPHICS`, and signals `gen_fence`.
+    fn run_gen(&mut self, host: &Host, record: impl FnOnce(&ID3D12GraphicsCommandList)) -> bool {
+        // SAFETY: valid D3D12 fence.
+        let finished = unsafe { self.gen_fence.GetCompletedValue() };
+        if finished == u64::MAX {
+            return false;
         }
-        WAITING.notify_all();
+        self.gen_retiring.retain(|(value, _)| *value > finished);
+        let Some(index) = Self::acquire_list(host, &mut self.gen_lists, finished) else {
+            return false;
+        };
+        let own = &mut self.gen_lists[index];
+        // SAFETY: list last submission completed; closed before submit.
+        let ran = unsafe {
+            (|| -> windows::core::Result<()> {
+                own.allocator.Reset()?;
+                own.list.Reset(&own.allocator, None)?;
+                record(&own.list);
+                own.list.Close()?;
+                host.run_own(&own.list, &self.gen_fence, self.gen_sent + 1)
+            })()
+        };
+        match ran {
+            Ok(()) => {
+                self.gen_sent += 1;
+                own.sent = self.gen_sent;
+                true
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "frame generation: a generation list did not run");
+                false
+            }
+        }
     }
 
-    /// Waits until both `gen_fence` and `present_fence` have finished all
-    /// submitted lists (bounded to 2 s). Returns `true` only when both fences
-    /// actually reached their sent values (`false` on timeout or `u64::MAX`
-    /// device removal).
-    fn wait(&self) -> bool {
-        let until = Instant::now() + Duration::from_secs(2);
-        loop {
-            // SAFETY: our fences.
-            let gen_done = unsafe { self.gen_fence.GetCompletedValue() };
-            let pres_done = unsafe { self.present_fence.GetCompletedValue() };
-            if gen_done == u64::MAX || pres_done == u64::MAX {
-                return false;
-            }
-            if fence_reached(gen_done, self.gen_sent) && fence_reached(pres_done, self.present_sent) {
-                return true;
-            }
-            if Instant::now() >= until {
-                return false;
-            }
-            std::thread::sleep(Duration::from_micros(200));
+    fn retire_gen(&mut self, thing: Box<dyn std::any::Any + Send>) {
+        self.gen_retiring.push((self.gen_sent, thing));
+    }
+
+    fn pause_fsr_proxy(&self) {
+        if let Some(feature) = &self.feature
+            && let Of::Fsr(context) = &feature.of
+        {
+            context.pause_proxy();
         }
     }
 
-    /// True if either FG fence reports D3D12 device removal (`u64::MAX`).
     fn device_removed(&self) -> bool {
-        // SAFETY: reading fence completion values.
+        // SAFETY: valid D3D12 fences.
         unsafe { self.gen_fence.GetCompletedValue() == u64::MAX || self.present_fence.GetCompletedValue() == u64::MAX }
     }
 
-    /// Returns an idle `Pictures` slot matching `(size, format, count, over)`
-    /// from the ring pool, or allocates a new slot if all existing ones are
-    /// still in flight on `GRAPHICS`, in `frames`, or on `present_queue`.
-    ///
-    /// Concurrency invariant: every `Arc<Pictures>` clone (`pictures_pool`,
-    /// `frames`, `gen_retiring`, `present_retiring`, and local clones inside
-    /// `present()` / `pacer()`) is created, held, and dropped strictly while
-    /// holding the `PRESENTING` mutex (no clone crosses a lock release), so
-    /// `Arc::strong_count(p) == 1` cannot change outside `PRESENTING`.
+    /// Drains queued frames, drops unshown generated pictures, and returns remaining `Kept` frames.
+    fn take_kept_frames(&mut self) -> Vec<(IDXGISwapChain3, Arc<Pictures>, ([u32; 2], DXGI_FORMAT), u64)> {
+        let mut kept = Vec::new();
+        while let Some(frame) = self.frames.pop_front() {
+            let skipped = if frame.started {
+                frame.waiting.iter().filter(|(_, s)| matches!(s, Shown::Generated(_))).count() as u64
+            } else {
+                u64::from(frame.each)
+            };
+            if skipped != 0 {
+                DROPPED.fetch_add(skipped, Relaxed);
+            }
+            let needs_kept = !frame.started || frame.waiting.iter().any(|(_, s)| *s == Shown::Kept);
+            if needs_kept {
+                LATE.fetch_add(1, Relaxed);
+                kept.push((frame.swap_chain, frame.pictures, frame.window, frame.gen_value));
+            }
+        }
+        kept
+    }
+
+    /// Returns an idle `Pictures` slot (`Arc::strong_count == 1` under `PRESENTING`) or allocates one.
     fn pictures_for(&mut self, size: [u32; 2], format: DXGI_FORMAT, count: usize, over: &[Over]) -> Option<Arc<Pictures>> {
         self.reclaim();
         let key = (size[0], size[1], format.0);
@@ -1915,11 +1908,7 @@ fn a_failed_evaluation_names_its_result() {
 /// and the format it is read in.
 pub(crate) type Over<'a> = (&'a crate::resource::HostTexture, DXGI_FORMAT);
 
-/// `generator` goes off at the title's next present ([`switch`]) and stays
-/// off: what failed would fail again.
-///
-/// `to_try` gives what the player can do about it, if anything; it is asked
-/// only where this is the call that gives the generator up.
+/// Disables `generator` for the rest of the run after repeated evaluation failures.
 fn give_up(
     generator: Generator,
     why: std::fmt::Arguments,
@@ -1935,9 +1924,7 @@ fn give_up(
     }
 }
 
-/// The line that says `generator` is given up for the run: why, what
-/// follows (`named`: a generator was asked for by name, so no other takes
-/// over) and, on a line of its own, what to try.
+/// Formats the permanent fallback diagnostic message for `generator`.
 fn give_up_line(generator: Generator, why: &str, named: bool, to_try: Option<&str>) -> String {
     let after = if named {
         "the title's frames are presented as they are"
@@ -1963,11 +1950,7 @@ fn failures_in_a_row(why: &str) -> String {
     format!("{FAILURES_TO_GIVE_UP} generations failed in a row, the last: {why}")
 }
 
-/// What a player can try once `generator` is given up after failed
-/// generations: for DLSS, whose failures are NGX's refusals, another model
-/// or another generator. `folder_named` is as for [`models_place`];
-/// `dlssg_version` gives what is said of the model's version
-/// ([`dlssg_version`]), and is asked only for DLSS.
+/// Returns troubleshooting advice when DLSS FG is disabled after repeated failures.
 fn to_try(
     generator: Generator,
     folder_named: bool,
@@ -2097,35 +2080,41 @@ fn forget_inputs() {
     *held(&COPIES) = None;
 }
 
-/// Takes up `wanted`, the generator and count asked for, at this present
-/// of the title's where they are not the ones in use (the module's comment
-/// says what each change does); the count in use after.
-fn switch(
-    presenting: &mut Option<Presenting>,
+/// Applies `wanted` generator and count at a title present, flushing or initializing state.
+fn switch<'a>(
+    mut presenting: MutexGuard<'a, Option<Presenting>>,
     host: &Host,
     swap_chain: &IDXGISwapChain3,
     window: ([u32; 2], DXGI_FORMAT),
     (generator, wanted): (Generator, u32),
-) -> u32 {
+) -> Option<(u32, MutexGuard<'a, Option<Presenting>>)> {
     let current = generated_each();
     if wanted == current && (wanted == 0 || running() == Some(generator)) {
-        return current;
+        return (wanted != 0).then_some((current, presenting));
     }
     if wanted == 0 {
-        if let Some(mut p) = presenting.take() {
-            // The last frame's own picture before the caller presents this
-            // one; then nothing of ours runs when all of it is released.
-            p.flush_all(host);
+        let (kept, gen_target) = if let Some(mut p) = presenting.take() {
             p.pause_fsr_proxy();
-            p.wait();
-        }
+            (p.take_kept_frames(), Some((p.gen_fence.clone(), p.gen_sent)))
+        } else {
+            (Vec::new(), None)
+        };
+        drop(presenting);
+        wake_pacer();
+        WAITING.notify_all();
+        wait_pacer_show_idle();
+        flush_kept_on_swap_presenter(host, kept);
+        let _ = wait_all_fences(gen_target);
+        *held(&SWAP_PRESENTER) = None;
+        clear_present_retiring();
+        LAST_PRESENT_US.store(0, Relaxed);
         forget_inputs();
         GENERATED_EACH.store(0, Relaxed);
         RUNNING.store(0, Relaxed);
         tracing::info!("frame generation: off; the title's frames are presented as they are");
-        return 0;
+        return None;
     }
-    match presenting {
+    match presenting.as_mut() {
         Some(p) => {
             if crate::fsrfg::proxy() {
                 p.pause_fsr_proxy();
@@ -2135,11 +2124,10 @@ fn switch(
             p.failures = 0;
         }
         None => {
-            // Of frames before it was on, and maybe of one long before.
             forget_inputs();
             let Some(made) = Presenting::new(host, swap_chain, window) else {
                 give_up(generator, format_args!("no fence"), || None);
-                return 0;
+                return None;
             };
             *presenting = Some(made);
             static PACER: Once = Once::new();
@@ -2157,15 +2145,36 @@ fn switch(
         generator.name(),
         wanted + 1
     );
-    wanted
+    Some((wanted, presenting))
 }
 
-/// The title presents `shown` (a title texture's host copy of `size`)
-/// with the planes `over` it, in a window of `window`; `format` is the
-/// swap chain's, which fits `shown`. True: its picture is shown by us,
-/// after the frames generated before it. False: the caller presents it as
-/// it always did (`plain`: it has to, the frame is read back at once), and
-/// nothing of ours waits to be shown.
+fn flush_and_step_aside(
+    mut presenting: MutexGuard<'_, Option<Presenting>>,
+    host: &Host,
+    counter: &AtomicU64,
+    amd_path: bool,
+) -> bool {
+    let (kept, gen_target) = if let Some(p) = presenting.as_mut() {
+        if amd_path {
+            p.pause_fsr_proxy();
+        }
+        p.anew = true;
+        p.earlier = None;
+        (p.take_kept_frames(), Some((p.gen_fence.clone(), p.gen_sent)))
+    } else {
+        (Vec::new(), None)
+    };
+    drop(presenting);
+    wake_pacer();
+    WAITING.notify_all();
+    wait_pacer_show_idle();
+    flush_kept_on_swap_presenter(host, kept);
+    let _ = wait_all_fences(gen_target);
+    counter.fetch_add(1, Relaxed);
+    false
+}
+
+/// Presents `shown` with `over` planes, queuing generated frames when FG is active.
 pub(crate) fn present(
     host: &Host,
     swap_chain: &IDXGISwapChain3,
@@ -2176,34 +2185,24 @@ pub(crate) fn present(
     format: DXGI_FORMAT,
     plain: bool,
 ) -> bool {
-    // The frame's colour without the interface: this present's texture joins the
-    // ring of textures the title presents, and the first copy submitted for it
-    // since its last present, if any, is it (`crate::hudless`). Consumed
-    // here whether or not this frame is generated: a copy of an earlier
-    // frame's composite is never taken for a later one's.
     let hudless = crate::hudless::presented(&shown.texture);
     if crate::xefg::presents() {
-        // Intel's swap chain generates (`crate::xefg`): one generator at a time.
         let _ = hudless;
         return false;
     }
     let target = wanted();
     if target.1 == 0 && generated_each() == 0 {
-        // Off, and nothing of ours is left.
         return false;
     }
-    // The title's frame is rendered: Anti-Lag 2's end-of-frame mark (AMD's SDK for frame generation).
     if generated_each() != 0 {
         crate::antilag::end_of_rendering();
     }
-    let mut presenting = held(&PRESENTING);
+    let presenting = held(&PRESENTING);
     let _zone = mivc_tracy::zone!("frame generation: present");
-    let each = switch(&mut presenting, host, swap_chain, (window, format), target);
-    if each == 0 {
+    let Some((each, mut presenting)) = switch(presenting, host, swap_chain, (window, format), target) else {
         return false;
-    }
+    };
     let generator = target.0;
-    // FSR under AMD's swap chain: it generates and paces at our Present.
     let amd_path = generator == Generator::Fsr && crate::fsrfg::proxy();
     let Some(p) = presenting.as_mut() else { return false };
     if p.swap_chain != *swap_chain {
@@ -2214,17 +2213,9 @@ pub(crate) fn present(
         p.last_gpu_ready = None;
         p.anew = true;
         p.earlier = None;
+        wake_pacer();
         WAITING.notify_all();
         return false;
-    }
-    // Cap queued title frames at 3 without blocking the title thread: if CPU
-    // runs 3 frames ahead (or a fence stalls), flush the oldest frame right
-    // away so `present()` can never stall behind `pacer()`.
-    while p.frames.len() >= 3 {
-        if let Some(oldest) = p.frames.pop_front() {
-            p.finish_frame(host, oldest);
-            WAITING.notify_all();
-        }
     }
     p.window = (window, format);
     TITLE_FRAMES.fetch_add(1, Relaxed);
@@ -2233,22 +2224,12 @@ pub(crate) fn present(
         p.step = now.duration_since(last);
     }
     let inputs = held(&SUBMITTED).take();
-    // Why this frame is presented as it is, if it is.
-    let aside = |p: &mut Presenting, counter: &AtomicU64| {
-        if amd_path {
-            p.pause_fsr_proxy();
-        }
-        p.flush_all(host);
-        p.wait();
-        counter.fetch_add(1, Relaxed);
-        p.anew = true;
-        p.earlier = None;
-        false
-    };
     if plain {
-        return aside(p, &STEPPED_ASIDE);
+        return flush_and_step_aside(presenting, host, &STEPPED_ASIDE, amd_path);
     }
-    let Some(inputs) = inputs else { return aside(p, &NO_INPUTS) };
+    let Some(inputs) = inputs else {
+        return flush_and_step_aside(presenting, host, &NO_INPUTS, amd_path);
+    };
     let Some(view) = inputs.camera.as_ref().and_then(|camera| View::of(camera, &inputs)) else {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
@@ -2261,7 +2242,7 @@ pub(crate) fn present(
                  are presented as they are (said once; counted)"
             );
         }
-        return aside(p, &NO_CAMERA);
+        return flush_and_step_aside(presenting, host, &NO_CAMERA, amd_path);
     };
     {
         static SAID: AtomicBool = AtomicBool::new(false);
@@ -2297,7 +2278,7 @@ pub(crate) fn present(
         },
     };
     if p.refused == Some(wanted) {
-        return aside(p, failed);
+        return flush_and_step_aside(presenting, host, failed, amd_path);
     }
     let finished = if amd_path { crate::fsrfg::finish_interface() } else { Ok(()) };
     if let Err(result) = finished {
@@ -2306,9 +2287,8 @@ pub(crate) fn present(
             format_args!("AMD's swap chain could not finish the frame before (FidelityFX {result})"),
             || None,
         );
-        return aside(p, failed);
+        return flush_and_step_aside(presenting, host, failed, amd_path);
     }
-    // AMD's swap chain makes its own generated pictures.
     let count = if amd_path { 0 } else { each as usize };
     let Some(pictures) = p.pictures_for(size, format, count, over) else {
         give_up(
@@ -2316,7 +2296,7 @@ pub(crate) fn present(
             format_args!("no textures for the generated frames"),
             || None,
         );
-        return aside(p, failed);
+        return flush_and_step_aside(presenting, host, failed, amd_path);
     };
     let mut feature = p.feature.clone().filter(|f| f.made_for == wanted);
     if amd_path && feature.is_none() {
@@ -2326,24 +2306,17 @@ pub(crate) fn present(
     let reset = p.anew || inputs.reset || p.earlier.is_none() || proxy_rect_changed || (amd_path && feature.is_none());
     let earlier = p.earlier.unwrap_or(view);
     let mut made = None;
-    // Why the generation failed, if it did.
     let mut failure: Option<String> = None;
-    let swap_chain = p.swap_chain.as_raw();
+    let raw_swap_chain = p.swap_chain.as_raw();
     let frame_ms = p.step.as_secs_f32() * 1000.0;
-    // The colour without the interface is only wanted where the interface is no
-    // plane of the present ([`crate::hudless`]).
-    // Not under AMD's swap chain, which reads it at Present, after this
-    // copy may be written again.
+    // Hudless copy is only needed when overlays are empty and not on AMD's proxy path.
     let hudless = if over.is_empty() && !amd_path { hudless } else { None };
     let ran = p.run_gen(host, |list| {
         if feature.is_none() {
             made = Some(make_feature(list, wanted).map(Arc::new));
             feature = made.clone().flatten();
         }
-        // SAFETY: an open list of ours; the title's textures, read where
-        // the layouts they have hold a copy's read or bracketed to where
-        // one does (`crate::barriers::bracket`); our pictures and copies in
-        // their states of rest, which they are left in.
+        // SAFETY: open list; title textures are bracketed for copy-source and our resources stay in rest state.
         unsafe {
             let (mut read, mut unread) = crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_SOURCE);
             for plane in over {
@@ -2405,10 +2378,7 @@ pub(crate) fn present(
                         }
                     }
                     Of::Fsr(context) => {
-                        // DittoSR's generation ignores the picture without the
-                        // interface its configuration names, and moves all it is
-                        // given: it is given that picture, and the interface is
-                        // put back over its frame, unmoved ([`crate::mvfg::interface`]).
+                        // DittoSR writes the full image, so feed hudless and re-overlay UI via `mvfg::interface`.
                         let bare = hudless.as_ref().filter(|h| {
                             context.library() == crate::ffx::Library::Ditto && crate::mvfg::interface_ready() && {
                                 let (a, b) = (h.GetDesc(), pictures.kept.GetDesc());
@@ -2417,7 +2387,7 @@ pub(crate) fn present(
                         });
                         let [right, up, forward, position] = view.axes();
                         let frame = crate::fsrfg::Frame {
-                            swap_chain,
+                            swap_chain: raw_swap_chain,
                             depth: &inputs.copies.depth,
                             vectors: &inputs.copies.vectors,
                             picture: bare.unwrap_or(&pictures.kept),
@@ -2511,13 +2481,12 @@ pub(crate) fn present(
         None => {}
     }
     if !ran {
-        // Nothing of ours ran: the caller's copy shows the frame.
         give_up(
             generator,
             format_args!("a list of ours did not run"),
             || None,
         );
-        return aside(p, failed);
+        return flush_and_step_aside(presenting, host, failed, amd_path);
     }
     if feature.is_none() || failure.is_some() {
         if let Some(why) = failure {
@@ -2543,17 +2512,20 @@ pub(crate) fn present(
                 );
             }
         }
-        // Under AMD's swap chain the context is taken off it and the caller
-        // presents the frame as it is.
         if amd_path {
-            return aside(p, failed);
+            return flush_and_step_aside(presenting, host, failed, amd_path);
         }
         failed.fetch_add(1, Relaxed);
-        // Flush earlier frames, then show this frame's own picture on present_queue.
-        p.flush_all(host);
+        let kept = p.take_kept_frames();
+        let win = p.window;
         p.anew = true;
         p.earlier = None;
-        p.show_pictures(host, &pictures, p.window, Shown::Kept, Some(gen_value));
+        drop(presenting);
+        wake_pacer();
+        WAITING.notify_all();
+        wait_pacer_show_idle();
+        flush_kept_on_swap_presenter(host, kept);
+        show_on_swap_presenter(host, swap_chain, &pictures, win, Shown::Kept, Some(gen_value));
         return true;
     }
     p.failures = 0;
@@ -2561,22 +2533,35 @@ pub(crate) fn present(
     p.earlier = Some(view);
     RESETS.fetch_add(u64::from(reset), Relaxed);
     GENERATED[generator.index()].fetch_add(u64::from(each), Relaxed);
-    // Under AMD's swap chain (`crate::fsrfg::proxy`) FSR's frame is
-    // generated and shown by it, paced by its own thread: the title's own
-    // picture is presented now and nothing waits for the pacer.
     if amd_path {
         if proxy_rect_changed {
             tracing::info!(source = ?size, back_buffer = ?display_size, ?rect, "FSR frame generation: AMD's swap chain input geometry");
         }
         p.proxy_rect = Some(rect);
-        p.show_pictures(host, &pictures, p.window, Shown::Kept, Some(gen_value));
+        let win = p.window;
+        drop(presenting);
+        show_on_swap_presenter(host, swap_chain, &pictures, win, Shown::Kept, Some(gen_value));
         return true;
     }
-    // Hand the generated frame to `pacer`: as soon as `gen_fence` reaches
-    // `gen_value`, `pacer` immediately shows `Generated(0)` on `present_queue`,
-    // then spaces `Generated(1..each)` and `Kept` evenly across the measured
-    // GPU-to-GPU frame interval.
+    let mut evicted = Vec::new();
+    while p.frames.len() >= MAX_QUEUED_FRAMES {
+        if let Some(oldest) = p.frames.pop_front() {
+            let skipped = if oldest.started {
+                oldest.waiting.iter().filter(|(_, s)| matches!(s, Shown::Generated(_))).count() as u64
+            } else {
+                u64::from(oldest.each)
+            };
+            if skipped != 0 {
+                DROPPED.fetch_add(skipped, Relaxed);
+            }
+            if !oldest.started || oldest.waiting.iter().any(|(_, s)| *s == Shown::Kept) {
+                LATE.fetch_add(1, Relaxed);
+                evicted.push((oldest.swap_chain, oldest.pictures, oldest.window, oldest.gen_value));
+            }
+        }
+    }
     p.frames.push_back(PendingFrame {
+        swap_chain: swap_chain.clone(),
         pictures,
         window: p.window,
         gen_value,
@@ -2585,54 +2570,74 @@ pub(crate) fn present(
         waiting: VecDeque::new(),
     });
     drop(presenting);
+    wake_pacer();
     WAITING.notify_all();
+    flush_kept_on_swap_presenter(host, evicted);
     true
 }
 
-/// The swap chain's buffers are about to be made again: nothing of ours
-/// waits to be shown, and no list of ours that names a buffer still runs.
-/// Returns `true` only if both FG fences actually drained.
+/// Drains queued FG work before swap-chain buffer resize; returns `true` iff both fences drained.
 pub(crate) fn before_resize() -> bool {
-    let mut presenting = held(&PRESENTING);
-    let Some(p) = presenting.as_mut() else { return true };
-    for frame in p.frames.drain(..) {
-        let skipped = if frame.started {
-            frame.waiting.iter().filter(|(_, s)| matches!(s, Shown::Generated(_))).count() as u64
-        } else {
-            u64::from(frame.each)
+    let (gen_target, dropped) = {
+        let mut presenting = held(&PRESENTING);
+        let Some(p) = presenting.as_mut() else {
+            drop(presenting);
+            wake_pacer();
+            WAITING.notify_all();
+            wait_pacer_show_idle();
+            return wait_all_fences(None);
         };
-        if skipped != 0 {
-            DROPPED.fetch_add(skipped, Relaxed);
+        let mut dropped = 0u64;
+        for frame in p.frames.drain(..) {
+            dropped += if frame.started {
+                frame.waiting.iter().filter(|(_, s)| matches!(s, Shown::Generated(_))).count() as u64
+            } else {
+                u64::from(frame.each)
+            };
         }
+        p.last_gpu_ready = None;
+        p.pause_fsr_proxy();
+        p.anew = true;
+        p.earlier = None;
+        (Some((p.gen_fence.clone(), p.gen_sent)), dropped)
+    };
+    if dropped != 0 {
+        DROPPED.fetch_add(dropped, Relaxed);
     }
-    p.last_gpu_ready = None;
-    p.pause_fsr_proxy();
-    p.anew = true;
-    p.earlier = None;
-    let drained = p.wait();
+    wake_pacer();
     WAITING.notify_all();
-    drained
+    wait_pacer_show_idle();
+    wait_all_fences(gen_target)
 }
 
-/// True iff `completed` has reached `target` and is not D3D12's device-removed
-/// sentinel (`u64::MAX`).
+/// True iff `completed` has reached `target` and is not D3D12's device-removed sentinel (`u64::MAX`).
 fn fence_reached(completed: u64, target: u64) -> bool {
     completed != u64::MAX && completed >= target
 }
 
-/// Smooths a newly measured GPU-to-GPU frame step into `current` (75/25 EMA).
+/// Smooths GPU-to-GPU step with upward hitch damping (single spikes won't stretch pacing).
 fn smooth_gpu_interval(current: Duration, last_ready: Option<Instant>, now: Instant) -> Duration {
     match last_ready {
         None => current,
         Some(prev) => {
             let step = clamp_step(now.saturating_duration_since(prev));
-            (current * 3 + step) / 4
+            if step > current {
+                let capped_up = step.min(current * 3 / 2);
+                (current * 7 + capped_up) / 8
+            } else {
+                (current * 3 + step) / 4
+            }
         }
     }
 }
 
-/// Builds the evenly spaced schedule for the pictures following `Generated(0)`:
-/// `Generated(1..each)` and finally `Kept`, spaced by `gpu_interval / (each + 1)`.
+/// Returns true when non-tearing `Present` blocked long enough that emitting generated frames would stall gameplay.
+fn should_skip_generated_for_backpressure(last_present_us: u64) -> bool {
+    !crate::host::present_flags().0.eq(&DXGI_PRESENT_ALLOW_TEARING.0)
+        && last_present_us >= BACKPRESSURE_PRESENT_US
+}
+
+/// Builds `Generated(1..each)` + `Kept` schedule spaced by `gpu_interval / (each + 1)`.
 fn build_frame_schedule(shown_at: Instant, gpu_interval: Duration, each: u32) -> VecDeque<(Instant, Shown)> {
     let step = gpu_interval / (each.max(1) + 1);
     let mut waiting = VecDeque::with_capacity(each as usize);
@@ -2656,16 +2661,13 @@ fn anchor_wait_cap(interval: Duration, each: u32) -> Duration {
     slot.saturating_sub(margin)
 }
 
-/// The thread that shows generated frames on `present_queue` anchored to true
-/// GPU completion (`gen_fence`), spacing `Generated(0)`, `Generated(1..each)`,
-/// and `Kept` evenly across the measured GPU-to-GPU frame interval.
+/// Dedicated pacer thread: never holds `PRESENTING` across fence waits, timer waits, or `Present()`.
 fn pacer() {
     crate::host::frame_thread();
     crate::host::raise_critical_thread_priority();
     let Some(host) = crate::host::host() else { return };
-    // Auto-reset Win32 event for low-latency wake when `gen_fence` completes.
-    // SAFETY: plain Win32 event creation.
-    let wake_event = unsafe { CreateEventW(None, false, false, None) }.ok();
+    // SAFETY: plain auto-reset Win32 event.
+    let gen_event = unsafe { CreateEventW(None, false, false, None) }.ok();
     let mut presenting = held(&PRESENTING);
     loop {
         let Some(p) = presenting.as_mut() else {
@@ -2676,12 +2678,11 @@ fn pacer() {
             presenting = WAITING.wait(presenting).unwrap_or_else(|e| e.into_inner());
             continue;
         };
-        // Case 1: front frame is waiting for `GRAPHICS` (`gen_fence`) to finish
-        // rendering the title frame and running FG evaluation.
         if !front.started {
             let gen_value = front.gen_value;
-            // SAFETY: reading fence completion value.
-            let completed = unsafe { p.gen_fence.GetCompletedValue() };
+            let fence = p.gen_fence.clone();
+            // SAFETY: valid D3D12 fence.
+            let completed = unsafe { fence.GetCompletedValue() };
             if completed == u64::MAX {
                 p.frames.clear();
                 p.last_gpu_ready = None;
@@ -2689,11 +2690,9 @@ fn pacer() {
                 continue;
             }
             if completed < gen_value {
-                let fence = p.gen_fence.clone();
                 drop(presenting);
-                if let Some(ev) = wake_event {
-                    // SAFETY: `fence` and `ev` are valid; bounded 2 ms wait so
-                    // resize/shutdown wakes promptly.
+                if let Some(ev) = gen_event {
+                    // SAFETY: `fence` and `ev` are valid; bounded 2 ms wait.
                     unsafe {
                         if fence.SetEventOnCompletion(gen_value, ev).is_ok() {
                             let _ = WaitForSingleObject(ev, 2);
@@ -2707,35 +2706,44 @@ fn pacer() {
                 presenting = held(&PRESENTING);
                 continue;
             }
-            // GPU just finished generating `front`: update true GPU-to-GPU interval,
-            // anchor remaining pictures to `gpu_now` (before `show_pictures` CPU time
-            // so `into_gen` and `into_kept` stay symmetric), and show `Generated(0)`
-            // immediately on `present_queue`.
             let gpu_now = Instant::now();
             p.gpu_interval = smooth_gpu_interval(p.gpu_interval, p.last_gpu_ready.replace(gpu_now), gpu_now);
+            let interval = p.gpu_interval;
+            if should_skip_generated_for_backpressure(LAST_PRESENT_US.load(Acquire)) {
+                let done = p.frames.pop_front().unwrap();
+                DROPPED.fetch_add(u64::from(done.each), Relaxed);
+                WAITING.notify_all();
+                PACER_SHOWING.store(true, Release);
+                drop(presenting);
+                show_on_swap_presenter(host, &done.swap_chain, &done.pictures, done.window, Shown::Kept, Some(done.gen_value));
+                PACER_SHOWING.store(false, Release);
+                presenting = held(&PRESENTING);
+                continue;
+            }
+            let swap_chain = front.swap_chain.clone();
             let pictures = front.pictures.clone();
             let window = front.window;
             let each = front.each;
-            p.show_pictures(host, &pictures, window, Shown::Generated(0), Some(gen_value));
-            let schedule = build_frame_schedule(gpu_now, p.gpu_interval, each);
+            let schedule = build_frame_schedule(gpu_now, interval, each);
             if let Some(front_mut) = p.frames.front_mut() {
                 front_mut.started = true;
                 front_mut.waiting = schedule;
             }
+            PACER_SHOWING.store(true, Release);
+            drop(presenting);
+            show_on_swap_presenter(host, &swap_chain, &pictures, window, Shown::Generated(0), Some(gen_value));
+            PACER_SHOWING.store(false, Release);
+            presenting = held(&PRESENTING);
             continue;
         }
 
-        // Case 2: `Generated(0)` of `front` has been shown; pace remaining
-        // `Generated(1..each)` and `Kept`.
         if front.waiting.is_empty() {
             p.frames.pop_front();
             WAITING.notify_all();
             continue;
         }
-        // If the NEXT queued frame already finished on GPU, flush `front`'s
-        // `Kept` immediately so Frame N+1 is never delayed behind a slow timer.
         if let Some(next) = p.frames.get(1) {
-            // SAFETY: reading fence completion value.
+            // SAFETY: valid D3D12 fence.
             let gen_done = unsafe { p.gen_fence.GetCompletedValue() };
             if gen_done == u64::MAX {
                 p.frames.clear();
@@ -2745,8 +2753,27 @@ fn pacer() {
             }
             if fence_reached(gen_done, next.gen_value) {
                 if let Some(done) = p.frames.pop_front() {
-                    p.finish_frame(host, done);
+                    let skipped = done.waiting.iter().filter(|(_, s)| matches!(s, Shown::Generated(_))).count() as u64;
+                    if skipped != 0 {
+                        DROPPED.fetch_add(skipped, Relaxed);
+                    }
+                    let needs_kept = done.waiting.iter().any(|(_, s)| *s == Shown::Kept);
                     WAITING.notify_all();
+                    if needs_kept {
+                        LATE.fetch_add(1, Relaxed);
+                        PACER_SHOWING.store(true, Release);
+                        drop(presenting);
+                        show_on_swap_presenter(
+                            host,
+                            &done.swap_chain,
+                            &done.pictures,
+                            done.window,
+                            Shown::Kept,
+                            Some(done.gen_value),
+                        );
+                        PACER_SHOWING.store(false, Release);
+                        presenting = held(&PRESENTING);
+                    }
                 }
                 continue;
             }
@@ -2754,21 +2781,12 @@ fn pacer() {
         let due = front.waiting.front().unwrap().0;
         let now = Instant::now();
         if due > now {
-            let remaining = due - now;
-            if remaining > Duration::from_millis(2) {
-                let wait = (remaining - Duration::from_micros(1500)).min(Duration::from_millis(2));
-                presenting = WAITING.wait_timeout(presenting, wait).unwrap_or_else(|e| e.into_inner()).0;
-            } else {
-                // High-precision final wait (strictly bounded <= 2 ms) without holding PRESENTING lock.
-                let deadline = due.min(now + Duration::from_millis(2));
-                drop(presenting);
-                while Instant::now() < deadline {
-                    std::thread::yield_now();
-                }
-                presenting = held(&PRESENTING);
-            }
+            drop(presenting);
+            wait_until_or_wake(due);
+            presenting = held(&PRESENTING);
             continue;
         }
+        let swap_chain = front.swap_chain.clone();
         let pictures = front.pictures.clone();
         let window = front.window;
         let gen_value = front.gen_value;
@@ -2777,18 +2795,21 @@ fn pacer() {
             if skipped != 0 {
                 DROPPED.fetch_add(skipped, Relaxed);
             }
-            let _zone = mivc_tracy::zone!("frame generation: show a waiting picture");
-            p.show_pictures(host, &pictures, window, shown, Some(gen_value));
             if p.frames.front().is_some_and(|f| f.waiting.is_empty()) {
                 p.frames.pop_front();
                 WAITING.notify_all();
             }
+            PACER_SHOWING.store(true, Release);
+            drop(presenting);
+            let _zone = mivc_tracy::zone!("frame generation: show a waiting picture");
+            show_on_swap_presenter(host, &swap_chain, &pictures, window, shown, Some(gen_value));
+            PACER_SHOWING.store(false, Release);
+            presenting = held(&PRESENTING);
         }
     }
 }
 
-/// The report's line (diagnostics builds): what was counted since the last;
-/// none for a stretch it was off all through.
+/// Reports diagnostics-build frame generation counters.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn report(frames: f64) {
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
@@ -2841,9 +2862,7 @@ pub(crate) fn report(frames: f64) {
 }
 
 
-/// The frames asked to be generated to each of the title's (0 off, up to
-/// five), for Streamline's frame generation (`crate::slfg`), which says
-/// itself what the card gives.
+/// Frame generation count asked per title frame for Streamline (`crate::slfg`).
 pub(crate) fn asked_count() -> u32 {
     asked()
 }
@@ -3020,7 +3039,10 @@ impl ForStreamline {
 
 #[cfg(test)]
 mod pacing_tests {
-    use super::{Duration, Instant, Shown, anchor_wait_cap, build_frame_schedule, clamp_step, fence_reached, smooth_gpu_interval};
+    use super::{
+        BACKPRESSURE_PRESENT_US, Duration, Instant, Shown, anchor_wait_cap, build_frame_schedule, clamp_step,
+        fence_reached, should_skip_generated_for_backpressure, smooth_gpu_interval,
+    };
 
     #[test]
     fn fence_reached_rejects_device_removed_sentinel() {
@@ -3095,5 +3117,21 @@ mod pacing_tests {
         assert_eq!(anchor_wait_cap(Duration::from_millis(34), 1), Duration::from_millis(16));
         // At 4x (each=3), cap stays below 1/4 interval so 4x never overflows the next present.
         assert_eq!(anchor_wait_cap(Duration::from_millis(64), 3), Duration::from_millis(15));
+    }
+
+    #[test]
+    fn smooth_gpu_interval_damps_single_frame_upward_spike() {
+        let t0 = Instant::now();
+        let smoothed = smooth_gpu_interval(Duration::from_millis(33), Some(t0), t0 + Duration::from_millis(160));
+        assert!(
+            smoothed <= Duration::from_millis(36),
+            "single 160 ms spike must not inflate pacing interval excessively, got {smoothed:?}"
+        );
+    }
+
+    #[test]
+    fn backpressure_helper_flags_slow_present_without_tearing() {
+        assert!(!should_skip_generated_for_backpressure(BACKPRESSURE_PRESENT_US - 1));
+        assert!(should_skip_generated_for_backpressure(BACKPRESSURE_PRESENT_US));
     }
 }

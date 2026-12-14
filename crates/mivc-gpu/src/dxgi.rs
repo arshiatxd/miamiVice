@@ -1,6 +1,4 @@
-//! The DXGI side of the device: one adapter with one output, reached from
-//! the device by interface query. Tables follow the PC interfaces' order
-//! (IUnknown, the object methods, then each interface's methods).
+// --- Title DXGI shim & host swapchain frame-latency helpers ---
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use crate::object::{
@@ -263,3 +261,115 @@ static OUTPUT_FUNCTIONS: Table<32> = {
     f[21] = modes as *const (); // 0xa8
     Table(f)
 };
+
+// --- Host Swapchain Latency Helpers ---
+
+fn waitable_enabled(external_proxy_fg: bool, env_raw: Option<&str>) -> bool {
+    if external_proxy_fg {
+        return false;
+    }
+    !matches!(env_raw.map(str::trim), Some("0" | "false" | "off"))
+}
+
+/// Returns `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT` unless an external FG proxy owns pacing.
+#[allow(dead_code)]
+pub(crate) fn swapchain_waitable_flag(
+    external_proxy_fg: bool,
+) -> windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_FLAG {
+    use windows::Win32::Graphics::Dxgi::{
+        DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT,
+    };
+    let env = mivc_core::env("MIVC_WAITABLE_SWAPCHAIN").ok();
+    if waitable_enabled(external_proxy_fg, env.as_deref()) {
+        DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT
+    } else {
+        DXGI_SWAP_CHAIN_FLAG(0)
+    }
+}
+
+/// Target DXGI frame latency (`1` without FG to avoid 3-frame batching; `2..=4` with FG pacer).
+#[allow(dead_code)]
+pub(crate) fn target_frame_latency(fg_active: bool, generated_each: u32) -> u32 {
+    if !fg_active {
+        1
+    } else {
+        generated_each.saturating_add(1).clamp(2, 4)
+    }
+}
+
+/// Waitable swapchain latency handle; closed on drop.
+#[allow(dead_code)]
+pub(crate) struct SwapChainLatency {
+    waitable: Option<usize>,
+}
+
+#[allow(dead_code)]
+impl SwapChainLatency {
+    /// Configures `SetMaximumFrameLatency` and retrieves the waitable latency handle if available.
+    pub(crate) fn configure(
+        swap_chain: &windows::Win32::Graphics::Dxgi::IDXGISwapChain3,
+        max_latency: u32,
+    ) -> Self {
+        let clamped = max_latency.clamp(1, 16);
+        // SAFETY: valid swap chain interface; call succeeds only when created with WAITABLE_OBJECT.
+        let _ = unsafe { swap_chain.SetMaximumFrameLatency(clamped) };
+        let handle = unsafe { swap_chain.GetFrameLatencyWaitableObject() };
+        let waitable = (!handle.is_invalid() && !handle.0.is_null()).then_some(handle.0 as usize);
+        Self { waitable }
+    }
+
+    /// Updates `SetMaximumFrameLatency` dynamically when FG toggles.
+    pub(crate) fn set_max_latency(
+        &self,
+        swap_chain: &windows::Win32::Graphics::Dxgi::IDXGISwapChain3,
+        max_latency: u32,
+    ) -> bool {
+        // SAFETY: valid swap chain interface.
+        unsafe { swap_chain.SetMaximumFrameLatency(max_latency.clamp(1, 16)) }.is_ok()
+    }
+
+    /// Waits up to `timeout_ms` for a swapchain frame slot (no-op returning `true` when unavailable).
+    pub(crate) fn wait(&self, timeout_ms: u32) -> bool {
+        let Some(raw) = self.waitable else { return true };
+        use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+        use windows::Win32::System::Threading::WaitForSingleObjectEx;
+        // SAFETY: owned waitable handle retrieved from `GetFrameLatencyWaitableObject`.
+        let res = unsafe { WaitForSingleObjectEx(HANDLE(raw as *mut core::ffi::c_void), timeout_ms, false) };
+        res == WAIT_OBJECT_0
+    }
+}
+
+impl Drop for SwapChainLatency {
+    fn drop(&mut self) {
+        if let Some(raw) = self.waitable.take() {
+            // SAFETY: owned waitable handle from `GetFrameLatencyWaitableObject`.
+            unsafe {
+                let _ = windows::Win32::Foundation::CloseHandle(
+                    windows::Win32::Foundation::HANDLE(raw as *mut core::ffi::c_void),
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{target_frame_latency, waitable_enabled};
+
+    #[test]
+    fn waitable_flag_skips_external_proxy_fg_and_respects_opt_out() {
+        assert!(waitable_enabled(false, None));
+        assert!(!waitable_enabled(true, None));
+        assert!(!waitable_enabled(false, Some("0")));
+        assert!(!waitable_enabled(false, Some("off")));
+        assert!(waitable_enabled(false, Some("1")));
+    }
+
+    #[test]
+    fn frame_latency_bounds_match_fg_mode() {
+        assert_eq!(target_frame_latency(false, 0), 1);
+        assert_eq!(target_frame_latency(true, 1), 2);
+        assert_eq!(target_frame_latency(true, 3), 4);
+        assert_eq!(target_frame_latency(true, 7), 4);
+    }
+}
