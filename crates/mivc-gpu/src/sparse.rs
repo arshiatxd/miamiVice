@@ -1,73 +1,9 @@
-//! Buffers whose card memory follows their use: ray tracing's structure memory and positions'
-//! pool (`crate::rt`) and the buffers of streamed geometry's pieces (`crate::pieces`), named by
-//! addresses that must not change but used in a part of their size.
-//!
-//! A [`Sparse`] is a D3D12 reserved buffer (`CreateReservedResource`): its address range is its
-//! whole size, and card memory is mapped into it chunk by chunk, a chunk a whole number of
-//! 64 KiB tiles (`ID3D12CommandQueue::UpdateTileMappings`, whose ranges count "in tiles (not
-//! bytes)"; a reserved resource may "have tiles from multiple heaps"). The memory of a chunk is
-//! a piece of a heap of `crate::heaps` (kind `Card`, [`crate::heaps::Tiles`]), counted in the
-//! memory account (`crate::hostmem`, the pool of the buffer's [`Class`]) while the chunk holds
-//! it and back in the heaps when it does not. A buffer's layout is row-major, reserved or not, so its bytes
-//! are where a whole buffer's are.
-//!
-//! Reserved resources need tiled resources tier 1 (`D3D12_FEATURE_D3D12_OPTIONS`); below it
-//! they "cannot be used, not even for buffers". There, or where the creation fails,
-//! [`Sparse::new`] makes nothing and the caller makes the buffer whole.
-//!
-//! "Mappings start off all NULL when a resource is initially created", and on tier 1 "GPU
-//! reads or writes to NULL mappings are undefined": nothing may touch a chunk that is not
-//! mapped. So what uses bytes of a buffer holds a [`Span`] of them ([`Sparse::span`]): each
-//! chunk it touches counts one more user, and a chunk with no memory takes its piece then, at
-//! the call, so that a want of heap memory is known where the work can still be refused. The
-//! span's drop counts the users down. A chunk is unmapped (no memory), taken (its piece, the
-//! mapping not yet on a queue) or mapped. A taken chunk whose users go to none gives its piece
-//! back at once: nothing on a queue maps it. A mapped chunk with no user for [`IDLE_US`] is
-//! unmapped: a structure freed and another built in its place a frame later costs no queue
-//! operation.
-//!
-//! Acceleration structures (the ray-tracing specification, "Acceleration structure memory
-//! restrictions"): "if a tile is ever mapped into an ASB and a non-ASB simultaneously ... this
-//! is an error", so a piece is in one buffer at a time: it goes back to the heaps only after
-//! its mapping to NULL has run ([`send`]), and a buffer that ends maps its chunks to NULL
-//! before its pieces go. "Mapping a tile into or out of an acceleration structure invalidates
-//! that tile's contents": a chunk is mapped before the first build into it, and unmapped only
-//! with no user, so with no structure that lies in it.
-//!
-//! The queue operations ([`send`], from `Host::submit` beside the layer's other sends, ahead of
-//! the submission's lists and under the submission lock): every taken chunk is mapped, on the
-//! graphics queue, the send marked so that every compute submission from here on goes behind
-//! it; every chunk to be unmapped is mapped to NULL there, behind every compute flight in the
-//! air, and its piece goes back once the submission has finished (`crate::host::retire`). All
-//! of a buffer's mappings go to the one queue, so they run in the order they were decided. A
-//! span taken while a list is recorded has its chunks mapped at the start of the next
-//! submission, whichever it is, ahead of that submission's lists; the list is submitted then or
-//! later, behind the mapping in the graphics queue's order or by the compute queue's wait for
-//! the sends.
-//!
-//! The pieces' buffers ([`Class::Geometry`]) are written from the copy queue (a piece's bytes
-//! going up, `Host::pieces_send`), which nothing above orders against the graphics queue. So
-//! every send that maps a chunk of theirs is followed by a signal of a fence of its own on the
-//! graphics queue (`Host::geometry_tiles_sent`), and the copy queue waits for it before the
-//! copies of that submission or any later one (`Host::copies_behind_tiles`): a copy into a
-//! piece runs with the piece's chunks mapped. An unmapping needs no such wait: a chunk is
-//! unmapped only when no piece holds it, and one a piece takes after that is mapped anew, behind
-//! the unmapping on the same queue. A copy queued for a piece released since
-//! may run with its chunk unmapped, and is dropped there: such a buffer is reserved only from
-//! tier 2, where "writes to NULL mappings are discarded" and reads of them give zeros (a read
-//! rounded up past a piece's end may reach a chunk with no memory).
-//!
-//! Lock order: [`SPARSE`] is taken under any of `crate::rt`'s locks (a span dropped with a
-//! structure's record, a range of the positions' pool, what a top level holds or what a heap
-//! slot shows, under the lock of what held it) and under `crate::pieces`' state (a piece's
-//! span taken and dropped), never before one; under it only the heaps'
-//! lock is taken (a chunk's piece taken or given back), and under that the list of what was
-//! made (`crate::made`, a new heap). The submission lock is held around
-//! [`send`] and never taken under [`SPARSE`]; nothing is retired under it.
+//! Sparse reserved D3D12 buffers for ray-tracing pools and streamed geometry pieces.
+//! Maps 64 KiB chunks on demand via `UpdateTileMappings` and defers RT unmaps via `MIVC_RT_DEFER_UNMAP`.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
@@ -103,15 +39,70 @@ impl Class {
         }
     }
 
-    /// The least tiled resources tier a buffer of it is reserved at: where nothing touches a
-    /// chunk that is not mapped, the first; where a read or a late write may (module comment,
-    /// the pieces' buffers), the second.
+    /// Minimum tiled resources tier required for this buffer class.
     fn tier(self) -> i32 {
         match self {
             Class::Positions | Class::Structures => D3D12_TILED_RESOURCES_TIER_1.0,
             Class::Geometry => D3D12_TILED_RESOURCES_TIER_2.0,
         }
     }
+
+    #[inline]
+    fn rt(self) -> bool {
+        matches!(self, Class::Positions | Class::Structures)
+    }
+}
+
+// --- RT unmap deferral policy ---
+
+const DEFER_FRAMES: u64 = 4;
+
+/// Controls when idle or ended RT sparse chunks (`Positions`/`Structures`) are unmapped to NULL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Defer {
+    Off,
+    After { frames: u64 },
+    Never,
+}
+
+const DEFER_DEFAULT: Defer = Defer::Never;
+
+fn parse_defer(raw: Option<&str>) -> Defer {
+    let Some(v) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return DEFER_DEFAULT;
+    };
+    if v == "0"
+        || v.eq_ignore_ascii_case("off")
+        || v.eq_ignore_ascii_case("false")
+        || v.eq_ignore_ascii_case("no")
+    {
+        Defer::Off
+    } else if v.eq_ignore_ascii_case("never") || v.eq_ignore_ascii_case("jamais") {
+        Defer::Never
+    } else if v == "1"
+        || v.eq_ignore_ascii_case("on")
+        || v.eq_ignore_ascii_case("true")
+        || v.eq_ignore_ascii_case("yes")
+    {
+        Defer::After { frames: DEFER_FRAMES }
+    } else if let Ok(n) = v.parse::<u64>() {
+        if n == 0 {
+            Defer::Off
+        } else {
+            Defer::After { frames: n.clamp(1, 600) }
+        }
+    } else {
+        DEFER_DEFAULT
+    }
+}
+
+fn defer() -> Defer {
+    static POLICY: OnceLock<Defer> = OnceLock::new();
+    *POLICY.get_or_init(|| parse_defer(mivc_core::env("MIVC_RT_DEFER_UNMAP").ok().as_deref()))
+}
+
+fn defer_ready(sub: u64, frame: u64, done_sub: u64, cur_frame: u64, frames: u64) -> bool {
+    done_sub >= sub && cur_frame.saturating_sub(frame) >= frames
 }
 
 /// A reserved buffer, mapped where it is used. Its memory is let go when the last holder drops
@@ -138,17 +129,15 @@ pub(crate) struct Span {
     last: u32,
 }
 
-/// A chunk with memory: its users, its piece, whether its mapping was sent, and since when it
-/// has had no user (the time its last user went, in [`crate::host::now_us`]'s microseconds).
+/// A chunk with memory: users, tiles, whether mapped, and idle timestamp + `(sub, frame)` stamp.
 struct Chunk {
     users: u32,
     tiles: crate::heaps::Tiles,
     mapped: bool,
-    idle_at: Option<u64>,
+    idle_at: Option<(u64, u64, u64)>,
 }
 
-/// A buffer alive, by its id: its chunks with memory, by index. `dead`: its owner and spans are
-/// gone; its mapped chunks are mapped to NULL at the next [`send`], then it goes.
+/// A live sparse buffer entry (`dead`: owner and all spans dropped).
 struct Entry {
     resource: ID3D12Resource,
     chunk: u64,
@@ -158,15 +147,13 @@ struct Entry {
     dead: bool,
 }
 
-/// The buffers alive and the work for the next [`send`]: chunks taken (to be mapped), chunks
-/// whose last user went (by that time, oldest first; one used again since is passed over), and
-/// buffers ended with chunks mapped.
+/// Active sparse buffers and pending map/unmap queues for [`send`].
 struct Registry {
     buffers: BTreeMap<u64, Entry>,
     next: u64,
     to_map: BTreeSet<(u64, u32)>,
-    idle: VecDeque<(u64, u64, u32)>,
-    dead: Vec<u64>,
+    idle: VecDeque<(u64, u64, u32, u64, u64)>,
+    dead: Vec<(u64, u64, u64)>,
 }
 
 // SAFETY: D3D12 objects are free-threaded.
@@ -185,9 +172,7 @@ static PENDING: AtomicBool = AtomicBool::new(false);
 /// The device's tiled resources tier, asked once (-1: not yet).
 static TIER: AtomicI32 = AtomicI32::new(-1);
 
-/// Per [`Class`]: reserved buffers alive, their bytes, bytes of chunks with memory, chunks
-/// mapped; buffers made whole in place of reserved ones and spans refused for want of heap
-/// memory, since the start; chunks mapped and unmapped since the last report.
+/// Per [`Class`]: alive reserved buffers/bytes/held/mapped, whole fallbacks, refused spans, and interval maps/unmaps.
 static BUFFERS: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
 static RESERVED: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
 static HELD: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
@@ -209,16 +194,8 @@ fn tier(device: &ID3D12Device) -> i32 {
         device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, (&raw mut options).cast(), size_of_val(&options) as u32)
     };
     let mut tier = if asked.is_ok() { options.TiledResourcesTier.0 } else { 0 };
-    // `MIVC_RT_WHOLE`: the buffers are made whole whatever the device has, for a frame
-    // capture: a replay builds the structures again in buffers it maps itself, and one of a
-    // capture with reserved buffers stopped the card in a structure build (NVIDIA Nsight
-    // Graphics 2026.4 under Proton; whether the mappings are why is not shown).
-    // `MIVC_WINE_NO_SPARSE` (on by default under Wine; `=0` turns it off): no reserved
-    // buffers. A session on an RTX 5070 Ti (driver 620.73, Proton + vkd3d) ended with the
-    // whole PC down, the kernel saying `intermapRegisterDmaMapping: Failed to insert new
-    // mapping node` and `gpu_vaspace.c:1846/4155` asserts: the GPU virtual address space
-    // map/unmap paths that vkd3d's sparse binding (UpdateTileMappings -> vkQueueBindSparse)
-    // drives at every chunk map/unmap. Whole buffers take no such path.
+    // `MIVC_RT_WHOLE` / `MIVC_WINE_NO_SPARSE` (default on under Wine) disable reserved buffers:
+    // avoids vkd3d UpdateTileMappings VA space panics and replay frame-capture hangs.
     let no_sparse = match mivc_core::env("MIVC_WINE_NO_SPARSE") {
         Ok(v) => v != "0",
         Err(_) => crate::host::on_wine(),
@@ -266,10 +243,8 @@ pub(crate) fn whole(class: Class) {
 }
 
 impl Sparse {
-    /// A reserved buffer of `size` bytes (on `chunk`, whole tiles) starting in `state`, with
-    /// unordered access, nothing mapped. `None` below the tiled resources tier its class needs
-    /// ([`Class::tier`]) or where it cannot be made (said once): the caller makes the buffer
-    /// whole.
+    /// Reserved buffer of `size` bytes (on `chunk`-aligned tiles) starting unmapped in `state`.
+    /// Returns `None` if unsupported below `Class::tier` or creation fails (caller falls back to whole).
     pub(crate) fn new(size: u64, chunk: u64, state: D3D12_RESOURCE_STATES, class: Class) -> Option<Arc<Sparse>> {
         let host = crate::host::host()?;
         if tier(&host.device) < class.tier() || chunk == 0 || !chunk.is_multiple_of(TILE) {
@@ -320,10 +295,7 @@ impl Sparse {
         &self.resource
     }
 
-    /// A span of the `len` bytes at `at` (from its start): every chunk they touch counts a user
-    /// more, and one with no memory takes a piece of a heap now. `None` (counted, said once)
-    /// where a piece cannot be had: nothing is taken. `None` too for bytes past its end (not
-    /// reached: its users' ranges lie in it).
+    /// Maps `len` bytes from `at` across chunks, allocating card tiles on demand.
     pub(crate) fn span(self: &Arc<Self>, at: u64, len: u64) -> Option<Span> {
         if at >= self.width {
             return None;
@@ -371,9 +343,7 @@ impl Sparse {
 }
 
 impl Drop for Sparse {
-    /// Its chunks that are not mapped give their pieces back now; those mapped are mapped to
-    /// NULL at the next [`send`], and the buffer goes then. (No span of it is left: each holds
-    /// it.)
+    /// Unmaps remaining mapped chunks at the next [`send`] (deferred for RT buffers).
     fn drop(&mut self) {
         let ended = {
             let mut r = registry();
@@ -388,12 +358,16 @@ impl Drop for Sparse {
                 r.buffers.remove(&self.id).map(|e| e.resource)
             } else {
                 entry.dead = true;
-                r.dead.push(self.id);
+                let stamp = if self.class.rt() && defer() != Defer::Off {
+                    (crate::host::started(), crate::queue::presented())
+                } else {
+                    (0, 0)
+                };
+                r.dead.push((self.id, stamp.0, stamp.1));
                 PENDING.store(true, Ordering::Release);
                 None
             }
         };
-        // (a submission running now may have used it)
         if let Some(resource) = ended {
             crate::host::retire(resource);
         }
@@ -413,13 +387,18 @@ impl Drop for Span {
     }
 }
 
-/// Chunks `first` to `last` of buffer `id` count a user less (under [`SPARSE`]'s lock). One
-/// left with none gives its piece back if it is not mapped (nothing on a queue maps it), else
-/// stands idle from now.
+/// Decrements user counts for chunks `first..=last`, freeing unmapped tiles or queuing idle unmaps.
 fn release(r: &mut Registry, id: u64, first: u32, last: u32) {
     let Registry { buffers, to_map, idle, .. } = r;
     let Some(entry) = buffers.get_mut(&id) else { return };
+    let policy = defer();
+    let rt_keep_live = entry.class.rt() && policy == Defer::Never;
     let now = crate::host::now_us();
+    let (sub, frame) = if entry.class.rt() && policy != Defer::Off {
+        (crate::host::started(), crate::queue::presented())
+    } else {
+        (0, 0)
+    };
     for c in first..=last {
         let Some(k) = entry.chunks.get_mut(&c) else { continue };
         k.users = k.users.saturating_sub(1);
@@ -427,8 +406,14 @@ fn release(r: &mut Registry, id: u64, first: u32, last: u32) {
             continue;
         }
         if k.mapped {
-            k.idle_at = Some(now);
-            idle.push_back((now, id, c));
+            if rt_keep_live {
+                // Keep live RT AS/position tiles mapped while their buffer lives.
+                k.idle_at = None;
+                continue;
+            }
+            let stamp = (now, sub, frame);
+            k.idle_at = Some(stamp);
+            idle.push_back((now, id, c, sub, frame));
             PENDING.store(true, Ordering::Release);
         } else {
             entry.chunks.remove(&c);
@@ -448,16 +433,16 @@ struct Op {
 }
 
 /// The buffers' queue operations, ahead of the lists of the submission being prepared
-/// (`Host::submit`, under the submission lock): every taken chunk mapped; every chunk idle for
-/// [`IDLE_US`], and every mapped chunk of a buffer that ended, mapped to NULL, its piece going
-/// back once this submission has finished (and an ended buffer with it).
+/// Submits pending map/unmap tile operations ahead of the submission's command lists.
 pub(crate) fn send(host: &crate::host::Host) {
     if !PENDING.load(Ordering::Acquire) {
         return;
     }
     let now = crate::host::now_us();
+    let done_sub = crate::host::finished();
+    let cur_frame = crate::queue::presented();
+    let policy = defer();
     let (mut maps, mut unmaps) = (Vec::new(), Vec::new());
-    // Whether a chunk of the pieces' buffers is among those mapped (module comment).
     let mut geometry = false;
     let mut back: Vec<crate::heaps::Tiles> = Vec::new();
     let mut ended: Vec<ID3D12Resource> = Vec::new();
@@ -482,14 +467,40 @@ pub(crate) fn send(host: &crate::host::Host) {
             MAPPED[e.class as usize].fetch_add(1, Ordering::Relaxed);
             MAPS[e.class as usize].fetch_add(1, Ordering::Relaxed);
         }
-        while let Some(&(at, id, c)) = idle.front() {
-            if at + IDLE_US > now {
-                break;
-            }
-            idle.pop_front();
+        let mut keep_idle = VecDeque::new();
+        while let Some((at, id, c, sub, frame)) = idle.pop_front() {
             let Some(e) = buffers.get_mut(&id).filter(|e| !e.dead) else { continue };
-            if !e.chunks.get(&c).is_some_and(|k| k.mapped && k.users == 0 && k.idle_at == Some(at)) {
+            if !e
+                .chunks
+                .get(&c)
+                .is_some_and(|k| k.mapped && k.users == 0 && k.idle_at == Some((at, sub, frame)))
+            {
                 continue;
+            }
+            if e.class.rt() {
+                match policy {
+                    Defer::Never => {
+                        if let Some(k) = e.chunks.get_mut(&c) {
+                            k.idle_at = None;
+                        }
+                        continue;
+                    }
+                    Defer::After { frames } if !defer_ready(sub, frame, done_sub, cur_frame, frames) => {
+                        keep_idle.push_back((at, id, c, sub, frame));
+                        continue;
+                    }
+                    Defer::Off if at + IDLE_US > now => {
+                        keep_idle.push_back((at, id, c, sub, frame));
+                        continue;
+                    }
+                    Defer::Off | Defer::After { .. } => {}
+                }
+            } else if at + IDLE_US > now {
+                keep_idle.push_back((at, id, c, sub, frame));
+                for rest in idle.drain(..) {
+                    keep_idle.push_back(rest);
+                }
+                break;
             }
             let Some(k) = e.chunks.remove(&c) else { continue };
             let tiles = (e.chunk / TILE) as u32;
@@ -500,7 +511,22 @@ pub(crate) fn send(host: &crate::host::Host) {
             UNMAPS[class].fetch_add(1, Ordering::Relaxed);
             HELD[class].fetch_sub(e.chunk, Ordering::Relaxed);
         }
-        for id in std::mem::take(dead) {
+        *idle = keep_idle;
+
+        let mut keep_dead = Vec::new();
+        for (id, sub, frame) in std::mem::take(dead) {
+            let Some(e) = buffers.get(&id) else { continue };
+            if e.class.rt() && policy != Defer::Off {
+                let wait_frames = match policy {
+                    Defer::Never => DEFER_FRAMES,
+                    Defer::After { frames } => frames,
+                    Defer::Off => 0,
+                };
+                if !defer_ready(sub, frame, done_sub, cur_frame, wait_frames) {
+                    keep_dead.push((id, sub, frame));
+                    continue;
+                }
+            }
             let Some(e) = buffers.remove(&id) else { continue };
             let (tiles, class) = ((e.chunk / TILE) as u32, e.class as usize);
             for (c, k) in e.chunks {
@@ -514,6 +540,7 @@ pub(crate) fn send(host: &crate::host::Host) {
             BUFFERS[class].fetch_sub(1, Ordering::Relaxed);
             ended.push(e.resource);
         }
+        *dead = keep_dead;
         PENDING.store(!to_map.is_empty() || !idle.is_empty() || !dead.is_empty(), Ordering::Release);
     }
     if !unmaps.is_empty() {
@@ -525,7 +552,6 @@ pub(crate) fn send(host: &crate::host::Host) {
     if geometry {
         host.geometry_tiles_sent();
     }
-    // The buffers before their pieces: no buffer left maps a piece given back.
     if !back.is_empty() || !ended.is_empty() {
         crate::host::retire((ended, back));
     }
@@ -601,5 +627,36 @@ pub(crate) fn counts(class: Class) -> Counts {
         refused: get(&REFUSED),
         maps: MAPS[i].swap(0, Ordering::Relaxed),
         unmaps: UNMAPS[i].swap(0, Ordering::Relaxed),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DEFER_FRAMES, Defer, defer_ready, parse_defer};
+
+    #[test]
+    fn parse_defer_accepts_never_numeric_and_off_forms() {
+        assert_eq!(parse_defer(None), Defer::Never);
+        assert_eq!(parse_defer(Some("")), Defer::Never);
+        assert_eq!(parse_defer(Some("never")), Defer::Never);
+        assert_eq!(parse_defer(Some("JAMAIS")), Defer::Never);
+        assert_eq!(parse_defer(Some("invalid")), Defer::Never);
+        assert_eq!(parse_defer(Some("0")), Defer::Off);
+        assert_eq!(parse_defer(Some("off")), Defer::Off);
+        assert_eq!(parse_defer(Some("FALSE")), Defer::Off);
+        assert_eq!(parse_defer(Some("no")), Defer::Off);
+        assert_eq!(parse_defer(Some("1")), Defer::After { frames: DEFER_FRAMES });
+        assert_eq!(parse_defer(Some("on")), Defer::After { frames: DEFER_FRAMES });
+        assert_eq!(parse_defer(Some("true")), Defer::After { frames: DEFER_FRAMES });
+        assert_eq!(parse_defer(Some("12")), Defer::After { frames: 12 });
+        assert_eq!(parse_defer(Some("9999")), Defer::After { frames: 600 });
+    }
+
+    #[test]
+    fn defer_ready_requires_both_submission_and_frame_fence() {
+        assert!(!defer_ready(10, 50, 9, 54, 4));
+        assert!(!defer_ready(10, 50, 10, 53, 4));
+        assert!(defer_ready(10, 50, 10, 54, 4));
+        assert!(defer_ready(10, 50, 12, 60, 4));
     }
 }

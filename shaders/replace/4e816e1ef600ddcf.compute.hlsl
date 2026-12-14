@@ -1,54 +1,5 @@
-// 4e816e1ef600ddcf, compute: TraceShadowRays_Fullres (wave64, 64-bit node test; one query site, no candidate
-// body). Per pixel of an 8 x 8 tile one shadow ray from the pixel's position toward the light of the tile's
-// record, t max the light distance less the record's margins, clipped to the light's box where the record has
-// one, less a normal-bias term (0x124c-0x13b4); an any-hit search. The tile's lanes then reduce the occluder
-// distances (minimum) and visibilities (sums) and write the tile's results.
-//
-// The layer's translation of the console program without a table entry, its walk left in, turned into HLSL
-// (dxil-spirv, then SPIRV-Cross) with its bindings restored as
-// the translation makes them (README "Bindings"): heap views through ResourceDescriptorHeap typed as the
-// translation's handles, with this host's view heap clamps (null slot 999999); user data b0 space0, 12
-// dwords; [WaveSize(32)] [numthreads(64, 1, 1)]: the console wave of 64 lanes (the group) runs as two host
-// waves of 32, each taking its first console lane from a group-shared counter behind the entry's barrier.
-// (A structural comparison of that text with the translation differs in one count, raw stores 22
-// against 26, with the dwords stored equal, 42: the translation's two stores of three dwords, 0x1ed8 onward,
-// are three stores each here.) These changes, each marked where it is:
-// - site 1 (console E 0x1460, X 0x1c18, node test 0x1700):
-//   the walk is one host query of structure view 0 at t248 space1 (4e816e1ef600ddcf.compute.views: the
-//   view at console slot 1 +0x60, loaded at 0x138c, root parameter 1 dword 24). Flags FORCE_OPAQUE |
-//   ACCEPT_FIRST_HIT_AND_END_SEARCH | CULL_BACK_FACING_TRIANGLES (the cull multiplier at 0x19f8 is 1; the
-//   triangle path 0x1a4c-0x1ad8 commits without an opaque test; a commit sets v31 to 0 and the lane leaves the
-//   walk at 0x1c08); mask 0xc0 (instance +48 above 0x3fffffff, 0x186c); t min 0 (a triangle is rejected at
-//   t < 0, 0x1aa0, or t >= t max, 0x1ab4). The ray is the one the code holds at E: origin v47-v49, direction
-//   v50 v51 v5, t max v8; traced in the lanes that run the walk (the translation's region predicate, its
-//   console exec there), under the translator's guard of a substituted site (no NaN, t min <= t max; else a
-//   miss). What the code after X reads of what the walk wrote, and what each became:
-//   v9 (committed triangle pointer, 0 at E): 1 on a hit, else 0; read only as the hit test (0x1c1c-0x1c38:
-//   v5 = 0, or 1 by its bit 2).
-//   v8 (t max, which the commit shortens): CommittedRayT on a hit, else t max at E (v28 at 0x1c54).
-//   v34 (all ones where the walk stopped at the iteration cap): 0, see below.
-//   No load through a node pointer follows X. The other registers the walk changes (v5, v10, v28, v31) are
-//   written after X before any read in the lanes that walked; in the others (the translation's flattened
-//   region) they keep their values at E, as the translation's walk keeps them.
-//   The root load before E (header +48, 0x1414), the walk's stack bottom (0x1440) and the walk's group-shared
-//   stack go with the walk, and so do the three meetings of the host waves that served only it (around the
-//   stack bottom's write, and at the walk region's exit). The four meetings around the program's own LDS
-//   accesses stay (dword 0: the write at 0xc4, the read at 0x1ef0, the write at 0x2238, the read at 0x2334);
-//   the group-shared array is that dword and the host waves' counter.
-// - the iteration cap. The walk counts its passes per console wave (s11, 0x162c) and past 0xfffe (0x1634)
-//   ends the walk with v34 all ones in every lane still walking; the code after X takes such a lane as a hit
-//   (0x1c40-0x1c50): v28 its current t max, v31 0 (shadowed). A host query has no cap and runs to its
-//   first hit or a miss: no lane is shadowed for reaching the cap.
-// - title memory by address (t254 memory_pages, u253 memory_faults, the copies through memory_copy_*), which
-//   only the walk read, is not declared: no read of title memory by address is left.
-// The rest is the translation as it came: every name is a number of the decompile; the stores (two of three
-// dwords, four texture stores, four atomics) are the translation's.
-//
-// Not established: the cross-lane code after X is the translation's, and its ballots, minimum and sums are
-// each host wave's over its 32 lanes where the console's are over the wave's 64; whether the tile's results
-// then stand for both halves. The translation's read at 0x1ef0 (_6363) runs in every lane, at the address
-// register's value in the lanes outside the console's exec there, past the group-shared array (in the
-// translation as here); only lane 0's code uses what it reads.
+// 4e816e1ef600ddcf (TraceShadowRays_Fullres): host ray-query replacement for full-res 8x8 tile local-light shadows.
+// Replaces node walk with scene0 (t248) ray query and reduces tile visibility/t-min across both Wave32 waves via LDS.
 
 #include "view_heap_layout.hlsli"
 
@@ -89,9 +40,8 @@ struct SPIRV_Cross_Input
     uint3 gl_WorkGroupID : SV_GroupID;
 };
 
-// Dword 0: the program's own (console LDS dword 0: 0xc4, 0x1ef0, 0x2238, 0x2334); dword 1: the host waves'
-// counter (two host waves of 32 per console wave take their first console lane from it).
-groupshared uint _65[2];
+// Dwords 0-1: console tile word + wave counter; dwords 2-14: half-wave LDS reductions.
+groupshared uint _65[15];
 
 uint spvPackHalf2x16(float2 value)
 {
@@ -1654,15 +1604,8 @@ void comp_main()
             uint _3688 = _2162 ? _2919 : _3089;
             uint _3689 = _2162 ? _2907 : _899;
             uint _3690 = _2162 ? _2906 : _1992;
-            // site 1 (console E 0x1460, X 0x1c18): the walk is one host query of structure view 0 (t248, slot 1 +0x60),
-            // RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_BACK_FACING_TRIANGLES,
-            // mask 0xc0, t min 0, in the lanes the walk runs in (_2162, the region's lanes; the others keep every value
-            // as the translation's walk keeps them, their values at E). The ray the code holds at E: origin _3107 _3103
-            // _3099 (v47-v49), direction _2906 _2907 _2919 (v50 v51 v5), t max _3684 (v8). What the code after X reads:
-            // _3785 (v9, committed triangle pointer, 0 at E) 1 on a hit, else 0; _3783 (v8) the committed t on a hit,
-            // else t max at E; _3823 (v34, all ones at the iteration cap) 0: a query has no cap. _3779 (v5), _3787 (v10),
-            // _3811 (v28) and _3817 (v31) are read after X only in the lanes that did not walk: their values at E.
-            // _7549, the translator's loop guard: as for a walk that ended.
+            // Site 1 (0x1460..0x1c18): query scene0 (t248) with FORCE_OPAQUE | ACCEPT_FIRST_HIT | CULL_BACK_FACING, mask 0xc0.
+            // Lanes outside `_2162` preserve E values; `_3785` is 1/0 hit, `_3783` is committed t, `_3823` is 0.
             uint _3779 = _3688;
             uint _3783 = _3684;
             uint _3785 = _2162 ? 0u : _3003;
@@ -1760,7 +1703,13 @@ void comp_main()
     float _6200 = ((_6127 == 0.0f) || (_6194 == 0.0f)) ? 0.0f : _6196;
     float _6205 = ((asuint(_6200) & 2147483647u) == 0u) ? 0.0f : max(0.0f, _6200);
     precise float _6206 = _6205 * _6195;
-    float _6215 = WaveActiveMin(asfloat((((-1000.0f) < _6094) || ((-1000.0f) > _6094)) ? asuint(((_6205 == 0.0f) || (_6195 == 0.0f)) ? 0.0f : _6206) : 1176256512u));
+    float _6215_w = WaveActiveMin(asfloat((((-1000.0f) < _6094) || ((-1000.0f) > _6094)) ? asuint(((_6205 == 0.0f) || (_6195 == 0.0f)) ? 0.0f : _6206) : 1176256512u));
+    if (WaveIsFirstLane())
+    {
+        _65[2u + (_204 >> 5u)] = asuint(_6215_w);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    float _6215 = min(asfloat(_65[2u]), asfloat(_65[3u]));
     uint _6216 = _370 + 84u;
     uint _6217 = _6216 + _6113;
     uint _6268;
@@ -1785,34 +1734,46 @@ void comp_main()
     float _6294 = clamp(_6293, 0.0f, 1.0f);
     uint _6296 = 1u & _6290;
     float _6301 = asfloat((_6296 == 1u) ? 1097859072u : 1132396544u);
-    uint4 _6303 = WaveActiveBallot(true);
-    uint _6304 = _6303.x;
     bool _6305 = _204 >= 32u;
-    uint _6306 = _6305 ? 0u : _6304;
-    uint _6307 = _6305 ? _6304 : 0u;
-    uint _6309 = firstbitlow(_6307);
     uint _6315 = uint(mad(_6294, _6301, 0.5f));
-    uint _6317 = WaveReadLaneAt(_6315, ((_6306 != 0u) ? firstbitlow(_6306) : ((_6307 == 0u) ? _6309 : (_6309 + 32u))) & 31u);
-    uint4 _6320 = WaveActiveBallot(!(_6317 == _6315));
-    uint _6321 = _6320.x;
-    float _6329 = WaveActiveSum(_6294);
+    uint _w_cnt = countbits(WaveActiveBallot(true).x);
+    uint _w_min_q = WaveActiveMin(_6315);
+    uint _w_max_q = WaveActiveMax(_6315);
+    float _6329_w = WaveActiveSum(_6294);
     precise float _6330 = _6294 * _6294;
     float _6332 = (_6294 == 0.0f) ? 0.0f : _6330;
     uint _6333 = asuint(_6332);
-    float _6334 = WaveActiveSum(_6332);
+    float _6334_w = WaveActiveSum(_6332);
     uint _6343 = asuint(asfloat(table_lists.Load<uint>((min((((_102 + 64u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
     uint _6344 = min(_6343, NULL_SLOT);
     uint _6353 = asuint(asfloat(view_shifts.Load<uint>((min((min(_6343, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
     uint _6355 = (asuint(asfloat(heap_ByteAddressBuffer(_6104).Load<uint>((min(((_6217 < _6113) ? _6216 : _6217), 2147483584u) >> 2u) * 4 + 0))) & 511u) << 3u;
     uint _6360 = min((((_102 + 160u) >> 5u) << 2u), 2147483584u);
+    uint _hw_off = 4u + ((_204 >> 5u) * 5u);
+    if (WaveIsFirstLane())
+    {
+        _65[_hw_off + 0u] = _w_cnt;
+        _65[_hw_off + 1u] = _w_min_q;
+        _65[_hw_off + 2u] = _w_max_q;
+        _65[_hw_off + 3u] = asuint(_6329_w);
+        _65[_hw_off + 4u] = asuint(_6334_w);
+    }
+    if (_204 == 0u)
+    {
+        _65[14u] = _6087;
+    }
     GroupMemoryBarrierWithGroupSync();
-    uint _6363 = _65[(_190 ? 0u : _6333) >> 2u];
+    uint _6306 = _65[4u];
+    uint _6307 = _65[9u];
+    float _6329 = asfloat(_65[7u]) + asfloat(_65[12u]);
+    float _6334 = asfloat(_65[8u]) + asfloat(_65[13u]);
+    uint _6363 = _190 ? _65[0u] : 0u;
     uint _6365 = _6355 + _6353;
     uint _6373 = asuint(asfloat(heap_ByteAddressBuffer(_6344).Load<uint>((min(((_6365 < _6353) ? _6355 : _6365), 2147483584u) >> 2u) * 4 + 0)));
     uint _6374 = _6355 + 4u;
     uint _6375 = _6374 + _6353;
     uint _6383 = asuint(asfloat(heap_ByteAddressBuffer(_6344).Load<uint>((min(((_6375 < _6353) ? _6374 : _6375), 2147483584u) >> 2u) * 4 + 0)));
-    bool _6384 = (((countbits(_6305 ? 0u : _6321) + countbits(_6305 ? _6321 : 0u)) != 0u) ? 0u : 1u) == 0u;
+    bool _6384 = min(_65[5u], _65[10u]) != max(_65[6u], _65[11u]);
     uint _6388 = min((((_102 + 192u) >> 5u) << 2u), 2147483584u);
     bool _6389 = 4294967295u == _6268;
     bool _6390 = 255u < (_190 ? _6363 : _6333);
@@ -1823,7 +1784,7 @@ void comp_main()
     if (_190 ? _6401 : true)
     {
         uint _6520 = _190 ? asuint(heap_RWBuffer_float4(min(asuint(asfloat(table_lists.Load<uint>((_6360 >> 2u) * 4 + 0))), NULL_SLOT))[min((_190 ? 3u : _6268), 134217727u)].xxxx.x) : _6080;
-        precise float _6526 = 1.0f / asfloat(_190 ? asuint(float((countbits(_6306) + countbits(_6307)) & 255u)) : _6268);
+        precise float _6526 = 1.0f / asfloat(_190 ? asuint(float((_6306 + _6307) & 255u)) : _6268);
         float _6529 = asfloat(_190 ? asuint(_6526) : _6268);
         precise float _6530 = _6334 * _6529;
         bool _6532 = _6529 == 0.0f;
@@ -1990,7 +1951,7 @@ void comp_main()
         uint _6854 = _6852.y;
         bool _6858 = _6853 != 0u;
         bool _6860 = _6858 || (_6854 != 0u);
-        uint _6865 = _6860 ? WaveReadLaneAt(_6087, _6860 ? (_6858 ? firstbitlow(_6853) : (firstbitlow(_6854) + 32u)) : WaveGetLaneIndex()) : WaveReadLaneFirst(_6087);
+        uint _6865 = _65[14u];
         precise float _6866 = 1.0f / _6301;
         uint _6880 = asuint(asfloat(table_lists.Load<uint>((_144 >> 2u) * 4 + 0)));
         uint _6881 = min(_6880, NULL_SLOT);
@@ -2125,7 +2086,7 @@ void comp_main()
             _7154 = _7551;
             _7155 = _7552;
         }
-        uint _7156 = WaveReadLaneFirst(_6087);
+        uint _7156 = _65[14u];
         uint _7157 = 4294967040u + _65[0u];
         uint _7162 = asuint(asfloat(table_lists.Load<uint>((_144 >> 2u) * 4 + 0)));
         uint _7163 = min(_7162, NULL_SLOT);

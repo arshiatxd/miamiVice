@@ -1,5 +1,4 @@
 //! Host ray-tracing structures (`XboxBvhBuilder.dll` BLAS/TLAS/compaction/slab replacement).
-//!
 //! Translates console BVH prebuild, build, rehydrate, and copy work onto host D3D12 buffers.
 
 // --- Host Ray-Tracing Structures ---
@@ -18,9 +17,7 @@ use crate::askwhy::{Ask, Who};
 use crate::host::{HostList, host, transition};
 use crate::sparse::{Class, Span, Sparse};
 
-/// The pool's size, `MIVC_RT_POSITIONS_MB` (MiB, 1 to 4095: a pool offset is a dword),
-/// default [`POOL_MB`]. The triangles alive are not known before a run counts them; the report
-/// says the pool's most used.
+/// Pool size in MiB via `MIVC_RT_POSITIONS_MB` (1..=4095; offset fits in u32), default [`POOL_MB`].
 fn pool_bytes() -> u64 {
     let mb = mivc_core::env("MIVC_RT_POSITIONS_MB")
         .ok()
@@ -103,9 +100,8 @@ unsafe impl Sync for Ready {}
 
 static READY: OnceLock<Option<Ready>> = OnceLock::new();
 
-/// [`Ready`], made at the first ask (from a builder hook, the prebuild's or the structure
-/// memory's detour: no lock of the layer is held there, and making it runs a list of ours);
-/// `None` without the builder's hooks or below ray-tracing tier 1.1.
+/// Initializes [`Ready`] once on first builder/prebuild/memory hook call (without holding module locks).
+/// Returns `None` if hooks are absent or the device is below DXR Tier 1.1.
 fn ready() -> Option<&'static Ready> {
     if !crate::bvh::hooked() {
         return None;
@@ -183,12 +179,7 @@ fn make_ready() -> Option<Ready> {
     })
 }
 
-/// The pool (in unordered access for good: it is written on some lists and read on others,
-/// on both queues, and no list knows at its recording what state another left it in; a buffer
-/// is promoted to it from the common state at its first use in a list) and its passes. The
-/// pool is a reserved buffer ([`Sparse`], chunks of [`POOL_CHUNK`]): a run uses what its
-/// triangles need of it, and its offsets stay where they are. Where one cannot be made it is
-/// made whole.
+/// Always-UAV positions pool ([`Sparse`] in [`POOL_CHUNK`] chunks, or whole fallback) and helper passes.
 fn make_copies(device: &ID3D12Device, size: u64) -> Option<Copies> {
     let triangles = pass(device, "triangle positions", TRIANGLES, &TRIANGLES_ROOT)?;
     let copy = pass(device, "copies of positions", COPY, &COPY_ROOT)?;
@@ -216,12 +207,8 @@ fn make_copies(device: &ID3D12Device, size: u64) -> Option<Copies> {
 /// samples of the committed hits (`mivc_shader::emit::sites::SAMPLES_AT`).
 const COUNT_DWORDS: u32 = mivc_shader::emit::sites::SAMPLES_AT + mivc_shader::emit::sites::SAMPLES;
 
-/// The counts buffer has [`POSITION_COUNTS`] dwords from here: what a
-/// replacement that reads positions counts (`shaders/replace/README.md`, "Ray tracing"): per
-/// block b (0 to 3) at 3b lanes at the block's position test, lanes with positions, normals of
-/// length 0; at 12 lanes at the facing test, lanes passing it. The replacement writes them at
-/// byte 4 x this (34000), which its sources state (`RT_COUNTS_AT`); the dwords between
-/// [`COUNT_DWORDS`] and it are unused.
+/// [`POSITION_COUNTS`] dwords starting at byte 34000 (`RT_COUNTS_AT`) in the counts buffer:
+/// per block `b` (0..=3) test/position/zero-normal counters, then facing-test counters at +12.
 pub(crate) const POSITION_COUNTS_AT: u32 = 34000 / 4;
 const POSITION_COUNTS: u32 = 16;
 const _: () = assert!(COUNT_DWORDS <= POSITION_COUNTS_AT);
@@ -231,20 +218,8 @@ const COUNTS_DWORDS: u32 = POSITION_COUNTS_AT + POSITION_COUNTS;
 
 // ---- the pool ----
 
-/// A range of the pool: a bottom level's copy of its triangles' positions, or a top level's
-/// instance array. Its bytes go back to the pool when the last holder lets it go: the host
-/// structure it belongs to, the top levels built while it was alive, and each list that wrote
-/// or bound it (until that list is reset), as for a structure's buffer. Those are every list
-/// that names its bytes (a pass that writes it, a copy from or into it, a bind of the top level
-/// whose array it is or whose instances' copies it holds), so the range holds the span of its
-/// bytes in a reserved pool ([`Span`]): they are mapped while it lives. A pass writes a copy or
-/// an array before anything reads it, so a chunk mapped anew holds nothing that is read.
-///
-/// A copy: dword 0 the geometries G, dwords 1 to G the first triangle of each geometry, dword
-/// G + 1 the triangles; from byte 4 (G + 2) 36 bytes a triangle, its three vertices' float3 in
-/// the order of its indices, after the geometry's Transform3x4 (the bottom level's space). An
-/// array: one dword an instance, in the top level's instance order: the pool offset of the
-/// copy of the bottom level the instance names, or [`NONE`].
+/// Pool byte range (BLAS triangle copy or TLAS instance offsets), pinned via [`Span`] while held by lists/structures.
+/// Copy header: `[G, geom0_tri.., total_tris]` then 36-byte float3 triangles; array: one pool offset (or [`NONE`]) per instance.
 pub(crate) struct Range {
     at: u64,
     len: u64,
@@ -371,9 +346,7 @@ fn ranges() -> std::sync::MutexGuard<'static, Option<Pool>> {
     POOL.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A range of `len` bytes (on 16), or `None` when the pool has no room. In a reserved pool the
-/// range takes the span of its bytes now (memory for its chunks that have none): where no heap
-/// memory can be had it is refused as with no room.
+/// Allocates a 16-byte aligned pool range (mapping sparse chunks if needed); `None` if out of space or heap memory.
 fn allocate(len: u64, triangles: u64, array: bool) -> Option<Arc<Range>> {
     let len = len.max(16).next_multiple_of(16);
     let (taken, sparse) = {
@@ -413,11 +386,7 @@ fn copy_len(geometries: &[D3D12_RAYTRACING_GEOMETRY_DESC]) -> (u64, u64) {
     (4 * (geometries.len() as u64 + 2) + 36 * triangles, triangles)
 }
 
-/// Positions' counts ([`POS`]): copies written (and of them in their own range again), their
-/// triangles, copies refused (no room), copies of a copy, instance arrays written, arrays
-/// refused (no room: the top level gets no host structure), and (diagnostics builds, counted
-/// on the CPU from the instance descriptions the call read) instances whose bottom level has a
-/// copy and instances whose bottom level has a host structure without one.
+/// Position-pool counters ([`POS`]): copy/array writes, refusals, in-place rewrites, and instance copy coverage.
 const X_WRITTEN: usize = 0;
 const X_IN_PLACE: usize = 1;
 const X_TRIANGLES: usize = 2;
@@ -469,15 +438,11 @@ fn make_empty(host: &'static crate::host::Host, device: &ID3D12Device5) -> Optio
     Some(structure)
 }
 
-/// A device-local buffer that shaders may write, starting in `state`; `what` it is for, as
-/// `crate::host::note_buffer` logs it. Counted as ray tracing's (`crate::hostmem`): every
-/// caller is.
+/// Creates a device-local buffer in `state` for RT usage (`crate::hostmem` accounted).
 #[track_caller]
 fn buffer(size: u64, state: D3D12_RESOURCE_STATES, what: &'static str) -> Option<ID3D12Resource> {
     let host = host()?;
-    // A piece of a heap of ours (`crate::heaps`): a build writes its
-    // structure and uses its scratch as it likes, and the decoded inputs and
-    // instance arrays are written before the build reads them.
+    // Backing slice from `crate::heaps` for BVH destination and scratch writes.
     if let Some(made) = crate::heaps::buffer(
         &host.device,
         crate::heaps::Kind::Card,
@@ -545,20 +510,14 @@ const C_POSITION_VERTICES: usize = 14;
 const C_CALL_BUILDS: usize = 15;
 const C_CALL_REHYDRATES: usize = 16;
 const C_CALL_COPIES: usize = 17;
-/// Copies in the compacting mode made as host compactions, and their bytes before
-/// and after; such copies made as clones because the source was built without
-/// ALLOW_COMPACTION, or because its compacted size was not read back yet; copies of a mode
-/// other than clone and compact (made as clones).
+/// Compaction copy counters: compacted copies/bytes and clone fallbacks (missing flag, unread size, or other mode).
 const C_COMPACTED: usize = 18;
 const C_COMPACTED_FROM: usize = 19;
 const C_COMPACTED_TO: usize = 20;
 const C_COMPACT_UNFLAGGED: usize = 21;
 const C_COMPACT_UNREAD: usize = 22;
 const C_COPY_OTHER_MODE: usize = 23;
-/// The title's post-build asks for a compacted size, the ones given (copied into
-/// its destination), the ones of a structure built without ALLOW_COMPACTION, the ones whose
-/// destination has no copy the title reads back (none, the GPU's own memory, a buffer
-/// object's upload); asks of another info type.
+/// Compacted-size post-build query counters: answered, missing `ALLOW_COMPACTION`, skipped destinations, and other info types.
 const C_POST_ASKED: usize = 24;
 const C_POST_GIVEN: usize = 25;
 const C_POST_UNFLAGGED: usize = 26;
@@ -575,11 +534,7 @@ const C_PREBUILD_BOTTOM: usize = 31;
 const C_PREBUILD_TOP: usize = 32;
 const C_PREBUILD_CONSOLE: usize = 33;
 const C_PREBUILD_STREAM: usize = 34;
-/// Structures ended with the streamed memory their title address lies in ([`released`]), and
-/// of them those that lay in no [`Slab`] (made by no rehydrate: none is expected there);
-/// rehydrates at an address where a structure stands ([`rehydrated`]); instances of a top-level
-/// build naming a structure ended with its memory (diagnostics builds, [`count_instances`]);
-/// [`Slab`]s made and released.
+/// Streamed-memory release, orphan/in-place rehydrate, released-instance, and [`Slab`] lifecycle counters.
 const C_ENDED_WITH_MEMORY: usize = 35;
 const C_ENDED_UNLEASED: usize = 36;
 const C_REHYDRATE_OVER: usize = 37;
@@ -587,12 +542,7 @@ const C_REHYDRATE_OVER: usize = 37;
 const C_NAMED_ENDED: usize = 38;
 const C_SLABS_MADE: usize = 39;
 const C_SLABS_RELEASED: usize = 40;
-/// The title's structure memory ([`block`], [`freed`]): blocks made as host buffers,
-/// released at the title's free, made by the title's own function (no buffer could be made);
-/// builds and copies refused because the host's size is larger than the range the title gave
-/// them, and because their address is in no range the title handed out of a block of ours;
-/// frees of an address that is neither a range the arena handed out nor a block; buffers kept
-/// aside for meeting streamed memory's range.
+/// Title structure-memory counters: host blocks, frees, range/unmapped refusals, and pager-overlap keeps.
 const C_BLOCKS_MADE: usize = 41;
 const C_BLOCKS_RELEASED: usize = 42;
 const C_BLOCKS_TITLE: usize = 43;
@@ -600,9 +550,7 @@ const C_LARGER: usize = 44;
 const C_UNPLACED: usize = 45;
 const C_FREED_NEITHER: usize = 46;
 const C_ASIDE: usize = 47;
-/// Builds refused for their scratch ([`title_scratch`]): the description names none, the
-/// address is in no memory the card owns, the range is smaller than the host's need, the host
-/// address is not on 256 bytes.
+/// Refused title-scratch counters: missing address, unowned memory, undersized range, or unaligned host pointer.
 const C_SCRATCH_NONE: usize = 48;
 const C_SCRATCH_NOT_OWNED: usize = 49;
 const C_SCRATCH_SHORT: usize = 50;
@@ -619,9 +567,7 @@ static MET_AT_OPEN: AtomicU64 = AtomicU64::new(0);
 const C_PREBUILD_ZERO: usize = C_REFUSED + Refusal::ALL.len();
 static C: [AtomicU64; C_PREBUILD_ZERO + Refusal::ALL.len()] = [const { AtomicU64::new(0) }; C_PREBUILD_ZERO + Refusal::ALL.len()];
 
-/// Per program of the site table (`mivc_shader::emit::sites::program`): its structure
-/// views bound to a host top level, to the empty one, its dispatches dropped before the host
-/// side was ready, and its dispatches bound with its walks.
+/// Per site-table program counters: host TLAS binds, empty TLAS binds, unready drops, and walk-kept binds.
 const P_BOUND_HOST: usize = 0;
 const P_BOUND_EMPTY: usize = 1;
 const P_DROPPED: usize = 2;
@@ -629,15 +575,11 @@ const P_WALKS_BOUND: usize = 3;
 static P: [[AtomicU64; 4]; mivc_shader::emit::sites::PROGRAMS] =
     [const { [const { AtomicU64::new(0) }; 4] }; mivc_shader::emit::sites::PROGRAMS];
 
-/// The same counts (the first three) for each program outside the table whose structure
-/// views its replacement declares (`shader_replace`, `<hash>.<stage>.views`), by hash, since
-/// the last report.
+/// Per declared-view program counters (outside site table, from `.views` files) since last report.
 #[cfg(feature = "diagnostics")]
 static DECLARED: Mutex<Vec<(String, [u64; 3])>> = Mutex::new(Vec::new());
 
-/// Counts `what` for the program with this hash (as logs name it): in [`P`] if it is in the
-/// table, else (diagnostics builds) in [`DECLARED`]: a structure slot outside the table is
-/// one a replacement declares.
+/// Increments per-program counter `what` in [`P`] or diagnostics [`DECLARED`].
 fn count(hash: &str, what: usize) {
     if let Some(k) = u64::from_str_radix(hash, 16).ok().and_then(mivc_shader::emit::sites::program) {
         P[k][what].fetch_add(1, Ordering::Relaxed);
@@ -659,9 +601,7 @@ fn count(hash: &str, what: usize) {
 /// Bytes of the layer's own scratch (a rehydrate call's builds) of one call, the most.
 static SCRATCH_MOST: AtomicU64 = AtomicU64::new(0);
 
-/// Why a structure gets no host structure. Those [`header`] and [`describe`] find (a format, a
-/// stride, procedural, the layout, a description that cannot be read) are of the description
-/// alone, and the prebuild answers 0 for them; the others only a build's buffers show.
+/// Counters of why BVH inputs/builds are rejected (description rejections affect prebuild; buffer rejections affect builds).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Refusal {
     VertexFormat,
@@ -736,9 +676,7 @@ struct Structure {
     /// Its range of a [`Slab`]: a prebuilt structure's (made by a rehydrate). `None`: one the
     /// title allocates.
     lease: Option<Arc<Lease>>,
-    /// One the title allocates in a reserved [`Block`]: the span of its bytes ([`placed`]), held
-    /// by the record, the top levels built over it ([`Holds`]) and every list and heap slot that
-    /// names it. `None` in a slab or a block made whole.
+    /// Sparse byte span in a reserved [`Block`], held by the record, TLAS [`Holds`], lists, and heap slots (`None` in slabs/whole).
     span: Option<Arc<Span>>,
     top: bool,
     /// Built with `ALLOW_UPDATE`.
@@ -753,9 +691,7 @@ struct Structure {
     /// Built with `ALLOW_COMPACTION` (a clone keeps the flag; a compacted structure is not
     /// compacted again).
     compactable: bool,
-    /// Where the card writes the compacted size of the full build it stands on (a [`PostBuild`]
-    /// and its qword), kept through its updates: the size the title is given (only a full build
-    /// asks) and sizes a compaction copy's destination from.
+    /// Post-build compacted size slot written by the full build and carried across updates.
     compacted: Option<(Arc<PostBuild>, u32)>,
     /// An updated structure: where the card writes its newest update's compacted size.
     updated: Option<(Arc<PostBuild>, u32)>,
@@ -770,19 +706,8 @@ impl Structure {
         unsafe { std::ptr::read_volatile(slot.0.data.cast::<u64>().add(slot.1 as usize)) }
     }
 
-    /// The size a compaction copy recorded now compacts it to, if the card has written it: not
-    /// 0 and no more than the structure. The copy reads the structure as its newest update left
-    /// it: that update's compacted size once the card has run the update, else its full
-    /// build's. The title compacts two fills after the build and updates the structure every
-    /// fill in between, so the copy is recorded before the card has run the last update; the
-    /// build's size is written whenever the title has read it (its readback is that qword, put
-    /// into title memory after the list that wrote it has run, [`size_copied`]). D3D12 keeps an
-    /// update's bytes ("the memory requirement for the output acceleration structure is the
-    /// same as in the input") and does not say an update keeps the compacted size; the title
-    /// takes it to, sizing the copy's destination from the build's. An update's size, written,
-    /// that is larger than that range refuses the copy, counted ([`placed`]); one the card
-    /// writes after the copy's recording is not seen here, and the card's copy takes that size:
-    /// whether updates change it at all is counted ([`Structure::resized`]).
+    /// Compacted size visible for a compaction copy now (preferring newest completed update, then full build).
+    /// Returns `None` if still 0 or larger than the structure allocation.
     fn compacted_size(&self) -> Option<u64> {
         let n = [&self.updated, &self.compacted].into_iter().flatten().map(Self::qword).find(|&n| n != 0)?;
         (n <= self.size).then_some(n)
@@ -795,10 +720,7 @@ impl Structure {
     }
 }
 
-/// A layer buffer the host builds of one call write their compacted sizes into
-/// (D3D12 post-build information), a qword a structure built with `ALLOW_COMPACTION`: mapped,
-/// zero until the card has written it. Held by the structures whose sizes it has (read at a
-/// compaction copy) and by the list that writes it.
+/// Mapped upload-accessible buffer holding per-build `ALLOW_COMPACTION` compacted sizes.
 struct PostBuild {
     resource: ID3D12Resource,
     data: *mut u8,
@@ -812,23 +734,13 @@ unsafe impl Sync for PostBuild {}
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Structure {}
 
-/// The host structures by name, in address order: a card address in a [`Block`] for one the
-/// title allocates, a title address of streamed memory for a prebuilt one (the two never meet:
-/// [`structure_buffer`]). A range of streamed memory taken back finds the prebuilt structures
-/// named in it ([`released`]); a block released, the structures in it ([`freed`]).
+/// Active host structures keyed by name (card address for title allocations, title address for prebuilt).
 static MAP: std::sync::RwLock<Option<BTreeMap<u64, Structure>>> = std::sync::RwLock::new(None);
 
-/// The last answer of each post-build slot of the title's staging buffer (its
-/// address): the layer buffer holding the compacted size and where in its mapping. The title
-/// numbers the slots from 0 in every build call, so at most its per-call limit of them exist.
+/// Latest host post-build answer per staging-buffer slot for title compacted-size readbacks.
 static SLOTS: Mutex<BTreeMap<u64, (Arc<PostBuild>, usize)>> = Mutex::new(BTreeMap::new());
 
-/// The title copies `len` bytes from `from` to `to` on `l` (its `CopyBufferRegion`). True if
-/// `from` is a post-build slot the host answered ([`give_sizes`]): the title's copy of a
-/// compacted size into the entry's readback buffer, which its CPU reads through `Map`
-/// (`tex_readback_first_qword_q`). The host's size is stored at `to` when this list has run, in
-/// place of the copy (the slot's bytes in title memory are not the answer when the copy is
-/// recorded).
+/// Intercepts title `CopyBufferRegion` from a answered post-build slot into readback memory and schedules host size writeback.
 pub(crate) fn size_copied(l: &HostList, to: usize, from: usize, len: u64) -> bool {
     if len != 8 {
         return false;
@@ -851,9 +763,7 @@ fn map_read() -> std::sync::RwLockReadGuard<'static, Option<BTreeMap<u64, Struct
     MAP.read().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Changes of what a top level's instance pass reads of the bottom levels in [`MAP`] (their
-/// name, card address, buffer and copy), counted under the map's lock: [`live`] makes its
-/// table again only after one.
+/// Monotonic generation counter for [`MAP`] mutations so [`live`] caches its BLAS table.
 static BOTTOMS: AtomicU64 = AtomicU64::new(1);
 
 /// What the instance pass reads of a bottom level, with the chunks of its span (what a top
@@ -941,11 +851,7 @@ where
     (table, offsets, buffers, leases, spans, ranges)
 }
 
-/// The bottom levels alive, as a top level's instance pass reads them: the table of (name,
-/// card address) in the order of the names (the two equal for a structure the title
-/// allocates; the pass puts a prebuilt one's card address in place of its title address),
-/// beside each entry the pool offset of its copy, what a top level built from the table holds
-/// ([`Holds`]), and the copies' ranges.
+/// Cached snapshot of live BLAS (title -> host GPU address + position pool offset) for TLAS instance patching.
 struct Live {
     table: Vec<u64>,
     offsets: Vec<u32>,
@@ -975,9 +881,7 @@ fn live() -> Arc<Live> {
         {
             return live.clone();
         }
-        // Build the persistent arrays directly from the map. The old
-        // intermediate tuple Vec cloned every resource and Arc, then
-        // cloned the Arcs again into the arrays below.
+        // Build persistent arrays directly from the map.
         let count = m.as_ref().map_or(0, |m| m.values().filter(|s| !s.top).count());
         let items = m
             .as_ref()
@@ -1012,13 +916,7 @@ fn live() -> Arc<Live> {
     live
 }
 
-/// What a top level holds of the bottom levels alive when it was built ([`Live`]): the buffers
-/// they lie in, each once (the arena's [`Block`], the [`Slab`]s), the prebuilt ones'
-/// ranges ([`Lease`]) and the spans of the others' bytes in a reserved block ([`Span`]), so
-/// that no buffer a top level's instances may name is released, no slab range is another
-/// structure's, and no chunk of a bottom level's memory is unmapped, while the top level stands
-/// or a list that built or used it is not reset (a top-level build may read its bottom levels).
-/// (A range of the arena is the title's to hand out again, by its own order.)
+/// Resources pinned by a TLAS build ([`Live`]): blocks, slabs, leases, and sparse spans held until TLAS/list retirement.
 struct Holds {
     #[allow(dead_code)]
     buffers: Vec<ID3D12Resource>,
@@ -1062,13 +960,47 @@ fn end_at(at: u64) {
     ended(at, gone);
 }
 
-/// The structure at `at`, taken out of the map, ends: the heap slots that show it stop, and the
-/// diagnostics' records of it. Dropped here, with no lock of this module held: its buffer, and
-/// its range of a [`Slab`], live on while a top level or a list holds them.
+/// Removes the structure at `at` from [`MAP`], updating heap slots and diagnostics before dropping outside locks.
+static BUILT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[inline]
+fn build_writes(updating: bool, standing: Option<u64>, full: u64) -> u64 {
+    if updating { standing.unwrap_or(full) } else { full }
+}
+
+#[inline]
+fn build_room(range: u64, spanned: Option<u64>) -> u64 {
+    match (range != 0, spanned) {
+        (true, Some(s)) => range.min(s),
+        (true, None) => range,
+        (false, Some(s)) => s,
+        (false, None) => u64::MAX,
+    }
+}
+
+#[inline]
+fn needs_build_barrier(
+    is_top: bool,
+    blas_pending: bool,
+    dest_gpu: u64,
+    scratch_va: u64,
+    scratch_end: u64,
+    written_dests: &[u64],
+    written_scratch: &[(u64, u64)],
+) -> bool {
+    (is_top && blas_pending)
+        || written_dests.contains(&dest_gpu)
+        || written_scratch.iter().any(|&(s, e)| s < scratch_end && scratch_va < e)
+}
+
 fn ended(at: u64, gone: Option<Structure>) {
-    // The heap slots that show it keep it until the title writes them again.
-    if let Some(old) = heap_slots().as_mut().and_then(|s| s.built.remove(&at)) {
-        crate::host::retire(old);
+    if let Some(s) = heap_slots().as_mut() {
+        let seq = BUILT_SEQ.fetch_add(1, Ordering::Relaxed);
+        s.ended_seq.insert(at, seq);
+        s.submitted.remove(&at);
+        if let Some((old, _)) = s.built.remove(&at) {
+            crate::host::retire(old);
+        }
     }
     #[cfg(feature = "diagnostics")]
     {
@@ -1078,17 +1010,7 @@ fn ended(at: u64, gone: Option<Structure>) {
     drop(gone);
 }
 
-/// The streaming allocator takes back `[at, at + len)` of its arena (`crate::pager`, a block or
-/// a small page's slots, beside `crate::pieces::released`): the structures named in it end, as
-/// [`freed`] ends one. On the console a prebuilt structure is bytes of its resource's memory
-/// and goes with it; the title frees none. A structure the title
-/// allocates is named by a card address, which never lies in streamed memory's range
-/// ([`structure_buffer`]), so only prebuilt ones are found here (any other is counted).
-///
-/// Called under the title's pager lock and the allocator's, from a title thread: this module's
-/// locks are taken one at a time here ([`MAP`], then [`HEAP_SLOTS`], the diagnostics' maps, and
-/// [`SLABS`] and the positions' pool as the structures drop), and no lock of this module is held
-/// where the pager's are taken.
+/// Ends prebuilt structures inside reclaimed streaming range `[at, at + len)` (called under pager locks).
 pub(crate) fn released(at: usize, len: usize) {
     if made().is_none() || len == 0 {
         return;
@@ -1111,16 +1033,8 @@ pub(crate) fn released(at: usize, len: usize) {
     }
 }
 
-/// The host GPU address of the top level a structure view names, for a translated query
-/// (`draw.rs`): the host structure mapped at `title`, else our empty one; kept alive with
-/// what it holds until `list` is reset. `None` before [`Ready`] is made: the dispatch is
-/// dropped. Counted for the program `hash` (as logs name it), whose structure view `view`
-/// (its slot: `sites::view_slot` for a program of the table, the `k` a replacement's
-/// declaration gives otherwise) this is.
-///
-/// Beside it, from the same look-up, the address of that top level's instance array
-/// ([`SLOT_INSTANCES`]): for the empty top level, or one with no instances, the pool's start
-/// (a top level with no instances has no hit, so it is not read).
+/// Resolves the host TLAS GPU VA (or empty TLAS) and instance-array pool offset for `title` on `list`.
+/// Returns `None` before [`Ready`] initializes (dispatch dropped); tracks bindings per program `hash`.
 pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u32) -> Option<(u64, u64)> {
     #[cfg(feature = "diagnostics")]
     if let (Some(t), Some(k)) = (title, u64::from_str_radix(hash, 16).ok().and_then(mivc_shader::emit::sites::program)) {
@@ -1169,15 +1083,10 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
 
 // ---- the prebuilt structures' buffers ----
 
-/// The size of a [`Slab`]. Structures are ranges of it on 256 bytes, so a structure costs its
-/// own bytes and not the 64 KiB a buffer of its own is placed on; one slab is one piece of a heap of
-/// `crate::heaps` (made and released without the kernel's allocation). Not measured: the sizes
-/// of the prebuilt structures alive (the report gives their bytes against the slabs').
+/// [`Slab`] byte size (256-byte aligned suballocations from `crate::heaps`, avoiding 64 KiB per-buffer granularity).
 const SLAB: u64 = 4 << 20;
 
-/// A structure over this many bytes has a slab of its own, of its size: one over half a slab
-/// would leave the rest of it to smaller ones only (as `crate::pieces` gives a piece over half
-/// a large buffer a buffer of its own).
+/// Threshold above which a structure receives a dedicated slab buffer to avoid internal fragmentation.
 const SLAB_OWN: u64 = SLAB / 2;
 
 /// A buffer of the layer's in the structures' state that prebuilt structures lie in, several to
@@ -1212,16 +1121,8 @@ fn slabs() -> std::sync::MutexGuard<'static, Slabs> {
     SLABS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A structure's range of a [`Slab`]: its bytes are free again when its last holder drops it.
-/// The holders are the structure and every top level built while the structure was alive
-/// ([`Holds`]), with the lists that built or bound such a top level until their reset. So a
-/// range is another structure's only once no top level that could name the first stands or is
-/// in a list not yet run: when the title takes a resource's memory back relative to the last
-/// top level that named its structure was not read in the title, so the layer does not rest on
-/// it (the positions' copies are held the same way, [`Range`]).
-///
-/// A slab whose last range is given back leaves [`SLABS`] and its buffer is let go once the
-/// submissions in flight have run (`crate::host::retire`).
+/// Suballocated [`Slab`] byte range held by a structure, enclosing TLASes, and recording lists.
+/// Empty slabs leave [`SLABS`] and retire via `crate::host::retire`.
 struct Lease {
     slab: u64,
     at: u64,
@@ -1301,25 +1202,9 @@ fn slab_counts() -> (u64, u64, usize, u64, usize) {
     (s.leases, s.leased, s.by_id.len(), s.by_id.values().map(|b| b.len).sum(), own)
 }
 
-// ---- the title's structure memory ----
-//
-// Lock order: the title's arena lock (taken inside its size and owns entries, `crate::bvh`)
-// is never taken while a lock of this module is held; [`BLOCKS`] is taken alone, or before
-// [`MAP`]'s ([`range_at`] lets it go first; [`freed`] takes them one after the other); the
-// slabs' lock ([`SLABS`]) is held while a structure buffer is made, which takes no other lock
-// of this module. A structure dropped under [`MAP`]'s lock gives its range back ([`SLABS`], the
-// positions' pool): those are taken after [`MAP`]'s there and never before it. The reserved
-// buffers' lock (`crate::sparse`) comes after every lock of this module: a span is taken or
-// dropped under any of them or none (a record, a range, what a top level holds or a heap slot
-// shows dropped under its lock; [`placed`] takes one with [`BLOCKS`] let go), and that module
-// takes none of this one's.
+// --- Title structure memory (lock order: BLOCKS -> MAP -> SLABS / pool -> sparse) ---
 
-/// A block of structure memory the title asked for (`xmem_alloc_wc_256_or_break`): a host
-/// buffer in the structures' state, named by its card address ([`BLOCKS`]). It is a reserved
-/// buffer ([`Sparse`], chunks of [`BLOCK_CHUNK`]) mapped where structures lie ([`placed`]):
-/// the title sizes the arena's block for all it may hold and a top level's for its capacity,
-/// not its instance count, and a structure in it is named by its address there. Where a
-/// reserved buffer cannot be made the block is made whole.
+/// Host structure-memory block for `xmem_alloc_wc_256_or_break` ([`Sparse`] in [`BLOCK_CHUNK`] chunks, or whole fallback).
 struct Block {
     resource: ID3D12Resource,
     /// The reserved buffer it is; `None` for a block made whole.
@@ -1334,9 +1219,7 @@ struct Block {
     arena: bool,
 }
 
-/// The blocks alive by card address, and the addresses of blocks the title's own function made
-/// where no buffer could be made (title memory: no structure is built there, and their free is
-/// the title's).
+/// Live host blocks by card address, plus title-fallback block addresses when host allocation failed.
 struct Blocks {
     by_gpu: BTreeMap<u64, Block>,
     title: BTreeSet<u64>,
@@ -1355,17 +1238,8 @@ fn blocks() -> std::sync::MutexGuard<'static, Blocks> {
 /// making is given up (a block or slab then has no buffer).
 const ASIDE_MOST: usize = 16;
 
-/// A device-local buffer of `size` bytes in the structures' state (`what` it is for, as
-/// [`buffer`] logs it) whose card range does not meet the address range of streamed memory
-/// (`crate::pager::meets_window`): one that does is kept aside until another is made, then
-/// released (never named by anything, it goes at once), so that the next is not the same
-/// range again. A structure in such a buffer is named by its card address, a prebuilt one by
-/// its address in streamed memory: so no name is both, and the title's window test on a top
-/// level's view address (`xmem_bvh_tlas_srv_init_q`, which rebases an address inside window
-/// A) is never true. With `reserved`, a reserved buffer ([`Sparse`], chunks of
-/// [`BLOCK_CHUNK`]; its card range is its whole size, and one set aside costs no memory) where
-/// one can be made, else a whole one. `None` when no buffer could be made, or every one tried
-/// met the range.
+/// Allocates a device-local structure buffer (`Sparse` or whole) whose GPU VA avoids [`crate::pager::meets_window`],
+/// preventing card/title address aliasing in `xmem_bvh_tlas_srv_init_q`.
 fn structure_buffer(size: u64, what: &'static str, reserved: bool) -> Option<(ID3D12Resource, Option<Arc<Sparse>>)> {
     const STATE: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE;
     let mut aside = Vec::new();
@@ -1401,12 +1275,7 @@ fn structure_buffer(size: u64, what: &'static str, reserved: bool) -> Option<(ID
     }
 }
 
-/// In place of `xmem_alloc_wc_256_or_break(size)`: a host buffer of `size` bytes in the
-/// structures' state ([`structure_buffer`]), and its card address, the name the title uses for
-/// the block from now on. The title's own function (`title`) makes it without host ray tracing
-/// ([`ready`]), and where no buffer could be made: rather than a null the title breaks on,
-/// title memory, in which every build is then refused as in no block of ours (counted, said
-/// once), and whose free is the title's.
+/// Replaces `xmem_alloc_wc_256_or_break(size)` with a host structure block (falls back to title memory if unavailable).
 pub(crate) fn block(size: u64, title: impl FnOnce(u64) -> u64) -> u64 {
     if ready().is_none() {
         return title(size);
@@ -1436,23 +1305,8 @@ pub(crate) fn block(size: u64, title: impl FnOnce(u64) -> u64) -> u64 {
     gpu
 }
 
-/// In place of `xmem_free_bvh(at)`: what the title gives back. True: the title's own function
-/// runs after (it gives the address to the arena or the write-combined heap).
-///
-/// - A range the title's arena handed out (its owns entry, then its size entry not 0): the
-///   record there ends, and the arena has the range back by the title's own free.
-/// - A block of ours: the records in it end and its buffer is released once the submissions in
-///   flight have run (`crate::host::retire`; a list or top level holding it keeps it until
-///   then). The arena's block has the address of the first range the arena can hand out: the
-///   arena's size entry tells them apart, 0 for its base when nothing is handed out there,
-///   which is so whenever the title frees the block (at a re-creation after everything was
-///   evicted, while the old arena is current; at the device's end, with the arena gone).
-/// - A block the title's function made (no buffer): the title's.
-/// - Anything else (no caller was found to pass one: a prebuilt entry's +0x20 is freed only
-///   when the write-combined heap owns it, `xmem_bvh_deferred_free_list_flush_q`): counted,
-///   its record (if any) ends, and the title's function does what it does with it.
-///
-/// Without host ray tracing nothing here was made, and the title's function runs.
+/// Intercepts `xmem_free_bvh(at)` to retire host arena ranges, structure blocks, or fallback records.
+/// Always returns `true` so the title's own allocator frees its backing address.
 pub(crate) fn freed(at: u64) -> bool {
     if at == 0 || made().is_none() {
         return true;
@@ -1503,11 +1357,7 @@ pub(crate) fn freed(at: u64) -> bool {
     true
 }
 
-/// The block a structure the title allocated at `dest` lies in, and the size of the range the
-/// title gave it: the arena's size entry for an address in the arena's block (0 for one it did
-/// not hand out), the block's size for a block's own address, else 0; with the block's
-/// reserved buffer and `dest`'s offset in it. `None`: in no block of ours. Calls the arena's
-/// entries, which take a lock of the title's: with no lock of the layer held.
+/// Resolves the backing [`Block`] and title-allocated byte capacity for `dest` (call with no module locks held).
 #[allow(clippy::type_complexity)]
 fn range_at(dest: u64) -> Option<(ID3D12Resource, u64, Option<(Arc<Sparse>, u64)>)> {
     let in_arena = crate::bvh::in_arena(dest);
@@ -1528,14 +1378,9 @@ fn range_at(dest: u64) -> Option<(ID3D12Resource, u64, Option<(Arc<Sparse>, u64)
     Some((block.resource.clone(), range, block.sparse.clone().map(|s| (s, dest - base))))
 }
 
-/// Where a build or copy of the title's at `dest` goes: its block's buffer, when the host's
-/// size `need` fits the range the title gave it ([`range_at`]), with the span of its `need`
-/// bytes in a reserved block: taken here, so that they are mapped before the list that writes
-/// them runs (a chunk is mapped before the first build into it: mapping a tile into an
-/// acceleration structure invalidates its contents). Else refused, counted, and the record at
-/// `dest` ends (the title's structure there is not built); refused too where no heap memory can
-/// be had for the span (counted by `crate::sparse`). `what`: the kind of call, for the line.
-fn placed(dest: u64, need: u64, what: &'static str) -> Option<(ID3D12Resource, Option<Arc<Span>>)> {
+/// Places a build or copy at `dest` when `need` fits its title range, mapping sparse tiles upfront.
+/// Returns `(resource, span, range)` or `None` after retiring any stale record at `dest`.
+fn placed(dest: u64, need: u64, what: &'static str) -> Option<(ID3D12Resource, Option<Arc<Span>>, u64)> {
     let refuse = |why: Option<usize>| {
         if let Some(why) = why {
             C[why].fetch_add(1, Ordering::Relaxed);
@@ -1559,17 +1404,15 @@ fn placed(dest: u64, need: u64, what: &'static str) -> Option<(ID3D12Resource, O
             }
             refuse(Some(C_LARGER))
         }
-        Some((block, _, None)) => Some((block, None)),
-        Some((block, _, Some((sparse, at)))) => match sparse.span(at, need) {
-            Some(span) => Some((block, Some(Arc::new(span)))),
+        Some((block, range, None)) => Some((block, None, range)),
+        Some((block, range, Some((sparse, at)))) => match sparse.span(at, need) {
+            Some(span) => Some((block, Some(Arc::new(span)), range)),
             None => refuse(None),
         },
     }
 }
 
-/// Streamed memory's range `[base, base + len)` was reserved (`crate::pager::open`): a
-/// structure buffer made before it, whose card range meets it, is counted and said (none is
-/// expected: the title makes its structure memory after its pager's).
+/// Logs if any host structure buffer overlaps reserved streamed memory `[base, base + len)`.
 pub(crate) fn window_opened(base: u64, len: u64) {
     let meets = |gpu: u64, width: u64| gpu < base + len && base < gpu + width;
     let blocks = blocks().by_gpu.iter().filter(|(g, b)| meets(**g, b.width)).count();
@@ -1593,15 +1436,7 @@ fn block_counts() -> (u64, u64, u64, u64) {
     (arena.len() as u64, bytes(&arena), other.len() as u64, bytes(&other))
 }
 
-// ---- heap slots ----
-//
-// Title view-heap slots that hold a structure view show, at the same host index, the host top
-// level at that view's address: for programs that pick their structure from the heap by an
-// index they read from memory. A top level's name is its card address and never changes, so
-// a slot shows our empty top level until the first build there has run ([`Remake`], once per
-// top level), and that address from then on; a build afterwards is in place and changes only
-// what the slot keeps ([`shown_built`]). (Before the first build the address holds no
-// structure D3D12 may trace; the title's window test leaves the view's address as it is.)
+// --- Heap slots (title view-heap slots show built TLAS or empty TLAS until built) ---
 
 /// A top level, as a heap slot shows it and keeps it: its buffer, the span of its bytes in a
 /// reserved block, and the bottom levels it holds.
@@ -1618,11 +1453,14 @@ struct Shown {
 #[derive(Default)]
 struct Slots {
     by_handle: HashMap<u64, (u64, Option<Shown>)>,
-    /// Verified `(record_key, view_epoch)` per handle so steady RT dispatches
-    /// validate slots lock-free without scanning `SHADER_HEAPS`/`VIEWS`.
+    /// Verified `(record_key, view_epoch)` per handle for lock-free steady validation.
     verified: HashMap<u64, ([u32; 2], u64)>,
-    /// By title address, the newest top level whose build has finished: what a slot shows.
-    built: HashMap<u64, Shown>,
+    /// Submitted TLAS builds not yet retired, used only for newly created view slots.
+    submitted: HashMap<u64, (Shown, u64)>,
+    /// Retired TLAS builds by title address, with monotonic sequence number.
+    built: HashMap<u64, (Shown, u64)>,
+    /// Monotonic sequence of the latest `ended` removal per title address.
+    ended_seq: HashMap<u64, u64>,
 }
 
 // SAFETY: D3D12 objects are free-threaded.
@@ -1634,9 +1472,7 @@ fn heap_slots() -> std::sync::MutexGuard<'static, Option<Slots>> {
     HEAP_SLOTS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Counts: remakes retired (at a build's submission), remakes run (when it finished), slots made
-/// while the host side was not ready, dispatches of programs that read heap structures, those
-/// dispatched while no slot showed a structure.
+/// Heap-slot counters: remakes retired/run, slots created before ready, and heap-structure dispatches.
 const H_RETIRED: usize = 0;
 const H_RUN: usize = 1;
 const H_UNREADY: usize = 2;
@@ -1644,21 +1480,23 @@ const H_DISPATCHES: usize = 3;
 const H_NONE_SHOWN: usize = 4;
 static H: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 
-/// Makes the host slot at `at` for the title slot `handle`, which holds a structure view of the
-/// top level at `title`: a structure view of the newest top level built there, else of our empty
-/// one. What the slot keeps; `None` before [`Ready`] is made (the slot is made null, and made
-/// again at the first bind of a program that reads it).
+/// Creates host SRV slot `at` for title structure view `title`, returning kept TLAS state (or `None` if unready).
 pub(crate) fn show(handle: u64, title: u64, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Resource> {
     let mut s = heap_slots();
     let s = s.get_or_insert_with(Slots::default);
-    let shown = s.built.get(&title).cloned().or_else(|| {
-        made().map(|r| Shown {
-            resource: r.empty.clone(),
-            gpu: r.empty_gpu,
-            span: None,
-            holds: None,
-        })
-    });
+    let shown = s
+        .built
+        .get(&title)
+        .map(|e| e.0.clone())
+        .or_else(|| s.submitted.get(&title).map(|e| e.0.clone()))
+        .or_else(|| {
+            made().map(|r| Shown {
+                resource: r.empty.clone(),
+                gpu: r.empty_gpu,
+                span: None,
+                holds: None,
+            })
+        });
     let Some(shown) = shown else {
         H[H_UNREADY].fetch_add(1, Ordering::Relaxed);
         s.verified.remove(&handle);
@@ -1686,10 +1524,7 @@ pub(crate) fn show(handle: u64, title: u64, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> 
     Some(resource)
 }
 
-/// The top level at `dest` was built on `l` into `gpu` (its name), its bytes' span `span`: if
-/// the slots of `dest` do not show it yet (its first build), they show it once `l`'s
-/// submission has finished ([`Remake`]), the empty top level until then; else they keep what
-/// it holds now.
+/// Registers a newly built TLAS `gpu` at `dest` with heap slots (scheduling [`Remake`] on `l` if still showing empty).
 fn shown_built(
     l: &HostList,
     dest: u64,
@@ -1701,12 +1536,13 @@ fn shown_built(
     {
         let mut s = heap_slots();
         if let Some(s) = s.as_mut()
-            && s.built.get(&dest).is_some_and(|b| b.gpu == gpu)
+            && s.built.get(&dest).is_some_and(|(b, _)| b.gpu == gpu)
+            && !s
+                .by_handle
+                .values()
+                .any(|(t, now)| *t == dest && now.as_ref().is_none_or(|n| n.gpu != gpu))
         {
-            // Built in place: the slots show this buffer already, and keep what it holds now
-            // (the bottom levels of before go once the submissions running now have finished;
-            // a list that binds the slots keeps them too, `heap_structures`).
-            let shown = s.built.get_mut(&dest).into_iter().chain(
+            let shown = s.built.get_mut(&dest).map(|e| &mut e.0).into_iter().chain(
                 s.by_handle.values_mut().filter(|(t, _)| *t == dest).filter_map(|(_, now)| now.as_mut()),
             );
             for now in shown.filter(|n| n.gpu == gpu) {
@@ -1720,16 +1556,27 @@ fn shown_built(
             return;
         }
     }
+    let seq = BUILT_SEQ.fetch_add(1, Ordering::Relaxed);
     let shown = Shown { resource: resource.clone(), gpu, span: span.clone(), holds: holds.clone() };
     l.defer_host(move || {
+        {
+            let mut s = heap_slots();
+            let s = s.get_or_insert_with(Slots::default);
+            let not_ended = s.ended_seq.get(&dest).copied().unwrap_or(0) < seq;
+            let newer = s.submitted.get(&dest).is_none_or(|&(_, prev)| prev < seq);
+            if not_ended && newer {
+                s.submitted.insert(dest, (shown.clone(), seq));
+            }
+        }
         H[H_RETIRED].fetch_add(1, Ordering::Relaxed);
-        crate::host::retire(Remake { dest, shown: Some(shown.clone()) });
+        crate::host::retire(Remake { dest, seq, shown: Some(shown.clone()) });
     });
 }
 
-/// Dropped when the submission that builds a top level has finished: the slots of `dest` show it.
+/// Dropped once the TLAS build submission completes: updates `built` and remakes stale slots.
 struct Remake {
     dest: u64,
+    seq: u64,
     shown: Option<Shown>,
 }
 
@@ -1740,8 +1587,17 @@ impl Drop for Remake {
         let handles: Vec<u64> = {
             let mut s = heap_slots();
             let s = s.get_or_insert_with(Slots::default);
+            if s.ended_seq.get(&self.dest).copied().unwrap_or(0) >= self.seq {
+                return;
+            }
+            if s.built.get(&self.dest).is_some_and(|&(_, prev)| prev >= self.seq) {
+                return;
+            }
+            if s.submitted.get(&self.dest).is_some_and(|&(_, sub_seq)| sub_seq <= self.seq) {
+                s.submitted.remove(&self.dest);
+            }
             let gpu = shown.gpu;
-            if let Some(old) = s.built.insert(self.dest, shown) {
+            if let Some((old, _)) = s.built.insert(self.dest, (shown, self.seq)) {
                 crate::host::retire(old);
             }
             s.by_handle
@@ -1750,8 +1606,6 @@ impl Drop for Remake {
                 .map(|(&h, _)| h)
                 .collect()
         };
-        // Only a slot that still holds a view of this top level: one the title wrote with
-        // another view since leaves the registry.
         let (now, stale): (Vec<u64>, Vec<u64>) =
             handles.into_iter().partition(|&h| crate::descriptor::structure_view_at(h) == Some(self.dest));
         if !stale.is_empty() {
@@ -1809,11 +1663,7 @@ fn collect_shown_and_titles(list: &HostList, s: &Slots, titles: &mut Vec<u64>) -
     shown
 }
 
-/// At a bind of a program that picks structures from the view heap (`shader_replace`, a
-/// `.views` file's `heap` line) on `list`: the slots made before the host side was ready are
-/// made, and the list keeps what every slot shows and the structure at its title address now
-/// (an in-place rebuild changes what a top level holds). False before [`Ready`] is made: the
-/// dispatch is dropped (counted for `hash`).
+/// Refreshes heap slots for a heap-reading shader dispatch on `list`, holding active TLAS allocations (or dropping if unready).
 pub(crate) fn heap_structures(list: &HostList, hash: &str) -> bool {
     if made().is_none() {
         count(hash, P_DROPPED);
@@ -1833,7 +1683,10 @@ pub(crate) fn heap_structures(list: &HostList, hash: &str) -> bool {
             let slots_guard = heap_slots();
             if let Some(s) = slots_guard.as_ref() {
                 for (&h, &(t, ref now)) in &s.by_handle {
-                    if now.is_none() {
+                    let stale_gpu = now
+                        .as_ref()
+                        .is_some_and(|n| s.built.get(&t).is_some_and(|(b, _)| b.gpu != n.gpu));
+                    if now.is_none() || stale_gpu {
                         sc.unmade.push(h);
                     }
                     let verified = fast_epoch_ok
@@ -1965,11 +1818,7 @@ pub(crate) fn walks_bound(hash: &str) {
     }
 }
 
-/// A program that reads title memory by address and traces no host structure is bound for a
-/// dispatch: one of the title's programs with a node test that is neither in the site table
-/// nor replaced, whose walks read title memory where nothing
-/// builds a structure. The first of each program is said once; diagnostics builds count the
-/// dispatches by program for the report.
+/// Logs once and counts dispatches of unreplaced node-test shaders that still trace title memory.
 pub(crate) fn walks_unbuilt(hash: &str) {
     {
         static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -2022,12 +1871,7 @@ struct Job {
     /// Bottom level: quantised positions (vertex format 16) to decode (geometry, source of the
     /// header and vertices, vertices, stride).
     positions: Vec<(usize, (u64, u64), u32, u32)>,
-    /// Bottom level: each geometry's 3x4 transform (geometry, title address, its 48 bytes as
-    /// read at the call), put in the list's upload memory where the build reads it
-    /// ([`place_transforms`]). The title writes a transform only where it makes the record
-    /// that holds it (`rt_MakeBvhRecord_Prebuild`, `rt_make_blob_bvh_record`,
-    /// `rt_bvh_record_copy`), before it hands the record to the call, in memory of the
-    /// coherent heap no object holds; nothing on the GPU but the builder reads it.
+    /// Bottom-level per-geometry 3x4 transforms `(geom_idx, title_addr, bytes)` copied to upload memory for builds.
     transforms: Vec<(usize, u64, [u32; 12])>,
     /// Top level: the title's instance array (host address, its bias from 16 bytes).
     instances: Option<(u64, u32)>,
@@ -2041,9 +1885,9 @@ struct Job {
     /// A build's in a reserved block: the span of its destination's bytes, and the bytes it was
     /// taken for ([`placed`]).
     span: Option<(Arc<Span>, u64)>,
-    /// A build's: its range of the title's scratch buffer, the host address and the bytes
-    /// ([`title_scratch`]). `None` for a rehydrate's: the title gives a rehydrate no scratch,
-    /// and the layer's own is used.
+    /// Title-allocated byte range for `dest` (`0` for rehydrated slab leases).
+    range: u64,
+    /// Host scratch address and remaining byte budget in title scratch buffer (`None` for rehydrates).
     scratch: Option<(u64, u64)>,
     /// Where the title asks for the structure's compacted size (its post-build
     /// descriptions' destinations).
@@ -2056,14 +1900,7 @@ struct Job {
     sources: Vec<Source>,
 }
 
-/// In place of the DLL's `BuildRaytracingAccelerationStructureBatched2X(list, count, descs)`:
-/// the title's asks for compacted sizes (the descriptions' post-build information) are
-/// answered from the host structures.
-///
-/// Each structure is built at its destination, in the block of the title's structure memory
-/// it lies in, when its host size fits the range the title gave it ([`placed`], decided here,
-/// where no lock of the layer is held: the arena's entries take a lock of the title's), with
-/// the scratch the title gave it ([`title_scratch`]).
+/// Replaces `BuildRaytracingAccelerationStructureBatched2X`: builds host structures at title destinations using title scratch.
 pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
     let Some(ready) = ready() else { return };
     C[C_CALL_BUILDS].fetch_add(1, Ordering::Relaxed);
@@ -2079,11 +1916,7 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
         if let Some(mut job) = job(dest, d + 8) {
             job.posts = posts;
             size_job(ready, &mut job);
-            // An update writes where its source stands and needs the source's bytes (D3D12: "the
-            // memory requirement for the output acceleration structure is the same as in the
-            // input"), not a full build's: the title updates a compacted structure in the range
-            // it allocated at the compacted size. An update with no structure to update is made
-            // a full build ([`record_jobs`]) and needs a full build's.
+            // Updates need only the existing structure's byte size unless rebuilt from scratch.
             let standing = (job.flags & 0x20 != 0)
                 .then(|| map_read().as_ref().and_then(|m| m.get(&dest)).filter(|s| s.top == job.top && s.updatable).map(|s| s.size))
                 .flatten();
@@ -2092,10 +1925,11 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
                 None if job.flags & 0x20 != 0 => (job.info.ResultDataMaxSizeInBytes, "an update with no structure, a full build"),
                 None => (job.info.ResultDataMaxSizeInBytes, "a build"),
             };
-            let Some((block, span)) = placed(dest, need, what) else { continue };
+            let Some((block, span, range)) = placed(dest, need, what) else { continue };
             let Some(scratch) = title_scratch(dest, scratches[i as usize], &scratches) else { continue };
             job.block = Some(block);
             job.span = span.map(|s| (s, need));
+            job.range = range;
             job.scratch = Some(scratch);
             jobs.push(job);
         }
@@ -2103,17 +1937,7 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
     record(list, jobs, false);
 }
 
-/// The scratch the title gave the build of the structure at `dest`: its address `at` in the
-/// title's scratch buffer (`rt_BuildBvhBatch_dup` hands each build of a batch the next range
-/// of it, on 256 bytes, of the size its prebuild returned, the host's), as the host address
-/// of the buffer's copy, and the bytes to the next build's range in the same call (`all`, the
-/// call's scratch addresses) or to the buffer's end. The title's buffer is memory the card
-/// owns (`gbuf_new_rw_transient`: the alias pool or the write-combined heap), whose copy is a
-/// buffer in the card's memory with unordered access that nothing copies in or out
-/// (`crate::shadow`, `owned_copy`), kept by the list it is used on; between batches that
-/// reuse the buffer the title puts an unordered access barrier, as on the console. Refused,
-/// counted (the record at `dest` ends), when the description names no scratch, the address
-/// is in no memory the card owns, or its host address is not on 256 bytes.
+/// Resolves title scratch address `at` to `(host_va, remaining_bytes)` from host mirror, rejecting invalid/unaligned ranges.
 fn title_scratch(dest: u64, at: u64, all: &[u64]) -> Option<(u64, u64)> {
     let refuse = |why: usize| {
         C[why].fetch_add(1, Ordering::Relaxed);
@@ -2145,10 +1969,7 @@ fn title_scratch(dest: u64, at: u64, all: &[u64]) -> Option<(u64, u64)> {
     Some((gpu, range))
 }
 
-/// The compacted-size asks of the 80-byte build description at `d`: its post-build
-/// descriptions (count at +0x30, pointer at +0x38; each D3D12's 16 bytes, the destination
-/// then the info type). Asks of another type are counted and not answered (the first of each
-/// type said once).
+/// Extracts compacted-size post-build queries from 80-byte build descriptor `d`.
 fn post_asks(d: u64) -> Vec<u64> {
     let (Some(n), Some(at)) = (read::<u32>(d + 0x30), read::<u64>(d + 0x38)) else { return Vec::new() };
     let mut asks = Vec::new();
@@ -2178,9 +1999,7 @@ fn post_asks(d: u64) -> Vec<u64> {
     asks
 }
 
-/// In place of the DLL's `RehydrateRaytracingAccelerationStructureBatched2X(list, count, descs,
-/// cpu)`: full builds from the descriptions' inputs. Diagnostics builds also count the opaque
-/// bits of the dehydrated leaves against the geometries' flags ([`leaf_flags`]).
+/// Replaces `RehydrateRaytracingAccelerationStructureBatched2X` with host builds (plus diagnostics leaf-flag checks).
 pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const u64) {
     let Some(ready) = ready() else { return };
     C[C_CALL_REHYDRATES].fetch_add(1, Ordering::Relaxed);
@@ -2212,11 +2031,7 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
     record(list, jobs, true);
 }
 
-/// In place of the DLL's `CopyRaytracingAccelerationStructure(list, dest, source, mode)`: a
-/// copy in the compacting mode (D3D12's, 1) of a source built with `ALLOW_COMPACTION` whose
-/// compacted size the card has written compacts the host structure to that size; any other
-/// copy is a clone, counted by why. The copy is made at its destination, in its block, when
-/// its size fits the range the title gave it ([`placed`]).
+/// Replaces `CopyRaytracingAccelerationStructure`: compacts when `ALLOW_COMPACTION` size is ready, else clones into [`placed`].
 pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
     let Some(ready) = ready() else { return };
     const COMPACT: u32 = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT.0 as u32;
@@ -2257,7 +2072,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         return;
     };
     // At the destination, in its block, when it fits the range the title gave it.
-    let Some((block, span)) = placed(dest, size, if compact.is_some() { "a compaction copy" } else { "a copy" }) else {
+    let Some((block, span, _)) = placed(dest, size, if compact.is_some() { "a compaction copy" } else { "a copy" }) else {
         return;
     };
     let done = crate::list::with_recording(list as crate::object::This, |l, state| {
@@ -2269,10 +2084,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             return;
         };
         let (from_gpu, top, holds) = (from.gpu, from.top, from.holds.clone());
-        // A compacted structure takes updates as its source did (D3D12 keeps in it what an
-        // update needs while ALLOW_UPDATE is set, and an update's output needs its input's
-        // bytes: the title updates it in place, in the range of the compacted size) and is not
-        // compacted again; a clone keeps the source's flags and compacted size.
+        // Compacted structures retain updatability and are never compacted twice; clones preserve source flags/size.
         let (updatable, compactable, compacted, updated) = match compact {
             Some(_) => (from.updatable, false, None, None),
             None => (from.updatable, from.compactable, from.compacted.clone(), from.updated.clone()),
@@ -2341,6 +2153,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         l.keep(&resource);
         keep_span(l, &from_span);
         keep_span(l, &span);
+        let (res_copy, span_copy, holds_copy) = (resource.clone(), span.clone(), holds.clone());
         put(
             m,
             dest,
@@ -2360,6 +2173,9 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
                 updated,
             },
         );
+        if top {
+            shown_built(l, dest, &res_copy, gpu, &span_copy, &holds_copy);
+        }
         C[C_COPIES].fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "diagnostics")]
         if top {
@@ -2406,6 +2222,7 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
         info: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default(),
         block: None,
         span: None,
+        range: 0,
         scratch: None,
         posts: Vec::new(),
         #[cfg(feature = "diagnostics")]
@@ -2432,9 +2249,7 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
             let mut d = vec![[0u32; 16]; count.min(1 << 16) as usize];
             // SAFETY: plain data of that many bytes.
             let bytes = unsafe { std::slice::from_raw_parts_mut(d.as_mut_ptr().cast::<u8>(), d.len() * 64) };
-            // Title memory holds the descriptions as the CPU wrote them, which is
-            // what the build reads, also when the ring member is a buffer the GPU
-            // owns (its shader writes come after the build): not a stale read.
+            // Title memory holds CPU-written descriptors; GPU writes to ring members only follow the build.
             if crate::host::read_title(at as *const u8, bytes) {
                 job.described = d;
             }
@@ -2470,9 +2285,7 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
     Some(job)
 }
 
-/// The host's sizes of `job` built in full (an update's scratch beside them), into
-/// [`Job::info`]: the prebuild of the inputs the build will take, with the addresses the
-/// build sets later (transforms, decoded indices and positions, the instances) present.
+/// Populates [`Job::info`] via `GetRaytracingAccelerationStructurePrebuildInfo` on decoded inputs.
 fn size_job(ready: &Ready, job: &mut Job) {
     let stand_in = ready.empty_gpu;
     let mut geometries = job.geometries.clone();
@@ -2530,10 +2343,7 @@ type Seen = ();
 /// list are not built).
 const MOST_GEOMETRIES: u32 = 1 << 16;
 
-/// The 24-byte D3D12 inputs at `at` (type, flags, count, layout, pointer) as the host takes
-/// them: the level, the D3D12 build flags (the title's bits above them dropped), the count, the
-/// title address of the instance or geometry descriptions. A layout other than an array is
-/// refused (with descriptions to read).
+/// Reads 24-byte D3D12 build inputs header at `at`, masking console-only flag bits and rejecting non-array layouts.
 struct Header {
     top: bool,
     flags: u32,
@@ -2557,9 +2367,7 @@ fn header(at: u64) -> Result<Header, Refusal> {
 /// the title's side of it that the build reads buffers by.
 struct Described {
     desc: D3D12_RAYTRACING_GEOMETRY_DESC,
-    /// The title's index and vertex formats, the description's transform field (an address, or
-    /// at a prebuild a marker: 0 none, else one), index and vertex counts, index and vertex
-    /// buffers (title addresses), stride (the low 15 bits), corner swap (stride bit 15).
+    /// Console geometry descriptor metadata (formats, transform flag/addr, counts, buffer VAs, stride, corner swap).
     index_format: u32,
     vertex_format: u32,
     transform: u64,
@@ -2571,16 +2379,8 @@ struct Described {
     swap: bool,
 }
 
-/// The geometry description (56 bytes: type, flags, transform, index format, vertex format,
-/// index count, vertex count, index buffer, vertex buffer, stride) at `g` in host form, reading
-/// no buffer: what the build takes ([`geometry`] sets its addresses) and the prebuild sizes
-/// ([`prebuild`]), so that the title is told the sizes of what the host builds. The host's
-/// formats: format 16 (quantised positions) decoded to R32G32B32_FLOAT with a stride of 12,
-/// the packed index format 53 decoded to R16_UINT, three indices a triangle (what the title
-/// tells its prebuilds: 57 and that count). D3D12's prebuild may look at whether an address is
-/// null and at nothing behind it: each address the build will have (a transform where the
-/// field is not 0, an index buffer where there is an index format, a vertex buffer where there
-/// are vertices) is `stand_in` here, the others 0.
+/// Reads a 56-byte geometry descriptor at `g` into host form (mapping format 16 -> R32G32B32_FLOAT, 53 -> R16_UINT).
+/// Uses `stand_in` placeholder GPU VAs for prebuild sizing without touching backing buffers.
 fn describe(g: u64, stand_in: u64) -> Result<Described, Refusal> {
     let r = |at: u64| read::<u32>(at).ok_or(Refusal::Unreadable);
     let r64 = |at: u64| read::<u64>(at).ok_or(Refusal::Unreadable);
@@ -2658,14 +2458,8 @@ fn host_inputs(
     }
 }
 
-/// In place of the DLL's `GetRaytracingAccelerationStructurePrebuildInfo(inputs, stream,
-/// info)`: the sizes (result, scratch, update scratch) the title is told for a structure of the
-/// 24-byte D3D12 inputs at `inputs` (descriptions as the build's, [`header`] and [`describe`]),
-/// the host device's prebuild of them; 0 for inputs the layer does not build by their
-/// description (counted by why), which the title takes as no structure. `None` without host
-/// ray tracing ([`ready`]): the console library answers ([`crate::bvh`]). The stream
-/// description (the console's, of a dehydrated structure) is null at every call the title
-/// makes; one that is not is said once, counted and not read.
+/// Replaces `GetRaytracingAccelerationStructurePrebuildInfo`: returns host sizes from decoded inputs (0 if rejected).
+/// Returns `None` without host RT so the console library handles it.
 pub(crate) fn prebuild(inputs: u64, stream: u64) -> Option<[u64; 3]> {
     let Some(ready) = ready() else {
         C[C_PREBUILD_CONSOLE].fetch_add(1, Ordering::Relaxed);
@@ -2705,9 +2499,7 @@ pub(crate) fn prebuild(inputs: u64, stream: u64) -> Option<[u64; 3]> {
                 let most = asked.entry(info.ResultDataMaxSizeInBytes).or_insert(0);
                 *most = (*most).max(count);
             }
-            // A scratch of 0 is the title's word for no structure as much as a result of 0;
-            // D3D12 may need none for a structure it builds: the title is told 256 bytes (the
-            // scratch's alignment) for it.
+            // Ensure non-zero 256-byte scratch alignment so the title doesn't treat 0 scratch as no structure.
             let result = info.ResultDataMaxSizeInBytes;
             let scratch = if result > 0 { info.ScratchDataSizeInBytes.max(256) } else { info.ScratchDataSizeInBytes };
             Some([result, scratch, info.UpdateScratchDataSizeInBytes])
@@ -2719,11 +2511,7 @@ pub(crate) fn prebuild(inputs: u64, stream: u64) -> Option<[u64; 3]> {
     }
 }
 
-/// A geometry description (56 bytes) at `g` in host form ([`describe`], with the build's
-/// addresses), the packed index buffer to decode for it: (host address and bias, triangles,
-/// corner swap), the quantised positions to decode for it: (host address and bias of the
-/// header, stride), its transform (title address, the 48 bytes there now; the description's
-/// `Transform3x4` is set by [`place_transforms`]), and its title side.
+/// Parses a 56-byte geometry descriptor at `g` into host form plus optional format-53/16 decode and transform inputs.
 #[allow(clippy::type_complexity)]
 fn geometry(
     g: u64,
@@ -2765,10 +2553,7 @@ fn geometry(
         let len = u64::from(vertices - 1) * stride + vertex_bytes(vertex_format);
         let gpu = if quantised {
             let header = vb.checked_sub(HEADER).ok_or(Refusal::Header)?;
-            // Readable title memory: a page that is not reads as zeros in a
-            // copy. A piece's address is not memory: its system copy is
-            // read (`crate::pieces`), and a header outside the vertex
-            // buffer's piece is counted.
+            // Read vertex headers from CPU memory (or `crate::pieces` copy for piece-backed buffers).
             crate::pieces::header(header, vb);
             read::<[u32; 8]>(crate::pieces::readable(header, HEADER, crate::pieces::Reader::Header)).ok_or(Refusal::Header)?;
             copy_of(header, HEADER + len)? + HEADER
@@ -2837,11 +2622,8 @@ fn geometry(
     Ok((desc, decode, positions, transform_bytes, seen))
 }
 
-/// Puts the jobs' transforms ([`Job::transforms`]) in `l`'s upload memory, 48 bytes each (on
-/// 16 bytes, as D3D12 asks), and points their geometries' `Transform3x4` there. Without
-/// upload memory the jobs that have transforms are taken out (counted: no buffer) and their
-/// structures lose any host structure. In diagnostics builds the title's bytes are read again when the list is submitted, where the mirror read
-/// them before, and compared ([`transforms_checked`]).
+/// Uploads per-geometry 3x4 transforms (16-byte aligned) to `l` and wires `Transform3x4` addresses.
+/// Drops jobs if upload allocation fails and compares against title memory at submission in diagnostics builds.
 fn place_transforms(l: &HostList, jobs: &mut Vec<Job>) {
     let n: usize = jobs.iter().map(|j| j.transforms.len()).sum();
     if n == 0 {
@@ -2878,9 +2660,7 @@ fn place_transforms(l: &HostList, jobs: &mut Vec<Job>) {
     }
 }
 
-/// The transforms' check (diagnostics builds), at the
-/// submission of the list a call's builds were recorded on: the title's 48 bytes at each
-/// transform's address against those read at the call ([`TRANSFORM_CHECK`]).
+/// Verifies at list submission (diagnostics) that transform bytes in title memory match those captured at call time.
 #[cfg(feature = "diagnostics")]
 fn transforms_checked(kept: &[(u64, [u32; 12])]) {
     for &(at, bytes) in kept {
@@ -3124,7 +2904,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     let mut descs = Vec::new();
     // Each build's scratch: the title's (a host address) or a range of the layer's buffer (an
     // offset in it, for a rehydrate).
-    let mut scratch_at: Vec<Result<u64, u64>> = Vec::new();
+    let mut scratch_at: Vec<Result<(u64, u64), (u64, u64)>> = Vec::new();
     let mut scratch_len = 0u64;
     // The bottom levels' copies to write (job, range).
     let mut writes: Vec<(usize, Arc<Range>)> = Vec::new();
@@ -3153,9 +2933,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 map().as_mut().and_then(|m| gone(m, job.dest));
                 continue;
             }
-            // The structure mapped there now (its level, whether it takes updates, its size,
-            // buffer and address, its range of a slab): the map is not locked over the host's
-            // calls below.
+            // Snapshot current mapped structure outside [`MAP`] lock before host dispatch calls.
             let mapped = map_read()
                 .as_ref()
                 .and_then(|m| m.get(&job.dest))
@@ -3172,12 +2950,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             let info = job.info;
             let updating = flags & 0x20 != 0;
             let compactable = flags & ALLOW_COMPACTION != 0;
-            // (buffer, address, the structure's range of a slab) it is built into. One the
-            // title allocated: at its destination, in its block ([`placed`]), the console's
-            // structure the same bytes; an update is in place there. A rehydrate's (a prebuilt
-            // structure, [`Lease`]): into the mapped one's range where that is one and large
-            // enough (the console's rehydrate is in place too, at the same address), else into
-            // a new range, and the mapped one's goes back when the new one replaces it.
+            // Title-allocated builds write in place inside their block (`placed`); rehydrates reuse compatible [`Lease`]s.
             let placed = match &job.block {
                 Some(block) => Some((block.clone(), job.dest, None)),
                 None => match mapped.filter(|s| s.0 == job.top && s.2 >= info.ResultDataMaxSizeInBytes && s.5.is_some()) {
@@ -3195,14 +2968,21 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 gone(m, job.dest);
                 continue;
             };
-            // In a reserved block the build writes only bytes its span was taken for at the call
-            // ([`built`]): an update the structure there no longer takes is a full build here,
-            // larger than the standing structure the span covers, and is refused as a structure
-            // larger than its range.
-            if let Some((_, spanned)) = &job.span {
-                let full = info.ResultDataMaxSizeInBytes;
-                let writes = if updating { m.get(&job.dest).map_or(full, |s| s.size) } else { full };
-                if writes > *spanned {
+            let room = build_room(job.range, job.span.as_ref().map(|s| s.1));
+            if room < u64::MAX {
+                let writes = build_writes(updating, m.get(&job.dest).map(|s| s.size), info.ResultDataMaxSizeInBytes);
+                if writes > room {
+                    static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                    if SAID.fetch_add(1, Ordering::Relaxed) < 16 {
+                        tracing::warn!(
+                            at = format_args!("{:#x}", job.dest),
+                            writes,
+                            room,
+                            range = job.range,
+                            updating,
+                            "host ray tracing: a build's write exceeds its title/span range; refused"
+                        );
+                    }
                     C[C_LARGER].fetch_add(1, Ordering::Relaxed);
                     gone(m, job.dest);
                     continue;
@@ -3210,17 +2990,16 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             }
             let need = if updating { info.UpdateScratchDataSizeInBytes } else { info.ScratchDataSizeInBytes };
             match job.scratch {
-                // (an update the layer makes a full build needs the full build's scratch, more
-                // than the title gave it)
                 Some((_, range)) if need > range => {
                     C[C_SCRATCH_SHORT].fetch_add(1, Ordering::Relaxed);
                     gone(m, job.dest);
                     continue;
                 }
-                Some((at, _)) => scratch_at.push(Ok(at)),
+                Some((at, _)) => scratch_at.push(Ok((at, need.max(1)))),
                 None => {
-                    scratch_at.push(Err(scratch_len));
-                    scratch_len += need.max(1).next_multiple_of(256);
+                    let aligned = need.max(1).next_multiple_of(256);
+                    scratch_at.push(Err((scratch_len, aligned)));
+                    scratch_len += aligned;
                 }
             }
             // (a range of a slab keeps its size; an update keeps the structure's)
@@ -3245,11 +3024,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             if let Some(r) = &ranges {
                 l.hold(Box::new(r.clone()));
             }
-            // A bottom level's copy: in its own range again where its structure is built in
-            // place (an update always is) and the range is large enough, else in a new one. A
-            // top level built before keeps the range it was built with, so a structure built
-            // in place whose copy moved is read through its old copy until the next top-level
-            // build: positions of before, bounded by that copy's own counts.
+            // Reuse existing BLAS copy range on in-place rebuild if large enough; existing TLASes retain their old copies.
             let range = if job.top {
                 job.array.clone()
             } else {
@@ -3384,9 +3159,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     };
     // SAFETY: a live buffer.
     let base = scratch.as_ref().map_or(0, |s| unsafe { s.GetGPUVirtualAddress() });
-    // One barrier for the builds and the copies of the positions: both read what shaders
-    // wrote earlier on this list (skinned vertices), and a copy written again in place may
-    // have been read by a dispatch before it.
+    // Flush prior shader vertex writes and prior copy-range reads before builds and position copies run.
     let mut before = vec![uav_barrier()];
     if let Some(p) = &post {
         before.push(transition(&p.resource, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS));
@@ -3400,21 +3173,38 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         passes = true;
     }
     crate::cardzones::own(l, "layer: ray-tracing structure builds");
-    // SAFETY: an open list; the structures, scratch and inputs live while the list holds
-    // them; the geometry descriptions live through the calls.
+    // SAFETY: live buffers/scratch/inputs held by the list for this submission.
     unsafe {
-        // (the post-build buffer's GPU address: a live buffer)
         let post_gpu = post.as_ref().map_or(0, |p| p.resource.GetGPUVirtualAddress());
+        let mut blas_pending = false;
+        let mut written_dests: Vec<u64> = Vec::new();
+        let mut written_scratch: Vec<(u64, u64)> = Vec::new();
         for ((desc, _, slot), at) in descs.iter_mut().zip(&scratch_at) {
-            desc.ScratchAccelerationStructureData = match *at {
-                Ok(title) => title,
-                Err(offset) => base + offset,
+            let (scratch_va, scratch_bytes) = match *at {
+                Ok((title, bytes)) => (title, bytes),
+                Err((offset, bytes)) => (base + offset, bytes),
             };
+            let is_top = desc.Inputs.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
+            let dest_gpu = desc.DestAccelerationStructureData;
+            let scratch_end = scratch_va.saturating_add(scratch_bytes);
+            // Serialize BLAS->TLAS dependencies and overlapping destination/scratch writes within a batch.
+            if needs_build_barrier(is_top, blas_pending, dest_gpu, scratch_va, scratch_end, &written_dests, &written_scratch) {
+                l4.ResourceBarrier(&[uav_barrier()]);
+                blas_pending = false;
+                written_dests.clear();
+                written_scratch.clear();
+            }
+            desc.ScratchAccelerationStructureData = scratch_va;
             let info = slot.map(|s| D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC {
                 DestBuffer: post_gpu + 8 * u64::from(s),
                 InfoType: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE,
             });
             l4.BuildRaytracingAccelerationStructure(desc, info.as_ref().map(std::slice::from_ref));
+            if !is_top {
+                blas_pending = true;
+            }
+            written_dests.push(dest_gpu);
+            written_scratch.push((scratch_va, scratch_end));
         }
         l4.ResourceBarrier(&[uav_barrier()]);
     }
@@ -3445,14 +3235,7 @@ fn post_build(qwords: u64) -> Option<Arc<PostBuild>> {
     Some(Arc::new(PostBuild { resource, data }))
 }
 
-/// After the builds of [`record_jobs`] on `l` (their post-build information
-/// written into `post`, in unordered access), each title ask for a compacted size of a
-/// structure built here is answered: the qword copied from `post` into the host copy of the
-/// title's destination, declared written, so that the layer puts it back into title memory
-/// after the submission, where the title reads it (`gbuf_readback_size_qword_then_alloc_q`,
-/// two BVH frames later). As a title copy into that memory is (`list.rs` `copy_owned`): a
-/// buffer object there leaves its class first; a destination whose copy is the GPU's own
-/// memory, or that has no copy, is not answered (counted).
+/// Records compacted-size answers from `post` into staging slots/readback copies for [`size_copied`] completion.
 fn give_sizes(
     l: &HostList,
     post: Option<&Arc<PostBuild>>,
@@ -3488,10 +3271,7 @@ fn give_sizes(
                 continue;
             }
             crate::bufobj::destination(dest as usize, 8);
-            // The destination is a slot of the title's staging buffer, memory the GPU owns
-            // (the write-combined heap): the size is stored there when the list has run, and
-            // the slot remembers its answer for the title's own copy of it into the entry's
-            // readback buffer ([`size_copied`]), which is what its CPU reads.
+            // Staging-buffer destination (write-combined GPU copy): record slot answer for [`size_copied`].
             if crate::regions::owned(dest as usize, 8) {
                 let from = post.data as usize + 8 * *slot as usize;
                 l.defer_write(dest as *mut u8, crate::queue::Written::Mapped(from), 8);
@@ -3519,27 +3299,21 @@ fn give_sizes(
 /// dispatched (D3D12's limit is 65535).
 const MOST_GROUPS: u32 = 65535;
 
-/// The instance counts the title asked top-level sizes for ([`prebuild`]): the host's size to
-/// the largest count answered with it. The title sizes a top level's memory once, by a
-/// prebuild of its capacity (`xmem_bvh_tlas_prebuild`), and builds any count up to that there.
+/// Tracks the max capacity instance count prebuilt per TLAS size so instance arrays accommodate later builds.
 static TOP_ASKS: Mutex<BTreeMap<u64, u32>> = Mutex::new(BTreeMap::new());
 
 fn top_asks() -> std::sync::MutexGuard<'static, BTreeMap<u64, u32>> {
     TOP_ASKS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The top levels' instance arrays by the structure's name, from its first build until the
-/// title gives the memory at that name back ([`arrays_end`]). Taken with no other lock of this
-/// module held but the pool's inside it.
+/// Fixed-location per-TLAS instance array pool ranges kept from first build until structure memory is freed.
 static ARRAYS: Mutex<BTreeMap<u64, Arc<Range>>> = Mutex::new(BTreeMap::new());
 
 fn arrays() -> std::sync::MutexGuard<'static, BTreeMap<u64, Arc<Range>>> {
     ARRAYS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The title gives `len` bytes of structure memory at `at` back: the instance arrays of the
-/// top levels named there go (a list or record that holds one keeps it until it is reset or
-/// replaced).
+/// Frees tracked TLAS instance-array ranges inside `[at, at + len)` when title frees structure memory.
 fn arrays_end(at: u64, len: u64) {
     let ended: Vec<Arc<Range>> = {
         let mut a = arrays();
@@ -3549,16 +3323,7 @@ fn arrays_end(at: u64, len: u64) {
     drop(ended);
 }
 
-/// The range of top-level `job`'s instance array: one for the structure's name, at one place
-/// from its first build on. The structure is built in place at its name, so a list recorded
-/// before a build and run after it traces the new structure: the array it bound when it was
-/// recorded ([`structure`]) must be the one that build writes, in the same list order. So the
-/// array is made for every count the title can build there: the largest count it asked a
-/// top-level size for that fits the range it gave the structure ([`TOP_ASKS`]: its capacity),
-/// and no less than this build's. A build of more instances than the array holds gets a new
-/// one at another place (counted: must be 0; a list recorded before then reads the old one,
-/// which is short of the new structure's instances). `None` when the pool has no room
-/// (counted): the top level gets no host structure.
+/// Allocates or reuses a persistent instance-array pool range sized for TLAS `job`'s capacity.
 fn instance_array(job: &Job) -> Option<Arc<Range>> {
     let len = u64::from(job.count) * 4;
     if let Some(r) = arrays().get(&job.dest).filter(|r| r.len >= len) {
@@ -3581,9 +3346,7 @@ fn instance_array(job: &Job) -> Option<Arc<Range>> {
     made
 }
 
-/// Records [`TRIANGLES`] for each bottom level of `writes` (its job in `jobs`, its range):
-/// one dispatch a geometry, from the geometry descriptions as the build takes them (the
-/// decoded indices and positions in place of the console's formats).
+/// Records [`TRIANGLES`] compute dispatches to copy bottom-level decoded vertex positions into the pool.
 fn write_copies(copies: &Copies, l: &HostList, jobs: &[Job], writes: &[(usize, Arc<Range>)]) {
     l.used_pipeline("[layer: position copies]");
     crate::cardzones::own(l, "layer: position copies for the builds");
@@ -3645,11 +3408,7 @@ fn write_copies(copies: &Copies, l: &HostList, jobs: &[Job], writes: &[(usize, A
     }
 }
 
-/// Counts (diagnostics) the instances of a top-level build (`described`, as the call read them)
-/// whose bottom level has a copy, and those whose bottom level has a host structure without
-/// one, by the instance pass's table of (title, host) pairs and the copies' offsets beside it;
-/// and those that name no host structure at an address whose structure ended with its memory
-/// ([`ENDED`]).
+/// Counts (diagnostics) TLAS instances with/without BLAS position copies and missing ended structures.
 #[cfg(feature = "diagnostics")]
 fn count_instances(described: &[[u32; 16]], table: &[u64], offsets: &[u32]) {
     let (mut with, mut without) = (0u64, 0u64);
@@ -3798,17 +3557,7 @@ fn decoded_indices(triangles: u32) -> u64 {
     (u64::from(triangles.div_ceil(2)) * 12).next_multiple_of(256)
 }
 
-/// The console's packed index buffer (DXGI format 53) as 16-bit
-/// indices (R16_UINT, what the title's prebuilds are told; an index is one of the buffer's
-/// 16-bit values), in triangle order, one pair of triangles a thread: the pair's six indices are
-/// three whole dwords at 12 bytes a pair, so no two threads write one dword (a store to a
-/// `RWByteAddressBuffer` is of dwords). The last pair of an odd count has a second triangle of
-/// 0 0 0, past the build's index count. At `bias` bytes into t0: a 12-byte header (dword 0 bits
-/// 16:0 the block records, dword 1 the triangle dwords), the 16-byte block records, a dword per
-/// triangle (corners in bits 6:0, 13:7, 20:14, block in 31:21), then the 16-bit indices; a
-/// block's base in indices is its record's dword 0 bit 14 << 16 | dword 1 bits 15:0. A triangle
-/// past the triangle dwords is 0 0 0. `swap`: corners 0 and 2 change places (the geometry's
-/// stride bit 15).
+/// Decodes DXGI format 53 packed index buffer into R16_UINT pairs (three dwords per triangle pair, optional `swap`).
 const DECODE: &str = r"
 cbuffer C : register(b0) { uint triangles; uint swap; uint bias; uint unused; };
 ByteAddressBuffer ib : register(t0);
@@ -3860,14 +3609,7 @@ fn quantised(header: &[u32; 8], d0: u32, d1: u32) -> [f64; 3] {
     }
 }
 
-/// The console's vertex format 16, a quantised position of 8 bytes, as the console's builder
-/// decodes it (`LeafRehydration` block 404), written as R32G32B32_FLOAT
-/// for every vertex of a geometry, one vertex a thread. [`HEADER`] bytes before the vertex
-/// buffer (at `bias` bytes into t0): the offset (3 floats) and a mode dword, then the scale (3
-/// floats) at -16. A vertex is two dwords d0, d1 at the stride's step: a = d0 bits 31:8, b = d1
-/// bits 15:0 << 8 | d0 bits 7:0, c = d1 bits 31:16, as unsigned integers;
-/// p = (a, b, c) * scale + offset per component. The mode orders p's components as x, y, z:
-/// 0 (p2, p1, p0), 1 (p1, p2, p0), any other (p0, p1, p2).
+/// Decodes console quantised vertex format 16 (8-byte packed `(a, b, c)` + header offset/scale/mode) to R32G32B32_FLOAT.
 const POSITIONS: &str = r"
 cbuffer C : register(b0) { uint vertices; uint stride; uint bias; uint unused; };
 ByteAddressBuffer vb : register(t0);
@@ -3887,15 +3629,8 @@ void main(uint3 id : SV_DispatchThreadID) {
 }
 ";
 
-/// The title's instance descriptions (64 bytes, the bottom level's title address at +56) with
-/// that address replaced by its host structure's, found in the table of (title, host) pairs
-/// sorted by title address, and with the flags byte (+55) cut to the four D3D12 instance flags
-/// (the title's `rt_instance_flags_to_d3d12` can set 0xC0 there, which is no D3D12 flag). An instance whose structure is not there gets mask 0 and no
-/// structure (it stays in its place, so instance indices do not move), and is counted.
-///
-/// Beside the table, a dword an entry (t2), the pool
-/// offset of the entry's copy or [`NONE`]; instance i's goes to dword i of the instance array
-/// (u2), [`NONE`] for an instance that names no bottom level or one with no host structure.
+/// Translates 64-byte instance records (`+56` title -> host BLAS addr, masked D3D12 flags) and emits instance-copy offsets (`u2`).
+/// Missing BLAS targets get mask 0 while preserving array indices.
 const INSTANCES: &str = r"
 cbuffer C : register(b0) { uint count; uint entries; uint bias; uint unused; };
 ByteAddressBuffer src : register(t0);
@@ -3948,15 +3683,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 }
 ";
 
-/// A bottom level's copy of its triangles' positions ([`Range`]), one geometry a dispatch,
-/// from the inputs its build reads: vertices at `vbias` bytes into t0 (stride, count, the DXGI
-/// format the build takes: the decoded format 16 is R32G32B32_FLOAT), indices at `ibias` into
-/// t1 (2 or 4 bytes; 0: none, the vertices in threes), the Transform3x4 at `tbias` into t2
-/// (when `transform`), into u0 from the range's start. A vertex is decoded as D3D12 reads it:
-/// UNORM n / (2^b - 1), SNORM max(n / (2^(b-1) - 1), -1), a two-component format's z 0, a
-/// fourth component not read. An index past the vertices reads the last vertex (a root view
-/// has no bounds). Thread 0 writes the geometry's dword of the header (and the first
-/// geometry's the count, the last's the total); the threads step by `threads`.
+/// Copies one geometry's decoded/transformed triangle vertices (36 bytes/tri + header) into position pool `u0`.
 const TRIANGLES: &str = r"
 cbuffer C : register(b0) {
     uint triangles; uint first; uint geometry; uint geometries;
@@ -4091,17 +3818,10 @@ struct Made {
 
 #[cfg(feature = "diagnostics")]
 static MADE: Mutex<Option<HashMap<u64, Made>>> = Mutex::new(None);
-/// Title addresses whose structure ended with its memory ([`released`]) and where none was
-/// made since ([`put`]): an instance that names one ([`count_instances`]) is the title naming a
-/// prebuilt structure after its resource's memory was taken back.
+/// Title addresses whose streamed memory ended (`released`) without a subsequent `put` rebuild.
 #[cfg(feature = "diagnostics")]
 static ENDED: Mutex<Option<HashMap<u64, ()>>> = Mutex::new(None);
-/// Top levels by title address: the instance descriptions as each of their last
-/// [`KEPT_BUILDS`] builds read them, the last first. A top level is built every frame from
-/// another instance list, so a sample's instance is looked for by its ID among these. The
-/// samples are the first lanes after the report before cleared them, so their build is a
-/// whole report interval back: about 65 frames in one run (a report every 5 s at 13 frames a
-/// second), one build of a top level a frame.
+/// Recent top-level instance snapshots keyed by title address (for report hit diagnostics).
 #[cfg(feature = "diagnostics")]
 static TOPS: Mutex<Option<HashMap<u64, std::collections::VecDeque<Arc<Vec<[u32; 16]>>>>>> = Mutex::new(None);
 #[cfg(feature = "diagnostics")]
@@ -4110,10 +3830,7 @@ const KEPT_BUILDS: usize = 192;
 #[cfg(feature = "diagnostics")]
 static BOUND_TOPS: Mutex<Option<HashMap<(usize, u32), u64>>> = Mutex::new(None);
 
-/// Opaque bits of rehydrated leaves, by [`leaf_flags`]:
-/// structures read, their leaves, leaves whose opaque bit is set, leaves opaque whose geometry
-/// is not, leaves not opaque whose geometry is, leaves naming a geometry past the call's,
-/// structures not readable, structures whose leaf arrays lie in a buffer the card owns.
+/// Diagnostics counters checking rehydrated leaf opaque bits against geometry flags.
 #[cfg(feature = "diagnostics")]
 const L_STRUCTURES: usize = 0;
 #[cfg(feature = "diagnostics")]
@@ -4143,16 +3860,7 @@ const MISMATCHED_KEPT: usize = 8;
 #[cfg(feature = "diagnostics")]
 const MOST_LEAVES: u32 = 1 << 22;
 
-/// Counts the opaque bits of the leaves of the dehydrated source of the rehydrate description
-/// at `desc` (the `i`th of its call; `cpu` the call's array of header CPU addresses, or 0)
-/// against `job`'s geometries' flags as the host build takes them (`D3D12_RAYTRACING_GEOMETRY_
-/// FLAG_OPAQUE`, [`geometry`]). The console's `LeafRehydration` stores each leaf's flags byte
-/// as its node's flags, and its bit 0 is the node's opaque bit.
-/// Where the DLL's Rehydrate takes them: the header at
-/// `cpu[i]`, else at the source (desc +0x20); its +0xC the leaf count, its +0x34 the offset of
-/// the leaf arrays from the source. Leaves in groups of 2048: group g's arrays at source +
-/// [+0x34] + g * 0x20000, for n leaves: the geometry index (24 bits) of leaf l at 3l, its
-/// flags byte at 3n + l. Read with [`peek`]'s reader: the report's reads, not the layer's.
+/// Checks rehydrated leaf flags at `desc`/`cpu` against host geometry `FLAG_OPAQUE` flags (diagnostics).
 #[cfg(feature = "diagnostics")]
 fn leaf_flags(job: &Job, desc: u64, cpu: u64, i: u64) {
     let add = |k: usize, v: u64| {
@@ -4236,12 +3944,7 @@ fn with<K, V, R>(m: &Mutex<Option<HashMap<K, V>>>, f: impl FnOnce(&mut HashMap<K
     f(m.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new))
 }
 
-/// The samples of the committed hits of site `n` (ordinal, a site with a candidate body; `k`
-/// its view's place in program `program`, `label` its name in the report) as report lines,
-/// from the counts buffer's mapping `counts` (whose sample count it clears). Under each hit:
-/// the instance it names, found by its ID among the kept top-level builds ([`find`]), and its
-/// triangle checked against title memory ([`check`]); then what the layer knows of each
-/// instance found.
+/// Formats committed-hit samples from `counts` alongside matching TLAS instances and CPU triangle checks.
 #[cfg(feature = "diagnostics")]
 fn samples(counts: *mut u32, program: usize, hash: u64, n: usize, k: usize, label: &str) -> Vec<String> {
     use mivc_shader::emit::sites::{SAMPLE_DWORDS, SAMPLE_SITES, SAMPLES_AT, SAMPLES_KEPT, SITE_SAMPLES};
@@ -4414,11 +4117,7 @@ fn find(bound: Option<u64>, index: u32, id: u32) -> Option<Found> {
     })
 }
 
-/// A query hit's triangle (sample record `w`) read from title memory, placed by its geometry's
-/// Transform3x4 and by the found instance's transform, and the sample's ray intersected with
-/// it on the CPU in double precision, beside the query's t and face. Title memory now is not
-/// necessarily what the build read (a structure may have been rebuilt since, or its buffers
-/// reused); the bottom level's geometries are those of its last build.
+/// Re-intersects hit sample triangle `w` from title memory on CPU to verify query `t` and face (best-effort).
 #[cfg(feature = "diagnostics")]
 fn check(found: &Found, w: &[u32]) -> String {
     let f = |i: usize| f64::from(f32::from_bits(w[i]));
@@ -4642,10 +4341,7 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
-/// The ray `o + t d` against triangle `v` (Moller-Trumbore): t, the barycentrics of vertices
-/// 1 and 2, and whether the corners run clockwise seen along the ray (D3D12's front face, in
-/// its left-handed space, before the instance's flags); `None` where the ray's line passes
-/// outside the triangle or along its plane.
+/// Moller-Trumbore ray-triangle intersection returning `(t, u, v, front_face)` in D3D12 LH space.
 #[cfg(feature = "diagnostics")]
 fn intersect(o: [f64; 3], d: [f64; 3], v: [[f64; 3]; 3]) -> Option<(f64, f64, f64, bool)> {
     let (e1, e2) = (sub(v[1], v[0]), sub(v[2], v[0]));
@@ -4667,9 +4363,7 @@ fn intersect(o: [f64; 3], d: [f64; 3], v: [[f64; 3]; 3]) -> Option<(f64, f64, f6
 
 // ---- the report ----
 
-/// The positions' line of the report: the pool, the copies and arrays in
-/// it, what was written, and what a replacement that reads positions counted
-/// ([`POSITION_COUNTS_AT`], `delta` the counts buffer's dwords since the last report).
+/// Formats the report line for position pool usage and shader position/facing counters.
 #[cfg(feature = "diagnostics")]
 fn positions_report(frames: f64, delta: &[u32]) {
     let x: Vec<u64> = POS.iter().map(|v| v.swap(0, Ordering::Relaxed)).collect();
@@ -5109,5 +4803,28 @@ mod live_parts_tests {
         assert_eq!(leases, [10]);
         assert_eq!(spans, [20]);
         assert_eq!(ranges, [30, 40]);
+    }
+
+    #[test]
+    fn a_build_never_writes_past_the_range_the_title_gave_it() {
+        use super::{build_room, build_writes};
+        assert_eq!(build_writes(true, Some(42_112), 64_896), 42_112);
+        assert_eq!(build_writes(false, Some(42_112), 64_896), 64_896);
+        assert_eq!(build_writes(true, None, 64_896), 64_896);
+
+        assert_eq!(build_room(42_112, None), 42_112);
+        assert!(build_writes(false, Some(42_112), 64_896) > build_room(42_112, None));
+        assert!(build_writes(false, Some(42_112), 64_896) > build_room(42_112, Some(65_536)));
+        assert_eq!(build_room(0, None), u64::MAX);
+    }
+
+    #[test]
+    fn build_barriers_flush_blas_to_tlas_and_overlapping_scratch_or_dest() {
+        use super::needs_build_barrier;
+        assert!(!needs_build_barrier(false, true, 0x2000, 0xB000, 0xC000, &[0x1000], &[(0xA000, 0xB000)]));
+        assert!(needs_build_barrier(true, true, 0x2000, 0xB000, 0xC000, &[0x1000], &[(0xA000, 0xB000)]));
+        assert!(!needs_build_barrier(true, false, 0x2000, 0xB000, 0xC000, &[0x1000], &[(0xA000, 0xB000)]));
+        assert!(needs_build_barrier(false, false, 0x1000, 0xB000, 0xC000, &[0x1000], &[(0xA000, 0xB000)]));
+        assert!(needs_build_barrier(false, false, 0x2000, 0xA800, 0xB800, &[0x1000], &[(0xA000, 0xB000)]));
     }
 }
