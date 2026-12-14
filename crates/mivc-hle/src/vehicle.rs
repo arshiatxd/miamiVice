@@ -65,6 +65,8 @@ const MODEL_TYPE_MASK: u8 = 0x07;
 const MODEL_TYPE_VEHICLE: u8 = 5;
 const VEH_MODEL_TYPE_OFF: u64 = 0x1dc;
 const VEH_TYPE_AIRCRAFT_MASK: u32 = 0x62;
+const VEH_MODEL_BICYCLE_FLAGS_OFF: u64 = 0x408;
+const VEH_MODEL_BICYCLE_BIT: u8 = 0x80;
 /// The peds' component table: stride (u32), map (*u16), pools.
 const PED_COMP_STRIDE: usize = 0x0abb_eecc;
 const PED_COMP_MAP: usize = 0x0abb_eed8;
@@ -72,9 +74,19 @@ const PED_COMP_POOLS: usize = 0x0abb_eee8;
 const PED_COMP_VEH_ALT: usize = 0x46;
 const PED_COMP_VEHICLE: usize = 0x47;
 const PED_COMP_WEAPON: usize = 0x4b;
+const PED_JACKING_FLAGS_OFF: u64 = 0x54c;
+const PED_JACKING_BIT: u8 = 0x10;
 const PED_WEAPON_HASH_OFF: u64 = 0x1714;
 const WEAPON_UNARMED_HASH: u32 = 0xa271_9263;
 const PED_IN_VEHICLE_BIT: u32 = 0x20;
+/// The vehicles' component table: stride (u32), map (*u16), pools (`0x1450572a0`).
+const VEH_COMP_STRIDE: usize = 0x0abb_dfe4;
+const VEH_COMP_MAP: usize = 0x0abb_dff0;
+const VEH_COMP_POOLS: usize = 0x0abb_e000;
+const VEH_COMP_ENGINE: usize = 0x12;
+const VEH_ENGINE_FLAGS_OFF: u64 = 0x10;
+const VEH_ENGINE_ON_BIT: u32 = 0x04;
+const VEH_ENGINE_STARTING_BIT: u32 = 0x08;
 /// The ped pool, and the entity pools' ped entry.
 const PED_POOL: usize = 0x0abb_6918;
 const ENTITY_POOL_PED: usize = 0x0abb_e7d8;
@@ -490,20 +502,62 @@ unsafe fn ecs_slot_ptr(
 
 /// # Safety
 /// `base` is the 1.0.2.1 image.
-unsafe fn ped_comp_with_size(base: usize, ped_handle: u32, comp_id: usize) -> Option<(u64, u64)> {
-    if (ped_handle & 0x003e_0000) != 0x0006_0000 {
+unsafe fn comp_with_size(
+    base: usize,
+    handle: u32,
+    type_tag: u32,
+    stride_off: usize,
+    map_off: usize,
+    pools_off: usize,
+    comp_id: usize,
+) -> Option<(u64, u64)> {
+    if (handle & 0x003e_0000) != type_tag {
         return None;
     }
     // SAFETY: `.data` globals of the image.
     unsafe {
-        let stride = ((base + PED_COMP_STRIDE) as *const u32).read_unaligned() as usize;
-        let map = ((base + PED_COMP_MAP) as *const u64).read_unaligned();
-        let pools = ((base + PED_COMP_POOLS) as *const u64).read_unaligned();
+        let stride = ((base + stride_off) as *const u32).read_unaligned() as usize;
+        let map = ((base + map_off) as *const u64).read_unaligned();
+        let pools = ((base + pools_off) as *const u64).read_unaligned();
         ecs_slot_ptr_with_size(
-            (ped_handle & INVALID_HANDLE_IDX) as usize,
+            (handle & INVALID_HANDLE_IDX) as usize,
             stride,
             map,
             pools,
+            comp_id,
+        )
+    }
+}
+
+/// # Safety
+/// `base` is the 1.0.2.1 image.
+unsafe fn ped_comp_with_size(base: usize, ped_handle: u32, comp_id: usize) -> Option<(u64, u64)> {
+    // SAFETY: forwarded to `comp_with_size` for ped handles (`0x0006_0000`).
+    unsafe {
+        comp_with_size(
+            base,
+            ped_handle,
+            0x0006_0000,
+            PED_COMP_STRIDE,
+            PED_COMP_MAP,
+            PED_COMP_POOLS,
+            comp_id,
+        )
+    }
+}
+
+/// # Safety
+/// `base` is the 1.0.2.1 image.
+unsafe fn veh_comp_with_size(base: usize, veh_handle: u32, comp_id: usize) -> Option<(u64, u64)> {
+    // SAFETY: forwarded to `comp_with_size` for vehicle handles (`0x0004_0000`).
+    unsafe {
+        comp_with_size(
+            base,
+            veh_handle,
+            0x0004_0000,
+            VEH_COMP_STRIDE,
+            VEH_COMP_MAP,
+            VEH_COMP_POOLS,
             comp_id,
         )
     }
@@ -625,10 +679,10 @@ unsafe fn is_driver_of(base: usize, veh: u64, player: u64) -> bool {
 
 /// # Safety
 /// `veh` may be any value.
-unsafe fn is_aircraft(veh: u64) -> bool {
+unsafe fn vehicle_model_type(veh: u64) -> Option<(u64, u32)> {
     let veh = veh & !0x0f;
     if !ptr_ok(veh) {
-        return false;
+        return None;
     }
     // SAFETY: the vehicle's model info, pointer-checked.
     unsafe {
@@ -636,10 +690,81 @@ unsafe fn is_aircraft(veh: u64) -> bool {
         if !ptr_ok(model_info)
             || ((model_info + 0x99) as *const u8).read() & MODEL_TYPE_MASK != MODEL_TYPE_VEHICLE
         {
-            return false;
+            return None;
         }
         let veh_type = ((model_info + VEH_MODEL_TYPE_OFF) as *const u32).read_unaligned();
-        veh_type <= 6 && (VEH_TYPE_AIRCRAFT_MASK >> veh_type) & 1 != 0
+        Some((model_info, veh_type))
+    }
+}
+
+/// # Safety
+/// `veh` may be any value.
+unsafe fn is_aircraft(veh: u64) -> bool {
+    // SAFETY: forwarded to `vehicle_model_type`.
+    unsafe {
+        vehicle_model_type(veh)
+            .is_some_and(|(_, veh_type)| veh_type <= 6 && (VEH_TYPE_AIRCRAFT_MASK >> veh_type) & 1 != 0)
+    }
+}
+
+/// # Safety
+/// `veh` may be any value.
+unsafe fn is_bicycle(veh: u64) -> bool {
+    // SAFETY: forwarded to `vehicle_model_type`; reads `+0x408` only for types 9..=11 (`IS_THIS_MODEL_A_BICYCLE`).
+    unsafe {
+        vehicle_model_type(veh).is_some_and(|(model_info, veh_type)| {
+            (9..=11).contains(&veh_type)
+                && ((model_info + VEH_MODEL_BICYCLE_FLAGS_OFF) as *const u8).read() & VEH_MODEL_BICYCLE_BIT
+                    != 0
+        })
+    }
+}
+
+/// Whether the local driver is currently carjacking (`IS_PED_JACKING` at
+/// `PED_COMP_VEHICLE + 0x54c & 0x10`) or in a motorized ground/water vehicle
+/// whose engine is still off and not cranking (pre-ignition / immobilizer /
+/// hotwiring). Suspends driving overrides so `W/A/S/D` stays pure `LeftStick`.
+pub fn is_carjacking_or_pre_ignition() -> bool {
+    let base = BASE.load(Ordering::Acquire);
+    if base == 0 || !in_play(base) {
+        return false;
+    }
+    // SAFETY: `base` was validated as build 1.0.2.1 when `BASE` was published.
+    unsafe { is_carjacking_or_pre_ignition_in(base) }
+}
+
+/// # Safety
+/// `base` must point to a validated build 1.0.2.1 image (or synthetic test
+/// arena covering `.data` slots `LOCAL_PLAYER`, `PED_COMP_*`, `VEH_COMP_*`).
+unsafe fn is_carjacking_or_pre_ignition_in(base: usize) -> bool {
+    // SAFETY: every pointer and pool slot is checked before dereference.
+    unsafe {
+        let player = ((base + LOCAL_PLAYER) as *const u64).read_unaligned();
+        if !ptr_ok(player) || ((player + 0x30) as *const u8).read() != ENTITY_TYPE_PED {
+            return false;
+        }
+        let ped_handle = ((player + 0x9c) as *const u32).read_unaligned();
+        if let Some((comp, elem_size)) = ped_comp_with_size(base, ped_handle, PED_COMP_VEHICLE)
+            && elem_size > PED_JACKING_FLAGS_OFF
+            && ((comp + PED_JACKING_FLAGS_OFF) as *const u8).read() & PED_JACKING_BIT != 0
+        {
+            return true;
+        }
+        let Some(veh) = vehicle_ped_is_in(base, player, ped_handle) else {
+            return false;
+        };
+        if !is_driver_of(base, veh, player) || is_aircraft(veh) || is_bicycle(veh) {
+            return false;
+        }
+        let veh_handle = ((veh + 0x9c) as *const u32).read_unaligned();
+        let Some((eng, elem_size)) = veh_comp_with_size(base, veh_handle, VEH_COMP_ENGINE) else {
+            return false;
+        };
+        if elem_size < VEH_ENGINE_FLAGS_OFF + 4 {
+            return false;
+        }
+        let flags = ((eng + VEH_ENGINE_FLAGS_OFF) as *const u32).read_unaligned();
+        (flags & (VEH_ENGINE_ON_BIT | VEH_ENGINE_STARTING_BIT)) == 0
     }
 }
 
@@ -804,6 +929,135 @@ mod tests {
             assert_eq!(equipped_weapon_hash_in(base), Some(WEAPON_UNARMED_HASH));
             write_u32(&mut comp_pool, PED_WEAPON_HASH_OFF as usize, 0xd5dc_4865);
             assert_eq!(equipped_weapon_hash_in(base), Some(0xd5dc_4865));
+        }
+    }
+
+    #[test]
+    fn carjacking_and_pre_ignition_detection_covers_jacking_immobilizer_and_running() {
+        // RAGE entities & component pools are 16-byte aligned (`is_aircraft` masks `& !0x0f`).
+        fn aligned_buf(bytes: usize) -> Vec<u128> {
+            vec![0u128; bytes.div_ceil(16)]
+        }
+        unsafe fn as_bytes_mut(buf: &mut [u128]) -> &mut [u8] {
+            unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr() as *mut u8, buf.len() * 16) }
+        }
+
+        let mut arena_buf = aligned_buf(GLOBAL_COMP_REGISTRY + 8 * GLOBAL_COMP_REG_STRIDE + 64);
+        let arena = unsafe { as_bytes_mut(&mut arena_buf) };
+
+        let ped_idx = 1usize;
+        let ped_handle = 0x0006_0000 | ped_idx as u32;
+
+        let veh_idx = 2usize;
+        let veh_handle = 0x0004_0000 | veh_idx as u32;
+        let mut model_info_buf = aligned_buf(0x420);
+        let model_info = unsafe { as_bytes_mut(&mut model_info_buf) };
+        model_info[0x99] = MODEL_TYPE_VEHICLE;
+        write_u32(model_info, VEH_MODEL_TYPE_OFF as usize, 0); // car
+        let mut veh_buf = aligned_buf(0x100);
+        let veh = unsafe { as_bytes_mut(&mut veh_buf) };
+        veh[0x30] = ENTITY_TYPE_VEHICLE;
+        write_u64(veh, 0x20, model_info.as_ptr() as u64);
+        write_u32(veh, 0x9c, veh_handle);
+
+        // Ped pool so `ped_from_pool_ref` resolves driver == player.
+        let ped_elem_size = 0x100usize;
+        let mut ped_flags = vec![0u32; ped_idx + 1];
+        let occ_mask = 1u32;
+        ped_flags[ped_idx] = (ped_handle & 0x07fe_0000) | occ_mask;
+        let mut ped_storage_buf = aligned_buf((ped_idx + 1) * ped_elem_size);
+        let ped_pool_storage = unsafe { as_bytes_mut(&mut ped_storage_buf) };
+        ped_pool_storage[ped_idx * ped_elem_size + 0x30] = ENTITY_TYPE_PED;
+        write_u32(ped_pool_storage, ped_idx * ped_elem_size + 0x9c, ped_handle);
+        let player_ptr = ped_pool_storage.as_ptr() as usize + ped_idx * ped_elem_size;
+
+        let mut ped_pool_buf = aligned_buf(0x40);
+        let ped_pool = unsafe { as_bytes_mut(&mut ped_pool_buf) };
+        write_u64(ped_pool, 0x00, ped_pool_storage.as_ptr() as u64);
+        write_u32(ped_pool, 0x08, ped_elem_size as u32);
+        write_u64(ped_pool, 0x28, ped_flags.as_ptr() as u64);
+        write_u32(ped_pool, 0x30, occ_mask);
+        write_u64(arena, PED_POOL, ped_pool.as_ptr() as u64);
+        write_u64(arena, LOCAL_PLAYER, player_ptr as u64);
+
+        // Ped vehicle component (`0x47`).
+        let ped_stride = PED_COMP_VEHICLE + 2;
+        let mut ped_comp_map = vec![0xffffu16; (ped_idx + 1) * ped_stride];
+        ped_comp_map[ped_idx * ped_stride + PED_COMP_VEHICLE] = 0;
+        let ped_comp_elem_size = 0x900usize;
+        let mut ped_veh_buf = aligned_buf(ped_comp_elem_size);
+        let ped_veh_comp = unsafe { as_bytes_mut(&mut ped_veh_buf) };
+        write_u32(ped_veh_comp, 0x10, PED_IN_VEHICLE_BIT);
+        write_u64(ped_veh_comp, 0x898, veh.as_ptr() as u64);
+        let mut ped_pools = vec![0u64; ped_stride * 2];
+        ped_pools[PED_COMP_VEHICLE * 2] = ped_veh_comp.as_ptr() as u64;
+        ped_pools[PED_COMP_VEHICLE * 2 + 1] = ped_comp_elem_size as u64;
+        write_u32(arena, PED_COMP_STRIDE, ped_stride as u32);
+        write_u64(arena, PED_COMP_MAP, ped_comp_map.as_ptr() as u64);
+        write_u64(arena, PED_COMP_POOLS, ped_pools.as_ptr() as u64);
+
+        // Seat manager component via `GLOBAL_COMP_REGISTRY` (type_idx = (0x0004_0000 >> 17) & 0x1f = 2).
+        let seat_type_idx = ((veh_handle >> 17) & 0x1f) as usize;
+        let seat_reg = GLOBAL_COMP_REGISTRY + seat_type_idx * GLOBAL_COMP_REG_STRIDE;
+        let seat_stride = 2usize;
+        let mut seat_map = vec![0xffffu16; (veh_idx + 1) * seat_stride];
+        seat_map[veh_idx * seat_stride] = 0;
+        let seat_elem_size = 0x100usize;
+        let mut seat_buf = aligned_buf(seat_elem_size);
+        let seat_comp = unsafe { as_bytes_mut(&mut seat_buf) };
+        seat_comp[0x40] = 0; // driver_seat = 0
+        write_u32(seat_comp, 0x40 + 0x44, ped_handle);
+        let mut seat_pools = vec![0u64; 2];
+        seat_pools[0] = seat_comp.as_ptr() as u64;
+        seat_pools[1] = seat_elem_size as u64;
+        write_u32(arena, seat_reg + 0x14, seat_stride as u32);
+        arena[seat_reg + VEH_SEAT_COMP_SLOT_OFF] = 0;
+        write_u64(arena, seat_reg + 0x20, seat_map.as_ptr() as u64);
+        write_u64(arena, seat_reg + 0x30, seat_pools.as_ptr() as u64);
+
+        // Vehicle engine component (`0x12`).
+        let veh_stride = VEH_COMP_ENGINE + 2;
+        let mut veh_comp_map = vec![0xffffu16; (veh_idx + 1) * veh_stride];
+        veh_comp_map[veh_idx * veh_stride + VEH_COMP_ENGINE] = 0;
+        let veh_eng_elem_size = 0x20usize;
+        let mut veh_eng_buf = aligned_buf(veh_eng_elem_size);
+        let veh_eng_comp = unsafe { as_bytes_mut(&mut veh_eng_buf) };
+        let mut veh_pools = vec![0u64; veh_stride * 2];
+        veh_pools[VEH_COMP_ENGINE * 2] = veh_eng_comp.as_ptr() as u64;
+        veh_pools[VEH_COMP_ENGINE * 2 + 1] = veh_eng_elem_size as u64;
+        write_u32(arena, VEH_COMP_STRIDE, veh_stride as u32);
+        write_u64(arena, VEH_COMP_MAP, veh_comp_map.as_ptr() as u64);
+        write_u64(arena, VEH_COMP_POOLS, veh_pools.as_ptr() as u64);
+
+        let base = arena.as_ptr() as usize;
+        // SAFETY: `arena` owns all `.data` slots read by `is_carjacking_or_pre_ignition_in`.
+        unsafe {
+            assert_eq!(vehicle_ped_is_in(base, player_ptr as u64, ped_handle), Some(veh.as_ptr() as u64));
+            assert!(is_driver_of(base, veh.as_ptr() as u64, player_ptr as u64));
+            assert!(!is_aircraft(veh.as_ptr() as u64));
+            assert!(!is_bicycle(veh.as_ptr() as u64));
+            assert!(veh_comp_with_size(base, veh_handle, VEH_COMP_ENGINE).is_some());
+            // Engine off (`0x00`): pre-ignition / hotwire minigame -> true.
+            write_u32(veh_eng_comp, VEH_ENGINE_FLAGS_OFF as usize, 0);
+            assert!(is_carjacking_or_pre_ignition_in(base));
+
+            // Engine cranking (`0x08`) or running (`0x04`): normal driving -> false.
+            write_u32(veh_eng_comp, VEH_ENGINE_FLAGS_OFF as usize, VEH_ENGINE_STARTING_BIT);
+            assert!(!is_carjacking_or_pre_ignition_in(base));
+            write_u32(veh_eng_comp, VEH_ENGINE_FLAGS_OFF as usize, VEH_ENGINE_ON_BIT);
+            assert!(!is_carjacking_or_pre_ignition_in(base));
+
+            // Actively jacking NPC (`PED_JACKING_BIT`): true even if engine already running.
+            ped_veh_comp[PED_JACKING_FLAGS_OFF as usize] = PED_JACKING_BIT;
+            assert!(is_carjacking_or_pre_ignition_in(base));
+            ped_veh_comp[PED_JACKING_FLAGS_OFF as usize] = 0;
+            assert!(!is_carjacking_or_pre_ignition_in(base));
+
+            // Bicycle with engine flags 0: never pre-ignition -> false.
+            write_u32(veh_eng_comp, VEH_ENGINE_FLAGS_OFF as usize, 0);
+            write_u32(model_info, VEH_MODEL_TYPE_OFF as usize, 11);
+            model_info[VEH_MODEL_BICYCLE_FLAGS_OFF as usize] = VEH_MODEL_BICYCLE_BIT;
+            assert!(!is_carjacking_or_pre_ignition_in(base));
         }
     }
 }

@@ -154,6 +154,7 @@ static RIGHT_STICK_MOUSE_ACTIVE: AtomicBool = AtomicBool::new(false);
 static MINIGAME_MODE: AtomicBool = AtomicBool::new(false);
 static MINIGAME_KEY_WAS_DOWN: AtomicBool = AtomicBool::new(false);
 static LAST_DRIVER_SEAT: AtomicBool = AtomicBool::new(false);
+static RADIO_HOLDING_WHEEL: AtomicBool = AtomicBool::new(false);
 /// Cached map-open flag updated every 8 ms poll so high-rate `WM_INPUT` packets
 /// avoid calling `mapmouse::is_map_active()` during live captured gameplay (with
 /// a 50 ms staleness guard for hybrid `HOST_PAD_USED` sessions).
@@ -2380,6 +2381,17 @@ fn normalize_unit_circle(x: f32, y: f32) -> (f32, f32) {
 
 impl Bindings {
     fn claims_vk(&self, vk: u8, in_vehicle: bool, handbrake_active: bool, direct_active: bool) -> bool {
+        self.claims_vk_with_radio(vk, in_vehicle, in_vehicle, handbrake_active, direct_active)
+    }
+
+    fn claims_vk_with_radio(
+        &self,
+        vk: u8,
+        in_vehicle: bool,
+        radio_active: bool,
+        handbrake_active: bool,
+        direct_active: bool,
+    ) -> bool {
         self.buttons.iter().any(|&(k, _)| k == vk)
             || self.focus_vks.contains(&vk)
             || (handbrake_active && self.handbrake_vk == vk)
@@ -2398,9 +2410,30 @@ impl Bindings {
             || vk == self.right_stick_right
             || (in_vehicle
                 && (self.horn_vks.contains(&vk)
-                    || self.radio_vks.contains(&vk)
+                    || (radio_active && self.radio_vks.contains(&vk))
                     || self.headlights_vks.contains(&vk)))
     }
+}
+
+/// While driving with the radio/quick-select wheel closed (`!wheel_open`),
+/// pressing the radio key (`Q`) sends D-pad Left and keeps doing so while held;
+/// once released and the wheel stays open (`wheel_open`), pressing `Q` again
+/// falls through to `RB` so car radio advances forward matching `[Q] >`.
+fn update_radio_holding_wheel(
+    holding: &AtomicBool,
+    driving: bool,
+    wheel_open: bool,
+    radio_held: bool,
+) -> bool {
+    if !driving || !radio_held {
+        holding.store(false, Ordering::Relaxed);
+        return false;
+    }
+    if !wheel_open {
+        holding.store(true, Ordering::Relaxed);
+        return true;
+    }
+    holding.load(Ordering::Relaxed)
 }
 
 #[cfg(test)]
@@ -2424,8 +2457,22 @@ fn eval_buttons_with_opts(
     direct_active: bool,
     rs_mouse_held: bool,
 ) -> u32 {
+    eval_buttons_full(cfg, keys, mb, driving, driving, cinematic, direct_active, rs_mouse_held)
+}
+
+fn eval_buttons_full(
+    cfg: &Bindings,
+    keys: &[KeyState],
+    mb: u32,
+    driving: bool,
+    radio_active: bool,
+    cinematic: bool,
+    direct_active: bool,
+    rs_mouse_held: bool,
+) -> u32 {
     // Horn / radio / headlights keys act only at the wheel; their on-foot action stays on foot.
     let in_vehicle = driving;
+    let radio_to_left = driving && radio_active;
     // At the wheel Shift / Ctrl lean, and the configurable handbrake key (default
     // Space) acts as Xbox A handbrake instead of its on-foot binding — yielding
     // back to its on-foot binding (Xbox X) in Cinematic Camera so holding Space
@@ -2448,7 +2495,7 @@ fn eval_buttons_with_opts(
                 // Horn / radio keys do that, not their on-foot action, at the wheel.
                 && !(in_vehicle
                     && (cfg.horn_vks.contains(&vk)
-                        || cfg.radio_vks.contains(&vk)
+                        || (radio_to_left && cfg.radio_vks.contains(&vk))
                         || cfg.headlights_vks.contains(&vk)))
                 && bound_vk_held(keys, mb, vk)
         })
@@ -2457,15 +2504,19 @@ fn eval_buttons_with_opts(
         if any_bound_vk_held(keys, mb, &cfg.horn_vks) {
             buttons |= LEFT_STICK;
         }
-        // D-pad Left is radio on foot and the indicator / vehicle menu at the wheel.
-        if any_bound_vk_held(keys, mb, &cfg.radio_vks) {
+        // D-pad Left is radio on foot and the indicator / vehicle menu at the wheel,
+        // yielding back to RB (`Q`) once the radio wheel is open and Q was released.
+        if radio_to_left && any_bound_vk_held(keys, mb, &cfg.radio_vks) {
             buttons |= LEFT;
         }
         if any_bound_vk_held(keys, mb, &cfg.headlights_vks) {
             buttons |= B;
         }
         // Allow unclaimed 'X' to press Xbox X (switch weapon / prompt) while Space is handbrake.
-        if !cinematic && !cfg.claims_vk(b'X', true, handbrake_active, direct_active) && key_held(keys, b'X') {
+        if !cinematic
+            && !cfg.claims_vk_with_radio(b'X', true, radio_to_left, handbrake_active, direct_active)
+            && key_held(keys, b'X')
+        {
             buttons |= X;
         }
     }
@@ -2477,13 +2528,19 @@ fn eval_buttons_with_opts(
         buttons |= LEFT_STICK | RIGHT_STICK;
     }
 
-    if mb & MB_MIDDLE != 0 && !cfg.claims_vk(0x04, in_vehicle, handbrake_active, direct_active) {
+    if mb & MB_MIDDLE != 0
+        && !cfg.claims_vk_with_radio(0x04, in_vehicle, radio_to_left, handbrake_active, direct_active)
+    {
         buttons |= RIGHT_STICK;
     }
-    if mb & MB_X1 != 0 && !cfg.claims_vk(0x05, in_vehicle, handbrake_active, direct_active) {
+    if mb & MB_X1 != 0
+        && !cfg.claims_vk_with_radio(0x05, in_vehicle, radio_to_left, handbrake_active, direct_active)
+    {
         buttons |= LEFT_SHOULDER;
     }
-    if mb & MB_X2 != 0 && !cfg.claims_vk(0x06, in_vehicle, handbrake_active, direct_active) {
+    if mb & MB_X2 != 0
+        && !cfg.claims_vk_with_radio(0x06, in_vehicle, radio_to_left, handbrake_active, direct_active)
+    {
         buttons |= RIGHT_SHOULDER;
     }
     buttons
@@ -2507,12 +2564,10 @@ fn apply_driving_overrides(
             0.0
         }
     };
-    // Move up / down are gas / brake while preserving Left Stick Y for
-    // out-of-the-box carjacking / hotwiring unless Shift / Ctrl explicitly
-    // overrides lean, and the handbrake key sends A (in `eval_buttons`). In
-    // normal driving, LMB fires RB without RMB strobing the LB wheel; in
-    // Cinematic Camera, RMB / LMB stay LT / RT so `SPEED 1 / 2 / 3 [RMB] [LMB]`
-    // prompts work directly alongside W / S.
+    // Move up / down are gas / brake, Shift / Ctrl lean, and the handbrake key
+    // sends A (in `eval_buttons`). In normal driving, LMB fires RB without RMB
+    // strobing the LB wheel; in Cinematic Camera, RMB / LMB stay LT / RT so
+    // `SPEED 1 / 2 / 3 [RMB] [LMB]` prompts work directly alongside W / S.
     if cinematic {
         *left_trigger = (*left_trigger).max(on(cfg.move_down));
         *right_trigger = (*right_trigger).max(on(cfg.move_up));
@@ -2523,18 +2578,22 @@ fn apply_driving_overrides(
             *buttons |= RIGHT_SHOULDER;
         }
     }
-    if key_held(keys, 0x10) || key_held(keys, 0x11) {
-        *left_y = on(0x10) - on(0x11);
-    }
+    *left_y = on(0x10) - on(0x11);
 }
 
 /// Builds a `PadState` from PC Mouse & Keyboard when `MIVC_CONTROLS=mnk` or mouse is captured.
 pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
+    let wheel_open = crate::mousehook::refresh_radial_wheel_cache();
+    crate::mousehook::trace_hud();
+    let shop_open = !wheel_open && crate::mousehook::is_shop_menu_active();
     mnk_pad_with_vehicle(
         keys,
         crate::vehicle::seat(),
         crate::vehicle::keyboard_driving(),
         crate::vehicle::is_cinematic_camera_active(),
+        crate::vehicle::is_carjacking_or_pre_ignition(),
+        wheel_open,
+        shop_open,
     )
 }
 
@@ -2543,6 +2602,9 @@ fn mnk_pad_with_vehicle(
     seat: crate::vehicle::Seat,
     keyboard_driving: bool,
     cinematic_camera: bool,
+    carjacking_or_pre_ignition: bool,
+    wheel_open: bool,
+    shop_open: bool,
 ) -> PadState {
     let cfg = load_config();
     let on = |vk: u8| -> f32 {
@@ -2557,8 +2619,6 @@ fn mnk_pad_with_vehicle(
     let captured = CAPTURED.load(Ordering::Relaxed);
     MAP_OPEN_HINT.store(crate::mapmouse::is_map_active(), Ordering::Relaxed);
     LAST_MAP_POLL_US.store(super::now(), Ordering::Release);
-    let wheel_open = crate::mousehook::refresh_radial_wheel_cache();
-    crate::mousehook::trace_hud();
 
     let mb = if captured {
         MOUSE_BUTTONS.load(Ordering::Relaxed)
@@ -2591,17 +2651,35 @@ fn mnk_pad_with_vehicle(
         crate::mousehook::clear_motion();
     }
 
-    let minigame_active = minigame_mode || rs_mouse_held || FORCE_ON_FOOT_MODE.load(Ordering::Relaxed);
+    let minigame_active = minigame_mode
+        || carjacking_or_pre_ignition
+        || rs_mouse_held
+        || FORCE_ON_FOOT_MODE.load(Ordering::Relaxed);
     let driving = !minigame_mode
+        && !carjacking_or_pre_ignition
         && !FORCE_ON_FOOT_MODE.load(Ordering::Relaxed)
         && keyboard_driving
         && is_driver;
     let cinematic = driving && cinematic_camera;
-    let mut buttons = eval_buttons_with_opts(&cfg, keys, mb, driving, cinematic, direct_active, rs_mouse_held);
+    let radio_to_left = update_radio_holding_wheel(
+        &RADIO_HOLDING_WHEEL,
+        driving,
+        wheel_open,
+        any_bound_vk_held(keys, mb, &cfg.radio_vks),
+    );
+    let mut buttons = eval_buttons_full(
+        &cfg,
+        keys,
+        mb,
+        driving,
+        radio_to_left,
+        cinematic,
+        direct_active,
+        rs_mouse_held,
+    );
 
     let wheel = WHEEL_ACCUM.swap(0, Ordering::Relaxed);
     let wheel = if SCROLL_WEAPONS.load(Ordering::Relaxed) { wheel } else { 0 };
-    let shop_open = !wheel_open && crate::mousehook::is_shop_menu_active();
     apply_menu_keys(&cfg, keys, mb, wheel_open, shop_open, &mut buttons);
     if wheel > 0 {
         buttons |= LEFT;
@@ -3605,6 +3683,7 @@ mod tests {
             minigame: bool,
             was_down: bool,
             last_driver: bool,
+            radio_holding: bool,
         }
         impl Drop for Reset {
             fn drop(&mut self) {
@@ -3613,6 +3692,7 @@ mod tests {
                 MINIGAME_MODE.store(self.minigame, Ordering::Relaxed);
                 MINIGAME_KEY_WAS_DOWN.store(self.was_down, Ordering::Relaxed);
                 LAST_DRIVER_SEAT.store(self.last_driver, Ordering::Relaxed);
+                RADIO_HOLDING_WHEEL.store(self.radio_holding, Ordering::Relaxed);
             }
         }
         let _reset = Reset {
@@ -3621,6 +3701,7 @@ mod tests {
             minigame: MINIGAME_MODE.load(Ordering::Relaxed),
             was_down: MINIGAME_KEY_WAS_DOWN.load(Ordering::Relaxed),
             last_driver: LAST_DRIVER_SEAT.load(Ordering::Relaxed),
+            radio_holding: RADIO_HOLDING_WHEEL.load(Ordering::Relaxed),
         };
 
         CAPTURED.store(true, Ordering::Relaxed);
@@ -3628,53 +3709,66 @@ mod tests {
         MINIGAME_MODE.store(false, Ordering::Relaxed);
         MINIGAME_KEY_WAS_DOWN.store(false, Ordering::Relaxed);
         LAST_DRIVER_SEAT.store(false, Ordering::Relaxed);
+        RADIO_HOLDING_WHEEL.store(false, Ordering::Relaxed);
 
-        // Live controls.ini default: keyboard_driving = 1, entering Seat::Driver WITHOUT pressing G.
-        let down = mnk_pad_with_vehicle(&[ks(b'S')], crate::vehicle::Seat::Driver, true, false);
-        assert_eq!(down.left_y, -1.0, "S must push Left Stick down out of the box while carjacking");
-        assert_eq!(down.left_x, 0.0);
+        // Live controls.ini default (`keyboard_driving = 1`): while carjacking/pre-ignition,
+        // W/A/S/D stay pure normalized Left Stick without pressing G and without LT/RT bleed.
+        let down = mnk_pad_with_vehicle(&[ks(b'S')], crate::vehicle::Seat::Driver, true, false, true, false, false);
+        assert_eq!((down.left_x, down.left_y, down.left_trigger), (0.0, -1.0, 0.0));
 
-        let right = mnk_pad_with_vehicle(&[ks(b'D')], crate::vehicle::Seat::Driver, true, false);
-        assert_eq!(right.left_x, 1.0, "D must push Left Stick right out of the box while carjacking");
-        assert_eq!(right.left_y, 0.0);
+        let right = mnk_pad_with_vehicle(&[ks(b'D')], crate::vehicle::Seat::Driver, true, false, true, false, false);
+        assert_eq!((right.left_x, right.left_y), (1.0, 0.0));
 
         let down_right = mnk_pad_with_vehicle(
             &[ks(b'S'), ks(b'D')],
             crate::vehicle::Seat::Driver,
             true,
             false,
+            true,
+            false,
+            false,
         );
-        assert_eq!(down_right.left_x, 1.0);
-        assert_eq!(down_right.left_y, -1.0, "S+D must push Left Stick down-right together");
+        assert!((down_right.left_x.hypot(down_right.left_y) - 1.0).abs() < 1e-5);
+        assert!(down_right.left_x > 0.6 && down_right.left_y < -0.6);
+        assert_eq!((down_right.left_trigger, down_right.right_trigger), (0.0, 0.0));
 
         let up_right = mnk_pad_with_vehicle(
             &[ks(b'W'), ks(b'D')],
             crate::vehicle::Seat::Driver,
             true,
             false,
-        );
-        assert_eq!((up_right.left_x, up_right.left_y, up_right.right_trigger), (1.0, 1.0, 1.0));
-
-        // Explicit Shift/Ctrl still overrides Left Stick Y for motorcycle/vehicle lean.
-        let ctrl_lean = mnk_pad_with_vehicle(
-            &[ks(b'W'), ks(0x11)],
-            crate::vehicle::Seat::Driver,
             true,
             false,
-        );
-        assert_eq!((ctrl_lean.left_y, ctrl_lean.right_trigger), (-1.0, 1.0));
-
-        // Optional G toggle still isolates pure circular Left Stick without driving triggers.
-        let _ = mnk_pad_with_vehicle(&[ks(b'G')], crate::vehicle::Seat::Driver, true, false);
-        let pure_down_right = mnk_pad_with_vehicle(
-            &[ks(b'S'), ks(b'D')],
-            crate::vehicle::Seat::Driver,
-            true,
             false,
         );
-        assert!((pure_down_right.left_x.hypot(pure_down_right.left_y) - 1.0).abs() < 1e-5);
-        assert!(pure_down_right.left_x > 0.6 && pure_down_right.left_y < -0.6);
-        assert_eq!(pure_down_right.left_trigger, 0.0);
+        assert!((up_right.left_x.hypot(up_right.left_y) - 1.0).abs() < 1e-5);
+        assert!(up_right.left_x > 0.6 && up_right.left_y > 0.6);
+        assert_eq!(up_right.right_trigger, 0.0);
+
+        // Once ignition starts (`carjacking_or_pre_ignition = false`), normal motorcycle/car
+        // driving restores `*left_y = LShift - LCtrl` so W/S gas/brake never pitch bikes.
+        let drive_gas = mnk_pad_with_vehicle(&[ks(b'W')], crate::vehicle::Seat::Driver, true, false, false, false, false);
+        assert_eq!((drive_gas.right_trigger, drive_gas.left_y), (1.0, 0.0));
+        let drive_brake = mnk_pad_with_vehicle(&[ks(b'S')], crate::vehicle::Seat::Driver, true, false, false, false, false);
+        assert_eq!((drive_brake.left_trigger, drive_brake.left_y), (1.0, 0.0));
+        let moto_lean_fwd = mnk_pad_with_vehicle(&[ks(b'W'), ks(0x10)], crate::vehicle::Seat::Driver, true, false, false, false, false);
+        assert_eq!((moto_lean_fwd.right_trigger, moto_lean_fwd.left_y), (1.0, 1.0));
+        let moto_lean_back = mnk_pad_with_vehicle(&[ks(b'W'), ks(0x11)], crate::vehicle::Seat::Driver, true, false, false, false, false);
+        assert_eq!((moto_lean_back.right_trigger, moto_lean_back.left_y), (1.0, -1.0));
+
+        // Radio wheel Q vs R: Q opens (`LEFT`), keeps `LEFT` while held across open, then
+        // after release presses `RIGHT_SHOULDER` (`RB`) inside the open radio wheel (`[Q] >`).
+        let open_tap = mnk_pad_with_vehicle(&[ks(b'Q')], crate::vehicle::Seat::Driver, true, false, false, false, false);
+        assert_eq!(open_tap.buttons & LEFT, LEFT);
+        assert_eq!(open_tap.buttons & RIGHT_SHOULDER, 0);
+        let held_open = mnk_pad_with_vehicle(&[ks(b'Q')], crate::vehicle::Seat::Driver, true, false, false, true, false);
+        assert_eq!(held_open.buttons & LEFT, LEFT);
+        let _released = mnk_pad_with_vehicle(&[], crate::vehicle::Seat::Driver, true, false, false, true, false);
+        let next_q = mnk_pad_with_vehicle(&[ks(b'Q')], crate::vehicle::Seat::Driver, true, false, false, true, false);
+        assert_eq!(next_q.buttons & RIGHT_SHOULDER, RIGHT_SHOULDER);
+        assert_eq!(next_q.buttons & LEFT, 0);
+        let next_r = mnk_pad_with_vehicle(&[ks(b'R')], crate::vehicle::Seat::Driver, true, false, false, true, false);
+        assert_ne!(next_r.buttons & RIGHT_SHOULDER, 0);
 
         // Non-regression: v1.1.5 LMB unarmed melee still presses B (not X) on foot.
         let mut melee_buttons = 0u32;
