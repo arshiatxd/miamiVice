@@ -649,6 +649,50 @@ pub fn menu_step(key: &str, forward: bool) {
     }
 }
 
+// --- Co-op Weather & Clock Sync ---
+
+/// Returns `(day_minute, kind_idx, frozen)` for Co-op host broadcast.
+pub fn coop_snapshot() -> Option<(u16, u8, bool)> {
+    if !installed() {
+        return None;
+    }
+    let s = state();
+    let min = s.clock_now? as u16;
+    let kind_idx = s.shown_kind.and_then(|k| Kind::ALL.iter().position(|&x| x == k)).unwrap_or(0) as u8;
+    let frozen = s.frozen_at.is_some();
+    Some((min, kind_idx, frozen))
+}
+
+/// Applies host `(day_minute, kind_idx, frozen)` on Co-op client inside weather::updating().
+pub fn coop_apply(day_minute: u16, weather_kind: u8, frozen: bool) {
+    let Some(&(w, base)) = TABLE.get() else { return };
+    let day = u32::from(day_minute).min(1439);
+    let m = Mem(base);
+    let mut guard = state();
+    let s = &mut *guard;
+    if !s.started {
+        return;
+    }
+    let cur = s.clock_now.unwrap_or(day);
+    let fwd = (day + 1440 - cur) % 1440;
+    let bwd = (cur + 1440 - day) % 1440;
+    if fwd.min(bwd) > 2 {
+        put_clock(w, m, day);
+        s.clock_now = Some(day);
+        s.last_clock = Some(day);
+    }
+    if frozen != s.frozen_at.is_some() {
+        s.freeze_request = Some(frozen);
+    }
+    if let Some(&target_kind) = Kind::ALL.get(weather_kind as usize)
+        && s.shown_kind != Some(target_kind)
+        && s.kinds.contains(&target_kind)
+    {
+        s.want_kind = Some(target_kind);
+        s.type_request = true;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

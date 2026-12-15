@@ -89,8 +89,8 @@ fn main() {
             res.set_icon("assets/miamivice.ico");
             res.set("ProductName", "MiamiVice Launcher");
             res.set("FileDescription", "MiamiVice Unified PC Runtime Launcher");
-            res.set("ProductVersion", "1.1.7");
-            res.set("FileVersion", "1.1.7");
+            res.set("ProductVersion", "1.1.8");
+            res.set("FileVersion", "1.1.8");
             if let Err(err) = res.compile() {
                 println!("cargo:warning=winres icon embed failed: {err}");
             }

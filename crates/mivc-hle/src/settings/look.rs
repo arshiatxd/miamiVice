@@ -42,6 +42,8 @@ pub(super) enum Item {
     PerfMode,
     /// Built-in runtime mod / trainer status item.
     ModStatus(&'static str),
+    /// Native 2-PC UDP co-op controls.
+    Coop(&'static str),
     /// One of `super::extra::STARTS`.
     Start(usize),
     /// Starts the game again (two presses).
@@ -63,6 +65,7 @@ pub(super) enum Item {
 
 struct Section {
     title: &'static str,
+    fallback: &'static str,
     items: Vec<Item>,
 }
 
@@ -129,6 +132,25 @@ const LAYOUT: &[(&str, &str, &[(&str, &str, &[&str])])] = &[
         &[("look.section.mods", "Runtime QoL & Mods", &["*mod_direct_cam", "*mod_map_mouse", "*mod_bridge"])],
     ),
     (
+        "look.tab.coop",
+        "Co-op",
+        &[(
+            "look.section.coop_session",
+            "Online Co-op (2-PC UDP)",
+            &[
+                "*coop_status",
+                "*coop_host",
+                "*coop_join_clip",
+                "*coop_join_lan",
+                "*coop_copy_invite",
+                "*coop_copy_lan",
+                "*coop_reunite",
+                "*coop_sync_world",
+                "*coop_pvp",
+            ],
+        )],
+    ),
+    (
         "look.tab.performance",
         "Performance",
         &[("look.section.world_draws", "World density & draws", &["draw_scale", "crowd_density", "traffic_density"])],
@@ -172,8 +194,9 @@ fn tabs(s: &State) -> Vec<Tab> {
             fallback,
             sections: sections
                 .iter()
-                .map(|(title, _title_fallback, keys)| Section {
+                .map(|(title, title_fallback, keys)| Section {
                     title,
+                    fallback: title_fallback,
                     items: keys
                         .iter()
                         .filter_map(|&k| match k {
@@ -188,6 +211,15 @@ fn tabs(s: &State) -> Vec<Tab> {
                             "*mod_direct_cam" => Some(Item::ModStatus("direct_cam")),
                             "*mod_map_mouse" => Some(Item::ModStatus("map_mouse")),
                             "*mod_bridge" => Some(Item::ModStatus("bridge")),
+                            "*coop_status" => Some(Item::Coop("status")),
+                            "*coop_host" => Some(Item::Coop("host")),
+                            "*coop_join_clip" => Some(Item::Coop("join_clip")),
+                            "*coop_join_lan" => Some(Item::Coop("join_lan")),
+                            "*coop_copy_invite" => Some(Item::Coop("copy_invite")),
+                            "*coop_copy_lan" => Some(Item::Coop("copy_lan")),
+                            "*coop_reunite" => Some(Item::Coop("reunite")),
+                            "*coop_sync_world" => Some(Item::Coop("sync_world")),
+                            "*coop_pvp" => Some(Item::Coop("pvp")),
                             "*pad_vibration" => Some(Item::PadVibration),
                             "*pad_dead_zone" => Some(Item::PadDeadZone),
                             "*pad_test" => Some(Item::PadTest),
@@ -214,7 +246,7 @@ fn tabs(s: &State) -> Vec<Tab> {
         .filter(|&o| !placed[o] && s.opts[o].def.page == Page::Picture)
         .map(Item::Opt)
         .collect();
-    tabs[0].sections.push(Section { title: "look.section.other", items: other });
+    tabs[0].sections.push(Section { title: "look.section.other", fallback: "Other", items: other });
     let mut untested: Vec<Vec<Item>> = vec![Vec::new(); UNTESTED_TABS.len()];
     for (o, opt) in s.opts.iter().enumerate() {
         if opt.def.page == Page::Untested {
@@ -225,7 +257,7 @@ fn tabs(s: &State) -> Vec<Tab> {
         tabs.push(Tab {
             name,
             fallback,
-            sections: vec![Section { title: "look.section.untested", items }],
+            sections: vec![Section { title: "look.section.untested", fallback: "Untested", items }],
         });
     }
     for t in &mut tabs {
@@ -404,7 +436,12 @@ fn set_to(s: &mut State, item: Item, to: usize) {
         // --- Pad rows ---
         Item::PadVibration => menu::set_pad_vibration(s, padcfg::VIBRATIONS[to.min(padcfg::VIBRATIONS.len() - 1)]),
         Item::PadDeadZone => menu::set_pad_dead_zone(s, padcfg::DEAD_ZONES[to.min(padcfg::DEAD_ZONES.len() - 1)]),
-        Item::Restart | Item::ModStatus(_) | Item::PadTest | Item::PadBind(_) | Item::PadReset => {}
+        Item::Restart
+        | Item::ModStatus(_)
+        | Item::Coop(_)
+        | Item::PadTest
+        | Item::PadBind(_)
+        | Item::PadReset => {}
     }
 }
 
@@ -518,6 +555,9 @@ pub(super) fn act_on(s: &mut State, act: u32) {
             }
             Some(Item::ModStatus(_)) => {
                 s.menu.note = Some("Configured in launcher / environment before launch.".to_owned());
+            }
+            Some(&Item::Coop(kind)) => {
+                act_on_coop(s, kind, act);
             }
             Some(&Item::Start(i)) if super::extra::STARTS[i].key == "graphics_preset" => {
                 if act & CONFIRM != 0 {
@@ -712,7 +752,7 @@ fn view(s: &State) -> View {
     let mut pending_any = false;
 
     for section in &tabs[tab].sections {
-        lines.push(Line::Heading(upper(t(section.title), chinese)));
+        lines.push(Line::Heading(upper(t_or(section.title, section.fallback), chinese)));
         for item in &section.items {
             if n == at {
                 picked = lines.len();
@@ -822,6 +862,7 @@ fn view(s: &State) -> View {
                         pending: false,
                     }
                 }
+                Item::Coop(kind) => coop_line(kind),
                 Item::Start(i) => {
                     let o = &super::extra::STARTS[i];
                     let at = super::extra::current(s, i);
@@ -1018,6 +1059,7 @@ fn view(s: &State) -> View {
                 Vec::new(),
             )
         }
+        Some(Item::Coop(kind)) => coop_help(kind),
         Some(&Item::Start(i)) => {
             let o = &super::extra::STARTS[i];
             let at = super::extra::current(s, i);
@@ -1264,6 +1306,247 @@ pub(super) fn show(s: &State) -> bool {
     }
     mivc_gpu::overlay::show_painted(Arc::new(move |w, h| paint(&v, w, h)));
     true
+}
+
+fn coop_line(kind: &str) -> Line {
+    let st = crate::coop::status_snapshot();
+    let lan = crate::coop::discovered_lan_hosts();
+    let (label, value, control, dim) = match kind {
+        "status" => {
+            let txt = match st.role {
+                crate::coop::Role::Off => "Off".to_owned(),
+                crate::coop::Role::Host => format!("Hosting ({}/4)", st.peers.len() + 1),
+                crate::coop::Role::ClientConnecting => format!("Connecting ({})", st.target),
+                crate::coop::Role::ClientConnected => format!("Connected ({}/4)", st.peers.len() + 1),
+            };
+            ("Session Status".to_owned(), txt, Control::Choice, false)
+        }
+        "host" => (
+            "Host 2-PC Session (UDP 27777)".to_owned(),
+            if st.role == crate::coop::Role::Host { "Stop Hosting".to_owned() } else { "Start Host".to_owned() },
+            Control::Choice,
+            false,
+        ),
+        "join_clip" => (
+            "Join from Clipboard Invite / IP".to_owned(),
+            if matches!(st.role, crate::coop::Role::ClientConnected | crate::coop::Role::ClientConnecting) {
+                "Disconnect".to_owned()
+            } else {
+                "Paste & Join".to_owned()
+            },
+            Control::Choice,
+            false,
+        ),
+        "join_lan" => {
+            let txt = lan
+                .first()
+                .map(|h| format!("{} ({})", h.host_name, h.addr))
+                .unwrap_or_else(|| "No LAN host found".to_owned());
+            ("Join LAN Discovery".to_owned(), txt, Control::Choice, lan.is_empty())
+        }
+        "copy_invite" => (
+            "Copy Invite Code (Tailscale / WAN)".to_owned(),
+            st.invite_preferred.clone().unwrap_or_else(|| "Start Host first".to_owned()),
+            Control::Choice,
+            st.invite_preferred.is_none(),
+        ),
+        "copy_lan" => (
+            "Copy LAN Invite Code".to_owned(),
+            st.invite_lan.clone().unwrap_or_else(|| "Unavailable".to_owned()),
+            Control::Choice,
+            st.invite_lan.is_none(),
+        ),
+        "reunite" => (
+            "Teleport to Friend / Reunite".to_owned(),
+            if st.peers.is_empty() { "Need 1+ peer".to_owned() } else { "A / Enter".to_owned() },
+            Control::Choice,
+            st.peers.is_empty(),
+        ),
+        "sync_world" => (
+            "Sync Time & Weather".to_owned(),
+            if st.sync_world { "On" } else { "Off" }.to_owned(),
+            Control::Switch(st.sync_world),
+            false,
+        ),
+        _ => (
+            "Friendly Fire".to_owned(),
+            if st.friendly_fire { "On" } else { "Off" }.to_owned(),
+            Control::Switch(st.friendly_fire),
+            false,
+        ),
+    };
+    Line::Row {
+        label,
+        value: value.clone(),
+        values: vec![value],
+        control,
+        dim,
+        env_locked: false,
+        pending: false,
+    }
+}
+
+fn coop_help(kind: &str) -> Help {
+    let st = crate::coop::status_snapshot();
+    let lan = crate::coop::discovered_lan_hosts();
+    let mut notes = Vec::new();
+    if let Some(err) = &st.last_error {
+        notes.push(format!("Last error: {err}"));
+    }
+    if !st.bridge_ready {
+        notes.push("Co-op entity bridge waiting (requires ScriptHook VI v0.8.1 + mivc_coop.asi in scripthook\\shvi\\plugins).".to_owned());
+    } else {
+        notes.push(format!("Entity bridge active · {} remote peds spawned.", st.bridge_spawned));
+    }
+    for p in &st.peers {
+        let d = p.distance_m.map(|m| format!("{m:.0} m")).unwrap_or_else(|| "--".into());
+        notes.push(format!("Slot {}: {} · {} · {} ms (±{} ms)", p.slot, p.name, d, p.rtt_ms, p.jitter_ms));
+    }
+    if let Some(ts) = st.tailscale_ip {
+        notes.push(format!("Tailscale IP: {ts}"));
+    }
+    if let Some(lip) = st.lan_ip {
+        notes.push(format!("LAN IP: {lip}"));
+    }
+    let summary = st
+        .invite_preferred
+        .clone()
+        .unwrap_or_else(|| format!("Player: {} · Port: {}", st.local_name, st.port));
+    let (title, about, val) = match kind {
+        "status" => (
+            "Co-op Session Status",
+            "Live 2-PC direct UDP free-roam sync status. Both PCs run the game locally with independent screens; manage anytime in the F1 Settings menu.",
+            if st.role == crate::coop::Role::Off { "Off" } else { "Active" }.to_owned(),
+        ),
+        "host" => (
+            "Host Session",
+            "Starts or stops a local UDP Co-op server (up to 4 players) and advertises on LAN. Share the Invite Code or Tailscale IP with your friend.",
+            if st.role == crate::coop::Role::Host { "Hosting" } else { "Off" }.to_owned(),
+        ),
+        "join_clip" => (
+            "Join from Clipboard",
+            "Reads an MV-XXXXX-XXXXX-XXXXX invite code or Host IP:Port from your Windows clipboard and connects directly in-game.",
+            if st.target.is_empty() { "Paste & Join".to_owned() } else { st.target },
+        ),
+        "join_lan" => (
+            "Join LAN Discovery",
+            "Connects immediately to an active MiamiVice Co-op host discovered on your local Wi-Fi / LAN.",
+            lan.first().map(|h| h.addr.to_string()).unwrap_or_else(|| "Scanning UDP 27778".to_owned()),
+        ),
+        "copy_invite" => (
+            "Copy Invite Code",
+            "Copies your Tailscale (or LAN) Invite Code to the clipboard so you can paste it to your friend.",
+            st.invite_preferred.unwrap_or_else(|| "None".to_owned()),
+        ),
+        "copy_lan" => (
+            "Copy LAN Invite Code",
+            "Copies a LAN-only Invite Code for players on the same router or hotspot.",
+            st.invite_lan.unwrap_or_else(|| "None".to_owned()),
+        ),
+        "reunite" => (
+            "Teleport to Friend / Reunite",
+            "Host pulls connected friends nearby (or client teleports straight to the Host using streamed ground loading).",
+            format!("{} peer(s)", st.peers.len()),
+        ),
+        "sync_world" => (
+            "Sync Time & Weather",
+            "Synchronizes the Host's time of day and weather conditions to all connected peers.",
+            if st.sync_world { "On" } else { "Off" }.to_owned(),
+        ),
+        _ => (
+            "Friendly Fire",
+            "When Off, remote player peds remain invincible to accidental hits; when On, players can take weapon damage.",
+            if st.friendly_fire { "On" } else { "Off" }.to_owned(),
+        ),
+    };
+    (
+        title.to_owned(),
+        about.to_owned(),
+        val,
+        summary,
+        Some(("TAKES EFFECT NOW".to_owned(), true)),
+        Vec::new(),
+        notes,
+    )
+}
+
+fn act_on_coop(s: &mut State, kind: &str, act: u32) {
+    let st = crate::coop::status_snapshot();
+    match kind {
+        "host" if act & CONFIRM != 0 => {
+            if st.role == crate::coop::Role::Host {
+                crate::coop::stop_session();
+                s.menu.note = Some("Co-op session stopped.".to_owned());
+            } else {
+                match crate::coop::start_host(st.port, st.pin, None) {
+                    Ok(()) => {
+                        let code = crate::coop::status_snapshot().invite_preferred.unwrap_or_default();
+                        let _ = crate::coop::copy_clipboard_text(&code);
+                        s.menu.note = Some(format!("Hosting Co-op! Invite copied: {code}"));
+                    }
+                    Err(e) => s.menu.note = Some(format!("Host failed: {e}")),
+                }
+            }
+        }
+        "join_clip" if act & CONFIRM != 0 => {
+            if matches!(st.role, crate::coop::Role::ClientConnected | crate::coop::Role::ClientConnecting) {
+                crate::coop::stop_session();
+                s.menu.note = Some("Disconnected from Co-op host.".to_owned());
+            } else if let Some(clip) = crate::coop::paste_clipboard_text() {
+                match crate::coop::join_target(&clip, None) {
+                    Ok(()) => s.menu.note = Some(format!("Joining {clip}...")),
+                    Err(e) => s.menu.note = Some(format!("Invalid clipboard target: {e}")),
+                }
+            } else {
+                s.menu.note = Some("Clipboard is empty — copy friend's Invite Code or IP first.".to_owned());
+            }
+        }
+        "join_lan" if act & CONFIRM != 0 => {
+            let lan = crate::coop::discovered_lan_hosts();
+            if let Some(host) = lan.first() {
+                let target = host.addr.to_string();
+                match crate::coop::join_target(&target, None) {
+                    Ok(()) => s.menu.note = Some(format!("Joining {} ({target})...", host.host_name)),
+                    Err(e) => s.menu.note = Some(format!("Join failed: {e}")),
+                }
+            } else {
+                s.menu.note = Some("No LAN Co-op hosts discovered yet.".to_owned());
+            }
+        }
+        "copy_invite" if act & CONFIRM != 0 => {
+            if let Some(code) = st.invite_preferred {
+                let ok = crate::coop::copy_clipboard_text(&code);
+                s.menu.note = Some(if ok {
+                    format!("Copied Invite Code: {code}")
+                } else {
+                    format!("Invite Code: {code}")
+                });
+            }
+        }
+        "copy_lan" if act & CONFIRM != 0 => {
+            if let Some(code) = st.invite_lan {
+                let ok = crate::coop::copy_clipboard_text(&code);
+                s.menu.note = Some(if ok {
+                    format!("Copied LAN Invite: {code}")
+                } else {
+                    format!("LAN Invite: {code}")
+                });
+            }
+        }
+        "reunite" if act & CONFIRM != 0 => {
+            crate::coop::request_reunite();
+            s.menu.note = Some("Sent Reunite / Teleport request.".to_owned());
+        }
+        "sync_world" => {
+            let next = if act & RESET != 0 { true } else { !st.sync_world };
+            crate::coop::set_sync_world(next);
+        }
+        "pvp" => {
+            let next = if act & RESET != 0 { false } else { !st.friendly_fire };
+            crate::coop::set_friendly_fire(next);
+        }
+        _ => {}
+    }
 }
 
 // ---------------------------------------------------------------- Layout & Painting

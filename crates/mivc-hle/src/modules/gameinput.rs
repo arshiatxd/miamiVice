@@ -419,8 +419,7 @@ fn menu_poll_state(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> (u32, 
         .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
         .fold(0, |all, (_, action)| all | action);
     for pad in pads.iter().flatten() {
-        // Controller toggle for the F10 settings menu (Issue #32):
-        // View + Menu (Back+Start / Create+Options) or LB + RB + View.
+        // Controller toggle for Settings (View + Menu or LB + RB + View).
         const CHORD_VIEW_MENU: u32 = VIEW | MENU;
         const CHORD_BUMPERS_VIEW: u32 = LEFT_SHOULDER | RIGHT_SHOULDER | VIEW;
         if (pad.buttons & CHORD_VIEW_MENU) == CHORD_VIEW_MENU
@@ -1001,6 +1000,13 @@ impl State {
 /// The host's input: pads from SDL when it starts, else from XInput; the
 /// keyboard either way.
 fn host() -> Box<dyn Source> {
+    let force_native = mivc_core::env("MIVC_PS_INPUT")
+        .ok()
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("native"));
+    if force_native {
+        tracing::info!("host pads: forced native HID / XInput via MIVC_PS_INPUT=native");
+        return Box::new(host::Host::default());
+    }
     match sdl::start() {
         Ok(sdl) => sdl,
         Err(why) => {

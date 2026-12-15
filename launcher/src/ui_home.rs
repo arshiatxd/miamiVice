@@ -8,14 +8,14 @@ use egui::{
 
 use crate::config::{
     DisplayMode, DisplayResolution, FRAME_LOCK_MAX_CAP, FRAME_LOCK_UNLIMITED, FRAME_LOCK_VSYNC,
-    HardwarePreset, LauncherConfig, UpscaleQuality, UpscalerChoice, VendorCacheMode,
+    FrameGenChoice, HardwarePreset, LauncherConfig, UpscaleQuality, UpscalerChoice, VendorCacheMode,
     frame_lock_label,
 };
 use crate::gpu::{GpuVendor, HardwareInfo};
 use crate::nvheap::HeapStatus;
 use crate::preflight::{PreflightCode, PreflightWarning};
 use crate::runner::{ActiveTask, WorkerState, scan_cache_stats, spawn_game, stop_worker_process};
-use crate::theme::{Palette, draw_task_action_icons, primary_btn, save_apply_btn};
+use crate::theme::{Palette, draw_task_action_icons, primary_btn, save_apply_btn, soft_btn};
 use crate::tour::TourAnchors;
 use crate::ui_perf::draw_tommy_progress;
 use crate::updater::{GITHUB_REPO_URL, UpdateStatus, launch_apply_target, open_url, sanitize_ui_text, spawn_update_download};
@@ -28,6 +28,8 @@ pub struct HomeFrameActions {
     pub resume_pending: bool,
     pub toast: Option<String>,
     pub save_requested: bool,
+    pub revert_requested: bool,
+    pub close_or_tray_requested: bool,
     pub refresh_game: bool,
     pub fix_heap: bool,
     pub refresh_cache: bool,
@@ -41,6 +43,8 @@ pub fn draw_home_panel(
     ui: &mut Ui,
     pal: &Palette,
     cfg: &mut LauncherConfig,
+    saved_cfg: &LauncherConfig,
+    rtl: bool,
     hw: &HardwareInfo,
     heap: &HeapStatus,
     worker: &Arc<Mutex<WorkerState>>,
@@ -330,15 +334,20 @@ pub fn draw_home_panel(
     let resume_pending = !busy && !cfg.pending_shader_task.is_empty();
     let play_size = Vec2::new(164.0, 48.0);
     let gear_size = Vec2::new(46.0, 48.0);
-    let play_rect = Rect::from_min_size(
-        Pos2::new(full.right() - 26.0 - play_size.x, full.bottom() - 24.0 - play_size.y),
-        play_size,
-    );
+    let play_rect = if rtl {
+        Rect::from_min_size(Pos2::new(full.left() + 26.0, full.bottom() - 24.0 - play_size.y), play_size)
+    } else {
+        Rect::from_min_size(
+            Pos2::new(full.right() - 26.0 - play_size.x, full.bottom() - 24.0 - play_size.y),
+            play_size,
+        )
+    };
     anchors.home_play_btn = Some(play_rect);
-    let gear_rect = Rect::from_min_size(
-        Pos2::new(play_rect.left() - 10.0 - gear_size.x, play_rect.top()),
-        gear_size,
-    );
+    let gear_rect = if rtl {
+        Rect::from_min_size(Pos2::new(play_rect.right() + 10.0, play_rect.top()), gear_size)
+    } else {
+        Rect::from_min_size(Pos2::new(play_rect.left() - 10.0 - gear_size.x, play_rect.top()), gear_size)
+    };
 
     if let Some((pct, msg)) = active_progress {
         if (*ui_progress - pct).abs() > 0.002 {
@@ -347,20 +356,30 @@ pub fn draw_home_panel(
         } else {
             *ui_progress = pct;
         }
-        let max_bar_w = (gear_rect.left() - full.left() - 108.0).clamp(220.0, 520.0);
+        let max_bar_w = if rtl {
+            (full.right() - gear_rect.right() - 108.0).clamp(220.0, 520.0)
+        } else {
+            (gear_rect.left() - full.left() - 108.0).clamp(220.0, 520.0)
+        };
+        let bar_x = if rtl { full.right() - 26.0 - max_bar_w } else { full.left() + 26.0 };
         let bar_rect = Rect::from_min_size(
-            Pos2::new(full.left() + 26.0, full.bottom() - 102.0),
+            Pos2::new(bar_x, full.bottom() - 102.0),
             Vec2::new(max_bar_w, 84.0),
         );
         let is_running = (busy && !paused) || (demo_progress.is_some_and(|p| p > 0.0 && p < 0.999) && !paused);
         let track_y = draw_tommy_progress(ui, pal, tommy_tex, frame_tick, bar_rect, *ui_progress, msg, is_running);
 
         if (busy && active_task != ActiveTask::GameRunning) || demo_progress.is_some() {
+            let (p_x, c_x) = if rtl {
+                (bar_rect.left() - 56.0, bar_rect.left() - 26.0)
+            } else {
+                (bar_rect.right() + 26.0, bar_rect.right() + 56.0)
+            };
             let (p_click, c_click) = draw_task_action_icons(
                 ui,
                 pal,
-                Pos2::new(bar_rect.right() + 26.0, track_y),
-                Pos2::new(bar_rect.right() + 56.0, track_y),
+                Pos2::new(p_x, track_y),
+                Pos2::new(c_x, track_y),
                 10.5,
                 paused,
                 busy,
@@ -374,47 +393,26 @@ pub fn draw_home_panel(
         }
     } else {
         *ui_progress = 0.0;
-        let game_ok = !cfg.game_exe.trim().is_empty() && std::path::Path::new(&cfg.game_exe).is_file();
-        let rt_ok = crate::runner::runtime_exe_path(cfg).is_file();
-        let ready = game_ok && rt_ok;
-        let chip_txt = if ready {
-            format!("Ready · {} · {} {} · {}", cfg.preset.label(), cfg.upscaler.label(), cfg.upscale_quality.label(), hw.gpu_name)
-        } else if !game_ok {
-            "Setup needed · Select game folder in Game & Paths".to_owned()
-        } else {
-            "Setup needed · Runtime binary missing".to_owned()
-        };
-        let chip_y = if status_toast.is_empty() { full.bottom() - 36.0 } else { full.bottom() - 62.0 };
-        let chip_bg = if pal.dark {
-            Color32::from_rgba_unmultiplied(18, 13, 32, 185)
-        } else {
-            Color32::from_rgba_unmultiplied(245, 240, 252, 200)
-        };
-        let chip_rect = Rect::from_min_size(
-            Pos2::new(full.left() + 22.0, chip_y - 12.0),
-            Vec2::new((full.width() - 320.0).clamp(220.0, 480.0), 24.0),
-        );
-        ui.painter().rect(
-            chip_rect,
-            CornerRadius::same(12),
-            chip_bg,
-            Stroke::new(1.0_f32, pal.border.gamma_multiply(0.5)),
-            egui::StrokeKind::Inside,
-        );
-        let dot_col = if ready { pal.cyan } else { pal.peach };
-        ui.painter().circle_filled(Pos2::new(chip_rect.left() + 12.0, chip_rect.center().y), 3.8, dot_col);
-        ui.painter().text(
-            Pos2::new(chip_rect.left() + 22.0, chip_rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            chip_txt,
-            FontId::proportional(11.5),
-            pal.text_muted,
-        );
+        if resume_pending {
+            ui.painter().text(
+                Pos2::new(
+                    if rtl { full.right() - 26.0 } else { full.left() + 26.0 },
+                    if status_toast.is_empty() { full.bottom() - 28.0 } else { full.bottom() - 54.0 },
+                ),
+                if rtl { egui::Align2::RIGHT_CENTER } else { egui::Align2::LEFT_CENTER },
+                format!("Shader caching paused ({}) · click Play to resume", cfg.pending_shader_task),
+                FontId::proportional(11.0),
+                if pal.dark { pal.peach } else { pal.text },
+            );
+        }
 
         if !status_toast.is_empty() {
             ui.painter().text(
-                Pos2::new(full.left() + 26.0, full.bottom() - 32.0),
-                egui::Align2::LEFT_CENTER,
+                Pos2::new(
+                    if rtl { full.right() - 26.0 } else { full.left() + 26.0 },
+                    full.bottom() - 32.0,
+                ),
+                if rtl { egui::Align2::RIGHT_CENTER } else { egui::Align2::LEFT_CENTER },
                 status_toast,
                 FontId::proportional(13.0),
                 if pal.dark { pal.peach } else { pal.text },
@@ -448,27 +446,68 @@ pub fn draw_home_panel(
         *quick_popup_open = !*quick_popup_open;
     }
 
-    let play_resp = ui.allocate_rect(play_rect, if busy { Sense::hover() } else { Sense::click() });
+    let can_stop_game = busy && active_task == ActiveTask::GameRunning;
+    let play_resp = ui.allocate_rect(play_rect, if !busy || can_stop_game { Sense::click() } else { Sense::hover() });
+    let close_hover_t = ctx.animate_bool_with_time(
+        egui::Id::new("play_close_game_anim"),
+        can_stop_game && play_resp.hovered(),
+        0.16,
+    );
     if !busy && play_resp.hovered() {
         ui.painter().rect_filled(play_rect.expand(3.0), CornerRadius::same(10), pal.pink.gamma_multiply(0.28));
+    } else if can_stop_game && close_hover_t > 0.01 {
+        let glow = Color32::from_rgb(245, 72, 92).gamma_multiply(0.28 * close_hover_t);
+        ui.painter().rect_filled(play_rect.expand(3.0 * close_hover_t), CornerRadius::same(10), glow);
     }
+
+    let btn_fill = if can_stop_game {
+        let base = pal.card_alt;
+        let red_fill = Color32::from_rgb(138, 24, 42);
+        Color32::from_rgb(
+            (base.r() as f32 + (red_fill.r() as f32 - base.r() as f32) * close_hover_t) as u8,
+            (base.g() as f32 + (red_fill.g() as f32 - base.g() as f32) * close_hover_t) as u8,
+            (base.b() as f32 + (red_fill.b() as f32 - base.b() as f32) * close_hover_t) as u8,
+        )
+    } else if busy {
+        pal.card_alt
+    } else if play_resp.hovered() {
+        pal.pink
+    } else {
+        pal.coral
+    };
+    let btn_stroke = if can_stop_game && close_hover_t > 0.1 {
+        Color32::from_rgb(245, 92, 108)
+    } else if can_stop_game {
+        pal.cyan.gamma_multiply(0.65)
+    } else if play_resp.hovered() {
+        pal.peach
+    } else {
+        pal.pink
+    };
     ui.painter().rect(
         play_rect,
         CornerRadius::same(8),
-        if busy { pal.card_alt } else if play_resp.hovered() { pal.pink } else { pal.coral },
-        Stroke::new(1.4_f32, if play_resp.hovered() { pal.peach } else { pal.pink }),
+        btn_fill,
+        Stroke::new(1.4_f32, btn_stroke),
         egui::StrokeKind::Inside,
     );
     let tri_c = Pos2::new(play_rect.left() + 34.0, play_rect.center().y);
-    let tri = vec![
-        Pos2::new(tri_c.x - 4.7, tri_c.y - 7.2),
-        Pos2::new(tri_c.x + 6.8, tri_c.y),
-        Pos2::new(tri_c.x - 4.7, tri_c.y + 7.2),
-    ];
-    ui.painter().add(egui::Shape::convex_polygon(tri, Color32::WHITE, Stroke::NONE));
+    if can_stop_game && close_hover_t >= 0.45 {
+        let stop_r = Rect::from_center_size(tri_c, Vec2::splat(11.0));
+        ui.painter().rect_filled(stop_r, CornerRadius::same(2), Color32::WHITE);
+    } else {
+        let tri = vec![
+            Pos2::new(tri_c.x - 4.7, tri_c.y - 7.2),
+            Pos2::new(tri_c.x + 6.8, tri_c.y),
+            Pos2::new(tri_c.x - 4.7, tri_c.y + 7.2),
+        ];
+        ui.painter().add(egui::Shape::convex_polygon(tri, Color32::WHITE, Stroke::NONE));
+    }
 
     let play_label = if paused {
         "Paused..."
+    } else if can_stop_game {
+        if close_hover_t >= 0.45 { "Close Game" } else { "Running" }
     } else if busy {
         match active_task {
             ActiveTask::CompilingShaders => "Compiling...",
@@ -476,19 +515,26 @@ pub fn draw_home_panel(
             ActiveTask::InstallingSdk => "Installing SDK...",
             ActiveTask::BuildingLayout => "Building layout...",
             ActiveTask::UnpackingArchives => "Unpacking...",
-            ActiveTask::GameRunning | ActiveTask::Idle => "Running...",
+            ActiveTask::GameRunning | ActiveTask::Idle => "Running",
         }
     } else if resume_pending {
         "Resume"
     } else {
         "Play"
     };
-    let play_font = FontId::new(if play_label.len() > 11 { 18.5 } else { 26.0 }, FontFamily::Name("play_vice".into()));
+    let play_font = FontId::new(if play_label.len() > 9 { 18.5 } else { 26.0 }, FontFamily::Name("play_vice".into()));
     let label_pos = Pos2::new(play_rect.center().x + 12.0, play_rect.center().y - 1.0);
     ui.painter().text(label_pos + Vec2::new(1.5, 1.5), egui::Align2::CENTER_CENTER, play_label, play_font.clone(), Color32::from_rgba_unmultiplied(18, 6, 30, 120));
     ui.painter().text(label_pos, egui::Align2::CENTER_CENTER, play_label, play_font, Color32::WHITE);
 
-    if !busy && play_resp.clicked() {
+    let play_clicked = play_resp.clicked();
+    if can_stop_game {
+        play_resp.on_hover_text("Click to close the running game");
+    }
+    if can_stop_game && play_clicked {
+        stop_worker_process(worker, false);
+        actions.toast = Some("Closing game...".into());
+    } else if !busy && play_clicked {
         if resume_pending {
             actions.resume_pending = true;
             actions.toast = Some("Resuming shader caching...".into());
@@ -542,7 +588,7 @@ pub fn draw_home_panel(
                         actions.save_requested = true;
                         spawn_game(cfg.clone(), hw.clone(), Arc::clone(worker));
                         if cfg.close_on_launch {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            actions.close_or_tray_requested = true;
                         }
                     }
                 }
@@ -554,9 +600,14 @@ pub fn draw_home_panel(
     if popup_anim > 0.01 {
         let ease = 1.0 - (1.0 - popup_anim).powi(3);
         let pop_w = (full.width() - 36.0).clamp(320.0, 464.0);
-        let pop_h = (full.height() - 106.0).clamp(300.0, 412.0);
+        let pop_h = (full.height() - 92.0).clamp(340.0, 468.0);
+        let pop_x = if rtl {
+            play_rect.left().min(full.right() - pop_w - 18.0).max(full.left() + 18.0)
+        } else {
+            (play_rect.right() - pop_w).max(full.left() + 18.0)
+        };
         let pop_pos = Pos2::new(
-            (play_rect.right() - pop_w).max(full.left() + 18.0),
+            pop_x,
             (play_rect.top() - 12.0 - pop_h + (1.0 - ease) * 10.0).max(full.top() + 12.0),
         );
         egui::Area::new(egui::Id::new("quick_settings_popup_area"))
@@ -566,24 +617,39 @@ pub fn draw_home_panel(
             .show(ctx, |area_ui| {
                 area_ui.set_opacity(ease);
                 let (pop_rect, _) = area_ui.allocate_exact_size(Vec2::new(pop_w, pop_h), Sense::hover());
-                draw_quick_popup(area_ui, pal, cfg, hw, pop_rect, ease, quick_popup_open, &mut actions);
+                draw_quick_popup(area_ui, pal, cfg, saved_cfg, hw, pop_rect, ease, quick_popup_open, &mut actions);
             });
     }
 
     actions
 }
 
-/// Renders the compact Home Quick Settings popover above the Play dock.
+/// Renders the expanded Home Quick Settings popover above the Play dock.
+#[allow(clippy::too_many_arguments)]
 fn draw_quick_popup(
     ui: &mut Ui,
     pal: &Palette,
     cfg: &mut LauncherConfig,
+    saved_cfg: &LauncherConfig,
     hw: &HardwareInfo,
     rect: Rect,
     alpha_t: f32,
     quick_popup_open: &mut bool,
     actions: &mut HomeFrameActions,
 ) {
+    let dirty = cfg.preset != saved_cfg.preset
+        || cfg.custom_console_series_x != saved_cfg.custom_console_series_x
+        || cfg.display_mode != saved_cfg.display_mode
+        || cfg.resolution != saved_cfg.resolution
+        || cfg.frame_lock != saved_cfg.frame_lock
+        || cfg.upscaler != saved_cfg.upscaler
+        || cfg.upscale_quality != saved_cfg.upscale_quality
+        || cfg.frame_gen != saved_cfg.frame_gen
+        || cfg.frame_gen_multiplier != saved_cfg.frame_gen_multiplier
+        || cfg.ray_tracing != saved_cfg.ray_tracing
+        || cfg.reflex_mode != saved_cfg.reflex_mode
+        || cfg.vendor_cache_mode != saved_cfg.vendor_cache_mode;
+
     let shadow = Color32::from_rgba_unmultiplied(12, 4, 24, (130.0 * alpha_t) as u8);
     ui.painter().rect_filled(rect.translate(Vec2::new(0.0, 5.0)).expand(2.0), CornerRadius::same(12), shadow);
     ui.painter().rect(
@@ -594,7 +660,7 @@ fn draw_quick_popup(
         egui::StrokeKind::Inside,
     );
 
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(18.0)).layout(Layout::top_down(Align::LEFT)));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(16.0)).layout(Layout::top_down(Align::LEFT)));
     child.horizontal(|ui| {
         ui.label(RichText::new("Quick Settings").size(16.5).strong().color(pal.pink));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -611,95 +677,161 @@ fn draw_quick_popup(
                 let (sl_ok, fsr_ok) = cfg.sdk_presence();
                 actions.toast = Some(cfg.apply_auto_optimize(hw, sl_ok, fsr_ok));
             }
+            if dirty
+                && ui
+                    .add(soft_btn("↺ Revert", pal))
+                    .on_hover_text("Discard unsaved Quick Settings changes.")
+                    .clicked()
+            {
+                actions.revert_requested = true;
+            }
         });
     });
 
-    child.add_space(8.0);
+    child.add_space(6.0);
     child.separator();
-    child.add_space(8.0);
+    child.add_space(6.0);
 
-    egui::Grid::new("quick_popup_grid").num_columns(2).spacing([14.0, 10.0]).show(&mut child, |ui| {
-        ui.label(RichText::new("Preset").color(pal.text_muted));
-        let mut chosen = cfg.preset;
-        egui::ComboBox::from_id_salt("pop_preset").width(248.0).selected_text(chosen.label()).show_ui(ui, |ui| {
-            for p in HardwarePreset::ALL {
-                ui.selectable_value(&mut chosen, p, p.label());
-            }
-        });
-        if chosen != cfg.preset {
-            cfg.apply_preset(chosen, hw);
-        }
-        ui.end_row();
-
-        ui.label(RichText::new("Display Mode").color(pal.text_muted));
-        egui::ComboBox::from_id_salt("pop_disp")
-            .width(248.0)
-            .selected_text(match cfg.display_mode {
-                DisplayMode::Borderless => "Borderless Fullscreen",
-                DisplayMode::Windowed => "Windowed",
-            })
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut cfg.display_mode, DisplayMode::Borderless, "Borderless Fullscreen");
-                ui.selectable_value(&mut cfg.display_mode, DisplayMode::Windowed, "Windowed");
-            });
-        ui.end_row();
-
-        ui.label(RichText::new("Resolution").color(pal.text_muted));
-        egui::ComboBox::from_id_salt("pop_res").width(248.0).selected_text(cfg.resolution.label()).show_ui(ui, |ui| {
-            for &(w, h) in &hw.available_resolutions {
-                let r = DisplayResolution::new(w, h);
-                if ui.selectable_value(&mut cfg.resolution, r, r.label()).changed() {
-                    cfg.preset = HardwarePreset::Custom;
+    let scroll_h = (rect.height() - 122.0).max(150.0);
+    egui::ScrollArea::vertical()
+        .id_salt("quick_popup_scroll")
+        .max_height(scroll_h)
+        .show(&mut child, |ui| {
+            egui::Grid::new("quick_popup_grid").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+                ui.label(RichText::new("Preset").color(pal.text_muted));
+                let mut chosen = cfg.preset;
+                egui::ComboBox::from_id_salt("pop_preset").width(248.0).selected_text(chosen.label()).show_ui(ui, |ui| {
+                    for p in HardwarePreset::ALL {
+                        ui.selectable_value(&mut chosen, p, p.label());
+                    }
+                });
+                if chosen != cfg.preset {
+                    cfg.apply_preset(chosen, hw);
                 }
-            }
-        });
-        ui.end_row();
+                ui.end_row();
 
-        ui.label(RichText::new("Upscaler").color(pal.text_muted));
-        ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt("pop_up").width(126.0).selected_text(cfg.upscaler.label()).show_ui(ui, |ui| {
-                for u in UpscalerChoice::ALL {
-                    if ui.selectable_value(&mut cfg.upscaler, u, u.label()).changed() {
+                ui.label(RichText::new("Console Profile").color(pal.text_muted));
+                ui.horizontal(|ui| {
+                    if ui.selectable_label(cfg.custom_console_series_x, "Xbox Series X").clicked() && !cfg.custom_console_series_x {
+                        cfg.custom_console_series_x = true;
                         cfg.preset = HardwarePreset::Custom;
                     }
-                }
-            });
-            let q_locked = cfg.upscaler == UpscalerChoice::Native;
-            ui.add_enabled_ui(!q_locked, |ui| {
-                egui::ComboBox::from_id_salt("pop_uq")
-                    .width(114.0)
-                    .selected_text(if q_locked { "Locked (Native)" } else { cfg.upscale_quality.label() })
+                    if ui.selectable_label(!cfg.custom_console_series_x, "Xbox Series S").clicked() && cfg.custom_console_series_x {
+                        cfg.custom_console_series_x = false;
+                        cfg.preset = HardwarePreset::Custom;
+                    }
+                });
+                ui.end_row();
+
+                ui.label(RichText::new("Display Mode").color(pal.text_muted));
+                egui::ComboBox::from_id_salt("pop_disp")
+                    .width(248.0)
+                    .selected_text(match cfg.display_mode {
+                        DisplayMode::Borderless => "Borderless Fullscreen",
+                        DisplayMode::Windowed => "Windowed",
+                    })
                     .show_ui(ui, |ui| {
-                        for q in UpscaleQuality::ALL {
-                            if ui.selectable_value(&mut cfg.upscale_quality, q, q.label()).changed() {
+                        ui.selectable_value(&mut cfg.display_mode, DisplayMode::Borderless, "Borderless Fullscreen");
+                        ui.selectable_value(&mut cfg.display_mode, DisplayMode::Windowed, "Windowed");
+                    });
+                ui.end_row();
+
+                ui.label(RichText::new("Resolution").color(pal.text_muted));
+                egui::ComboBox::from_id_salt("pop_res").width(248.0).selected_text(cfg.resolution.label()).show_ui(ui, |ui| {
+                    for &(w, h) in &hw.available_resolutions {
+                        let r = DisplayResolution::new(w, h);
+                        if ui.selectable_value(&mut cfg.resolution, r, r.label()).changed() {
+                            cfg.preset = HardwarePreset::Custom;
+                        }
+                    }
+                });
+                ui.end_row();
+
+                ui.label(RichText::new("Upscaler").color(pal.text_muted));
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("pop_up").width(126.0).selected_text(cfg.upscaler.label()).show_ui(ui, |ui| {
+                        for u in UpscalerChoice::ALL {
+                            if ui.selectable_value(&mut cfg.upscaler, u, u.label()).changed() {
                                 cfg.preset = HardwarePreset::Custom;
                             }
                         }
                     });
+                    let q_locked = cfg.upscaler == UpscalerChoice::Native;
+                    ui.add_enabled_ui(!q_locked, |ui| {
+                        egui::ComboBox::from_id_salt("pop_uq")
+                            .width(114.0)
+                            .selected_text(if q_locked { "Locked" } else { cfg.upscale_quality.label() })
+                            .show_ui(ui, |ui| {
+                                for q in UpscaleQuality::ALL {
+                                    if ui.selectable_value(&mut cfg.upscale_quality, q, q.label()).changed() {
+                                        cfg.preset = HardwarePreset::Custom;
+                                    }
+                                }
+                            });
+                    });
+                });
+                ui.end_row();
+
+                ui.label(RichText::new("Frame Generation").color(pal.text_muted));
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("pop_fg").width(146.0).selected_text(cfg.frame_gen.label()).show_ui(ui, |ui| {
+                        for fg in FrameGenChoice::ALL {
+                            if ui.selectable_value(&mut cfg.frame_gen, fg, fg.label()).changed() {
+                                cfg.preset = HardwarePreset::Custom;
+                            }
+                        }
+                    });
+                    let mult_locked = cfg.frame_gen == FrameGenChoice::Off;
+                    ui.add_enabled_ui(!mult_locked, |ui| {
+                        for m in [2u32, 3, 4] {
+                            if ui.selectable_label(cfg.frame_gen_multiplier == m, format!("{m}x")).clicked() && cfg.frame_gen_multiplier != m {
+                                cfg.frame_gen_multiplier = m;
+                                cfg.preset = HardwarePreset::Custom;
+                            }
+                        }
+                    });
+                });
+                ui.end_row();
+
+                ui.label(RichText::new("Ray Tracing").color(pal.text_muted));
+                let rt_lbl = if cfg.ray_tracing { "On" } else { "Off" };
+                if ui.checkbox(&mut cfg.ray_tracing, rt_lbl).changed() {
+                    cfg.preset = HardwarePreset::Custom;
+                }
+                ui.end_row();
+
+                ui.label(RichText::new("NVIDIA Reflex").color(pal.text_muted));
+                ui.horizontal(|ui| {
+                    for (val, lbl) in [("off", "Off"), ("on", "On"), ("on+boost", "Boost")] {
+                        if ui.selectable_label(cfg.reflex_mode == val, lbl).clicked() && cfg.reflex_mode != val {
+                            cfg.reflex_mode = val.to_owned();
+                            cfg.preset = HardwarePreset::Custom;
+                        }
+                    }
+                });
+                ui.end_row();
+
+                ui.label(RichText::new("GPU Cache").color(pal.text_muted));
+                egui::ComboBox::from_id_salt("pop_cache").width(248.0).selected_text(cfg.vendor_cache_mode.label()).show_ui(ui, |ui| {
+                    for m in [VendorCacheMode::AutoDetect, VendorCacheMode::Nvidia, VendorCacheMode::Amd] {
+                        ui.selectable_value(&mut cfg.vendor_cache_mode, m, m.label());
+                    }
+                });
+                ui.end_row();
+            });
+
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Frame Lock").color(pal.text_muted));
+                let mut val = cfg.frame_lock.min(FRAME_LOCK_UNLIMITED) as f32;
+                if ui.add(egui::Slider::new(&mut val, 0.0..=(FRAME_LOCK_UNLIMITED as f32)).step_by(1.0).show_value(false)).changed() {
+                    cfg.frame_lock = val.round() as u32;
+                    cfg.preset = HardwarePreset::Custom;
+                }
+                let col = if cfg.frame_lock == FRAME_LOCK_VSYNC { pal.cyan } else if cfg.frame_lock > FRAME_LOCK_MAX_CAP { pal.peach } else { pal.pink };
+                ui.label(RichText::new(frame_lock_label(cfg.frame_lock)).strong().color(col));
             });
         });
-        ui.end_row();
-
-        ui.label(RichText::new("GPU Cache").color(pal.text_muted));
-        egui::ComboBox::from_id_salt("pop_cache").width(248.0).selected_text(cfg.vendor_cache_mode.label()).show_ui(ui, |ui| {
-            for m in [VendorCacheMode::AutoDetect, VendorCacheMode::Nvidia, VendorCacheMode::Amd] {
-                ui.selectable_value(&mut cfg.vendor_cache_mode, m, m.label());
-            }
-        });
-        ui.end_row();
-    });
-
-    child.add_space(10.0);
-    child.horizontal(|ui| {
-        ui.label(RichText::new("Frame Lock").color(pal.text_muted));
-        let mut val = cfg.frame_lock.min(FRAME_LOCK_UNLIMITED) as f32;
-        if ui.add(egui::Slider::new(&mut val, 0.0..=(FRAME_LOCK_UNLIMITED as f32)).step_by(1.0).show_value(false)).changed() {
-            cfg.frame_lock = val.round() as u32;
-            cfg.preset = HardwarePreset::Custom;
-        }
-        let col = if cfg.frame_lock == FRAME_LOCK_VSYNC { pal.cyan } else if cfg.frame_lock > FRAME_LOCK_MAX_CAP { pal.peach } else { pal.pink };
-        ui.label(RichText::new(frame_lock_label(cfg.frame_lock)).strong().color(col));
-    });
 
     child.with_layout(Layout::bottom_up(Align::Max), |ui| {
         ui.horizontal(|ui| {

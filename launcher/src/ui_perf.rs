@@ -17,12 +17,17 @@ use crate::runner::{
     CacheStats, LayoutStatus, LoadTime, WorkerState, effective_compiler_exe, effective_compiler_target,
     ActiveTask, UnpackArchive, launcher_cache_dir, load_time_summary, open_folder, read_layout_status, read_load_times,
     scan_unpack_archives, spawn_hdd_layout, spawn_zlib_unpack, unpack_summary,
-    spawn_preload, spawn_sdk_fetch, stop_worker_process,
+    spawn_preload, stop_worker_process,
+};
+use crate::sdks::{
+    CATALOG as SDK_CATALOG, SdkInspection, SdkSection, SdkStatus, SdkUpdateState, inspect_all_cached,
+    invalidate_inspection_cache, remove_sdk, spawn_install_core_sdks, spawn_install_sdk,
+    spawn_sdk_update_check,
 };
 use crate::theme::{
-    Palette, console_section_label, console_stepper_row, console_subtabs,
-    console_toggle_row, draw_task_action_icons, primary_btn, rounded_card, save_apply_btn,
-    soft_btn, stat_tile,
+    Palette, console_section_label, console_segmented_row, console_select_row,
+    console_subtabs_with_actions, console_toggle_row, draw_task_action_icons, primary_btn,
+    rounded_card, save_apply_btn, soft_btn, stat_tile,
 };
 use crate::tour::TourAnchors;
 
@@ -127,10 +132,12 @@ pub fn draw_performance_panel(
     ui: &mut Ui,
     pal: &Palette,
     cfg: &mut LauncherConfig,
+    saved_cfg: &LauncherConfig,
     hw: &mut HardwareInfo,
     nvidia_stats: &CacheStats,
     amd_stats: &CacheStats,
     worker: &Arc<Mutex<WorkerState>>,
+    sdk_updates: &Arc<Mutex<SdkUpdateState>>,
     tommy_tex: Option<&TextureHandle>,
     frame_tick: u32,
     demo_progress: Option<f32>,
@@ -139,17 +146,68 @@ pub fn draw_performance_panel(
     focus_key: &mut String,
     anchors: &mut TourAnchors,
     on_save_apply: &mut bool,
+    on_revert: &mut bool,
     on_start_task: &mut Option<(&'static str, GpuVendor)>,
     toast_out: &mut Option<String>,
 ) {
+    let sdk_update_count = sdk_updates
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .notices
+        .len();
+    let has_perf_changes = cfg.dstorage_hdd_io != saved_cfg.dstorage_hdd_io
+        || cfg.dstorage_staging_mb != saved_cfg.dstorage_staging_mb
+        || cfg.texture_stage_ms != saved_cfg.texture_stage_ms
+        || cfg.texture_catchup != saved_cfg.texture_catchup
+        || cfg.hdd_prefetch != saved_cfg.hdd_prefetch
+        || cfg.pipeline_workers != saved_cfg.pipeline_workers
+        || cfg.pipeline_smooth != saved_cfg.pipeline_smooth
+        || cfg.vendor_cache_mode != saved_cfg.vendor_cache_mode
+        || cfg.pipeline_binary_cache != saved_cfg.pipeline_binary_cache
+        || cfg.disk_texture_store != saved_cfg.disk_texture_store
+        || cfg.preload_before_launch != saved_cfg.preload_before_launch
+        || cfg.skip_startup_pipeline_hold != saved_cfg.skip_startup_pipeline_hold
+        || cfg.stream_budget_mb != saved_cfg.stream_budget_mb
+        || cfg.kept_mips_mb != saved_cfg.kept_mips_mb
+        || cfg.texture_store_cap_gb != saved_cfg.texture_store_cap_gb
+        || cfg.hdd_layout_enabled != saved_cfg.hdd_layout_enabled
+        || cfg.zlib_unpack_enabled != saved_cfg.zlib_unpack_enabled
+        || cfg.ssd_shaders_enabled != saved_cfg.ssd_shaders_enabled
+        || cfg.pipelines_on_ssd != saved_cfg.pipelines_on_ssd;
+
     rounded_card(ui, pal, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            console_subtabs(ui, pal, &["COMPILER & CACHES", "STREAMING & THREADS", "UPSCALER SDKS"], sub_tab);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let sdk_tab_label = if sdk_update_count > 0 {
+            format!("UPSCALER SDKS ({sdk_update_count})")
+        } else {
+            "UPSCALER SDKS".to_owned()
+        };
+        let is_streaming = *sub_tab == 1;
+        let mut actions_w = 122.0_f32;
+        if has_perf_changes {
+            actions_w += 96.0;
+        }
+        if is_streaming {
+            actions_w += 122.0;
+        }
+        console_subtabs_with_actions(
+            ui,
+            pal,
+            &["COMPILER & CACHES", "STREAMING & THREADS", &sdk_tab_label],
+            sub_tab,
+            actions_w,
+            |ui| {
                 if ui.add(save_apply_btn(pal)).clicked() {
                     *on_save_apply = true;
                 }
-                if *sub_tab == 1
+                if has_perf_changes
+                    && ui
+                        .add(soft_btn("↺ Revert", pal))
+                        .on_hover_text("Discard unsaved Performance & Streaming changes and restore saved values.")
+                        .clicked()
+                {
+                    *on_revert = true;
+                }
+                if is_streaming
                     && ui
                         .add(primary_btn("Auto-Optimize", pal))
                         .on_hover_text("Tunes DirectStorage HDD/NVMe I/O, staging memory, texture budget, and PSO workers for your active Game and Cache folders.")
@@ -158,8 +216,8 @@ pub fn draw_performance_panel(
                     hw.refresh_drive(&cfg.game_exe);
                     *toast_out = Some(cfg.apply_streaming_auto_optimize(hw));
                 }
-            });
-        });
+            },
+        );
 
         ui.add_space(10.0);
         match *sub_tab {
@@ -179,7 +237,7 @@ pub fn draw_performance_panel(
                 on_start_task,
             ),
             1 => draw_streaming_subtab(ui, pal, cfg, hw, worker, focus_key),
-            _ => draw_sdk_subtab(ui, pal, cfg, hw, worker),
+            _ => draw_sdk_subtab(ui, pal, cfg, hw, worker, sdk_updates, toast_out),
         }
     });
 }
@@ -644,43 +702,45 @@ fn draw_streaming_subtab(
             }
 
             let stages = [64u32, 128, 192, 256, 512];
-            let s_idx = stages.iter().position(|s| *s == cfg.dstorage_staging_mb).unwrap_or(2);
-            let (d_s, f_s) = console_stepper_row(
+            let stage_labels = ["64 MB", "128 MB", "192 MB", "256 MB", "512 MB"];
+            let mut s_idx = stages.iter().position(|s| *s == cfg.dstorage_staging_mb).unwrap_or(2);
+            let (s_chg, f_s, _) = console_select_row(
                 ui,
                 pal,
                 focus_key == "staging_mb",
                 false,
+                "staging_mb",
                 "DirectStorage Staging",
-                &format!("{} MB", stages[s_idx]),
-                s_idx,
-                stages.len(),
+                &stage_labels,
+                &mut s_idx,
+                false,
             );
             if f_s {
                 *focus_key = "staging_mb".into();
             }
-            if d_s != 0 {
-                let next = (s_idx as i32 + d_s).rem_euclid(stages.len() as i32) as usize;
-                cfg.dstorage_staging_mb = stages[next];
+            if s_chg {
+                cfg.dstorage_staging_mb = stages[s_idx];
             }
 
             let budgets = [12u32, 16, 32, 48, 64, 96, 128];
-            let b_idx = budgets.iter().position(|b| *b == cfg.texture_stage_ms).unwrap_or(0);
-            let (d_b, f_b) = console_stepper_row(
+            let budget_labels = ["12 ms", "16 ms", "32 ms", "48 ms", "64 ms", "96 ms", "128 ms"];
+            let mut b_idx = budgets.iter().position(|b| *b == cfg.texture_stage_ms).unwrap_or(0);
+            let (b_chg, f_b, _) = console_select_row(
                 ui,
                 pal,
                 focus_key == "stage_budget",
                 false,
+                "stage_budget",
                 "Texture Stage Budget",
-                &format!("{} ms", budgets[b_idx]),
-                b_idx,
-                budgets.len(),
+                &budget_labels,
+                &mut b_idx,
+                false,
             );
             if f_b {
                 *focus_key = "stage_budget".into();
             }
-            if d_b != 0 {
-                let next = (b_idx as i32 + d_b).rem_euclid(budgets.len() as i32) as usize;
-                cfg.texture_stage_ms = budgets[next];
+            if b_chg {
+                cfg.texture_stage_ms = budgets[b_idx];
             }
 
             let (_, f_tc) = console_toggle_row(
@@ -708,53 +768,49 @@ fn draw_streaming_subtab(
             }
 
             let ds_counts = [0u32, 2, 3, 4, 6, 8];
-            let ds_idx = ds_counts.iter().position(|w| *w == cfg.dstorage_workers).unwrap_or(0);
-            let ds_lbl = if ds_counts[ds_idx] == 0 {
-                "Auto".to_owned()
-            } else {
-                format!("{} threads", ds_counts[ds_idx])
-            };
-            let (d_ds, f_ds) = console_stepper_row(
+            let ds_labels = ["Auto", "2 threads", "3 threads", "4 threads", "6 threads", "8 threads"];
+            let mut ds_idx = ds_counts.iter().position(|w| *w == cfg.dstorage_workers).unwrap_or(0);
+            let (ds_chg, f_ds, _) = console_select_row(
                 ui,
                 pal,
                 focus_key == "dstorage_workers",
                 false,
+                "dstorage_workers",
                 "DirectStorage I/O Workers",
-                &ds_lbl,
-                ds_idx,
-                ds_counts.len(),
+                &ds_labels,
+                &mut ds_idx,
+                false,
             );
             if f_ds {
                 *focus_key = "dstorage_workers".into();
             }
-            if d_ds != 0 {
-                let next = (ds_idx as i32 + d_ds).rem_euclid(ds_counts.len() as i32) as usize;
-                cfg.dstorage_workers = ds_counts[next];
+            if ds_chg {
+                cfg.dstorage_workers = ds_counts[ds_idx];
             }
 
             let caps = STORE_CAP_STEPS_GB;
-            let sc_idx = caps.iter().position(|c| *c == cfg.texture_store_cap_gb).unwrap_or(0);
-            let sc_label = if caps[sc_idx] == 0 {
-                "Auto".to_owned()
-            } else {
-                format!("{} GB", caps[sc_idx])
-            };
-            let (d_sc, f_sc) = console_stepper_row(
+            let cap_labels: Vec<String> = caps
+                .iter()
+                .map(|c| if *c == 0 { "Auto".to_owned() } else { format!("{c} GB") })
+                .collect();
+            let cap_refs: Vec<&str> = cap_labels.iter().map(String::as_str).collect();
+            let mut sc_idx = caps.iter().position(|c| *c == cfg.texture_store_cap_gb).unwrap_or(0);
+            let (sc_chg, f_sc, _) = console_select_row(
                 ui,
                 pal,
                 focus_key == "store_cap",
                 false,
+                "store_cap",
                 "Texture Store Cap",
-                &sc_label,
-                sc_idx,
-                caps.len(),
+                &cap_refs,
+                &mut sc_idx,
+                false,
             );
             if f_sc {
                 *focus_key = "store_cap".into();
             }
-            if d_sc != 0 {
-                let next = (sc_idx as i32 + d_sc).rem_euclid(caps.len() as i32) as usize;
-                cfg.texture_store_cap_gb = caps[next];
+            if sc_chg {
+                cfg.texture_store_cap_gb = caps[sc_idx];
             }
             let (_, cache_free) = cached_drive_scan(&cfg.cache_root);
             if let Some(free) = cache_free {
@@ -831,28 +887,24 @@ fn draw_streaming_subtab(
 
             console_section_label(ui, pal, "Memory");
             let stream_budgets = [0u32, 1600, 1800, 2000, 2400, 3000, 4000, 5000, 6000];
-            let sb_idx = stream_budgets.iter().position(|b| *b == cfg.stream_budget_mb).unwrap_or(0);
-            let sb_label = if stream_budgets[sb_idx] == 0 {
-                "Auto".to_owned()
-            } else {
-                format!("{} MB", stream_budgets[sb_idx])
-            };
-            let (d_sb, f_sb) = console_stepper_row(
+            let sb_labels = ["Auto", "1600 MB", "1800 MB", "2000 MB", "2400 MB", "3000 MB", "4000 MB", "5000 MB", "6000 MB"];
+            let mut sb_idx = stream_budgets.iter().position(|b| *b == cfg.stream_budget_mb).unwrap_or(0);
+            let (sb_chg, f_sb, _) = console_select_row(
                 ui,
                 pal,
                 focus_key == "stream_budget",
                 false,
+                "stream_budget",
                 "Stream Budget",
-                &sb_label,
-                sb_idx,
-                stream_budgets.len(),
+                &sb_labels,
+                &mut sb_idx,
+                false,
             );
             if f_sb {
                 *focus_key = "stream_budget".into();
             }
-            if d_sb != 0 {
-                let next = (sb_idx as i32 + d_sb).rem_euclid(stream_budgets.len() as i32) as usize;
-                cfg.stream_budget_mb = stream_budgets[next];
+            if sb_chg {
+                cfg.stream_budget_mb = stream_budgets[sb_idx];
             }
             if hw.vram_mb <= 7_000 && cfg.stream_budget_mb > 2000 {
                 ui.label(
@@ -863,28 +915,24 @@ fn draw_streaming_subtab(
             }
 
             let kept_caps = [0u32, 128, 192, 256, 384, 512, 768];
-            let km_idx = kept_caps.iter().position(|k| *k == cfg.kept_mips_mb).unwrap_or(0);
-            let km_label = if kept_caps[km_idx] == 0 {
-                "Auto".to_owned()
-            } else {
-                format!("{} MB", kept_caps[km_idx])
-            };
-            let (d_km, f_km) = console_stepper_row(
+            let km_labels = ["Auto", "128 MB", "192 MB", "256 MB", "384 MB", "512 MB", "768 MB"];
+            let mut km_idx = kept_caps.iter().position(|k| *k == cfg.kept_mips_mb).unwrap_or(0);
+            let (km_chg, f_km, _) = console_select_row(
                 ui,
                 pal,
                 focus_key == "kept_mips",
                 false,
+                "kept_mips",
                 "Kept Mip Cap",
-                &km_label,
-                km_idx,
-                kept_caps.len(),
+                &km_labels,
+                &mut km_idx,
+                false,
             );
             if f_km {
                 *focus_key = "kept_mips".into();
             }
-            if d_km != 0 {
-                let next = (km_idx as i32 + d_km).rem_euclid(kept_caps.len() as i32) as usize;
-                cfg.kept_mips_mb = kept_caps[next];
+            if km_chg {
+                cfg.kept_mips_mb = kept_caps[km_idx];
             }
 
             let commit_txt = if hw.commit_limit_mb == 0 {
@@ -913,88 +961,85 @@ fn draw_streaming_subtab(
 
             console_section_label(ui, pal, "Shader Caches & Workers");
             let rec_counts = [0u32, 5, 6, 7, 8];
-            let rec_idx = rec_counts.iter().position(|w| *w == cfg.thin_threads).unwrap_or(0);
-            let rec_lbl = match rec_counts[rec_idx] {
-                0 => "Auto".to_owned(),
-                5 => "5 threads (Title)".to_owned(),
-                n => format!("{n} threads"),
-            };
-            let (d_rec, f_rec) = console_stepper_row(
+            let rec_labels = ["Auto", "5 threads (Title)", "6 threads", "7 threads", "8 threads"];
+            let mut rec_idx = rec_counts.iter().position(|w| *w == cfg.thin_threads).unwrap_or(0);
+            let (rec_chg, f_rec, _) = console_select_row(
                 ui,
                 pal,
                 focus_key == "thin_threads",
                 false,
+                "thin_threads",
                 "Recording Workers",
-                &rec_lbl,
-                rec_idx,
-                rec_counts.len(),
+                &rec_labels,
+                &mut rec_idx,
+                false,
             );
             if f_rec {
                 *focus_key = "thin_threads".into();
             }
-            if d_rec != 0 {
-                let next = (rec_idx as i32 + d_rec).rem_euclid(rec_counts.len() as i32) as usize;
-                cfg.thin_threads = rec_counts[next];
+            if rec_chg {
+                cfg.thin_threads = rec_counts[rec_idx];
             }
 
             let w_counts = [2u32, 3, 4, 6, 8];
-            let w_idx = w_counts.iter().position(|w| *w == cfg.pipeline_workers).unwrap_or(1);
-            let (d_w, f_w) = console_stepper_row(
+            let w_labels = ["2 threads", "3 threads", "4 threads", "6 threads", "8 threads"];
+            let mut w_idx = w_counts.iter().position(|w| *w == cfg.pipeline_workers).unwrap_or(1);
+            let (w_chg, f_w, _) = console_select_row(
                 ui,
                 pal,
                 focus_key == "pipeline_workers",
                 false,
+                "pipeline_workers",
                 "PSO Background Workers",
-                &format!("{} threads", w_counts[w_idx]),
-                w_idx,
-                w_counts.len(),
+                &w_labels,
+                &mut w_idx,
+                false,
             );
             if f_w {
                 *focus_key = "pipeline_workers".into();
             }
-            if d_w != 0 {
-                let next = (w_idx as i32 + d_w).rem_euclid(w_counts.len() as i32) as usize;
-                cfg.pipeline_workers = w_counts[next];
+            if w_chg {
+                cfg.pipeline_workers = w_counts[w_idx];
             }
 
-            let smooth_opts = [("auto", "Auto (Safe on <=16 GB / HDD)"), ("on", "On (8 ms Bounded Wait)"), ("off", "Off (Wait All)")];
-            let sm_idx = smooth_opts.iter().position(|(k, _)| *k == cfg.pipeline_smooth.as_str()).unwrap_or(0);
-            let (d_sm, f_sm) = console_stepper_row(
+            let smooth_opts = [("auto", "Auto"), ("on", "On (8 ms)"), ("off", "Off")];
+            let smooth_labels = ["Auto", "On (8 ms)", "Off"];
+            let mut sm_idx = smooth_opts.iter().position(|(k, _)| *k == cfg.pipeline_smooth.as_str()).unwrap_or(0);
+            let (sm_chg, f_sm, _) = console_segmented_row(
                 ui,
                 pal,
                 focus_key == "pipeline_smooth",
                 false,
                 "Smooth PSO Compiles",
-                smooth_opts[sm_idx].1,
-                sm_idx,
-                smooth_opts.len(),
+                &smooth_labels,
+                &mut sm_idx,
+                false,
             );
             if f_sm {
                 *focus_key = "pipeline_smooth".into();
             }
-            if d_sm != 0 {
-                let next = (sm_idx as i32 + d_sm).rem_euclid(smooth_opts.len() as i32) as usize;
-                cfg.pipeline_smooth = smooth_opts[next].0.to_owned();
+            if sm_chg {
+                cfg.pipeline_smooth = smooth_opts[sm_idx].0.to_owned();
             }
 
             let routes = [VendorCacheMode::AutoDetect, VendorCacheMode::Nvidia, VendorCacheMode::Amd];
-            let r_idx = routes.iter().position(|r| *r == cfg.vendor_cache_mode).unwrap_or(0);
-            let (d_r, f_r) = console_stepper_row(
+            let route_labels = ["Auto", "NVIDIA", "AMD"];
+            let mut r_idx = routes.iter().position(|r| *r == cfg.vendor_cache_mode).unwrap_or(0);
+            let (r_chg, f_r, _) = console_segmented_row(
                 ui,
                 pal,
                 focus_key == "vendor_cache",
                 false,
                 "Active GPU Cache Route",
-                routes[r_idx].label(),
-                r_idx,
-                routes.len(),
+                &route_labels,
+                &mut r_idx,
+                false,
             );
             if f_r {
                 *focus_key = "vendor_cache".into();
             }
-            if d_r != 0 {
-                let next = (r_idx as i32 + d_r).rem_euclid(routes.len() as i32) as usize;
-                cfg.vendor_cache_mode = routes[next];
+            if r_chg {
+                cfg.vendor_cache_mode = routes[r_idx];
             }
 
             let (_, f_bc) = console_toggle_row(
@@ -1070,28 +1115,24 @@ fn draw_streaming_subtab(
             }
 
             let waits = [25u32, 50, 100, 250, 4000];
-            let lw_idx = waits.iter().position(|w| *w == cfg.lasting_live_wait_ms).unwrap_or(1);
-            let lw_lbl = if waits[lw_idx] >= 4000 {
-                "4000 ms (Full)".to_owned()
-            } else {
-                format!("{} ms", waits[lw_idx])
-            };
-            let (d_lw, f_lw) = console_stepper_row(
+            let lw_labels = ["25 ms", "50 ms", "100 ms", "250 ms", "4000 ms (Full)"];
+            let mut lw_idx = waits.iter().position(|w| *w == cfg.lasting_live_wait_ms).unwrap_or(1);
+            let (lw_chg, f_lw, _) = console_select_row(
                 ui,
                 pal,
                 focus_key == "lasting_live_wait_ms",
                 false,
+                "lasting_live_wait_ms",
                 "Live Pipeline Wait Cap",
-                &lw_lbl,
-                lw_idx,
-                waits.len(),
+                &lw_labels,
+                &mut lw_idx,
+                false,
             );
             if f_lw {
                 *focus_key = "lasting_live_wait_ms".into();
             }
-            if d_lw != 0 {
-                let next = (lw_idx as i32 + d_lw).rem_euclid(waits.len() as i32) as usize;
-                cfg.lasting_live_wait_ms = waits[next];
+            if lw_chg {
+                cfg.lasting_live_wait_ms = waits[lw_idx];
             }
         },
         );
@@ -1400,108 +1441,205 @@ fn draw_unpack_popup(
     }
 }
 
-/// Renders Upscaler SDK installers and cache folder shortcuts.
+/// Renders the complete Core & Optional SDK catalog, SHA-256 status, and update notifier.
 fn draw_sdk_subtab(
     ui: &mut Ui,
     pal: &Palette,
     cfg: &LauncherConfig,
     hw: &HardwareInfo,
     worker: &Arc<Mutex<WorkerState>>,
+    sdk_updates: &Arc<Mutex<SdkUpdateState>>,
+    toast_out: &mut Option<String>,
 ) {
     let busy = worker.lock().unwrap_or_else(|e| e.into_inner()).busy;
-    let (sl_ok, fsr_ok) = cfg.sdk_presence();
+    let inspections = inspect_all_cached(&cfg.runtime_dir, Some(ui.ctx()));
+    let upd_snapshot = sdk_updates.lock().unwrap_or_else(|e| e.into_inner()).clone();
 
-    console_section_label(ui, pal, "Upscaler SDKs & Cache Shortcuts");
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(if sl_ok { "NVIDIA Streamline DLSS: Ready" } else { "NVIDIA Streamline DLSS: Missing" })
-                .color(if sl_ok { pal.cyan } else { pal.peach }),
-        );
-        ui.add_space(14.0);
-        if ui.add_enabled(!busy, soft_btn("Fetch NVIDIA DLSS SDK", pal)).clicked() {
-            spawn_sdk_fetch(cfg.runtime_dir.clone(), true, Arc::clone(worker));
-        }
-    });
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(if fsr_ok { "AMD FidelityFX FSR 3: Ready" } else { "AMD FidelityFX FSR 3: Not Installed" })
-                .color(if fsr_ok { pal.cyan } else { pal.text_muted }),
-        );
-        ui.add_space(14.0);
-        if ui.add_enabled(!busy, soft_btn("Fetch AMD FSR 3 SDK", pal)).clicked() {
-            spawn_sdk_fetch(cfg.runtime_dir.clone(), false, Arc::clone(worker));
-        }
-    });
-    ui.add_space(8.0);
-    let sm86_in = crate::sm86::installed(&cfg.runtime_dir);
-    ui.horizontal(|ui| {
-        let (txt, col) = if sm86_in && crate::sm86::sr_installed(&cfg.runtime_dir) {
-            ("RTX 20/30 DLSS (dlssg_sm86): Ready", pal.cyan)
-        } else if sm86_in {
-            ("RTX 20/30 DLSS (dlssg_sm86): frame generation ready; fetch again for the upscaler speed-up", pal.peach)
-        } else {
-            ("RTX 20/30 DLSS (dlssg_sm86): Not Installed", pal.text_muted)
-        };
-        ui.label(RichText::new(txt).color(col));
-        ui.add_space(14.0);
-        let fetch = if sm86_in { "Fetch dlssg_sm86 Again" } else { "Fetch dlssg_sm86 (146 MB)" };
-        if ui
-            .add_enabled(!busy, soft_btn(fetch, pal))
-            .on_hover_text("Downloads sdli1995's dlssg_sm86 release from GitHub, checks its SHA-256 and keeps the frame generation and DLSS upscaler speed-up files (about 129 MB) in mfg\\dlssg_sm86.")
-            .clicked()
-        {
-            crate::sm86::spawn_fetch(cfg.runtime_dir.clone(), Arc::clone(worker));
-        }
-        if sm86_in && ui.add_enabled(!busy, soft_btn("Remove", pal)).clicked() {
-            let _ = crate::sm86::remove(&cfg.runtime_dir);
-        }
-    });
-    ui.add_space(8.0);
-    let xess_in = crate::xess::installed(&cfg.runtime_dir);
-    let xess_up = crate::xess::upscaler_installed(&cfg.runtime_dir);
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(match (xess_in, xess_up) {
-                (true, true) => "Intel XeSS: Ready",
-                (true, false) => "Intel XeSS: FG Ready, Upscaler Missing (Fetch Again)",
-                _ => "Intel XeSS: Not Installed",
-            })
-            .color(if xess_in && xess_up { pal.cyan } else { pal.text_muted }),
-        );
-        ui.add_space(14.0);
-        let fetch = if xess_in { "Fetch XeSS SDK Again" } else { "Fetch Intel XeSS SDK (77 MB)" };
-        if ui
-            .add_enabled(!busy, soft_btn(fetch, pal))
-            .on_hover_text("Downloads Intel's XeSS SDK 3.0.2 from GitHub, checks its SHA-256 and keeps the upscaler and frame generation files and the license in xess.")
-            .clicked()
-        {
-            crate::xess::spawn_fetch(cfg.runtime_dir.clone(), Arc::clone(worker));
-        }
-        if xess_in && ui.add_enabled(!busy, soft_btn("Remove", pal)).clicked() {
-            let _ = crate::xess::remove(&cfg.runtime_dir);
-        }
-    });
-    ui.label(RichText::new("Intel XeSS upscaling and frame generation (2x to 4x) on NVIDIA, AMD and Intel cards: pick them in Graphics > Upscaler and Frame Generation.").size(11.0).color(pal.text_muted));
-    ui.add_space(8.0);
-    ui.label(
-        RichText::new(if hw.is_rtx_20_30() {
-            "DLSS frame generation on this RTX 20/30 card (up to 4x in the launcher) and the DLSS upscaler speed-up (Graphics > Upscaling)."
-        } else {
-            "Used only on RTX 20/30 cards."
-        })
-        .size(11.0)
-        .color(pal.text_muted),
-    );
-    ui.add_space(12.0);
+    if !upd_snapshot.checked_once && !upd_snapshot.checking {
+        spawn_sdk_update_check(cfg.runtime_dir.clone(), Arc::clone(sdk_updates));
+    }
+
+    // Header actions + SDK Update Notifier bar.
     ui.horizontal_wrapped(|ui| {
-        if ui.add(soft_btn("Open Active Cache Folder", pal)).clicked() {
-            open_folder(&cfg.effective_cache_dir(hw));
+        if ui
+            .add_enabled(!busy, primary_btn("Install All Core SDKs", pal))
+            .on_hover_text("Downloads and SHA-256 verifies NVIDIA DLSS, Ray Reconstruction, Reflex 2 Frame Warp, Streamline, and Universal MFG-Unlocker.")
+            .clicked()
+        {
+            spawn_install_core_sdks(cfg.runtime_dir.clone(), Arc::clone(worker));
         }
-        if ui.add(soft_btn("Open Cache Root", pal)).clicked() {
-            open_folder(Path::new(&cfg.cache_root));
+        if ui
+            .add_enabled(!upd_snapshot.checking, soft_btn(if upd_snapshot.checking { "Checking SDKs..." } else { "Check SDK Updates" }, pal))
+            .clicked()
+        {
+            spawn_sdk_update_check(cfg.runtime_dir.clone(), Arc::clone(sdk_updates));
         }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.add(soft_btn("Open Cache Root", pal)).clicked() {
+                open_folder(Path::new(&cfg.cache_root));
+            }
+            if ui.add(soft_btn("Open Active Cache", pal)).clicked() {
+                open_folder(&cfg.effective_cache_dir(hw));
+            }
+        });
     });
+
+    if !upd_snapshot.notices.is_empty() {
+        ui.add_space(8.0);
+        Frame::new()
+            .fill(pal.peach.gamma_multiply(0.12))
+            .stroke(Stroke::new(1.0_f32, pal.peach.gamma_multiply(0.55)))
+            .corner_radius(CornerRadius::same(7))
+            .inner_margin(Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "SDK Update Notifier · {} update{} detected",
+                            upd_snapshot.notices.len(),
+                            if upd_snapshot.notices.len() == 1 { "" } else { "s" }
+                        ))
+                        .size(12.0)
+                        .strong()
+                        .color(pal.peach),
+                    );
+                    for n in &upd_snapshot.notices {
+                        ui.label(
+                            RichText::new(format!("· {} ({} -> {})", n.name, n.installed_ver, n.latest_ver))
+                                .size(11.0)
+                                .color(pal.text_muted),
+                        );
+                    }
+                });
+            });
+    }
+
+    let mut draw_sdk_row = |ui: &mut Ui, spec: &'static crate::sdks::SdkSpec, insp: &SdkInspection, has_remote_upd: Option<&crate::sdks::SdkUpdateNotice>| {
+        let dot_color = match (insp.status, has_remote_upd.is_some()) {
+            (SdkStatus::Verified, false) => Color32::from_rgb(55, 214, 122),
+            (SdkStatus::UpdateAvailable, _) | (_, true) => pal.peach,
+            (SdkStatus::NotInstalled, _) => pal.text_muted.gamma_multiply(0.6),
+        };
+        let status_label = match (insp.status, has_remote_upd) {
+            (SdkStatus::Verified, None) => ("Verified", Color32::from_rgb(55, 214, 122)),
+            (SdkStatus::UpdateAvailable, _) => ("Update available", pal.peach),
+            (SdkStatus::Verified, Some(_)) => ("Newer release", pal.peach),
+            (SdkStatus::NotInstalled, _) => ("Not installed", pal.text_muted),
+        };
+
+        Frame::new()
+            .fill(pal.card_alt.gamma_multiply(0.60))
+            .stroke(Stroke::new(1.0_f32, pal.border.gamma_multiply(0.45)))
+            .corner_radius(CornerRadius::same(7))
+            .inner_margin(Margin::symmetric(12, 9))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    // Left title + description + missing file line.
+                    ui.vertical(|ui| {
+                        ui.set_max_width((ui.available_width() - 250.0).max(200.0));
+                        ui.horizontal_wrapped(|ui| {
+                            let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                            if insp.status == SdkStatus::Verified && has_remote_upd.is_none() {
+                                ui.painter().circle_filled(dot_rect.center(), 4.2, dot_color);
+                            } else {
+                                ui.painter().circle_stroke(dot_rect.center(), 4.0, Stroke::new(1.3_f32, dot_color));
+                            }
+                            let title = if spec.tag_suffix.is_empty() {
+                                format!("{} {}", spec.name, spec.version)
+                            } else {
+                                format!("{} {} {}", spec.name, spec.version, spec.tag_suffix)
+                            };
+                            ui.label(RichText::new(title).size(13.0).strong().color(pal.text));
+                        });
+                        let sub_col = if spec.experimental { pal.text_muted } else { pal.text_muted };
+                        ui.label(RichText::new(spec.summary).size(11.0).color(sub_col));
+                        if !insp.missing.is_empty() {
+                            ui.label(
+                                RichText::new(format!("Missing: {}", insp.missing.join(", ")))
+                                    .size(10.5)
+                                    .color(Color32::from_rgb(232, 178, 56)),
+                            );
+                        } else if !insp.mismatched.is_empty() {
+                            ui.label(
+                                RichText::new(format!("Outdated hash: {}", insp.mismatched.join(", ")))
+                                    .size(10.5)
+                                    .color(pal.peach),
+                            );
+                        } else if let Some(upd) = has_remote_upd {
+                            ui.label(
+                                RichText::new(format!("GitHub latest: {} (pinned {})", upd.latest_ver, spec.version))
+                                    .size(10.5)
+                                    .color(pal.peach),
+                            );
+                        }
+                    });
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.menu_button("···", |ui| {
+                            ui.set_min_width(180.0);
+                            if ui.button("Open SDK Folder").clicked() {
+                                let _ = std::fs::create_dir_all(&insp.folder);
+                                open_folder(&insp.folder);
+                                ui.close_menu();
+                            }
+                            if insp.status != SdkStatus::NotInstalled
+                                && ui.add_enabled(!busy, egui::Button::new("Re-verify / Reinstall")).clicked()
+                            {
+                                invalidate_inspection_cache();
+                                spawn_install_sdk(spec.id, cfg.runtime_dir.clone(), Arc::clone(worker));
+                                ui.close_menu();
+                            }
+                            if insp.status != SdkStatus::NotInstalled
+                                && ui.add_enabled(!busy, egui::Button::new("Uninstall SDK")).clicked()
+                            {
+                                match remove_sdk(spec.id, &cfg.runtime_dir) {
+                                    Ok(()) => *toast_out = Some(format!("Removed {}", spec.name)),
+                                    Err(e) => *toast_out = Some(e),
+                                }
+                                invalidate_inspection_cache();
+                                ui.close_menu();
+                            }
+                        });
+
+                        if insp.status != SdkStatus::Verified {
+                            let btn_lbl = if insp.status == SdkStatus::UpdateAvailable {
+                                "⬇ Update"
+                            } else {
+                                "⬇ Install"
+                            };
+                            if ui
+                                .add_enabled(!busy, primary_btn(btn_lbl, pal))
+                                .on_hover_text(format!("Downloads {} from github.com/{} and verifies SHA-256.", spec.name, spec.repo))
+                                .clicked()
+                            {
+                                spawn_install_sdk(spec.id, cfg.runtime_dir.clone(), Arc::clone(worker));
+                            }
+                        }
+
+                        ui.label(RichText::new(status_label.0).size(11.5).strong().color(status_label.1));
+                    });
+                });
+            });
+    };
+
+    console_section_label(ui, pal, "Core (Recommended)");
+    for spec in SDK_CATALOG.iter().filter(|s| s.section == SdkSection::Core) {
+        if let Some(insp) = inspections.get(spec.id) {
+            let notice = upd_snapshot.notices.iter().find(|n| n.id == spec.id);
+            draw_sdk_row(ui, spec, insp, notice);
+            ui.add_space(4.0);
+        }
+    }
+
+    ui.add_space(8.0);
+    console_section_label(ui, pal, "Optional");
+    for spec in SDK_CATALOG.iter().filter(|s| s.section == SdkSection::Optional) {
+        if let Some(insp) = inspections.get(spec.id) {
+            let notice = upd_snapshot.notices.iter().find(|n| n.id == spec.id);
+            draw_sdk_row(ui, spec, insp, notice);
+            ui.add_space(4.0);
+        }
+    }
 }
 
 /// Renders an individual NVIDIA or AMD vendor cache box.
@@ -1562,5 +1700,7 @@ fn clear_vendor_cache(dir: &Path, ssd_pipelines: Option<std::path::PathBuf>, wor
         let _ = std::fs::create_dir_all(&target);
         worker.lock().unwrap_or_else(|e| e.into_inner()).push_log(format!("Cleared pipelines in {}", target.display()));
     }
-    worker.lock().unwrap_or_else(|e| e.into_inner()).push_log(format!("Cleared cache in {}", dir.display()));
+    let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
+    st.stats_dirty = true;
+    st.push_log(format!("Cleared cache in {}", dir.display()));
 }

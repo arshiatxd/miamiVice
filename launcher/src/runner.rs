@@ -621,12 +621,25 @@ pub fn build_launch_env(
 
     // --- Upscalers & Frame Gen ---
     let rt_path = Path::new(&cfg.runtime_dir);
-    let sl_primary = rt_path.join("nvidia-sdk").join("Streamline").join("bin").join("x64");
-    let sl_alt = rt_path.join("dlss");
-    let sl_dir = if sl_primary.join("sl.interposer.dll").is_file() || sl_primary.join("nvngx_dlss.dll").is_file() {
-        sl_primary
+    let sl_legacy = rt_path.join("nvidia-sdk").join("Streamline").join("bin").join("x64");
+    let dlss_new = rt_path.join("dlss");
+    let sl_new = rt_path.join("streamline");
+    let dlss_dir = if dlss_new.join("nvngx_dlss.dll").is_file()
+        || dlss_new.join("nvngx_dlssd.dll").is_file()
+        || dlss_new.join("nvngx_latewarp.dll").is_file()
+    {
+        dlss_new.clone()
+    } else if sl_legacy.join("nvngx_dlss.dll").is_file() {
+        sl_legacy.clone()
     } else {
-        sl_alt
+        dlss_new.clone()
+    };
+    let sl_dir = if sl_new.join("sl.interposer.dll").is_file() {
+        sl_new
+    } else if sl_legacy.join("sl.interposer.dll").is_file() {
+        sl_legacy
+    } else {
+        dlss_dir.clone()
     };
     let fx_primary = rt_path.join("amd-sdk").join("FidelityFX").join("bin");
     let fx_alt = rt_path.join("fsr");
@@ -638,14 +651,13 @@ pub fn build_launch_env(
         fx_alt
     };
 
-    let sl_ok = sl_dir.join("sl.interposer.dll").is_file() || sl_dir.join("nvngx_dlss.dll").is_file();
+    let sl_ok = sl_dir.join("sl.interposer.dll").is_file() || dlss_dir.join("nvngx_dlss.dll").is_file();
     let fsr_up_ok = fx_dir.join("amd_fidelityfx_upscaler_dx12.dll").is_file();
     let fsr_fg_ok = fx_dir.join("amd_fidelityfx_framegeneration_dx12.dll").is_file();
 
     if sl_ok {
-        let sl_str = sl_dir.to_string_lossy().into_owned();
-        env.insert("MIVC_DLSS_PATH".into(), sl_str.clone());
-        env.insert("MIVC_STREAMLINE_DIR".into(), sl_str.clone());
+        env.insert("MIVC_DLSS_PATH".into(), dlss_dir.to_string_lossy().into_owned());
+        env.insert("MIVC_STREAMLINE_DIR".into(), sl_dir.to_string_lossy().into_owned());
     }
     if fsr_up_ok || fsr_fg_ok {
         let fx_str = fx_dir.to_string_lossy().into_owned();
@@ -697,6 +709,59 @@ pub fn build_launch_env(
         env.insert("MIVC_DLSS_PRESET".into(), dlss_preset.to_ascii_uppercase());
     }
     env.insert("MIVC_REFLEX".into(), cfg.reflex_mode.clone());
+    env.insert(
+        "MIVC_RAY_RECONSTRUCTION".into(),
+        if cfg.dlss_ray_reconstruction { "1" } else { "0" }.into(),
+    );
+    let latewarp_ok = dlss_dir.join("nvngx_latewarp.dll").is_file();
+    let frame_warp_on = match cfg.reflex_frame_warp {
+        crate::config::TriState::Off => false,
+        crate::config::TriState::On => true,
+        crate::config::TriState::Auto => hw.vendor == crate::gpu::GpuVendor::Nvidia && latewarp_ok,
+    };
+    env.insert(
+        "MIVC_FRAME_WARP".into(),
+        if frame_warp_on { "1" } else { "0" }.into(),
+    );
+    let reach_deg = if cfg.frame_warp_reach == 0 {
+        25
+    } else {
+        cfg.frame_warp_reach.clamp(5, 45)
+    };
+    env.insert(
+        "MIVC_FRAME_WARP_MAX_DEG".into(),
+        reach_deg.to_string(),
+    );
+    env.insert(
+        "MIVC_NEURAL_RENDERING".into(),
+        if cfg.dlss_neural_rendering { "1" } else { "0" }.into(),
+    );
+    env.insert(
+        "MIVC_NEURAL_RENDERING_SCALE".into(),
+        cfg.dlss_neural_rendering_scale.clamp(25, 100).to_string(),
+    );
+    let nr_compat_dll = rt_path.join("dlss-nr-compat").join("nvngx_dlssnr.dll");
+    if cfg.dlss_neural_rendering && !dlss_dir.join("nvngx_dlssnr.dll").is_file() && nr_compat_dll.is_file() {
+        env.insert(
+            "MIVC_DLSS_NR_COMPAT".into(),
+            rt_path.join("dlss-nr-compat").to_string_lossy().into_owned(),
+        );
+    }
+    if let Some(v) = cfg.postfx_depth_of_field.env_flag() {
+        env.insert("MIVC_DEPTH_OF_FIELD".into(), v.into());
+    }
+    if let Some(v) = cfg.postfx_vignette.env_flag() {
+        env.insert("MIVC_VIGNETTE".into(), v.into());
+    }
+    if let Some(v) = cfg.postfx_aim_vignette.env_flag() {
+        env.insert("MIVC_AIM_VIGNETTE".into(), v.into());
+    }
+    if let Some(v) = cfg.postfx_dark_edges.env_flag() {
+        env.insert("MIVC_DARK_EDGES".into(), v.into());
+    }
+    if let Some(v) = cfg.postfx_heat_haze.env_flag() {
+        env.insert("MIVC_HEAT_HAZE".into(), v.into());
+    }
     // AMD-only options: sent only when the card is AMD's, so a setting saved on one PC does nothing on another.
     if hw.vendor == crate::gpu::GpuVendor::Amd {
         env.insert("MIVC_ANTILAG2".into(), if cfg.amd_antilag2 { "1" } else { "0" }.into());
@@ -791,11 +856,47 @@ pub fn build_launch_env(
         if cfg.mod_map_mouse { "1" } else { "0" }.into(),
     );
     env.insert("MIVC_PROMPTS".into(), prompts_value(&cfg.mod_prompts, cfg.controls_mode).into());
+    env.insert("MIVC_PS_INPUT".into(), cfg.ps_input_mode.trim().to_ascii_lowercase());
+    env.insert("MIVC_DS_TRIGGERS".into(), if cfg.ds_triggers { "1" } else { "0" }.into());
+    env.insert("MIVC_DS_TRIGGER_STRENGTH".into(), cfg.ds_trigger_strength.trim().to_ascii_lowercase());
+    let lightbar_val = match cfg.ds_lightbar_mode.trim().to_ascii_lowercase().as_str() {
+        "custom" => format!("{},{},{}", cfg.ds_lightbar_rgb[0], cfg.ds_lightbar_rgb[1], cfg.ds_lightbar_rgb[2]),
+        other => other.to_owned(),
+    };
+    env.insert("MIVC_DS_LIGHTBAR".into(), lightbar_val);
+    env.insert(
+        "MIVC_DS_LIGHTBAR_BRIGHTNESS".into(),
+        cfg.ds_lightbar_brightness.min(100).to_string(),
+    );
+    env.insert("MIVC_DS_HAPTICS_USB".into(), if cfg.ds_haptics_usb { "1" } else { "0" }.into());
+    let lang = cfg.launcher_language.trim();
+    if !lang.is_empty() && !lang.eq_ignore_ascii_case("auto") {
+        env.insert("MIVC_LANGUAGE".into(), lang.to_owned());
+    }
 
     env.insert("MIVC_DYNAMIC_WEATHER".into(), dynamic_weather_value(&cfg.dynamic_weather).into());
     if crate::modcatalog::is_on(&cfg.runtime_dir, "scripthook") {
         env.insert("MIVC_SCRIPTHOOK".into(), "1".into());
     }
+    let coop_mode = cfg.coop_mode.trim().to_ascii_lowercase();
+    if matches!(coop_mode.as_str(), "host" | "join") {
+        env.insert("MIVC_COOP_MODE".into(), coop_mode);
+        if !cfg.coop_join_target.trim().is_empty() {
+            env.insert("MIVC_COOP_ADDR".into(), cfg.coop_join_target.trim().to_owned());
+        }
+    } else {
+        env.insert("MIVC_COOP_MODE".into(), "off".into());
+    }
+    let coop_port = if cfg.coop_port == 0 { 27777 } else { cfg.coop_port };
+    env.insert("MIVC_COOP_PORT".into(), coop_port.to_string());
+    if !cfg.coop_player_name.trim().is_empty() {
+        env.insert("MIVC_COOP_NAME".into(), cfg.coop_player_name.trim().to_owned());
+    }
+    if let Ok(pin) = cfg.coop_pin.trim().parse::<u16>() {
+        env.insert("MIVC_COOP_PIN".into(), pin.to_string());
+    }
+    env.insert("MIVC_COOP_SYNC_WORLD".into(), if cfg.coop_sync_world { "1" } else { "0" }.into());
+    env.insert("MIVC_COOP_FRIENDLY_FIRE".into(), if cfg.coop_friendly_fire { "1" } else { "0" }.into());
     let _ = crate::modcatalog::apply_kerosene_keys(&cfg.runtime_dir);
     if !cfg.mod_loader_enabled {
         env.insert("MIVC_NO_MODS".into(), "1".into());

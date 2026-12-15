@@ -1,58 +1,114 @@
-use egui::{Align, Color32, Frame, Layout, RichText, Ui, Vec2};
+use egui::{Align, Color32, Frame, RichText, Ui, Vec2};
 
 use crate::config::{
     DisplayMode, DisplayResolution, FRAME_LOCK_MAX_CAP, FRAME_LOCK_UNLIMITED, FRAME_LOCK_VSYNC,
-    FrameGenChoice, HardwarePreset, LauncherConfig, UpscaleQuality, UpscalerChoice,
-    GameOption, frame_lock_label,
+    FrameGenChoice, GameOption, HardwarePreset, LauncherConfig, TriState, UpscaleQuality,
+    UpscalerChoice, frame_lock_label,
 };
 use crate::descriptions::describe_setting;
 use crate::gpu::{GpuVendor, HardwareInfo};
 use crate::theme::{
-    Palette, console_budget_pane, console_detail_pane, console_section_label, console_slider_row,
-    console_dropdown_row, console_stepper_row, console_subtabs, console_toggle_row, primary_btn,
-    rounded_card, save_apply_btn,
+    Palette, console_budget_pane, console_detail_pane, console_dropdown_row, console_section_label,
+    console_segmented_row, console_select_row, console_slider_row_ex, console_subtabs_with_actions,
+    console_toggle_row, console_toggle_row_ex, primary_btn, rounded_card, save_apply_btn,
+    soft_btn,
 };
 use crate::tour::TourAnchors;
 
 // --- Graphics & Display Panel ---
 /// Renders the console-style Graphics & Display settings with right-hand dynamic descriptions.
+fn has_graphics_changes(cfg: &LauncherConfig, saved: &LauncherConfig) -> bool {
+    cfg.pc_presets != saved.pc_presets
+        || cfg.preset != saved.preset
+        || cfg.custom_console_series_x != saved.custom_console_series_x
+        || cfg.display_mode != saved.display_mode
+        || cfg.resolution != saved.resolution
+        || cfg.frame_lock != saved.frame_lock
+        || cfg.allow_tearing != saved.allow_tearing
+        || cfg.upscaler != saved.upscaler
+        || cfg.upscale_quality != saved.upscale_quality
+        || (cfg.sharpening - saved.sharpening).abs() > 0.001
+        || cfg.dlss_preset != saved.dlss_preset
+        || cfg.dlss_ray_reconstruction != saved.dlss_ray_reconstruction
+        || cfg.reflex_frame_warp != saved.reflex_frame_warp
+        || cfg.frame_warp_reach != saved.frame_warp_reach
+        || cfg.dlss_neural_rendering != saved.dlss_neural_rendering
+        || cfg.dlss_neural_rendering_scale != saved.dlss_neural_rendering_scale
+        || cfg.frame_gen != saved.frame_gen
+        || cfg.frame_gen_multiplier != saved.frame_gen_multiplier
+        || cfg.hudless_fg != saved.hudless_fg
+        || cfg.reflex_mode != saved.reflex_mode
+        || cfg.amd_antilag2 != saved.amd_antilag2
+        || cfg.amd_fsr_fg_proxy != saved.amd_fsr_fg_proxy
+        || cfg.shadow_quality != saved.shadow_quality
+        || cfg.reflection_quality != saved.reflection_quality
+        || cfg.water_quality != saved.water_quality
+        || cfg.ray_tracing != saved.ray_tracing
+        || cfg.shader_replace_enabled != saved.shader_replace_enabled
+        || cfg.ambient_light != saved.ambient_light
+        || cfg.ambient_specular != saved.ambient_specular
+        || cfg.motion_blur != saved.motion_blur
+        || cfg.postfx_depth_of_field != saved.postfx_depth_of_field
+        || cfg.postfx_vignette != saved.postfx_vignette
+        || cfg.postfx_aim_vignette != saved.postfx_aim_vignette
+        || cfg.postfx_dark_edges != saved.postfx_dark_edges
+        || cfg.postfx_heat_haze != saved.postfx_heat_haze
+        || cfg.texture_max_dim != saved.texture_max_dim
+        || cfg.anisotropic != saved.anisotropic
+        || (cfg.mip_lod_bias - saved.mip_lod_bias).abs() > 0.001
+        || cfg.early_depth != saved.early_depth
+        || cfg.cpu_draw_boost != saved.cpu_draw_boost
+        || (cfg.lod_scale - saved.lod_scale).abs() > 0.001
+        || (cfg.draw_scale - saved.draw_scale).abs() > 0.001
+        || cfg.advanced_options != saved.advanced_options
+}
+
 pub fn draw_graphics_panel(
     ui: &mut Ui,
     pal: &Palette,
     cfg: &mut LauncherConfig,
+    saved_cfg: &LauncherConfig,
     hw: &HardwareInfo,
     sub_tab: &mut usize,
     focus_key: &mut String,
     anchors: &mut TourAnchors,
     on_save_apply: &mut bool,
+    on_revert: &mut bool,
     toast_out: &mut Option<String>,
 ) {
     let (sl_ok, fsr_ok) = cfg.sdk_presence();
+    let dirty_any = has_graphics_changes(cfg, saved_cfg);
 
     rounded_card(ui, pal, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            let sub_names = [
-                "PRESETS & DISPLAY",
-                "UPSCALING & FG",
-                "WORLD & LIGHTING",
-                "CPU & TEXTURES",
-            ];
-            if *sub_tab > 3 {
-                *sub_tab = 0;
+        let sub_names = [
+            "PRESETS & DISPLAY",
+            "UPSCALING & FG",
+            "WORLD & LIGHTING",
+            "CPU & TEXTURES",
+        ];
+        if *sub_tab > 3 {
+            *sub_tab = 0;
+        }
+        let actions_w = if dirty_any { 340.0 } else { 244.0 };
+        console_subtabs_with_actions(ui, pal, &sub_names, sub_tab, actions_w, |ui| {
+            if ui.add(save_apply_btn(pal)).clicked() {
+                *on_save_apply = true;
             }
-            console_subtabs(ui, pal, &sub_names, sub_tab);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add(save_apply_btn(pal)).clicked() {
-                    *on_save_apply = true;
-                }
-                let opt_resp = ui.add(primary_btn("Auto-Optimize", pal));
-                anchors.graphics_auto_opt = Some(opt_resp.rect);
-                if opt_resp.clicked() {
-                    *focus_key = "preset".into();
-                    let msg = cfg.apply_auto_optimize(hw, sl_ok, fsr_ok);
-                    *toast_out = Some(msg);
-                }
-            });
+            if dirty_any
+                && ui
+                    .add(soft_btn("↺ Revert", pal))
+                    .on_hover_text("Discard unsaved Graphics & Display changes and restore saved values.")
+                    .clicked()
+            {
+                *on_revert = true;
+            }
+            let opt_resp = ui.add(primary_btn("Auto-Optimize", pal));
+            anchors.graphics_auto_opt = Some(opt_resp.rect);
+            if opt_resp.clicked() {
+                *focus_key = "preset".into();
+                let msg = cfg.apply_auto_optimize(hw, sl_ok, fsr_ok);
+                *toast_out = Some(msg);
+            }
         });
 
         ui.add_space(10.0);
@@ -69,15 +125,24 @@ pub fn draw_graphics_panel(
                     ui.set_min_width(left_w);
                     ui.set_max_width(left_w);
                     // Scrolls when an open Advanced dropdown makes a tab taller.
-                    egui::ScrollArea::vertical()
+                    let mut left_scroll = egui::ScrollArea::vertical()
                         .id_salt(("graphics_left", *sub_tab))
                         .max_height(pane_h)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| match *sub_tab {
-                            0 => draw_display_tab(ui, pal, cfg, hw, focus_key),
-                            1 => draw_upscaling_tab(ui, pal, cfg, hw, sl_ok, fsr_ok, focus_key),
-                            2 => draw_lighting_tab(ui, pal, cfg, hw, focus_key),
-                            _ => draw_cpu_textures_tab(ui, pal, cfg, focus_key),
+                        .auto_shrink([false, true]);
+                    if *sub_tab == 2
+                        && std::env::var("MIVC_PREVIEW_STATE").as_deref() == Ok("graphics_lighting")
+                    {
+                        left_scroll = left_scroll.vertical_scroll_offset(320.0);
+                    } else if *sub_tab == 1
+                        && std::env::var("MIVC_PREVIEW_STATE").as_deref() == Ok("graphics_frame_warp_dirty")
+                    {
+                        left_scroll = left_scroll.vertical_scroll_offset(260.0);
+                    }
+                    left_scroll.show(ui, |ui| match *sub_tab {
+                            0 => draw_display_tab(ui, pal, cfg, saved_cfg, hw, focus_key),
+                            1 => draw_upscaling_tab(ui, pal, cfg, saved_cfg, hw, sl_ok, fsr_ok, focus_key),
+                            2 => draw_lighting_tab(ui, pal, cfg, saved_cfg, hw, focus_key),
+                            _ => draw_cpu_textures_tab(ui, pal, cfg, saved_cfg, focus_key),
                         });
                 },
             );
@@ -173,16 +238,25 @@ fn advanced_option_row(ui: &mut Ui, pal: &Palette, cfg: &mut LauncherConfig, foc
                 .and_then(|v| values.iter().skip(1).position(|c| c == v).map(|i| i + 1))
                 .unwrap_or(0);
             let fk = format!("adv:{id}");
-            let (d, f) = console_stepper_row(ui, pal, *focus_key == fk, false, &o.label, values[cur], cur, values.len());
-            if f {
-                *focus_key = fk.clone();
-            }
-            if d != 0 {
-                let next = (cur as i32 + d).rem_euclid(values.len() as i32) as usize;
-                if next == 0 {
+            let mut cur_idx = cur;
+            let changed = if values.len() <= 4 {
+                let (c, f, _) = console_segmented_row(ui, pal, *focus_key == fk, false, &o.label, &values, &mut cur_idx, false);
+                if f {
+                    *focus_key = fk.clone();
+                }
+                c
+            } else {
+                let (c, f, _) = console_select_row(ui, pal, *focus_key == fk, false, &fk, &o.label, &values, &mut cur_idx, false);
+                if f {
+                    *focus_key = fk.clone();
+                }
+                c
+            };
+            if changed {
+                if cur_idx == 0 {
                     cfg.advanced_options.remove(&id);
                 } else {
-                    cfg.advanced_options.insert(id.clone(), values[next].to_owned());
+                    cfg.advanced_options.insert(id.clone(), values[cur_idx].to_owned());
                 }
             }
         }
@@ -194,49 +268,69 @@ fn draw_display_tab(
     ui: &mut Ui,
     pal: &Palette,
     cfg: &mut LauncherConfig,
+    saved_cfg: &LauncherConfig,
     hw: &HardwareInfo,
     focus_key: &mut String,
 ) {
     console_section_label(ui, pal, "Hardware Profile & Display");
 
     let fam_values = ["Console", "PC"];
-    let fam_idx = usize::from(cfg.pc_presets);
-    let (d_fam, f_fam) = console_stepper_row(
+    let mut fam_idx = usize::from(cfg.pc_presets);
+    let (fam_chg, f_fam, fam_rev) = console_segmented_row(
         ui,
         pal,
         focus_key == "preset_family",
         false,
         "Preset Type",
-        fam_values[fam_idx],
-        fam_idx,
-        fam_values.len(),
+        &fam_values,
+        &mut fam_idx,
+        cfg.pc_presets != saved_cfg.pc_presets,
     );
     if f_fam {
         *focus_key = "preset_family".into();
     }
-    if d_fam != 0 {
-        cfg.pc_presets = !cfg.pc_presets;
+    if fam_rev {
+        cfg.pc_presets = saved_cfg.pc_presets;
+    } else if fam_chg {
+        cfg.pc_presets = fam_idx == 1;
         let first = if cfg.pc_presets { HardwarePreset::High } else { HardwarePreset::XboxSeriesX };
         cfg.apply_preset(first, hw);
     }
+
     let family: &[HardwarePreset] = if cfg.pc_presets { &HardwarePreset::PC } else { &HardwarePreset::CONSOLE };
-    let p_idx = family.iter().position(|p| *p == cfg.preset).unwrap_or(0);
-    let (d_pre, f_pre) = console_stepper_row(
-        ui,
-        pal,
-        focus_key == "preset",
-        false,
-        "Graphics Preset",
-        cfg.preset.label(),
-        p_idx,
-        family.len(),
-    );
+    let pre_labels: Vec<&str> = family.iter().map(|p| p.short_label()).collect();
+    let mut p_idx = family.iter().position(|p| *p == cfg.preset).unwrap_or(0);
+    let (p_chg, f_pre, p_rev) = if family.len() <= 4 {
+        console_segmented_row(
+            ui,
+            pal,
+            focus_key == "preset",
+            false,
+            "Graphics Preset",
+            &pre_labels,
+            &mut p_idx,
+            cfg.preset != saved_cfg.preset,
+        )
+    } else {
+        console_select_row(
+            ui,
+            pal,
+            focus_key == "preset",
+            false,
+            "preset",
+            "Graphics Preset",
+            &pre_labels,
+            &mut p_idx,
+            cfg.preset != saved_cfg.preset,
+        )
+    };
     if f_pre {
         *focus_key = "preset".into();
     }
-    if d_pre != 0 {
-        let next = (p_idx as i32 + d_pre).rem_euclid(family.len() as i32) as usize;
-        cfg.apply_preset(family[next], hw);
+    if p_rev {
+        cfg.apply_preset(saved_cfg.preset, hw);
+    } else if p_chg {
+        cfg.apply_preset(family[p_idx], hw);
     }
 
     let (_, f_adv) = console_toggle_row(
@@ -253,143 +347,169 @@ fn draw_display_tab(
 
     // AMD-only options, shown only when an AMD card is detected.
     if hw.vendor == GpuVendor::Amd {
-        let (_, f_al) = console_toggle_row(
+        let mod_al = cfg.amd_antilag2 != saved_cfg.amd_antilag2;
+        let (_, f_al, al_rev) = console_toggle_row_ex(
             ui,
             pal,
             focus_key == "amd_antilag2",
             false,
             "AMD Anti-Lag 2",
             &mut cfg.amd_antilag2,
+            mod_al,
         );
         if f_al {
             *focus_key = "amd_antilag2".into();
         }
-        let (_, f_px) = console_toggle_row(
+        if al_rev {
+            cfg.amd_antilag2 = saved_cfg.amd_antilag2;
+        }
+        let mod_px = cfg.amd_fsr_fg_proxy != saved_cfg.amd_fsr_fg_proxy;
+        let (_, f_px, px_rev) = console_toggle_row_ex(
             ui,
             pal,
             focus_key == "amd_fsr_fg_proxy",
             false,
             "FSR FG via AMD Swap Chain",
             &mut cfg.amd_fsr_fg_proxy,
+            mod_px,
         );
         if f_px {
             *focus_key = "amd_fsr_fg_proxy".into();
         }
+        if px_rev {
+            cfg.amd_fsr_fg_proxy = saved_cfg.amd_fsr_fg_proxy;
+        }
     }
 
     if cfg.preset == HardwarePreset::Custom {
-        let sku_values = ["Xbox Series S", "Xbox Series X"];
-        let sku_idx = usize::from(cfg.custom_console_series_x);
-        let (d_sku, f_sku) = console_stepper_row(
+        let sku_values = ["Series S", "Series X"];
+        let mut sku_idx = usize::from(cfg.custom_console_series_x);
+        let (sku_chg, f_sku, sku_rev) = console_segmented_row(
             ui,
             pal,
             focus_key == "custom_sku",
             false,
             "Console Profile",
-            sku_values[sku_idx],
-            sku_idx,
-            sku_values.len(),
+            &sku_values,
+            &mut sku_idx,
+            cfg.custom_console_series_x != saved_cfg.custom_console_series_x,
         );
         if f_sku {
             *focus_key = "custom_sku".into();
         }
-        if d_sku != 0 {
-            cfg.custom_console_series_x = !cfg.custom_console_series_x;
+        if sku_rev {
+            cfg.custom_console_series_x = saved_cfg.custom_console_series_x;
+        } else if sku_chg {
+            cfg.custom_console_series_x = sku_idx == 1;
         }
     }
 
-    let dm_idx = if cfg.display_mode == DisplayMode::Borderless { 0 } else { 1 };
-    let dm_lbl = if dm_idx == 0 { "Borderless Fullscreen" } else { "Windowed" };
-    let (d_dm, f_dm) = console_stepper_row(
+    let dm_values = ["Borderless", "Windowed"];
+    let mut dm_idx = if cfg.display_mode == DisplayMode::Borderless { 0 } else { 1 };
+    let (dm_chg, f_dm, dm_rev) = console_segmented_row(
         ui,
         pal,
         focus_key == "display_mode",
         false,
         "Display Mode",
-        dm_lbl,
-        dm_idx,
-        2,
+        &dm_values,
+        &mut dm_idx,
+        cfg.display_mode != saved_cfg.display_mode,
     );
     if f_dm {
         *focus_key = "display_mode".into();
     }
-    if d_dm != 0 {
-        cfg.display_mode = if dm_idx == 0 { DisplayMode::Windowed } else { DisplayMode::Borderless };
+    if dm_rev {
+        cfg.display_mode = saved_cfg.display_mode;
+    } else if dm_chg {
+        cfg.display_mode = if dm_idx == 0 { DisplayMode::Borderless } else { DisplayMode::Windowed };
     }
 
     let modes = &hw.available_resolutions;
-    let r_idx = modes
+    let res_strings: Vec<String> = modes.iter().map(|&(w, h)| DisplayResolution::new(w, h).label()).collect();
+    let res_refs: Vec<&str> = res_strings.iter().map(String::as_str).collect();
+    let mut r_idx = modes
         .iter()
         .position(|&(w, h)| w == cfg.resolution.width && h == cfg.resolution.height)
         .unwrap_or(0);
-    let (d_res, f_res) = console_stepper_row(
+    let (r_chg, f_res, r_rev) = console_select_row(
         ui,
         pal,
         focus_key == "resolution",
         false,
+        "resolution",
         "Resolution",
-        &cfg.resolution.label(),
-        r_idx,
-        modes.len().max(1),
+        &res_refs,
+        &mut r_idx,
+        cfg.resolution != saved_cfg.resolution,
     );
     if f_res {
         *focus_key = "resolution".into();
     }
-    if d_res != 0 && !modes.is_empty() {
-        let next = (r_idx as i32 + d_res).rem_euclid(modes.len() as i32) as usize;
-        let (nw, nh) = modes[next];
+    if r_rev {
+        cfg.resolution = saved_cfg.resolution;
+    } else if r_chg && !modes.is_empty() {
+        let (nw, nh) = modes[r_idx];
         cfg.resolution = DisplayResolution::new(nw, nh);
         cfg.preset = HardwarePreset::Custom;
     }
 
     let caps: [u32; 7] = [FRAME_LOCK_VSYNC, 30, 40, 60, 120, 144, FRAME_LOCK_UNLIMITED];
-    let c_idx = caps
+    let cap_strings: Vec<String> = caps.iter().map(|&c| frame_lock_label(c)).collect();
+    let cap_refs: Vec<&str> = cap_strings.iter().map(String::as_str).collect();
+    let mut c_idx = caps
         .iter()
         .position(|&c| c == cfg.frame_lock)
         .unwrap_or_else(|| if cfg.frame_lock > FRAME_LOCK_MAX_CAP { 6 } else { 3 });
-    let cap_lbl = frame_lock_label(cfg.frame_lock);
-    let (d_fps, f_fps) = console_stepper_row(
+    let (fps_chg, f_fps, fps_rev) = console_select_row(
         ui,
         pal,
         focus_key == "frame_lock",
         false,
+        "frame_lock",
         "Frame Lock",
-        &cap_lbl,
-        c_idx,
-        caps.len(),
+        &cap_refs,
+        &mut c_idx,
+        cfg.frame_lock != saved_cfg.frame_lock,
     );
     if f_fps {
         *focus_key = "frame_lock".into();
     }
-    if d_fps != 0 {
-        let next = (c_idx as i32 + d_fps).rem_euclid(caps.len() as i32) as usize;
-        cfg.frame_lock = caps[next];
+    if fps_rev {
+        cfg.frame_lock = saved_cfg.frame_lock;
+    } else if fps_chg {
+        cfg.frame_lock = caps[c_idx];
         cfg.preset = HardwarePreset::Custom;
     }
 
     let tear_locked = cfg.frame_lock == FRAME_LOCK_VSYNC;
-    let (c_tear, f_tear) = console_toggle_row(
+    let mod_tear = cfg.allow_tearing != saved_cfg.allow_tearing;
+    let (c_tear, f_tear, r_tear) = console_toggle_row_ex(
         ui,
         pal,
         focus_key == "allow_tearing",
         tear_locked,
         "Low-Latency Immediate Present",
         &mut cfg.allow_tearing,
+        mod_tear,
     );
     if f_tear {
         *focus_key = "allow_tearing".into();
     }
-    if c_tear {
+    if r_tear {
+        cfg.allow_tearing = saved_cfg.allow_tearing;
+    } else if c_tear {
         cfg.preset = HardwarePreset::Custom;
     }
     advanced_dropdown(ui, pal, cfg, focus_key, "display");
 }
 
-/// Renders upscaling, quality (auto-locked under Native), sharpening, and conditional Frame Gen.
+/// Renders upscaling, quality (auto-locked under Native), sharpening, DLSS 5, Reflex 2, and conditional Frame Gen.
 fn draw_upscaling_tab(
     ui: &mut Ui,
     pal: &Palette,
     cfg: &mut LauncherConfig,
+    saved_cfg: &LauncherConfig,
     hw: &HardwareInfo,
     sl_ok: bool,
     fsr_ok: bool,
@@ -397,50 +517,59 @@ fn draw_upscaling_tab(
 ) {
     console_section_label(ui, pal, "Upscaling & Frame Generation");
 
-    let u_idx = UpscalerChoice::ALL.iter().position(|u| *u == cfg.upscaler).unwrap_or(0);
-    let (d_u, f_u) = console_stepper_row(
+    let u_labels: Vec<&str> = UpscalerChoice::ALL.iter().map(|u| u.label()).collect();
+    let mut u_idx = UpscalerChoice::ALL.iter().position(|u| *u == cfg.upscaler).unwrap_or(0);
+    let (u_chg, f_u, u_rev) = console_select_row(
         ui,
         pal,
         focus_key == "upscaler",
         false,
+        "upscaler",
         "Super Resolution",
-        cfg.upscaler.label(),
-        u_idx,
-        UpscalerChoice::ALL.len(),
+        &u_labels,
+        &mut u_idx,
+        cfg.upscaler != saved_cfg.upscaler,
     );
     if f_u {
         *focus_key = "upscaler".into();
     }
-    if d_u != 0 {
-        let next = (u_idx as i32 + d_u).rem_euclid(UpscalerChoice::ALL.len() as i32) as usize;
-        cfg.upscaler = UpscalerChoice::ALL[next];
+    if u_rev {
+        cfg.upscaler = saved_cfg.upscaler;
+    } else if u_chg {
+        cfg.upscaler = UpscalerChoice::ALL[u_idx];
         cfg.preset = HardwarePreset::Custom;
     }
 
     let q_locked = cfg.upscaler == UpscalerChoice::Native;
-    let q_idx = UpscaleQuality::ALL.iter().position(|q| *q == cfg.upscale_quality).unwrap_or(0);
-    let q_lbl = if q_locked { "Locked (Native)" } else { cfg.upscale_quality.label() };
-    let (d_q, f_q) = console_stepper_row(
+    let q_labels: Vec<&str> = UpscaleQuality::ALL
+        .iter()
+        .map(|q| if q_locked { "Locked (Native)" } else { q.label() })
+        .collect();
+    let mut q_idx = UpscaleQuality::ALL.iter().position(|q| *q == cfg.upscale_quality).unwrap_or(0);
+    let (q_chg, f_q, q_rev) = console_select_row(
         ui,
         pal,
         focus_key == "upscale_quality",
         q_locked,
+        "upscale_quality",
         "Upscale Quality",
-        q_lbl,
-        q_idx,
-        UpscaleQuality::ALL.len(),
+        &q_labels,
+        &mut q_idx,
+        cfg.upscale_quality != saved_cfg.upscale_quality,
     );
     if f_q {
         *focus_key = "upscale_quality".into();
     }
-    if d_q != 0 && !q_locked {
-        let next = (q_idx as i32 + d_q).rem_euclid(UpscaleQuality::ALL.len() as i32) as usize;
-        cfg.upscale_quality = UpscaleQuality::ALL[next];
+    if q_rev {
+        cfg.upscale_quality = saved_cfg.upscale_quality;
+    } else if q_chg && !q_locked {
+        cfg.upscale_quality = UpscaleQuality::ALL[q_idx];
         cfg.preset = HardwarePreset::Custom;
     }
 
     let sharp_disp = format!("{:.2}", cfg.sharpening);
-    let (c_sharp, f_sharp) = console_slider_row(
+    let mod_sharp = (cfg.sharpening - saved_cfg.sharpening).abs() > 0.001;
+    let (c_sharp, f_sharp, r_sharp) = console_slider_row_ex(
         ui,
         pal,
         focus_key == "sharpening",
@@ -449,16 +578,17 @@ fn draw_upscaling_tab(
         &mut cfg.sharpening,
         0.0..=1.0,
         &sharp_disp,
+        mod_sharp,
     );
     if f_sharp {
         *focus_key = "sharpening".into();
     }
-    if c_sharp {
+    if r_sharp {
+        cfg.sharpening = saved_cfg.sharpening;
+    } else if c_sharp {
         cfg.preset = HardwarePreset::Custom;
     }
 
-    // DLSS render preset: Auto gives each mode NVIDIA's own (K up to
-    // Balanced, M at Performance, L at Ultra Performance).
     const DLSS_PRESETS: [(&str, &str); 6] = [
         ("auto", "Auto (per quality mode)"),
         ("K", "K (sharpest, DLAA to Balanced)"),
@@ -468,77 +598,153 @@ fn draw_upscaling_tab(
         ("E", "E (older, softer)"),
     ];
     let dp_locked = matches!(cfg.upscaler, UpscalerChoice::Native | UpscalerChoice::AmdFsr | UpscalerChoice::IntelXess);
-    let dp_idx = DLSS_PRESETS
+    let dp_labels: Vec<&str> = DLSS_PRESETS.iter().map(|(_, l)| if dp_locked { "DLSS only" } else { *l }).collect();
+    let mut dp_idx = DLSS_PRESETS
         .iter()
         .position(|(k, _)| k.eq_ignore_ascii_case(cfg.dlss_preset.trim()))
         .unwrap_or(0);
-    let dp_lbl = if dp_locked { "DLSS only" } else { DLSS_PRESETS[dp_idx].1 };
-    let (d_dp, f_dp) = console_stepper_row(
+    let (dp_chg, f_dp, dp_rev) = console_select_row(
         ui,
         pal,
         focus_key == "dlss_preset",
         dp_locked,
+        "dlss_preset",
         "DLSS Preset",
-        dp_lbl,
-        dp_idx,
-        DLSS_PRESETS.len(),
+        &dp_labels,
+        &mut dp_idx,
+        cfg.dlss_preset != saved_cfg.dlss_preset,
     );
     if f_dp {
         *focus_key = "dlss_preset".into();
     }
-    if d_dp != 0 && !dp_locked {
-        let next = (dp_idx as i32 + d_dp).rem_euclid(DLSS_PRESETS.len() as i32) as usize;
-        cfg.dlss_preset = DLSS_PRESETS[next].0.to_owned();
+    if dp_rev {
+        cfg.dlss_preset = saved_cfg.dlss_preset.clone();
+    } else if dp_chg && !dp_locked {
+        cfg.dlss_preset = DLSS_PRESETS[dp_idx].0.to_owned();
         cfg.preset = HardwarePreset::Custom;
+    }
+
+    let mod_rr = cfg.dlss_ray_reconstruction != saved_cfg.dlss_ray_reconstruction;
+    let (c_rr, f_rr, r_rr) = console_toggle_row_ex(
+        ui,
+        pal,
+        focus_key == "dlss_rr",
+        false,
+        "DLSS Ray Reconstruction",
+        &mut cfg.dlss_ray_reconstruction,
+        mod_rr,
+    );
+    if f_rr {
+        *focus_key = "dlss_rr".into();
+    }
+    if r_rr {
+        cfg.dlss_ray_reconstruction = saved_cfg.dlss_ray_reconstruction;
+    } else if c_rr {
+        cfg.preset = HardwarePreset::Custom;
+    }
+
+    let mod_nr = cfg.dlss_neural_rendering != saved_cfg.dlss_neural_rendering;
+    let (c_nr, f_nr, r_nr) = console_toggle_row_ex(
+        ui,
+        pal,
+        focus_key == "dlss_neural_rendering",
+        false,
+        "DLSS 5 Neural Rendering",
+        &mut cfg.dlss_neural_rendering,
+        mod_nr,
+    );
+    if f_nr {
+        *focus_key = "dlss_neural_rendering".into();
+    }
+    if r_nr {
+        cfg.dlss_neural_rendering = saved_cfg.dlss_neural_rendering;
+    } else if c_nr {
+        cfg.preset = HardwarePreset::Custom;
+    }
+
+    if cfg.dlss_neural_rendering {
+        const NR_SCALES: [(u32, &str); 4] = [(100, "100%"), (75, "75%"), (50, "50%"), (25, "25%")];
+        let nr_labels = ["100%", "75%", "50%", "25%"];
+        let mut nr_idx = NR_SCALES.iter().position(|(s, _)| *s == cfg.dlss_neural_rendering_scale).unwrap_or(0);
+        let (nr_chg, f_nrs, nr_rev) = console_segmented_row(
+            ui,
+            pal,
+            focus_key == "dlss_neural_rendering_scale",
+            false,
+            "Neural Rendering Resolution",
+            &nr_labels,
+            &mut nr_idx,
+            cfg.dlss_neural_rendering_scale != saved_cfg.dlss_neural_rendering_scale,
+        );
+        if f_nrs {
+            *focus_key = "dlss_neural_rendering_scale".into();
+        }
+        if nr_rev {
+            cfg.dlss_neural_rendering_scale = saved_cfg.dlss_neural_rendering_scale;
+        } else if nr_chg {
+            cfg.dlss_neural_rendering_scale = NR_SCALES[nr_idx].0;
+            cfg.preset = HardwarePreset::Custom;
+        }
     }
 
     let fg_resolved = cfg.resolve_frame_gen(hw, sl_ok, fsr_ok);
     let vsync_locks = cfg.frame_lock == FRAME_LOCK_VSYNC;
-    let fg_idx = FrameGenChoice::ALL.iter().position(|f| *f == cfg.frame_gen).unwrap_or(0);
-    let fg_lbl = if cfg.frame_gen == FrameGenChoice::Auto && fg_resolved.active {
-        format!("Auto -> {} ({}x)", fg_resolved.engine_name, fg_resolved.effective_mult)
-    } else {
-        cfg.frame_gen.label().to_owned()
-    };
-    let (d_fg, f_fg) = console_stepper_row(
+    let fg_strings: Vec<String> = FrameGenChoice::ALL
+        .iter()
+        .map(|f| {
+            if *f == FrameGenChoice::Auto && cfg.frame_gen == FrameGenChoice::Auto && fg_resolved.active {
+                format!("Auto -> {} ({}x)", fg_resolved.engine_name, fg_resolved.effective_mult)
+            } else {
+                f.label().to_owned()
+            }
+        })
+        .collect();
+    let fg_refs: Vec<&str> = fg_strings.iter().map(String::as_str).collect();
+    let mut fg_idx = FrameGenChoice::ALL.iter().position(|f| *f == cfg.frame_gen).unwrap_or(0);
+    let (fg_chg, f_fg, fg_rev) = console_select_row(
         ui,
         pal,
         focus_key == "frame_gen",
         vsync_locks,
+        "frame_gen",
         "Frame Generation",
-        &fg_lbl,
-        fg_idx,
-        FrameGenChoice::ALL.len(),
+        &fg_refs,
+        &mut fg_idx,
+        cfg.frame_gen != saved_cfg.frame_gen,
     );
     if f_fg {
         *focus_key = "frame_gen".into();
     }
-    if d_fg != 0 && !vsync_locks {
-        let next = (fg_idx as i32 + d_fg).rem_euclid(FrameGenChoice::ALL.len() as i32) as usize;
-        cfg.frame_gen = FrameGenChoice::ALL[next];
+    if fg_rev {
+        cfg.frame_gen = saved_cfg.frame_gen;
+    } else if fg_chg && !vsync_locks {
+        cfg.frame_gen = FrameGenChoice::ALL[fg_idx];
         cfg.preset = HardwarePreset::Custom;
     }
 
     if cfg.frame_gen != FrameGenChoice::Off && fg_resolved.active {
         let mults = [2u32, 3, 4, 8];
         let allowed_mults: Vec<u32> = mults.into_iter().filter(|m| *m <= fg_resolved.max_mult).collect();
-        let m_idx = allowed_mults.iter().position(|m| *m == fg_resolved.effective_mult).unwrap_or(0);
-        let (d_m, f_m) = console_stepper_row(
+        let mult_strs: Vec<String> = allowed_mults.iter().map(|m| format!("{m}x")).collect();
+        let mult_refs: Vec<&str> = mult_strs.iter().map(String::as_str).collect();
+        let mut m_idx = allowed_mults.iter().position(|m| *m == fg_resolved.effective_mult).unwrap_or(0);
+        let (m_chg, f_m, m_rev) = console_segmented_row(
             ui,
             pal,
             focus_key == "fg_mult",
             false,
             "FG Multiplier",
-            &format!("{}x ({})", fg_resolved.effective_mult, fg_resolved.engine_name),
-            m_idx,
-            allowed_mults.len().max(1),
+            &mult_refs,
+            &mut m_idx,
+            cfg.frame_gen_multiplier != saved_cfg.frame_gen_multiplier,
         );
         if f_m {
             *focus_key = "fg_mult".into();
         }
-        if d_m != 0 && !allowed_mults.is_empty() {
-            let next = (m_idx as i32 + d_m).rem_euclid(allowed_mults.len() as i32) as usize;
-            cfg.frame_gen_multiplier = allowed_mults[next];
+        if m_rev {
+            cfg.frame_gen_multiplier = saved_cfg.frame_gen_multiplier;
+        } else if m_chg && !allowed_mults.is_empty() {
+            cfg.frame_gen_multiplier = allowed_mults[m_idx];
             cfg.preset = HardwarePreset::Custom;
         }
         if hw.vram_mb <= 7_000 && fg_resolved.effective_mult > 2 {
@@ -576,151 +782,217 @@ fn draw_upscaling_tab(
             *focus_key = "dlssg_sm86".into();
         }
         const SR_MODES: [(&str, &str); 3] = [("off", "Off"), ("perf", "Performance"), ("precision", "Precision")];
-        let sr_idx = SR_MODES.iter().position(|(k, _)| *k == cfg.dlssg_sm86_sr.as_str()).unwrap_or(0);
-        let (d_sr, f_sr) = console_stepper_row(
+        let sr_labels = ["Off", "Performance", "Precision"];
+        let mut sr_idx = SR_MODES.iter().position(|(k, _)| *k == cfg.dlssg_sm86_sr.as_str()).unwrap_or(0);
+        let (sr_chg, f_sr, sr_rev) = console_segmented_row(
             ui,
             pal,
             focus_key == "dlssg_sm86_sr",
             !cfg.dlssg_sm86_enabled,
-            "RTX 20/30 DLSS Upscaler Speed-Up",
-            SR_MODES[sr_idx].1,
-            sr_idx,
-            SR_MODES.len(),
+            "RTX 20/30 DLSS Speed-Up",
+            &sr_labels,
+            &mut sr_idx,
+            cfg.dlssg_sm86_sr != saved_cfg.dlssg_sm86_sr,
         );
         if f_sr {
             *focus_key = "dlssg_sm86_sr".into();
         }
-        if d_sr != 0 && cfg.dlssg_sm86_enabled {
-            let next = (sr_idx as i32 + d_sr).rem_euclid(SR_MODES.len() as i32) as usize;
-            cfg.dlssg_sm86_sr = SR_MODES[next].0.to_owned();
+        if sr_rev {
+            cfg.dlssg_sm86_sr = saved_cfg.dlssg_sm86_sr.clone();
+        } else if sr_chg && cfg.dlssg_sm86_enabled {
+            cfg.dlssg_sm86_sr = SR_MODES[sr_idx].0.to_owned();
             cfg.preset = HardwarePreset::Custom;
         }
     }
 
-    let (c_hud, f_hud) = console_toggle_row(
+    let mod_hud = cfg.hudless_fg != saved_cfg.hudless_fg;
+    let (c_hud, f_hud, r_hud) = console_toggle_row_ex(
         ui,
         pal,
         focus_key == "hudless_fg",
         false,
         "HUD-less Frame Preservation",
         &mut cfg.hudless_fg,
+        mod_hud,
     );
     if f_hud {
         *focus_key = "hudless_fg".into();
     }
-    if c_hud {
+    if r_hud {
+        cfg.hudless_fg = saved_cfg.hudless_fg;
+    } else if c_hud {
         cfg.preset = HardwarePreset::Custom;
     }
 
     let reflex_vals = ["off", "on", "boost"];
-    let r_idx = reflex_vals.iter().position(|v| *v == cfg.reflex_mode.as_str()).unwrap_or(1);
-    let r_lbl = match r_idx {
-        0 => "Off",
-        1 => "On",
-        _ => "On + Boost",
-    };
-    let (d_ref, f_ref) = console_stepper_row(
+    let reflex_labels = ["Off", "On", "On + Boost"];
+    let mut r_idx = reflex_vals.iter().position(|v| *v == cfg.reflex_mode.as_str()).unwrap_or(1);
+    let (r_chg, f_ref, r_rev) = console_segmented_row(
         ui,
         pal,
         focus_key == "reflex",
         false,
         "NVIDIA Reflex",
-        r_lbl,
-        r_idx,
-        3,
+        &reflex_labels,
+        &mut r_idx,
+        cfg.reflex_mode != saved_cfg.reflex_mode,
     );
     if f_ref {
         *focus_key = "reflex".into();
     }
-    if d_ref != 0 {
-        let next = (r_idx as i32 + d_ref).rem_euclid(3) as usize;
-        cfg.reflex_mode = reflex_vals[next].to_owned();
+    if r_rev {
+        cfg.reflex_mode = saved_cfg.reflex_mode.clone();
+    } else if r_chg {
+        cfg.reflex_mode = reflex_vals[r_idx].to_owned();
         cfg.preset = HardwarePreset::Custom;
     }
+
+    let tri_labels = ["Auto", "Off", "On"];
+    let mut fw_idx = TriState::ALL.iter().position(|t| *t == cfg.reflex_frame_warp).unwrap_or(0);
+    let mod_fw = cfg.reflex_frame_warp != saved_cfg.reflex_frame_warp;
+    let (c_fw, f_fw, r_fw) = console_segmented_row(
+        ui,
+        pal,
+        focus_key == "reflex_frame_warp",
+        false,
+        "NVIDIA Reflex 2 Frame Warp",
+        &tri_labels,
+        &mut fw_idx,
+        mod_fw,
+    );
+    if f_fw {
+        *focus_key = "reflex_frame_warp".into();
+    }
+    if r_fw {
+        cfg.reflex_frame_warp = saved_cfg.reflex_frame_warp;
+    } else if c_fw {
+        cfg.reflex_frame_warp = TriState::ALL[fw_idx];
+        cfg.preset = HardwarePreset::Custom;
+    }
+
+    if cfg.reflex_frame_warp != TriState::Off {
+        let reaches = [0u32, 10, 15, 20, 25, 30, 35, 45];
+        let reach_labels = ["Auto (25 deg)", "10 deg", "15 deg", "20 deg", "25 deg", "30 deg", "35 deg", "45 deg"];
+        let mut fwr_idx = reaches.iter().position(|r| *r == cfg.frame_warp_reach).unwrap_or(0);
+        let mod_fwr = cfg.frame_warp_reach != saved_cfg.frame_warp_reach;
+        let (fwr_chg, f_fwr, fwr_rev) = console_select_row(
+            ui,
+            pal,
+            focus_key == "frame_warp_reach",
+            false,
+            "frame_warp_reach",
+            "Frame Warp Reach",
+            &reach_labels,
+            &mut fwr_idx,
+            mod_fwr,
+        );
+        if f_fwr {
+            *focus_key = "frame_warp_reach".into();
+        }
+        if fwr_rev {
+            cfg.frame_warp_reach = saved_cfg.frame_warp_reach;
+        } else if fwr_chg {
+            cfg.frame_warp_reach = reaches[fwr_idx];
+            cfg.preset = HardwarePreset::Custom;
+        }
+    }
+
     advanced_dropdown(ui, pal, cfg, focus_key, "upscaling");
 }
 
-/// Renders world lighting, shadow cascades, reflections, water quality, and RT switches.
+/// Renders world lighting, shadow cascades, reflections, water quality, RT switches, and post-processing switches.
 fn draw_lighting_tab(
     ui: &mut Ui,
     pal: &Palette,
     cfg: &mut LauncherConfig,
+    saved_cfg: &LauncherConfig,
     hw: &HardwareInfo,
     focus_key: &mut String,
 ) {
     console_section_label(ui, pal, "Lighting, Shadows & Reflections");
     let tiers = ["Low", "Medium", "High", "Ultra"];
 
-    let sh_idx = (cfg.shadow_quality as usize).min(3);
-    let (d_sh, f_sh) = console_stepper_row(
+    let mut sh_idx = (cfg.shadow_quality as usize).min(3);
+    let (sh_chg, f_sh, sh_rev) = console_segmented_row(
         ui,
         pal,
         focus_key == "shadow_quality",
         false,
         "Shadow Quality",
-        tiers[sh_idx],
-        sh_idx,
-        4,
+        &tiers,
+        &mut sh_idx,
+        cfg.shadow_quality != saved_cfg.shadow_quality,
     );
     if f_sh {
         *focus_key = "shadow_quality".into();
     }
-    if d_sh != 0 {
-        cfg.shadow_quality = (sh_idx as i32 + d_sh).rem_euclid(4) as u8;
+    if sh_rev {
+        cfg.shadow_quality = saved_cfg.shadow_quality;
+    } else if sh_chg {
+        cfg.shadow_quality = sh_idx as u8;
         cfg.preset = HardwarePreset::Custom;
     }
 
-    let rf_idx = (cfg.reflection_quality as usize).min(3);
-    let (d_rf, f_rf) = console_stepper_row(
+    let mut rf_idx = (cfg.reflection_quality as usize).min(3);
+    let (rf_chg, f_rf, rf_rev) = console_segmented_row(
         ui,
         pal,
         focus_key == "reflection_quality",
         false,
         "Reflection Quality",
-        tiers[rf_idx],
-        rf_idx,
-        4,
+        &tiers,
+        &mut rf_idx,
+        cfg.reflection_quality != saved_cfg.reflection_quality,
     );
     if f_rf {
         *focus_key = "reflection_quality".into();
     }
-    if d_rf != 0 {
-        cfg.reflection_quality = (rf_idx as i32 + d_rf).rem_euclid(4) as u8;
+    if rf_rev {
+        cfg.reflection_quality = saved_cfg.reflection_quality;
+    } else if rf_chg {
+        cfg.reflection_quality = rf_idx as u8;
         cfg.preset = HardwarePreset::Custom;
     }
 
-    let w_idx = if cfg.water_quality > 0 { 1 } else { 0 };
-    let (d_w, f_w) = console_stepper_row(
+    let water_opts = ["Normal", "High (SSR)"];
+    let mut w_idx = if cfg.water_quality > 0 { 1 } else { 0 };
+    let (w_chg, f_w, w_rev) = console_segmented_row(
         ui,
         pal,
         focus_key == "water_quality",
         false,
         "Water Reflections",
-        if w_idx == 1 { "High (SSR)" } else { "Normal" },
-        w_idx,
-        2,
+        &water_opts,
+        &mut w_idx,
+        (cfg.water_quality > 0) != (saved_cfg.water_quality > 0),
     );
     if f_w {
         *focus_key = "water_quality".into();
     }
-    if d_w != 0 {
-        cfg.water_quality = if w_idx == 0 { 1 } else { 0 };
+    if w_rev {
+        cfg.water_quality = saved_cfg.water_quality;
+    } else if w_chg {
+        cfg.water_quality = if w_idx == 1 { 1 } else { 0 };
         cfg.preset = HardwarePreset::Custom;
     }
 
     let rt_locked = !hw.dxr_supported || hw.is_8gb_tier() || hw.vram_mb < 9_500;
-    let (c_rt, f_rt) = console_toggle_row(
+    let mod_rt = cfg.ray_tracing != saved_cfg.ray_tracing;
+    let (c_rt, f_rt, r_rt) = console_toggle_row_ex(
         ui,
         pal,
         focus_key == "ray_tracing",
         rt_locked,
         "Ray-Traced Lighting (DXR)",
         &mut cfg.ray_tracing,
+        mod_rt,
     );
     if f_rt {
         *focus_key = "ray_tracing".into();
     }
-    if c_rt {
+    if r_rt {
+        cfg.ray_tracing = saved_cfg.ray_tracing;
+    } else if c_rt {
         cfg.preset = HardwarePreset::Custom;
     }
     ui.label(
@@ -733,65 +1005,113 @@ fn draw_lighting_tab(
         .color(pal.peach),
     );
 
-    let (c_sr, f_sr) = console_toggle_row(
+    let mod_sr = cfg.shader_replace_enabled != saved_cfg.shader_replace_enabled;
+    let (c_sr, f_sr, r_sr) = console_toggle_row_ex(
         ui,
         pal,
         focus_key == "shader_replace",
         false,
         "Enhanced Surface Shaders",
         &mut cfg.shader_replace_enabled,
+        mod_sr,
     );
     if f_sr {
         *focus_key = "shader_replace".into();
     }
-    if c_sr {
+    if r_sr {
+        cfg.shader_replace_enabled = saved_cfg.shader_replace_enabled;
+    } else if c_sr {
         cfg.preset = HardwarePreset::Custom;
     }
 
-    let (c_al, f_al) = console_toggle_row(
+    let mod_al = cfg.ambient_light != saved_cfg.ambient_light;
+    let (c_al, f_al, r_al) = console_toggle_row_ex(
         ui,
         pal,
         focus_key == "ambient_light",
         false,
         "Ambient Indirect Light",
         &mut cfg.ambient_light,
+        mod_al,
     );
     if f_al {
         *focus_key = "ambient_light".into();
     }
-    if c_al {
+    if r_al {
+        cfg.ambient_light = saved_cfg.ambient_light;
+    } else if c_al {
         cfg.preset = HardwarePreset::Custom;
     }
 
-    let (c_as, f_as) = console_toggle_row(
+    let mod_as = cfg.ambient_specular != saved_cfg.ambient_specular;
+    let (c_as, f_as, r_as) = console_toggle_row_ex(
         ui,
         pal,
         focus_key == "ambient_specular",
         false,
         "Surface Specular Polish",
         &mut cfg.ambient_specular,
+        mod_as,
     );
     if f_as {
         *focus_key = "ambient_specular".into();
     }
-    if c_as {
+    if r_as {
+        cfg.ambient_specular = saved_cfg.ambient_specular;
+    } else if c_as {
         cfg.preset = HardwarePreset::Custom;
     }
 
-    let (c_mb, f_mb) = console_toggle_row(
+    let mod_mb = cfg.motion_blur != saved_cfg.motion_blur;
+    let (c_mb, f_mb, r_mb) = console_toggle_row_ex(
         ui,
         pal,
         focus_key == "motion_blur",
         false,
         "Motion Blur",
         &mut cfg.motion_blur,
+        mod_mb,
     );
     if f_mb {
         *focus_key = "motion_blur".into();
     }
-    if c_mb {
+    if r_mb {
+        cfg.motion_blur = saved_cfg.motion_blur;
+    } else if c_mb {
         cfg.preset = HardwarePreset::Custom;
     }
+
+    console_section_label(ui, pal, "Post-Processing Effects");
+    let tri_opts = ["Auto", "Off", "On"];
+    for (fk, label, val, saved_val) in [
+        ("postfx_depth_of_field", "Depth of field", &mut cfg.postfx_depth_of_field, saved_cfg.postfx_depth_of_field),
+        ("postfx_vignette", "Vignette", &mut cfg.postfx_vignette, saved_cfg.postfx_vignette),
+        ("postfx_aim_vignette", "Aim and speed vignette", &mut cfg.postfx_aim_vignette, saved_cfg.postfx_aim_vignette),
+        ("postfx_dark_edges", "Dark screen edges", &mut cfg.postfx_dark_edges, saved_cfg.postfx_dark_edges),
+        ("postfx_heat_haze", "Heat haze", &mut cfg.postfx_heat_haze, saved_cfg.postfx_heat_haze),
+    ] {
+        let mut idx = TriState::ALL.iter().position(|t| *t == *val).unwrap_or(0);
+        let (chg, f, rev) = console_segmented_row(
+            ui,
+            pal,
+            *focus_key == fk,
+            false,
+            label,
+            &tri_opts,
+            &mut idx,
+            *val != saved_val,
+        );
+        if f {
+            *focus_key = fk.to_owned();
+        }
+        if rev {
+            *val = saved_val;
+        } else if chg {
+            *val = TriState::ALL[idx];
+            cfg.preset = HardwarePreset::Custom;
+        }
+    }
+
     advanced_dropdown(ui, pal, cfg, focus_key, "lighting");
 }
 
@@ -800,12 +1120,14 @@ fn draw_cpu_textures_tab(
     ui: &mut Ui,
     pal: &Palette,
     cfg: &mut LauncherConfig,
+    saved_cfg: &LauncherConfig,
     focus_key: &mut String,
 ) {
     console_section_label(ui, pal, "World & CPU-Bound Settings");
 
     let pop_str = format!("{:.2}x", cfg.population_density);
-    let (c_pop, f_pop) = console_slider_row(
+    let mod_pop = (cfg.population_density - saved_cfg.population_density).abs() > 0.001;
+    let (c_pop, f_pop, r_pop) = console_slider_row_ex(
         ui,
         pal,
         focus_key == "population_density",
@@ -814,16 +1136,20 @@ fn draw_cpu_textures_tab(
         &mut cfg.population_density,
         0.25..=1.25,
         &pop_str,
+        mod_pop,
     );
     if f_pop {
         *focus_key = "population_density".into();
     }
-    if c_pop {
+    if r_pop {
+        cfg.population_density = saved_cfg.population_density;
+    } else if c_pop {
         cfg.preset = HardwarePreset::Custom;
     }
 
     let veh_str = format!("{:.2}x", cfg.vehicle_density);
-    let (c_veh, f_veh) = console_slider_row(
+    let mod_veh = (cfg.vehicle_density - saved_cfg.vehicle_density).abs() > 0.001;
+    let (c_veh, f_veh, r_veh) = console_slider_row_ex(
         ui,
         pal,
         focus_key == "vehicle_density",
@@ -832,16 +1158,20 @@ fn draw_cpu_textures_tab(
         &mut cfg.vehicle_density,
         0.25..=1.25,
         &veh_str,
+        mod_veh,
     );
     if f_veh {
         *focus_key = "vehicle_density".into();
     }
-    if c_veh {
+    if r_veh {
+        cfg.vehicle_density = saved_cfg.vehicle_density;
+    } else if c_veh {
         cfg.preset = HardwarePreset::Custom;
     }
 
     let draw_str = format!("{:.2}x", cfg.draw_scale);
-    let (c_draw, f_draw) = console_slider_row(
+    let mod_draw = (cfg.draw_scale - saved_cfg.draw_scale).abs() > 0.001;
+    let (c_draw, f_draw, r_draw) = console_slider_row_ex(
         ui,
         pal,
         focus_key == "draw_scale",
@@ -850,16 +1180,20 @@ fn draw_cpu_textures_tab(
         &mut cfg.draw_scale,
         0.20..=1.50,
         &draw_str,
+        mod_draw,
     );
     if f_draw {
         *focus_key = "draw_scale".into();
     }
-    if c_draw {
+    if r_draw {
+        cfg.draw_scale = saved_cfg.draw_scale;
+    } else if c_draw {
         cfg.preset = HardwarePreset::Custom;
     }
 
     let crowd_str = format!("{:.2}x", cfg.crowd_density);
-    let (c_crowd, f_crowd) = console_slider_row(
+    let mod_crowd = (cfg.crowd_density - saved_cfg.crowd_density).abs() > 0.001;
+    let (c_crowd, f_crowd, r_crowd) = console_slider_row_ex(
         ui,
         pal,
         focus_key == "crowd_density",
@@ -868,16 +1202,20 @@ fn draw_cpu_textures_tab(
         &mut cfg.crowd_density,
         0.0..=1.50,
         &crowd_str,
+        mod_crowd,
     );
     if f_crowd {
         *focus_key = "crowd_density".into();
     }
-    if c_crowd {
+    if r_crowd {
+        cfg.crowd_density = saved_cfg.crowd_density;
+    } else if c_crowd {
         cfg.preset = HardwarePreset::Custom;
     }
 
     let traffic_str = format!("{:.2}x", cfg.traffic_density);
-    let (c_traffic, f_traffic) = console_slider_row(
+    let mod_traffic = (cfg.traffic_density - saved_cfg.traffic_density).abs() > 0.001;
+    let (c_traffic, f_traffic, r_traffic) = console_slider_row_ex(
         ui,
         pal,
         focus_key == "traffic_density",
@@ -886,16 +1224,20 @@ fn draw_cpu_textures_tab(
         &mut cfg.traffic_density,
         0.0..=1.50,
         &traffic_str,
+        mod_traffic,
     );
     if f_traffic {
         *focus_key = "traffic_density".into();
     }
-    if c_traffic {
+    if r_traffic {
+        cfg.traffic_density = saved_cfg.traffic_density;
+    } else if c_traffic {
         cfg.preset = HardwarePreset::Custom;
     }
 
     let lod_str = format!("{:.2}x", cfg.lod_scale);
-    let (c_lod, f_lod) = console_slider_row(
+    let mod_lod = (cfg.lod_scale - saved_cfg.lod_scale).abs() > 0.001;
+    let (c_lod, f_lod, r_lod) = console_slider_row_ex(
         ui,
         pal,
         focus_key == "lod_scale",
@@ -904,16 +1246,20 @@ fn draw_cpu_textures_tab(
         &mut cfg.lod_scale,
         0.25..=1.20,
         &lod_str,
+        mod_lod,
     );
     if f_lod {
         *focus_key = "lod_scale".into();
     }
-    if c_lod {
+    if r_lod {
+        cfg.lod_scale = saved_cfg.lod_scale;
+    } else if c_lod {
         cfg.preset = HardwarePreset::Custom;
     }
 
     let grs_str = format!("{:.2}", cfg.grass_lod);
-    let (c_grs, f_grs) = console_slider_row(
+    let mod_grs = (cfg.grass_lod - saved_cfg.grass_lod).abs() > 0.001;
+    let (c_grs, f_grs, r_grs) = console_slider_row_ex(
         ui,
         pal,
         focus_key == "grass_lod",
@@ -922,16 +1268,20 @@ fn draw_cpu_textures_tab(
         &mut cfg.grass_lod,
         0.0..=1.0,
         &grs_str,
+        mod_grs,
     );
     if f_grs {
         *focus_key = "grass_lod".into();
     }
-    if c_grs {
+    if r_grs {
+        cfg.grass_lod = saved_cfg.grass_lod;
+    } else if c_grs {
         cfg.preset = HardwarePreset::Custom;
     }
 
     let cull_str = format!("{:.2}", cfg.small_cull_threshold);
-    let (c_cull, f_cull) = console_slider_row(
+    let mod_cull = (cfg.small_cull_threshold - saved_cfg.small_cull_threshold).abs() > 0.001;
+    let (c_cull, f_cull, r_cull) = console_slider_row_ex(
         ui,
         pal,
         focus_key == "small_cull",
@@ -940,11 +1290,14 @@ fn draw_cpu_textures_tab(
         &mut cfg.small_cull_threshold,
         0.5..=5.0,
         &cull_str,
+        mod_cull,
     );
     if f_cull {
         *focus_key = "small_cull".into();
     }
-    if c_cull {
+    if r_cull {
+        cfg.small_cull_threshold = saved_cfg.small_cull_threshold;
+    } else if c_cull {
         cfg.preset = HardwarePreset::Custom;
     }
 
@@ -967,45 +1320,48 @@ fn draw_cpu_textures_tab(
 
     console_section_label(ui, pal, "Textures & Sampling");
     let tex_dims = [(0u32, "Native"), (4096, "Ultra 4K"), (2048, "High 2K"), (1024, "Med 1K")];
-    let t_idx = tex_dims.iter().position(|(d, _)| *d == cfg.texture_max_dim).unwrap_or(0);
-    let (d_tex, f_tex) = console_stepper_row(
+    let tex_labels = ["Native", "Ultra 4K", "High 2K", "Med 1K"];
+    let mut t_idx = tex_dims.iter().position(|(d, _)| *d == cfg.texture_max_dim).unwrap_or(0);
+    let (tex_chg, f_tex, tex_rev) = console_segmented_row(
         ui,
         pal,
         focus_key == "texture_max_dim",
         false,
         "Texture Detail",
-        tex_dims[t_idx].1,
-        t_idx,
-        tex_dims.len(),
+        &tex_labels,
+        &mut t_idx,
+        cfg.texture_max_dim != saved_cfg.texture_max_dim,
     );
     if f_tex {
         *focus_key = "texture_max_dim".into();
     }
-    if d_tex != 0 {
-        let next = (t_idx as i32 + d_tex).rem_euclid(tex_dims.len() as i32) as usize;
-        cfg.texture_max_dim = tex_dims[next].0;
+    if tex_rev {
+        cfg.texture_max_dim = saved_cfg.texture_max_dim;
+    } else if tex_chg {
+        cfg.texture_max_dim = tex_dims[t_idx].0;
         cfg.preset = HardwarePreset::Custom;
     }
 
     let af_vals = [1u32, 4, 8, 16];
-    let af_idx = af_vals.iter().position(|a| *a == cfg.anisotropic).unwrap_or(3);
-    let af_lbl = if af_vals[af_idx] == 1 { "Off".into() } else { format!("{}x", af_vals[af_idx]) };
-    let (d_af, f_af) = console_stepper_row(
+    let af_labels = ["Off", "4x", "8x", "16x"];
+    let mut af_idx = af_vals.iter().position(|a| *a == cfg.anisotropic).unwrap_or(3);
+    let (af_chg, f_af, af_rev) = console_segmented_row(
         ui,
         pal,
         focus_key == "anisotropic",
         false,
         "Anisotropic Filtering",
-        &af_lbl,
-        af_idx,
-        af_vals.len(),
+        &af_labels,
+        &mut af_idx,
+        cfg.anisotropic != saved_cfg.anisotropic,
     );
     if f_af {
         *focus_key = "anisotropic".into();
     }
-    if d_af != 0 {
-        let next = (af_idx as i32 + d_af).rem_euclid(af_vals.len() as i32) as usize;
-        cfg.anisotropic = af_vals[next];
+    if af_rev {
+        cfg.anisotropic = saved_cfg.anisotropic;
+    } else if af_chg {
+        cfg.anisotropic = af_vals[af_idx];
         cfg.preset = HardwarePreset::Custom;
     }
 
@@ -1018,42 +1374,49 @@ fn draw_cpu_textures_tab(
         (0.5, "+0.5 (Blurry)"),
         (1.0, "+1.0 (Lowest)"),
     ];
-    let mip_idx = mip_vals
+    let mip_labels: Vec<&str> = mip_vals.iter().map(|(_, s)| *s).collect();
+    let mut mip_idx = mip_vals
         .iter()
         .enumerate()
         .min_by(|(_, (a, _)), (_, (b, _))| (a - cfg.mip_lod_bias).abs().total_cmp(&(b - cfg.mip_lod_bias).abs()))
         .map_or(1, |(i, _)| i);
-    let (d_bias, f_bias) = console_stepper_row(
+    let (mip_chg, f_bias, mip_rev) = console_select_row(
         ui,
         pal,
         focus_key == "mip_lod_bias",
         false,
+        "mip_lod_bias",
         "Texture Mip LOD Bias",
-        mip_vals[mip_idx].1,
-        mip_idx,
-        mip_vals.len(),
+        &mip_labels,
+        &mut mip_idx,
+        (cfg.mip_lod_bias - saved_cfg.mip_lod_bias).abs() > 0.001,
     );
     if f_bias {
         *focus_key = "mip_lod_bias".into();
     }
-    if d_bias != 0 {
-        let next = (mip_idx as i32 + d_bias).rem_euclid(mip_vals.len() as i32) as usize;
-        cfg.mip_lod_bias = mip_vals[next].0;
+    if mip_rev {
+        cfg.mip_lod_bias = saved_cfg.mip_lod_bias;
+    } else if mip_chg {
+        cfg.mip_lod_bias = mip_vals[mip_idx].0;
         cfg.preset = HardwarePreset::Custom;
     }
 
-    let (c_ed, f_ed) = console_toggle_row(
+    let mod_ed = cfg.early_depth != saved_cfg.early_depth;
+    let (c_ed, f_ed, r_ed) = console_toggle_row_ex(
         ui,
         pal,
         focus_key == "early_depth",
         false,
         "Early Depth-Stencil",
         &mut cfg.early_depth,
+        mod_ed,
     );
     if f_ed {
         *focus_key = "early_depth".into();
     }
-    if c_ed {
+    if r_ed {
+        cfg.early_depth = saved_cfg.early_depth;
+    } else if c_ed {
         cfg.preset = HardwarePreset::Custom;
     }
     advanced_dropdown(ui, pal, cfg, focus_key, "textures");

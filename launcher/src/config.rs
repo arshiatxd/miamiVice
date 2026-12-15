@@ -20,6 +20,105 @@ fn default_legacy_config_revision() -> u32 {
     0
 }
 
+fn default_coop_mode() -> String {
+    "off".into()
+}
+
+fn default_coop_name() -> String {
+    std::env::var("USERNAME")
+        .or_else(|_| std::env::var("COMPUTERNAME"))
+        .ok()
+        .map(|s| s.trim().chars().take(20).collect::<String>())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Player".into())
+}
+
+fn default_coop_port() -> u16 {
+    27777
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_frame_warp_reach() -> u32 {
+    0
+}
+
+/// Accepts legacy `bool` (`false -> Off`, `true -> On`) or `TriState` strings (`auto`, `off`, `on`).
+fn deserialize_tristate_or_bool<'de, D>(deserializer: D) -> Result<TriState, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum RawVal {
+        Bool(bool),
+        State(TriState),
+    }
+    match RawVal::deserialize(deserializer)? {
+        RawVal::Bool(false) => Ok(TriState::Off),
+        RawVal::Bool(true) => Ok(TriState::On),
+        RawVal::State(s) => Ok(s),
+    }
+}
+
+fn default_nr_scale() -> u32 {
+    100
+}
+
+fn default_ps_input_mode() -> String {
+    "auto".into()
+}
+
+fn default_ds_trigger_strength() -> String {
+    "strong".into()
+}
+
+fn default_ds_lightbar_mode() -> String {
+    "dynamic".into()
+}
+
+fn default_ds_lightbar_rgb() -> [u8; 3] {
+    [0, 120, 255]
+}
+
+fn default_ds_lightbar_brightness() -> u8 {
+    100
+}
+
+fn default_launcher_lang() -> String {
+    "auto".into()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum TriState {
+    #[default]
+    Auto,
+    Off,
+    On,
+}
+
+impl TriState {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Off, Self::On];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Off => "Off",
+            Self::On => "On",
+        }
+    }
+
+    pub fn env_flag(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::Off => Some("0"),
+            Self::On => Some("1"),
+        }
+    }
+}
+
 pub fn frame_lock_label(val: u32) -> String {
     if val == FRAME_LOCK_VSYNC {
         "V-Sync (Display Sync)".into()
@@ -450,7 +549,7 @@ impl BindContext {
 }
 
 /// Multi-context keyboard/mouse actions and custom controller button overrides.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ContextActionMap {
     pub move_forward: ActionBind,
@@ -664,6 +763,16 @@ pub struct LauncherConfig {
     /// DLSS render preset: `auto` (each mode its own: K up to Balanced, M at
     /// Performance, L at Ultra Performance) or a letter the runtime forces.
     pub dlss_preset: String,
+    #[serde(default)]
+    pub dlss_ray_reconstruction: bool,
+    #[serde(default, deserialize_with = "deserialize_tristate_or_bool")]
+    pub reflex_frame_warp: TriState,
+    #[serde(default = "default_frame_warp_reach")]
+    pub frame_warp_reach: u32,
+    #[serde(default)]
+    pub dlss_neural_rendering: bool,
+    #[serde(default = "default_nr_scale")]
+    pub dlss_neural_rendering_scale: u32,
     pub frame_gen: FrameGenChoice,
     pub frame_gen_multiplier: u32,
     pub hudless_fg: bool,
@@ -682,6 +791,16 @@ pub struct LauncherConfig {
     pub reflection_quality: u8,
     pub water_quality: u8,
     pub motion_blur: bool,
+    #[serde(default)]
+    pub postfx_depth_of_field: TriState,
+    #[serde(default)]
+    pub postfx_vignette: TriState,
+    #[serde(default)]
+    pub postfx_aim_vignette: TriState,
+    #[serde(default)]
+    pub postfx_dark_edges: TriState,
+    #[serde(default)]
+    pub postfx_heat_haze: TriState,
     pub cpu_draw_boost: bool,
     pub population_density: f32,
     pub vehicle_density: f32,
@@ -775,6 +894,20 @@ pub struct LauncherConfig {
     pub invert_y: bool,
     pub gamepad_vibration: bool,
     pub gamepad_deadzone: f32,
+    #[serde(default = "default_ps_input_mode")]
+    pub ps_input_mode: String,
+    #[serde(default = "default_true")]
+    pub ds_triggers: bool,
+    #[serde(default = "default_ds_trigger_strength")]
+    pub ds_trigger_strength: String,
+    #[serde(default = "default_ds_lightbar_mode")]
+    pub ds_lightbar_mode: String,
+    #[serde(default = "default_ds_lightbar_rgb")]
+    pub ds_lightbar_rgb: [u8; 3],
+    #[serde(default = "default_ds_lightbar_brightness")]
+    pub ds_lightbar_brightness: u8,
+    #[serde(default = "default_true")]
+    pub ds_haptics_usb: bool,
 
     pub game_exe: String,
     pub runtime_dir: String,
@@ -797,7 +930,27 @@ pub struct LauncherConfig {
     pub mod_skip_intro: bool,
     pub mod_prompts: String,
 
+    // --- Native 2-PC UDP Co-op ---
+    #[serde(default = "default_coop_mode")]
+    pub coop_mode: String,
+    #[serde(default = "default_coop_name")]
+    pub coop_player_name: String,
+    #[serde(default = "default_coop_port")]
+    pub coop_port: u16,
+    #[serde(default)]
+    pub coop_pin: String,
+    #[serde(default)]
+    pub coop_join_target: String,
+    #[serde(default = "default_true")]
+    pub coop_sync_world: bool,
+    #[serde(default)]
+    pub coop_friendly_fire: bool,
+
     pub close_on_launch: bool,
+    #[serde(default)]
+    pub minimize_to_tray: bool,
+    #[serde(default = "default_launcher_lang")]
+    pub launcher_language: String,
     pub use_diag_build: bool,
     pub dred: bool,
     pub gpu_timing: bool,
@@ -885,6 +1038,11 @@ impl Default for LauncherConfig {
             upscale_quality: UpscaleQuality::Quality,
             sharpening: 0.10,
             dlss_preset: "auto".into(),
+            dlss_ray_reconstruction: false,
+            reflex_frame_warp: TriState::Auto,
+            frame_warp_reach: 0,
+            dlss_neural_rendering: false,
+            dlss_neural_rendering_scale: 100,
             frame_gen: FrameGenChoice::Auto,
             frame_gen_multiplier: 2,
             hudless_fg: true,
@@ -900,6 +1058,11 @@ impl Default for LauncherConfig {
             reflection_quality: 2,
             water_quality: 1,
             motion_blur: true,
+            postfx_depth_of_field: TriState::Auto,
+            postfx_vignette: TriState::Auto,
+            postfx_aim_vignette: TriState::Auto,
+            postfx_dark_edges: TriState::Auto,
+            postfx_heat_haze: TriState::Auto,
             cpu_draw_boost: false,
             population_density: 1.0,
             vehicle_density: 1.0,
@@ -955,6 +1118,13 @@ impl Default for LauncherConfig {
             invert_y: false,
             gamepad_vibration: true,
             gamepad_deadzone: 0.08,
+            ps_input_mode: default_ps_input_mode(),
+            ds_triggers: true,
+            ds_trigger_strength: default_ds_trigger_strength(),
+            ds_lightbar_mode: default_ds_lightbar_mode(),
+            ds_lightbar_rgb: default_ds_lightbar_rgb(),
+            ds_lightbar_brightness: default_ds_lightbar_brightness(),
+            ds_haptics_usb: true,
             game_exe: String::new(),
             runtime_dir: detect_runtime_dir(),
             compiler_target_dir: String::new(),
@@ -971,7 +1141,16 @@ impl Default for LauncherConfig {
             mod_map_mouse: true,
             mod_skip_intro: false,
             mod_prompts: "auto".into(),
+            coop_mode: default_coop_mode(),
+            coop_player_name: default_coop_name(),
+            coop_port: default_coop_port(),
+            coop_pin: String::new(),
+            coop_join_target: String::new(),
+            coop_sync_world: true,
+            coop_friendly_fire: false,
             close_on_launch: false,
+            minimize_to_tray: false,
+            launcher_language: default_launcher_lang(),
             use_diag_build: false,
             dred: false,
             gpu_timing: false,
@@ -990,9 +1169,11 @@ impl LauncherConfig {
     pub fn sdk_presence(&self) -> (bool, bool) {
         let rt = Path::new(&self.runtime_dir);
         let sl_dir = rt.join("nvidia-sdk").join("Streamline").join("bin").join("x64");
+        let sl_new = rt.join("streamline");
         let dlss_alt = rt.join("dlss");
         let sl_ok = sl_dir.join("sl.interposer.dll").is_file()
             || sl_dir.join("nvngx_dlss.dll").is_file()
+            || sl_new.join("sl.interposer.dll").is_file()
             || dlss_alt.join("nvngx_dlss.dll").is_file();
         let fx_bin = rt.join("amd-sdk").join("FidelityFX").join("bin");
         let fsr_alt = rt.join("fsr");
@@ -4124,5 +4305,19 @@ mod tests {
         assert!(ini.contains("lighting_quality = default"), "{ini}");
         assert!(!ini.contains("timecycle_quality = low"), "{ini}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn frame_warp_tristate_supports_auto_and_legacy_bool_configs() {
+        let def = LauncherConfig::default();
+        assert_eq!(def.reflex_frame_warp, TriState::Auto);
+        assert_eq!(def.frame_warp_reach, 0);
+
+        let c_true: LauncherConfig = serde_json::from_str(r#"{"reflex_frame_warp":true}"#).unwrap();
+        assert_eq!(c_true.reflex_frame_warp, TriState::On);
+        let c_false: LauncherConfig = serde_json::from_str(r#"{"reflex_frame_warp":false}"#).unwrap();
+        assert_eq!(c_false.reflex_frame_warp, TriState::Off);
+        let c_auto: LauncherConfig = serde_json::from_str(r#"{"reflex_frame_warp":"Auto"}"#).unwrap();
+        assert_eq!(c_auto.reflex_frame_warp, TriState::Auto);
     }
 }

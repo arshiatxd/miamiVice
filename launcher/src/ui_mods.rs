@@ -5,7 +5,7 @@ use crate::descriptions::describe_setting;
 use crate::gpu::HardwareInfo;
 use crate::runner::{ExternalMod, mods_dir, open_folder, scan_external_mods, toggle_external_mod};
 use crate::theme::{
-    Palette, console_section_label, console_stepper_row, console_subtabs,
+    Palette, console_section_label, console_segmented_row, console_subtabs,
     console_toggle_row, rounded_card, save_apply_btn, soft_btn,
 };
 
@@ -15,6 +15,12 @@ static JOB_RESULT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None
 /// The Mod Manager's category tab, and whether the mods folder changed.
 static MOD_TAB: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static LIB_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PENDING_ZIP_PREVIEW: std::sync::Mutex<Option<crate::modlib::ZipModPreview>> = std::sync::Mutex::new(None);
+
+/// Returns whether a mod install/uninstall/update job is currently running.
+pub fn is_busy() -> bool {
+    JOB_BUSY.load(std::sync::atomic::Ordering::Acquire)
+}
 
 fn run_mod_job(job: impl FnOnce() -> Result<String, String> + Send + 'static) {
     if JOB_BUSY.swap(true, std::sync::atomic::Ordering::AcqRel) {
@@ -90,22 +96,22 @@ pub fn draw_mods_panel(
                 let (_, f_hud) = console_toggle_row(ui, pal, focus_key == "hudless_fg", false, "HUD-less Frame Preservation", &mut cfg.hudless_fg);
                 if f_hud { *focus_key = "hudless_fg".into(); }
 
-                let opts = [("auto", "Auto-Detect"), ("keys", "PC Keyboard"), ("xbox", "Xbox Icons"), ("playstation", "PlayStation")];
-                let p_idx = opts.iter().position(|(k, _)| *k == cfg.mod_prompts.as_str()).unwrap_or(0);
-                let (d_pr, f_pr) = console_stepper_row(ui, pal, focus_key == "prompts", false, "On-Screen Button Prompts", opts[p_idx].1, p_idx, opts.len());
+                let opts = [("auto", "Auto-Detect"), ("keys", "PC Keyboard"), ("xbox", "Xbox"), ("playstation", "PlayStation")];
+                let opt_labels = ["Auto-Detect", "PC Keyboard", "Xbox", "PlayStation"];
+                let mut p_idx = opts.iter().position(|(k, _)| *k == cfg.mod_prompts.as_str()).unwrap_or(0);
+                let (p_chg, f_pr, _) = console_segmented_row(ui, pal, focus_key == "prompts", false, "On-Screen Button Prompts", &opt_labels, &mut p_idx, false);
                 if f_pr { *focus_key = "prompts".into(); }
-                if d_pr != 0 {
-                    let next = (p_idx as i32 + d_pr).rem_euclid(opts.len() as i32) as usize;
-                    cfg.mod_prompts = opts[next].0.to_owned();
+                if p_chg {
+                    cfg.mod_prompts = opts[p_idx].0.to_owned();
                 }
 
                 let weathers = [("auto", "Auto"), ("on", "On"), ("off", "Off")];
-                let w_idx = weathers.iter().position(|(k, _)| *k == cfg.dynamic_weather.as_str()).unwrap_or(0);
-                let (d_w, f_w) = console_stepper_row(ui, pal, focus_key == "dynamic_weather", false, "Dynamic Weather", weathers[w_idx].1, w_idx, weathers.len());
+                let w_labels = ["Auto", "On", "Off"];
+                let mut w_idx = weathers.iter().position(|(k, _)| *k == cfg.dynamic_weather.as_str()).unwrap_or(0);
+                let (w_chg, f_w, _) = console_segmented_row(ui, pal, focus_key == "dynamic_weather", false, "Dynamic Weather", &w_labels, &mut w_idx, false);
                 if f_w { *focus_key = "dynamic_weather".into(); }
-                if d_w != 0 {
-                    let next = (w_idx as i32 + d_w).rem_euclid(weathers.len() as i32) as usize;
-                    cfg.dynamic_weather = weathers[next].0.to_owned();
+                if w_chg {
+                    cfg.dynamic_weather = weathers[w_idx].0.to_owned();
                 }
             },
             );
@@ -125,12 +131,15 @@ pub fn draw_mods_panel(
     });
 
     ui.add_space(12.0);
+    crate::ui_coop::draw_coop_card(ui, pal, cfg, toast_out);
+
+    ui.add_space(12.0);
     draw_catalog(ui, pal, cfg);
 
     ui.add_space(12.0);
     rounded_card(ui, pal, |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Mod Library (.dll / .asi)").size(14.5).strong().color(pal.pink));
+            ui.label(RichText::new("Mod Library (.dll / .asi / .zip)").size(14.5).strong().color(pal.pink));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add(soft_btn("Open Mods Folder", pal)).clicked() {
                     let mdir = mods_dir(&cfg.runtime_dir);
@@ -141,24 +150,112 @@ pub fn draw_mods_panel(
                     *external_mods = scan_external_mods(&cfg.runtime_dir);
                 }
                 let busy = JOB_BUSY.load(std::sync::atomic::Ordering::Acquire);
-                let install = egui::Button::new(RichText::new("Install Mod...").color(egui::Color32::WHITE)).fill(pal.pink);
+                let install = egui::Button::new(RichText::new("Install Mod (.dll/.asi/.zip)...").color(egui::Color32::WHITE)).fill(pal.pink);
                 if ui.add_enabled(!busy, install).clicked()
                     && let Some(src) = rfd::FileDialog::new()
-                        .set_title("Select a .dll or .asi mod")
-                        .add_filter("Mod", &["dll", "asi"])
+                        .set_title("Select a .dll, .asi, or .zip mod package")
+                        .add_filter("Mod Package", &["dll", "asi", "zip"])
                         .pick_file()
                 {
-                    let rt = cfg.runtime_dir.clone();
-                    let tab = MOD_TAB.load(std::sync::atomic::Ordering::Relaxed);
-                    let cats = &crate::modlib::CATEGORIES;
-                    let cat: &'static str = match cats.get(tab).copied() {
-                        Some("All") | None => "Miscellaneous",
-                        Some(c) => c,
-                    };
-                    run_mod_job(move || crate::modlib::install(&rt, &src, cat));
+                    if src.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
+                        match crate::modlib::inspect_zip(&src) {
+                            Ok(preview) => {
+                                *PENDING_ZIP_PREVIEW.lock().unwrap_or_else(|e| e.into_inner()) = Some(preview);
+                            }
+                            Err(e) => *toast_out = Some(e),
+                        }
+                    } else {
+                        let rt = cfg.runtime_dir.clone();
+                        let tab = MOD_TAB.load(std::sync::atomic::Ordering::Relaxed);
+                        let cats = &crate::modlib::CATEGORIES;
+                        let cat: &'static str = match cats.get(tab).copied() {
+                            Some("All") | None => "Miscellaneous",
+                            Some(c) => c,
+                        };
+                        run_mod_job(move || crate::modlib::install(&rt, &src, cat));
+                    }
                 }
             });
         });
+
+        // Support dragging and dropping a .zip, .dll, or .asi file anywhere onto the Mod Manager window.
+        let dropped: Vec<std::path::PathBuf> = ui.ctx().input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .filter(|p| {
+                    p.extension().is_some_and(|e| {
+                        e.eq_ignore_ascii_case("zip") || e.eq_ignore_ascii_case("dll") || e.eq_ignore_ascii_case("asi")
+                    })
+                })
+                .collect()
+        });
+        if let Some(drop_path) = dropped.into_iter().next() {
+            if drop_path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
+                match crate::modlib::inspect_zip(&drop_path) {
+                    Ok(preview) => {
+                        *PENDING_ZIP_PREVIEW.lock().unwrap_or_else(|e| e.into_inner()) = Some(preview);
+                    }
+                    Err(e) => *toast_out = Some(e),
+                }
+            } else if !JOB_BUSY.load(std::sync::atomic::Ordering::Acquire) {
+                let rt = cfg.runtime_dir.clone();
+                let tab = MOD_TAB.load(std::sync::atomic::Ordering::Relaxed);
+                let cat: &'static str = crate::modlib::CATEGORIES.get(tab).copied().filter(|&c| c != "All").unwrap_or("Miscellaneous");
+                run_mod_job(move || crate::modlib::install(&rt, &drop_path, cat));
+            }
+        }
+
+        let zip_preview_opt = PENDING_ZIP_PREVIEW.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(preview) = zip_preview_opt {
+            ui.add_space(6.0);
+            Frame::new()
+                .fill(pal.card_alt.gamma_multiply(0.75))
+                .stroke(Stroke::new(1.0_f32, pal.cyan.gamma_multiply(0.75)))
+                .corner_radius(CornerRadius::same(7))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Scanned .zip · Primary: {} · Target: {}\\ ({} files)",
+                                preview.primary_file,
+                                preview.detected_target,
+                                preview.rel_files.len()
+                            ))
+                            .size(12.0)
+                            .strong()
+                            .color(pal.cyan),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.add(soft_btn("Cancel", pal)).clicked() {
+                                *PENDING_ZIP_PREVIEW.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                            }
+                            let busy = JOB_BUSY.load(std::sync::atomic::Ordering::Acquire);
+                            if ui
+                                .add_enabled(!busy, egui::Button::new(RichText::new("Scan & Install .zip").color(egui::Color32::WHITE)).fill(pal.pink))
+                                .clicked()
+                            {
+                                let rt = cfg.runtime_dir.clone();
+                                let zp = preview.zip_path.clone();
+                                let tab = MOD_TAB.load(std::sync::atomic::Ordering::Relaxed);
+                                let cat: &'static str = crate::modlib::CATEGORIES.get(tab).copied().filter(|&c| c != "All").unwrap_or("Miscellaneous");
+                                *PENDING_ZIP_PREVIEW.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                                run_mod_job(move || crate::modlib::install_zip(&rt, &zp, cat, None));
+                            }
+                        });
+                    });
+                    if !preview.warnings.is_empty() {
+                        ui.label(RichText::new(preview.warnings.join(" ")).size(11.0).color(pal.peach));
+                    }
+                    ui.label(
+                        RichText::new(format!("Contents: {}", preview.rel_files.iter().take(6).cloned().collect::<Vec<_>>().join(", ")))
+                            .size(10.5)
+                            .color(pal.text_muted),
+                    );
+                });
+        }
         if let Some(msg) = JOB_RESULT.lock().unwrap_or_else(|e| e.into_inner()).take() {
             *toast_out = Some(msg);
         }

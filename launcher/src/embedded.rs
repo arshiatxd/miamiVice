@@ -85,6 +85,23 @@ pub fn install_fonts(ctx: &egui::Context) {
             .unwrap_or_default();
         defs.families.insert(FontFamily::Name("vc_script".into()), prop);
     }
+    // Load Windows system fallback fonts so Arabic, Persian, Turkish, Polish, and CJK glyphs render cleanly.
+    for (id, file) in [
+        ("win_tahoma", r"C:\Windows\Fonts\tahoma.ttf"),
+        ("win_segoe", r"C:\Windows\Fonts\segoeui.ttf"),
+        ("win_arial", r"C:\Windows\Fonts\arial.ttf"),
+        ("win_msyh", r"C:\Windows\Fonts\msyh.ttc"),
+    ] {
+        if let Ok(bytes) = std::fs::read(file) {
+            defs.font_data.insert(id.to_owned(), std::sync::Arc::new(FontData::from_owned(bytes)));
+            if let Some(prop) = defs.families.get_mut(&FontFamily::Proportional) {
+                prop.push(id.to_owned());
+            }
+            if let Some(mono) = defs.families.get_mut(&FontFamily::Monospace) {
+                mono.push(id.to_owned());
+            }
+        }
+    }
     #[cfg(has_embedded_play_font)]
     {
         defs.font_data.insert(

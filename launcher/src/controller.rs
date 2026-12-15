@@ -7,7 +7,7 @@ use egui::{
 };
 
 use crate::config::{BindContext, KeybindConfig, LauncherConfig};
-use crate::theme::{Palette, console_section_label, console_stepper_row, soft_btn};
+use crate::theme::{Palette, console_section_label, soft_btn};
 
 // --- Connected Device Detection ---
 /// Active detected or manually previewed controller hardware layout.
@@ -489,20 +489,16 @@ pub fn draw_controller_stage(
                 ui.set_min_width(left_w);
                 ui.set_max_width(left_w);
                 console_section_label(ui, pal, "Control Scheme");
-            let (d_scheme, _) = console_stepper_row(
-                ui,
-                pal,
-                true,
-                false,
-                "",
-                SCHEME_NAMES[cur_scheme],
-                cur_scheme,
-                SCHEME_NAMES.len(),
-            );
-            if d_scheme != 0 {
-                let next = (cur_scheme as i32 + d_scheme).rem_euclid(SCHEME_NAMES.len() as i32) as u8;
-                cfg.keybinds.control_scheme = next;
-            }
+                egui::ComboBox::from_id_salt("ctrl_scheme_combo")
+                    .width((left_w - 4.0).max(120.0))
+                    .selected_text(SCHEME_NAMES[cur_scheme])
+                    .show_ui(ui, |ui| {
+                        for (idx, lbl) in SCHEME_NAMES.iter().enumerate() {
+                            if ui.selectable_label(cur_scheme == idx, *lbl).clicked() {
+                                cfg.keybinds.control_scheme = idx as u8;
+                            }
+                        }
+                    });
 
             ui.add_space(10.0);
             console_section_label(ui, pal, "Device Layout");

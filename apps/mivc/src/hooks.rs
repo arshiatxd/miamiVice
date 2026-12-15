@@ -200,6 +200,36 @@ pub fn weather(blake3_hex: &str, base: usize) {
     mivc_hle::weather::install(w, base);
 }
 
+/// Skips the aiming and speed vignette darkening branches when `MIVC_AIM_VIGNETTE=0` or `off`.
+pub fn aim_vignette(blake3_hex: &str, base: usize) {
+    let disable = mivc_core::env("MIVC_AIM_VIGNETTE")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"));
+    if !disable {
+        return;
+    }
+    let Some(spec) = mivc_game::hooks::hooks(blake3_hex).and_then(|h| h.aim_vignette) else {
+        tracing::debug!("hook: aim vignette patch unavailable for this build");
+        return;
+    };
+    let mut patched_count = 0usize;
+    for (rva, guard) in spec.guards {
+        if guard.len() < 2 || guard[guard.len() - 2] != 0x75 {
+            continue;
+        }
+        let mut patched = guard.to_vec();
+        patched[guard.len() - 2] = 0xEB;
+        // SAFETY: table matches this exact image hash and no title code runs yet.
+        match unsafe { mivc_loader::patch(base + rva, guard, &patched) } {
+            Ok(()) => patched_count += 1,
+            Err(e) => tracing::warn!("hook: aim vignette at title+{rva:#x} not patched: {e}"),
+        }
+    }
+    if patched_count == spec.guards.len() {
+        tracing::info!("hook: aim & speed vignette disabled via MIVC_AIM_VIGNETTE=0");
+    }
+}
+
 /// Points the early return of the title's audio mix, taken when it has no
 /// output stream, at the function's own exit that gives the stream
 pub fn audio_mix_unlock(blake3_hex: &str, base: usize) {

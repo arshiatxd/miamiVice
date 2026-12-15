@@ -90,6 +90,23 @@ pub(super) mod title_presets {
     }
 }
 
+/// DualSense adaptive trigger scale from `MIVC_DS_TRIGGER_STRENGTH` (`strong`, `medium`, `weak`, `off`).
+fn trigger_strength_scale() -> f32 {
+    static SCALE: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| {
+        match mivc_core::env("MIVC_DS_TRIGGER_STRENGTH")
+            .ok()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("off" | "0" | "none") => 0.0,
+            Some("weak" | "low") => 0.40,
+            Some("medium" | "med") => 0.70,
+            _ => 1.0,
+        }
+    });
+    *SCALE
+}
+
 /// `MIVC_DS_TRIGGERS=1`: forward the title's DualSense effects & trigger rumble.
 /// `MIVC_DS_TRIGGERS=2`: fixed strong feedback test on both triggers.
 /// `MIVC_DS_TRIGGERS=3`: the title's PlayStation preset demo (left = brake curve, right = rifle break).
@@ -98,7 +115,7 @@ pub(super) fn enabled() -> bool {
         matches!(
             mivc_core::env("MIVC_DS_TRIGGERS").as_deref(),
             Ok("1" | "2" | "3")
-        )
+        ) && trigger_strength_scale() > 0.0
     });
     *ENABLED
 }
@@ -114,18 +131,47 @@ fn trigger_mode_override() -> Option<&'static str> {
     *MODE
 }
 
+fn lightbar_brightness() -> u8 {
+    static BRIGHTNESS: std::sync::LazyLock<u8> = std::sync::LazyLock::new(|| {
+        mivc_core::env("MIVC_DS_LIGHTBAR_BRIGHTNESS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u8>().ok())
+            .map(|v| v.min(100))
+            .unwrap_or(100)
+    });
+    *BRIGHTNESS
+}
+
+fn scale_lightbar_color(rgb: [u8; 3], brightness: u8) -> [u8; 3] {
+    let b = u16::from(brightness.min(100));
+    [
+        ((u16::from(rgb[0]) * b + 50) / 100) as u8,
+        ((u16::from(rgb[1]) * b + 50) / 100) as u8,
+        ((u16::from(rgb[2]) * b + 50) / 100) as u8,
+    ]
+}
+
 /// Optional DualSense lightbar override via `MIVC_DS_LIGHTBAR`
-/// (`#RRGGBB`, `RRGGBB`, `red`, `amber`, `magenta`, `white`).
+/// (`#RRGGBB`, `RRGGBB`, `R,G,B`, `off`, `blue`, `red`, `amber`, `magenta`, `white`, `dynamic`).
 pub(super) fn configured_lightbar() -> Option<[u8; 3]> {
     static LIGHTBAR: std::sync::LazyLock<Option<[u8; 3]>> = std::sync::LazyLock::new(|| {
         let raw = mivc_core::env("MIVC_DS_LIGHTBAR").ok()?;
-        parse_lightbar_color(&raw)
+        parse_lightbar_color(&raw).map(|rgb| scale_lightbar_color(rgb, lightbar_brightness()))
     });
     *LIGHTBAR
 }
 
 fn parse_lightbar_color(raw: &str) -> Option<[u8; 3]> {
     let s = raw.trim();
+    if s.eq_ignore_ascii_case("dynamic") || s.eq_ignore_ascii_case("auto") {
+        return None;
+    }
+    if s.eq_ignore_ascii_case("off") || s.eq_ignore_ascii_case("black") {
+        return Some([0, 0, 0]);
+    }
+    if s.eq_ignore_ascii_case("blue") {
+        return Some([0x00, 0x70, 0xFF]);
+    }
     if s.eq_ignore_ascii_case("red") {
         return Some(title_presets::LIGHTBAR_RED);
     }
@@ -137,6 +183,12 @@ fn parse_lightbar_color(raw: &str) -> Option<[u8; 3]> {
     }
     if s.eq_ignore_ascii_case("white") {
         return Some(title_presets::LIGHTBAR_WHITE);
+    }
+    if let Some((r_s, rest)) = s.split_once(',')
+        && let Some((g_s, b_s)) = rest.split_once(',')
+        && let (Ok(r), Ok(g), Ok(b)) = (r_s.trim().parse::<u8>(), g_s.trim().parse::<u8>(), b_s.trim().parse::<u8>())
+    {
+        return Some([r, g, b]);
     }
     let hex = s.strip_prefix('#').unwrap_or(s);
     if hex.len() != 6 {
@@ -312,12 +364,13 @@ pub(super) fn resolve_trigger_transition(sent: Triggers, wanted: Triggers) -> Tr
 
 /// The title's trigger levels from `SetRumble` (`params[2]`, `params[3]`).
 pub(super) fn set_levels(left: f32, right: f32) {
+    let scale = trigger_strength_scale();
     let mut levels = LEVELS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     *levels = Triggers {
-        left: vibration(left),
-        right: vibration(right),
+        left: vibration(left * scale),
+        right: vibration(right * scale),
     };
 }
 
@@ -361,7 +414,7 @@ fn trigger_mode(ty: i32) -> u8 {
 fn effect(ty: i32, params: [f32; 3]) -> Trigger {
     let start = params[0];
     let end = if params[1] > 0.0 { params[1] } else { 1.0 };
-    let strength = params[2];
+    let strength = params[2] * trigger_strength_scale();
     match trigger_mode(ty) {
         0 | 0x12 => [0u8; 11],
         0x05 => effect_off(),
@@ -1865,6 +1918,16 @@ mod tests {
         };
         let released = resolve_trigger_transition(active, Triggers::default());
         assert_eq!(released.right, effect_off());
+    }
+
+    #[test]
+    fn lightbar_parser_and_brightness_scaling_work() {
+        assert_eq!(parse_lightbar_color("off"), Some([0, 0, 0]));
+        assert_eq!(parse_lightbar_color("blue"), Some([0x00, 0x70, 0xFF]));
+        assert_eq!(parse_lightbar_color("dynamic"), None);
+        assert_eq!(parse_lightbar_color("10, 20, 30"), Some([10, 20, 30]));
+        assert_eq!(scale_lightbar_color([200, 100, 50], 50), [100, 50, 25]);
+        assert_eq!(scale_lightbar_color([200, 100, 50], 0), [0, 0, 0]);
     }
 
     #[cfg(windows)]

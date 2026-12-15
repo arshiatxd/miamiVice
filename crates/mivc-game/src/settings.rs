@@ -247,6 +247,8 @@ pub const SETTINGS: &[Setting] = &[
             c("zh-TW", 6.0),
             c("es", 7.0),
             c("pt-BR", 8.0),
+            c("fa", 9.0),
+            c("ar", 10.0),
         ],
         when: When::Now,
         env: Some("MIVC_LANGUAGE"),

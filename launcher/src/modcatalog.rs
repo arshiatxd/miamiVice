@@ -39,11 +39,11 @@ pub const CATALOG: &[CatalogMod] = &[
         name: "ScriptHook VI",
         author: "modpapi",
         license: "GPL-3.0",
-        version: "0.1.0",
+        version: "0.8.1",
         page: "https://github.com/modpapi/scripthook-vi",
-        about: "Script hook and native SDK for .asi script mods, started by the runtime. Includes its sample trainer (F4). Its plugins go in scripthook\\shvi\\plugins.",
-        url: Some("https://github.com/modpapi/scripthook-vi/releases/download/v0.1.0/scripthook-vi-0.1.0-runner.zip"),
-        sha256: "a4b0d80f3358ce38572110cadbc290707c349d482645962357a73bb38b0173c5",
+        about: "Script hook and native SDK for .asi script mods, started by the runtime. Required for native 2-PC UDP Co-op (mivc_coop.asi). Its plugins go in scripthook\\shvi\\plugins.",
+        url: Some("https://github.com/modpapi/scripthook-vi/releases/download/v0.8.1/scripthook-vi-0.8.1-runner.zip"),
+        sha256: "c2517101ee034bdf8839f23b0d39285d47fbc84b1d3cf08f58463f67f26f2e02",
         takes: &[("runner/shvi/", "scripthook/shvi/"), ("LICENSE.txt", "scripthook/LICENSE.txt")],
         keep: &[],
         switch: &["scripthook/shvi/ScriptHookVI.dll"],
@@ -321,6 +321,33 @@ fn quiet(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+// --- ScriptHook VI Full Native Table Post-Install ---
+
+const SHVI_FULL_NATIVES_URL: &str =
+    "https://raw.githubusercontent.com/modpapi/scripthook-vi/main/nativedb/db/1794606036/native_table_full.json";
+
+/// Downloads the full 6,827-native table when the v0.8.1 runner zip only unpacked the minimal 43-native stub.
+fn upgrade_scripthook_natives(runtime_dir: &str) {
+    let dest = Path::new(runtime_dir).join("scripthook").join("shvi").join("natives").join("1794606036.json");
+    if dest.metadata().is_ok_and(|m| m.len() >= 100_000) {
+        return;
+    }
+    if let Some(dir) = dest.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = dest.with_extension("json.tmp");
+    let ok = quiet(Command::new("curl.exe").args([
+        "-sSL", "--proto", "=https", "--proto-redir", "=https", "--fail", "--max-time", "120", "-o",
+    ]).arg(&tmp).arg(SHVI_FULL_NATIVES_URL))
+        .status()
+        .is_ok_and(|s| s.success());
+    if ok && tmp.metadata().is_ok_and(|m| m.len() >= 100_000) {
+        let _ = std::fs::rename(&tmp, &dest);
+    } else {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
 /// Downloads the pinned release, checks its SHA-256, scans it and unpacks it beside the runtime.
 pub fn install(runtime_dir: &str, m: &CatalogMod) -> Result<String, String> {
     let url = m.url.ok_or_else(|| format!("{} has no direct download: get it from its page.", m.name))?;
@@ -359,6 +386,8 @@ pub fn install(runtime_dir: &str, m: &CatalogMod) -> Result<String, String> {
         }
         if m.id == "kerosene" {
             let _ = apply_kerosene_keys(runtime_dir);
+        } else if m.id == "scripthook" {
+            upgrade_scripthook_natives(runtime_dir);
         }
         Ok(format!("{} {} installed. SHA-256 {}... {scan}.", m.name, m.version, &m.sha256[..12]))
     })();

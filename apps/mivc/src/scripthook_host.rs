@@ -38,7 +38,21 @@ fn paths(game: &Path, root: &Path) -> Result<(PathBuf, PathBuf), String> {
 }
 
 fn enabled() -> bool {
-    mivc_core::env("MIVC_SCRIPTHOOK").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"))
+    if let Ok(v) = mivc_core::env("MIVC_SCRIPTHOOK") {
+        let t = v.trim();
+        if matches!(t, "0" | "off" | "false") {
+            return false;
+        }
+        if matches!(t, "1" | "on" | "true") {
+            return true;
+        }
+    }
+    let coop_wanted = mivc_core::env("MIVC_COOP_MODE")
+        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "host" | "join" | "client"));
+    let exe = std::env::current_exe().ok();
+    let coop_asi_present = root(exe.as_deref())
+        .is_some_and(|r| r.join("shvi").join("plugins").join("mivc_coop.asi").is_file());
+    coop_wanted || coop_asi_present
 }
 
 #[cfg(windows)]

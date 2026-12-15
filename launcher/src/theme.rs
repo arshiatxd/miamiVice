@@ -10,7 +10,7 @@ use crate::config::{
 };
 use crate::descriptions::SettingDoc;
 use crate::gpu::{GpuTier, HardwareInfo};
-use crate::icons::{paint_cancel_circle_icon, paint_pause_circle_icon};
+use crate::icons::{paint_cancel_circle_icon, paint_pause_circle_icon, paint_revert_icon};
 
 // --- Color Palette ---
 /// Defines Dark and Light Vice City color tokens for panels and console controls.
@@ -106,24 +106,39 @@ pub fn apply_vice_theme(ctx: &egui::Context, pal: &Palette) {
 
     let round = CornerRadius::same(6);
     style.visuals.widgets.noninteractive.bg_fill = pal.card;
+    style.visuals.widgets.noninteractive.weak_bg_fill = pal.card;
     style.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, pal.text);
     style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, pal.border.gamma_multiply(0.5));
     style.visuals.widgets.noninteractive.corner_radius = round;
 
     style.visuals.widgets.inactive.bg_fill = pal.card_alt;
+    style.visuals.widgets.inactive.weak_bg_fill = pal.card_alt;
     style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal.border.gamma_multiply(0.75));
     style.visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, pal.text);
     style.visuals.widgets.inactive.corner_radius = round;
 
-    style.visuals.widgets.hovered.bg_fill = pal.card_alt;
+    let hov_fill = if pal.dark {
+        pal.pink_deep.gamma_multiply(0.58)
+    } else {
+        pal.pink.gamma_multiply(0.20)
+    };
+    style.visuals.widgets.hovered.bg_fill = hov_fill;
+    style.visuals.widgets.hovered.weak_bg_fill = hov_fill;
     style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.5_f32, pal.pink);
-    style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, pal.text);
+    style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, if pal.dark { Color32::WHITE } else { pal.text });
     style.visuals.widgets.hovered.corner_radius = round;
 
     style.visuals.widgets.active.bg_fill = pal.magenta;
+    style.visuals.widgets.active.weak_bg_fill = pal.magenta;
     style.visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, pal.peach);
     style.visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
     style.visuals.widgets.active.corner_radius = round;
+
+    style.visuals.widgets.open.bg_fill = if pal.dark { pal.magenta } else { pal.pink_deep };
+    style.visuals.widgets.open.weak_bg_fill = style.visuals.widgets.open.bg_fill;
+    style.visuals.widgets.open.bg_stroke = Stroke::new(1.5_f32, pal.cyan);
+    style.visuals.widgets.open.fg_stroke = Stroke::new(1.2_f32, Color32::WHITE);
+    style.visuals.widgets.open.corner_radius = round;
 
     style.visuals.selection.bg_fill = pal.pink_deep.gamma_multiply(if pal.dark { 0.85 } else { 0.28 });
     style.visuals.selection.stroke = Stroke::new(1.2_f32, pal.pink);
@@ -317,6 +332,43 @@ pub fn console_subtabs(ui: &mut Ui, pal: &Palette, tabs: &[&str], active: &mut u
     });
 }
 
+/// Renders subtabs on the left and right-aligned action buttons, wrapping actions to a clean second row when space is tight so they never overlap tabs.
+pub fn console_subtabs_with_actions(
+    ui: &mut Ui,
+    pal: &Palette,
+    tabs: &[&str],
+    active: &mut usize,
+    actions_est_w: f32,
+    add_actions: impl FnOnce(&mut Ui),
+) {
+    let tab_font = FontId::proportional(11.5);
+    let tabs_w: f32 = tabs
+        .iter()
+        .map(|t| {
+            let tw = ui.fonts(|f| f.layout_no_wrap((*t).to_owned(), tab_font.clone(), pal.text).size().x);
+            (tw + 24.0).max(82.0)
+        })
+        .sum::<f32>()
+        + (tabs.len().saturating_sub(1) as f32) * 6.0;
+
+    if ui.available_width() >= tabs_w + actions_est_w + 18.0 {
+        ui.horizontal(|ui| {
+            console_subtabs(ui, pal, tabs, active);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                add_actions(ui);
+            });
+        });
+    } else {
+        console_subtabs(ui, pal, tabs, active);
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                add_actions(ui);
+            });
+        });
+    }
+}
+
 /// Draws an uppercase console section heading inside a settings column.
 pub fn console_section_label(ui: &mut Ui, pal: &Palette, title: &str) {
     ui.add_space(10.0);
@@ -507,6 +559,289 @@ pub fn console_toggle_row(
     label: &str,
     value: &mut bool,
 ) -> (bool, bool) {
+    let (changed, focus, _) = console_toggle_row_ex(ui, pal, selected, locked, label, value, false);
+    (changed, focus)
+}
+
+/// Renders a flat pink bar slider row matching the console reference UI.
+pub fn console_slider_row(
+    ui: &mut Ui,
+    pal: &Palette,
+    selected: bool,
+    locked: bool,
+    label: &str,
+    value: &mut f32,
+    range: RangeInclusive<f32>,
+    display: &str,
+) -> (bool, bool) {
+    let (changed, focus, _) = console_slider_row_ex(ui, pal, selected, locked, label, value, range, display, false);
+    (changed, focus)
+}
+
+/// Renders a subtle circular `↺` revert button beside modified settings.
+pub fn revert_icon_btn(ui: &mut Ui, pal: &Palette, tooltip: &str) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
+    let bg = if resp.hovered() {
+        pal.peach.gamma_multiply(0.24)
+    } else {
+        pal.peach.gamma_multiply(0.10)
+    };
+    let fg = if resp.hovered() { Color32::WHITE } else { pal.peach };
+    ui.painter().circle_filled(rect.center(), 9.0, bg);
+    paint_revert_icon(ui.painter(), rect.center(), 5.0, fg);
+    resp.on_hover_text(tooltip).clicked()
+}
+
+/// Renders a horizontal segmented pill switch row (2-4 options, per-option text fitting so pills never clip or overlap).
+/// Returns `(changed, focused, revert_clicked)`.
+pub fn console_segmented_row(
+    ui: &mut Ui,
+    pal: &Palette,
+    selected: bool,
+    locked: bool,
+    label: &str,
+    options: &[&str],
+    active_idx: &mut usize,
+    dirty: bool,
+) -> (bool, bool, bool) {
+    let w = ui.available_width();
+    let (rect, row_resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
+    let (lbl_col, val_col) = paint_console_row_bg(ui, pal, rect, selected, row_resp.hovered());
+    let draw_lbl = if locked { lbl_col.gamma_multiply(0.55) } else { lbl_col };
+
+    let rev_space = if dirty { 26.0 } else { 0.0 };
+    let mut revert_clicked = false;
+    if dirty {
+        let rev_rect = Rect::from_center_size(Pos2::new(rect.right() - 15.0, rect.center().y), Vec2::splat(20.0));
+        let rev_resp = ui.interact(rev_rect, ui.id().with((label, "seg_rev")), Sense::click());
+        let bg = if rev_resp.hovered() { pal.peach.gamma_multiply(0.26) } else { pal.peach.gamma_multiply(0.12) };
+        ui.painter().circle_filled(rev_rect.center(), 9.0, bg);
+        paint_revert_icon(ui.painter(), rev_rect.center(), 4.8, pal.peach);
+        if rev_resp.on_hover_text("Revert to saved value").clicked() {
+            revert_clicked = true;
+        }
+    }
+
+    // Measure label & per-option text so pills never clip or collide even with longer labels ("On + Boost", "On-Screen Button Prompts").
+    let lbl_font = FontId::proportional(13.0);
+    let raw_lbl_w = if label.is_empty() {
+        0.0
+    } else {
+        ui.fonts(|f| f.layout_no_wrap(label.to_owned(), lbl_font.clone(), draw_lbl).size().x)
+    };
+    let n = options.len().max(1);
+    let gap = 3.0_f32;
+    let min_lbl_gap = if label.is_empty() { 0.0 } else { 14.0 };
+    let avail_after_lbl = (rect.width() - 20.0 - rev_space - raw_lbl_w - min_lbl_gap).max(120.0);
+    let max_ctrl_w = avail_after_lbl.max(rect.width() * 0.56).min((rect.width() - 20.0 - rev_space).max(120.0));
+
+    let candidates: [(f32, f32); 5] = [(11.5, 16.0), (11.0, 14.0), (10.5, 11.0), (9.8, 8.0), (9.2, 6.0)];
+    let mut chosen_font = FontId::proportional(9.2);
+    let mut widths: Vec<f32> = Vec::with_capacity(n);
+    for (fsize, pad_x) in candidates {
+        let font = FontId::proportional(fsize);
+        let cur_w: Vec<f32> = options
+            .iter()
+            .map(|opt| {
+                let tw = ui.fonts(|f| f.layout_no_wrap((*opt).to_owned(), font.clone(), val_col).size().x);
+                (tw + pad_x).max(34.0)
+            })
+            .collect();
+        let total = cur_w.iter().sum::<f32>() + (n.saturating_sub(1) as f32) * gap;
+        chosen_font = font;
+        widths = cur_w;
+        if total <= max_ctrl_w {
+            break;
+        }
+    }
+    let total_sum: f32 = widths.iter().sum::<f32>() + (n.saturating_sub(1) as f32) * gap;
+    if total_sum > max_ctrl_w && max_ctrl_w > 40.0 {
+        let content_sum: f32 = widths.iter().sum::<f32>().max(1.0);
+        let target_content = (max_ctrl_w - (n.saturating_sub(1) as f32) * gap).max(40.0);
+        let scale = target_content / content_sum;
+        for w_item in &mut widths {
+            *w_item *= scale;
+        }
+    }
+    let final_w = widths.iter().sum::<f32>() + (n.saturating_sub(1) as f32) * gap;
+    let group_right = rect.right() - 10.0 - rev_space;
+    let group_rect = Rect::from_min_max(
+        Pos2::new(group_right - final_w, rect.center().y - 12.0),
+        Pos2::new(group_right, rect.center().y + 12.0),
+    );
+
+    if !label.is_empty() {
+        let max_lbl_space = (group_rect.left() - (rect.left() + 10.0) - 10.0).max(40.0);
+        let actual_lbl_font = if raw_lbl_w > max_lbl_space {
+            let shrunk = (13.0 * (max_lbl_space / raw_lbl_w.max(1.0))).clamp(10.5, 13.0);
+            FontId::proportional(shrunk)
+        } else {
+            lbl_font
+        };
+        ui.painter().text(
+            Pos2::new(rect.left() + 10.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            actual_lbl_font,
+            draw_lbl,
+        );
+    }
+
+    ui.painter().rect_filled(
+        group_rect.expand2(Vec2::new(3.0, 2.0)),
+        CornerRadius::same(7),
+        if pal.dark {
+            Color32::from_rgba_unmultiplied(18, 8, 34, 175)
+        } else {
+            Color32::from_rgb(236, 224, 232)
+        },
+    );
+
+    let mut changed = false;
+    let mut any_hovered = false;
+    let mut cur_x = group_rect.left();
+    for (idx, opt) in options.iter().enumerate() {
+        let sw = widths[idx];
+        let seg_r = Rect::from_min_max(
+            Pos2::new(cur_x, group_rect.top() + 1.0),
+            Pos2::new(cur_x + sw, group_rect.bottom() - 1.0),
+        );
+        cur_x += sw + gap;
+        let seg_resp = ui.interact(seg_r, ui.id().with((label, "seg", idx)), Sense::click());
+        any_hovered |= seg_resp.hovered();
+        let is_on = *active_idx == idx;
+        if is_on {
+            let fill = if locked {
+                pal.border.gamma_multiply(0.55)
+            } else if pal.dark {
+                pal.magenta
+            } else {
+                pal.pink_deep
+            };
+            ui.painter().rect_filled(seg_r, CornerRadius::same(5), fill);
+        } else if seg_resp.hovered() && !locked {
+            ui.painter().rect_filled(
+                seg_r,
+                CornerRadius::same(5),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 24),
+            );
+        }
+        let txt_col = if is_on {
+            Color32::WHITE
+        } else if locked {
+            val_col.gamma_multiply(0.55)
+        } else {
+            val_col
+        };
+        ui.painter().text(
+            seg_r.center(),
+            egui::Align2::CENTER_CENTER,
+            *opt,
+            chosen_font.clone(),
+            txt_col,
+        );
+        if !locked && seg_resp.clicked() && *active_idx != idx {
+            *active_idx = idx;
+            changed = true;
+        }
+    }
+
+    let focus = row_resp.hovered() || row_resp.clicked() || any_hovered;
+    (changed, focus, revert_clicked)
+}
+
+/// Renders a styled ComboBox dropdown setting row (zero `< >` arrows or `N / M`).
+/// Always keeps dropdown text bright and readable even when row is highlighted or menu is open.
+pub fn console_select_row(
+    ui: &mut Ui,
+    pal: &Palette,
+    selected: bool,
+    locked: bool,
+    id_salt: &str,
+    label: &str,
+    options: &[&str],
+    active_idx: &mut usize,
+    dirty: bool,
+) -> (bool, bool, bool) {
+    let w = ui.available_width();
+    let (rect, row_resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
+    let (lbl_col, _val_col) = paint_console_row_bg(ui, pal, rect, selected, row_resp.hovered());
+    let draw_lbl = if locked { lbl_col.gamma_multiply(0.55) } else { lbl_col };
+
+    ui.painter().text(
+        Pos2::new(rect.left() + 10.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(13.0),
+        draw_lbl,
+    );
+
+    let rev_space = if dirty { 26.0 } else { 0.0 };
+    let mut revert_clicked = false;
+    if dirty {
+        let rev_rect = Rect::from_center_size(Pos2::new(rect.right() - 15.0, rect.center().y), Vec2::splat(20.0));
+        let rev_resp = ui.interact(rev_rect, ui.id().with((id_salt, "sel_rev")), Sense::click());
+        let bg = if rev_resp.hovered() { pal.peach.gamma_multiply(0.26) } else { pal.peach.gamma_multiply(0.12) };
+        ui.painter().circle_filled(rev_rect.center(), 9.0, bg);
+        paint_revert_icon(ui.painter(), rev_rect.center(), 4.8, pal.peach);
+        if rev_resp.on_hover_text("Revert to saved value").clicked() {
+            revert_clicked = true;
+        }
+    }
+
+    let box_w = 196.0_f32.min((rect.width() * 0.48).max(120.0));
+    let combo_rect = Rect::from_min_max(
+        Pos2::new(rect.right() - 10.0 - rev_space - box_w, rect.center().y - 12.0),
+        Pos2::new(rect.right() - 10.0 - rev_space, rect.center().y + 12.0),
+    );
+    let current = options.get(*active_idx).copied().unwrap_or("-");
+    let mut changed = false;
+    let mut focused = row_resp.hovered() || row_resp.clicked();
+    let combo_txt = if locked {
+        pal.text_muted.gamma_multiply(0.55)
+    } else if pal.dark {
+        Color32::WHITE
+    } else {
+        pal.text
+    };
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(combo_rect));
+    child.add_enabled_ui(!locked, |ui| {
+        let resp = egui::ComboBox::from_id_salt(("sel", id_salt))
+            .width(box_w)
+            .selected_text(RichText::new(current).size(12.0).color(combo_txt))
+            .show_ui(ui, |ui| {
+                for (i, opt) in options.iter().enumerate() {
+                    let is_cur = *active_idx == i;
+                    let item_col = if is_cur {
+                        Color32::WHITE
+                    } else if pal.dark {
+                        pal.text
+                    } else {
+                        pal.text
+                    };
+                    if ui.selectable_label(is_cur, RichText::new(*opt).size(12.0).color(item_col)).clicked() && !is_cur {
+                        *active_idx = i;
+                        changed = true;
+                    }
+                }
+            })
+            .response;
+        focused |= resp.hovered() || resp.has_focus();
+    });
+
+    (changed, focused, revert_clicked)
+}
+
+/// Toggle row supporting dirty indicator + inline revert button; returns `(changed, focused, revert_clicked)`.
+pub fn console_toggle_row_ex(
+    ui: &mut Ui,
+    pal: &Palette,
+    selected: bool,
+    locked: bool,
+    label: &str,
+    value: &mut bool,
+    dirty: bool,
+) -> (bool, bool, bool) {
     let w = ui.available_width();
     let (rect, row_resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
     let (lbl_col, val_col) = paint_console_row_bg(ui, pal, rect, selected, row_resp.hovered());
@@ -520,7 +855,20 @@ pub fn console_toggle_row(
         draw_lbl,
     );
 
-    let pill_rect = Rect::from_center_size(Pos2::new(rect.right() - 28.0, rect.center().y), Vec2::new(38.0, 19.0));
+    let rev_space = if dirty { 26.0 } else { 0.0 };
+    let mut revert_clicked = false;
+    if dirty {
+        let rev_rect = Rect::from_center_size(Pos2::new(rect.right() - 15.0, rect.center().y), Vec2::splat(20.0));
+        let rev_resp = ui.interact(rev_rect, ui.id().with((label, "tgl_rev")), Sense::click());
+        let bg = if rev_resp.hovered() { pal.peach.gamma_multiply(0.26) } else { pal.peach.gamma_multiply(0.12) };
+        ui.painter().circle_filled(rev_rect.center(), 9.0, bg);
+        paint_revert_icon(ui.painter(), rev_rect.center(), 4.8, pal.peach);
+        if rev_resp.on_hover_text("Revert to saved value").clicked() {
+            revert_clicked = true;
+        }
+    }
+
+    let pill_rect = Rect::from_center_size(Pos2::new(rect.right() - 28.0 - rev_space, rect.center().y), Vec2::new(38.0, 19.0));
     let pill_resp = ui.interact(pill_rect, ui.id().with((label, "tgl")), Sense::click());
 
     let mut changed = false;
@@ -556,11 +904,11 @@ pub fn console_toggle_row(
     ui.painter().circle_filled(Pos2::new(knob_x, pill_rect.center().y), 6.2, Color32::WHITE);
 
     let focus = row_resp.hovered() || row_resp.clicked() || pill_resp.hovered();
-    (changed, focus)
+    (changed, focus, revert_clicked)
 }
 
-/// Renders a flat pink bar slider row matching the console reference UI.
-pub fn console_slider_row(
+/// Slider row supporting dirty indicator + inline revert button; returns `(changed, focused, revert_clicked)`.
+pub fn console_slider_row_ex(
     ui: &mut Ui,
     pal: &Palette,
     selected: bool,
@@ -569,7 +917,8 @@ pub fn console_slider_row(
     value: &mut f32,
     range: RangeInclusive<f32>,
     display: &str,
-) -> (bool, bool) {
+    dirty: bool,
+) -> (bool, bool, bool) {
     let w = ui.available_width();
     let (rect, row_resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
     let (lbl_col, val_col) = paint_console_row_bg(ui, pal, rect, selected, row_resp.hovered());
@@ -583,8 +932,21 @@ pub fn console_slider_row(
         draw_lbl,
     );
 
+    let rev_space = if dirty { 26.0 } else { 0.0 };
+    let mut revert_clicked = false;
+    if dirty {
+        let rev_rect = Rect::from_center_size(Pos2::new(rect.right() - 15.0, rect.center().y), Vec2::splat(20.0));
+        let rev_resp = ui.interact(rev_rect, ui.id().with((label, "sld_rev")), Sense::click());
+        let bg = if rev_resp.hovered() { pal.peach.gamma_multiply(0.26) } else { pal.peach.gamma_multiply(0.12) };
+        ui.painter().circle_filled(rev_rect.center(), 9.0, bg);
+        paint_revert_icon(ui.painter(), rev_rect.center(), 4.8, pal.peach);
+        if rev_resp.on_hover_text("Revert to saved value").clicked() {
+            revert_clicked = true;
+        }
+    }
+
     ui.painter().text(
-        Pos2::new(rect.right() - 10.0, rect.center().y),
+        Pos2::new(rect.right() - 10.0 - rev_space, rect.center().y),
         egui::Align2::RIGHT_CENTER,
         display,
         FontId::proportional(12.5),
@@ -592,7 +954,10 @@ pub fn console_slider_row(
     );
 
     let bar_w = 134.0;
-    let bar_rect = Rect::from_center_size(Pos2::new(rect.right() - 78.0 - bar_w * 0.5, rect.center().y), Vec2::new(bar_w, 10.0));
+    let bar_rect = Rect::from_center_size(
+        Pos2::new(rect.right() - 78.0 - rev_space - bar_w * 0.5, rect.center().y),
+        Vec2::new(bar_w, 10.0),
+    );
     let bar_resp = ui.interact(bar_rect.expand(4.0), ui.id().with((label, "sld")), Sense::click_and_drag());
 
     let min_v = *range.start();
@@ -636,7 +1001,200 @@ pub fn console_slider_row(
     );
 
     let focus = row_resp.hovered() || row_resp.clicked() || bar_resp.hovered() || bar_resp.dragged();
-    (changed, focus)
+    (changed, focus, revert_clicked)
+}
+
+fn hsv_to_rgb(h_deg: f32, sat: f32, val: f32) -> [u8; 3] {
+    let h = h_deg.rem_euclid(360.0) / 60.0;
+    let c = val * sat;
+    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+    let (r1, g1, b1) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = val - c;
+    [
+        ((r1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((g1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((b1 + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+    ]
+}
+
+fn rgb_to_hs(rgb: [u8; 3]) -> (f32, f32) {
+    let r = rgb[0] as f32 / 255.0;
+    let g = rgb[1] as f32 / 255.0;
+    let b = rgb[2] as f32 / 255.0;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    let mut hue = 0.0_f32;
+    if d > 1e-5 {
+        hue = if (max - r).abs() < 1e-5 {
+            ((g - b) / d) + if g < b { 6.0 } else { 0.0 }
+        } else if (max - g).abs() < 1e-5 {
+            ((b - r) / d) + 2.0
+        } else {
+            ((r - g) / d) + 4.0
+        };
+        hue *= 60.0;
+    }
+    let sat = if max <= 1e-5 { 0.0 } else { d / max };
+    (hue, sat)
+}
+
+/// Interactive PlayStation LED color wheel, preset swatches, preview box, and brightness/sensitivity slider (modeled on Drift-Lift).
+pub fn draw_rgb_wheel(
+    ui: &mut Ui,
+    pal: &Palette,
+    rgb: &mut [u8; 3],
+    brightness: &mut u8,
+    enabled: bool,
+) -> bool {
+    let mut changed = false;
+    let dim = 148usize;
+    let tex_id = ui.make_persistent_id("ps_rgb_wheel_tex");
+    let tex: egui::TextureHandle = if let Some(t) = ui.ctx().memory(|m| m.data.get_temp::<egui::TextureHandle>(tex_id)) {
+        t
+    } else {
+        let mut pixels = vec![Color32::TRANSPARENT; dim * dim];
+        let center = dim as f32 * 0.5;
+        let rad = center - 2.0;
+        for y in 0..dim {
+            for x in 0..dim {
+                let dx = x as f32 + 0.5 - center;
+                let dy = y as f32 + 0.5 - center;
+                let dist = (dx * dx + dy * dy).sqrt();
+                if dist <= rad {
+                    let sat = (dist / rad).clamp(0.0, 1.0);
+                    let deg = dy.atan2(dx).to_degrees();
+                    let c = hsv_to_rgb(deg, sat, 1.0);
+                    let alpha = ((rad - dist).clamp(0.0, 1.5) / 1.5 * 255.0).round() as u8;
+                    pixels[y * dim + x] = Color32::from_rgba_unmultiplied(
+                        c[0],
+                        c[1],
+                        c[2],
+                        if dist <= rad - 1.5 { 255 } else { alpha },
+                    );
+                }
+            }
+        }
+        let img = egui::ColorImage { size: [dim, dim], pixels };
+        let t = ui.ctx().load_texture("mivc_ps_rgb_wheel", img, egui::TextureOptions::LINEAR);
+        ui.ctx().memory_mut(|m| m.data.insert_temp(tex_id, t.clone()));
+        t
+    };
+
+    ui.horizontal(|ui| {
+        let (wheel_rect, wheel_resp) = ui.allocate_exact_size(Vec2::splat(dim as f32), Sense::click_and_drag());
+        let tint = if enabled { Color32::WHITE } else { Color32::from_rgba_unmultiplied(255, 255, 255, 90) };
+        ui.painter().image(
+            tex.id(),
+            wheel_rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            tint,
+        );
+        let center = wheel_rect.center();
+        let max_r = dim as f32 * 0.5 - 6.0;
+        ui.painter().circle_stroke(center, max_r + 3.0, Stroke::new(1.2_f32, pal.border.gamma_multiply(0.75)));
+
+        if enabled
+            && (wheel_resp.dragged() || wheel_resp.clicked())
+            && let Some(ptr) = wheel_resp.interact_pointer_pos()
+        {
+            let mut dx = ptr.x - center.x;
+            let mut dy = ptr.y - center.y;
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist > max_r && dist > 0.0 {
+                dx = (dx / dist) * max_r;
+                dy = (dy / dist) * max_r;
+            }
+            let sat = ((dx * dx + dy * dy).sqrt() / max_r).clamp(0.0, 1.0);
+            let deg = dy.atan2(dx).to_degrees();
+            *rgb = hsv_to_rgb(deg, sat, 1.0);
+            changed = true;
+        }
+
+        let (hue, sat) = rgb_to_hs(*rgb);
+        let rad = hue.to_radians();
+        let thumb_pos = Pos2::new(center.x + rad.cos() * sat * max_r, center.y + rad.sin() * sat * max_r);
+        ui.painter().circle_filled(thumb_pos, 6.5, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+        ui.painter().circle_stroke(thumb_pos, 7.0, Stroke::new(2.0_f32, Color32::WHITE));
+
+        ui.add_space(12.0);
+        ui.vertical(|ui| {
+            let b_factor = *brightness as f32 / 100.0;
+            let out_rgb = [
+                (rgb[0] as f32 * b_factor).round() as u8,
+                (rgb[1] as f32 * b_factor).round() as u8,
+                (rgb[2] as f32 * b_factor).round() as u8,
+            ];
+            let preview_col = Color32::from_rgb(out_rgb[0], out_rgb[1], out_rgb[2]);
+            ui.horizontal(|ui| {
+                let (sw_r, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
+                ui.painter().rect_filled(sw_r, CornerRadius::same(5), preview_col);
+                ui.painter().rect_stroke(sw_r, CornerRadius::same(5), Stroke::new(1.5_f32, pal.border), egui::StrokeKind::Inside);
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("LED Output").size(11.0).color(pal.text_muted));
+                    ui.label(
+                        RichText::new(format!("#{:02X}{:02X}{:02X}", out_rgb[0], out_rgb[1], out_rgb[2]))
+                            .size(12.5)
+                            .strong()
+                            .color(pal.text),
+                    );
+                });
+            });
+
+            ui.add_space(8.0);
+            ui.label(RichText::new("PRESET SWATCHES").size(10.0).strong().color(pal.text_muted));
+            ui.horizontal_wrapped(|ui| {
+                const SWATCHES: [(&str, [u8; 3]); 7] = [
+                    ("Red", [0xFF, 0x00, 0x00]),
+                    ("Electric Blue", [0x29, 0xB6, 0xF6]),
+                    ("Neon Purple", [0xE0, 0x40, 0xFB]),
+                    ("Neon Green", [0x00, 0xE6, 0x76]),
+                    ("Neon Yellow", [0xFF, 0xD6, 0x00]),
+                    ("Bright White", [0xFF, 0xFF, 0xFF]),
+                    ("Off", [0x00, 0x00, 0x00]),
+                ];
+                for (name, c) in SWATCHES {
+                    let (r, resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
+                    ui.painter().rect_filled(r, CornerRadius::same(4), Color32::from_rgb(c[0], c[1], c[2]));
+                    let border_col = if *rgb == c { pal.cyan } else { pal.border };
+                    ui.painter().rect_stroke(r, CornerRadius::same(4), Stroke::new(1.2_f32, border_col), egui::StrokeKind::Inside);
+                    if resp.on_hover_text(name).clicked() {
+                        *rgb = c;
+                        if c != [0, 0, 0] && *brightness == 0 {
+                            *brightness = 100;
+                        }
+                        changed = true;
+                    }
+                }
+            });
+
+            ui.add_space(8.0);
+            let mut b_f = *brightness as f32;
+            let status_txt = match *brightness {
+                0 => "0% (OFF)".to_owned(),
+                100 => "100% (Brightest)".to_owned(),
+                v => format!("{v}%"),
+            };
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Light Sensitivity / Brightness").size(11.5).color(pal.text_muted));
+                ui.label(RichText::new(status_txt).size(11.5).strong().color(pal.cyan));
+            });
+            let slider = egui::Slider::new(&mut b_f, 0.0..=100.0).step_by(1.0).show_value(false);
+            if ui.add_sized([220.0, 20.0], slider).changed() {
+                *brightness = b_f.round().clamp(0.0, 100.0) as u8;
+                changed = true;
+            }
+        });
+    });
+
+    changed
 }
 
 /// How far the explanation box moves down so it stays in view: the part of

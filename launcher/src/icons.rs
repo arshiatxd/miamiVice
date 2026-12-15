@@ -204,3 +204,67 @@ pub fn paint_cancel_circle_icon(painter: &Painter, c: Pos2, r: f32, hovered: boo
         painter.circle_filled(pt, cap, Color32::WHITE);
     }
 }
+
+/// Draws a counter-clockwise circular revert (`↺`) icon centered at `c`.
+pub fn paint_revert_icon(painter: &Painter, c: Pos2, r: f32, col: Color32) {
+    let st = Stroke::new((r * 0.24).max(1.5), col);
+    let steps = 16;
+    let start_a = -0.35 * std::f32::consts::PI;
+    let end_a = 1.38 * std::f32::consts::PI;
+    let mut arc = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let a = start_a + (end_a - start_a) * t;
+        arc.push(Pos2::new(c.x + a.cos() * r, c.y + a.sin() * r));
+    }
+    painter.add(Shape::line(arc, st));
+    let tip = Pos2::new(c.x + end_a.cos() * r, c.y + end_a.sin() * r);
+    let head = r * 0.52;
+    let arrow = vec![
+        Pos2::new(tip.x - head * 0.55, tip.y - head * 0.85),
+        tip,
+        Pos2::new(tip.x + head * 0.90, tip.y - head * 0.15),
+    ];
+    painter.add(Shape::line(arrow, st));
+}
+
+/// Draws a PlayStation DualSense / DualShock controller icon with touchpad, grips, and lightbar accent.
+pub fn paint_ps_controller_icon(painter: &Painter, c: Pos2, s: f32, col: Color32, accent: Color32) {
+    let st = Stroke::new(1.45_f32, col);
+    // Outer DualSense silhouette.
+    let body = vec![
+        Pos2::new(c.x - s * 0.42, c.y - s * 0.34),
+        Pos2::new(c.x + s * 0.42, c.y - s * 0.34),
+        Pos2::new(c.x + s * 0.62, c.y - s * 0.10),
+        Pos2::new(c.x + s * 0.68, c.y + s * 0.36),
+        Pos2::new(c.x + s * 0.46, c.y + s * 0.46),
+        Pos2::new(c.x + s * 0.28, c.y + s * 0.16),
+        Pos2::new(c.x - s * 0.28, c.y + s * 0.16),
+        Pos2::new(c.x - s * 0.46, c.y + s * 0.46),
+        Pos2::new(c.x - s * 0.68, c.y + s * 0.36),
+        Pos2::new(c.x - s * 0.62, c.y - s * 0.10),
+        Pos2::new(c.x - s * 0.42, c.y - s * 0.34),
+    ];
+    painter.add(Shape::line(body, st));
+    // Central DualSense touchpad & glowing lightbar edges.
+    let pad = Rect::from_min_max(
+        Pos2::new(c.x - s * 0.22, c.y - s * 0.30),
+        Pos2::new(c.x + s * 0.22, c.y - s * 0.04),
+    );
+    painter.rect_stroke(pad, CornerRadius::same(1), Stroke::new(1.1_f32, col), egui::StrokeKind::Middle);
+    painter.line_segment([pad.left_top(), pad.left_bottom()], Stroke::new(1.6_f32, accent));
+    painter.line_segment([pad.right_top(), pad.right_bottom()], Stroke::new(1.6_f32, accent));
+    // Symmetric PS sticks near center bottom + D-pad/face hints.
+    painter.circle_stroke(Pos2::new(c.x - s * 0.17, c.y + s * 0.10), s * 0.085, Stroke::new(1.1_f32, col));
+    painter.circle_stroke(Pos2::new(c.x + s * 0.17, c.y + s * 0.10), s * 0.085, Stroke::new(1.1_f32, col));
+    painter.circle_filled(Pos2::new(c.x + s * 0.40, c.y - s * 0.14), 1.15, col);
+    painter.circle_filled(Pos2::new(c.x + s * 0.40, c.y - s * 0.02), 1.15, col);
+    painter.line_segment(
+        [Pos2::new(c.x - s * 0.47, c.y - s * 0.08), Pos2::new(c.x - s * 0.33, c.y - s * 0.08)],
+        Stroke::new(1.15_f32, col),
+    );
+    painter.line_segment(
+        [Pos2::new(c.x - s * 0.40, c.y - s * 0.15), Pos2::new(c.x - s * 0.40, c.y - s * 0.01)],
+        Stroke::new(1.15_f32, col),
+    );
+}

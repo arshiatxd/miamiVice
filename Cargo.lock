@@ -294,6 +294,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mivc-coop-plugin"
+version = "0.1.0"
+
+[[package]]
 name = "mivc-core"
 version = "0.1.0"
 dependencies = [

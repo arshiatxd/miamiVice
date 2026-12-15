@@ -946,6 +946,7 @@ pub struct Hooks {
     pub lod_scale: Option<LodScale>,
     pub population: Option<Population>,
     pub weather: Option<Weather>,
+    pub aim_vignette: Option<AimVignette>,
     /// Offsets in the image of `mov r8d, 10h` (`41 B8 10 00 00 00`), the
     /// alignment each function that uploads a constant buffer passes to
     pub constant_alignments: &'static [usize],
@@ -1722,7 +1723,21 @@ const HOOKS: &[Hooks] = &[Hooks {
         hour_at: 0xAB5_CDD0,
         minute_at: 0xAB5_CDD4,
     }),
+    aim_vignette: Some(AimVignette {
+        guards: [
+            // cmp byte [rip+7700FF6h], 1; jne +27h: SPOTMETER_aiming block.
+            (0x49_6aaf, &[0x80, 0x3d, 0xf6, 0x0f, 0x70, 0x07, 0x01, 0x75, 0x27]),
+            // test al, 40h; sete cl; or cl, bl; test cl, 1; jne +43h: SPOTMETER_fast block.
+            (0x49_6b47, &[0xa8, 0x40, 0x0f, 0x94, 0xc1, 0x08, 0xd9, 0xf6, 0xc1, 0x01, 0x75, 0x43]),
+        ],
+    }),
 }];
+
+/// Spots in `SPOTMETER` where aiming & speed vignette branches jump past the edge darkening (`MIVC_AIM_VIGNETTE=0`).
+#[derive(Debug, Clone, Copy)]
+pub struct AimVignette {
+    pub guards: [(usize, &'static [u8]); 2],
+}
 
 /// The title's first-person view, which no control of its reaches
 /// (`mivc_hle::firstperson`). Seen working in this build on foot and in a

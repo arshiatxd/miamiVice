@@ -6,19 +6,21 @@ use egui::{
 };
 
 use crate::config::LauncherConfig;
-use crate::gpu::{HardwareInfo};
+use crate::gpu::HardwareInfo;
+use crate::i18n::{LANGUAGES, shape_display, tr};
 use crate::runner::{
     CacheStats, WorkerState, logs_dir, open_folder, spawn_desktop_shortcut, spawn_export_diagnostics,
 };
-use crate::theme::{Palette, helper_text, rounded_card, save_apply_btn, section_header, soft_btn};
+use crate::theme::{Palette, console_section_label, console_select_row, helper_text, rounded_card, save_apply_btn, section_header, soft_btn};
 use crate::updater::{UpdateState, UpdateStatus, launch_apply_target, open_url, spawn_update_check, spawn_update_download};
 
 // --- Others & Runtime Log Panel ---
-/// Renders launcher shortcuts, diagnostics bundle export, and resizable runtime logs.
+/// Renders launcher language, shortcuts, diagnostics bundle export, and resizable runtime logs.
 pub fn draw_others_panel(
     ui: &mut Ui,
     pal: &Palette,
     cfg: &mut LauncherConfig,
+    saved_cfg: &LauncherConfig,
     hw: &HardwareInfo,
     nvidia_stats: &CacheStats,
     amd_stats: &CacheStats,
@@ -27,19 +29,58 @@ pub fn draw_others_panel(
     diag_expanded: &mut bool,
     on_replay_tour: &mut bool,
     on_save_apply: &mut bool,
+    on_revert: &mut bool,
     toast_out: &mut Option<String>,
 ) {
+    let has_other_changes = cfg.launcher_language != saved_cfg.launcher_language
+        || cfg.close_on_launch != saved_cfg.close_on_launch
+        || cfg.minimize_to_tray != saved_cfg.minimize_to_tray
+        || cfg.preload_before_launch != saved_cfg.preload_before_launch;
+
     rounded_card(ui, pal, |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Launcher & Shortcuts").size(14.5).strong().color(pal.pink));
+            ui.label(RichText::new(tr(&cfg.launcher_language, "others.header")).size(14.5).strong().color(pal.pink));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add(save_apply_btn(pal)).clicked() {
                     *on_save_apply = true;
                 }
+                if has_other_changes
+                    && ui
+                        .add(soft_btn(&tr(&cfg.launcher_language, "btn.revert"), pal))
+                        .on_hover_text("Discard unsaved Others & Language changes.")
+                        .clicked()
+                {
+                    *on_revert = true;
+                }
             });
         });
-        ui.add_space(4.0);
+        ui.add_space(6.0);
+        console_section_label(ui, pal, &tr(&cfg.launcher_language, "others.language"));
+        let lang_labels: Vec<String> = LANGUAGES.iter().map(|(_, l)| shape_display(l)).collect();
+        let lang_refs: Vec<&str> = lang_labels.iter().map(String::as_str).collect();
+        let mut l_idx = LANGUAGES
+            .iter()
+            .position(|(code, _)| code.eq_ignore_ascii_case(&cfg.launcher_language))
+            .unwrap_or(0);
+        let (l_chg, _, l_rev) = console_select_row(
+            ui,
+            pal,
+            false,
+            false,
+            "launcher_language",
+            &tr(&cfg.launcher_language, "others.language"),
+            &lang_refs,
+            &mut l_idx,
+            cfg.launcher_language != saved_cfg.launcher_language,
+        );
+        if l_rev {
+            cfg.launcher_language = saved_cfg.launcher_language.clone();
+        } else if l_chg {
+            cfg.launcher_language = LANGUAGES[l_idx].0.to_owned();
+        }
+        ui.add_space(6.0);
         ui.checkbox(&mut cfg.close_on_launch, "Minimize / close launcher after launching game");
+        ui.checkbox(&mut cfg.minimize_to_tray, "Minimize to System Tray instead of exiting on Close");
         ui.checkbox(&mut cfg.preload_before_launch, "Verify shaders automatically before launch");
 
         ui.add_space(8.0);

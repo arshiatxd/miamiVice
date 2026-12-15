@@ -303,6 +303,7 @@ pub fn run(
     crate::hooks::population(&hash, image.base());
     crate::hooks::rain_height_range(&hash, image.base());
     crate::hooks::weather(&hash, image.base());
+    crate::hooks::aim_vignette(&hash, image.base());
     // The mouse on the world map (build 1.0.2.1 only), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { mivc_hle::mapmouse::install(image.base()) };
@@ -330,6 +331,7 @@ pub fn run(
     mivc_hle::runtime::set_title_dll_loader(Box::new(move |file| {
         late.load(file, show).map_err(|e| format!("{e:#}"))
     }));
+    mivc_hle::coop::init_from_env();
     crate::scripthook_host::start(title_dir, image.base(), u64::from(image.info().size_of_image), image.info().timestamp);
     // SAFETY: imports are bound; from here on we run title code.
     let main = unsafe { Arc::new(image).spawn_main(dlls, mivc_hle::modules::placement::title_thread)? };

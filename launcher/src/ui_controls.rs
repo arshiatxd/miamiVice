@@ -1,5 +1,6 @@
 use egui::{
-    Align, Color32, CornerRadius, Key, Layout, Margin, PointerButton, RichText, Stroke, Ui, Vec2,
+    Align, Color32, CornerRadius, Frame, Key, Layout, Margin, PointerButton, RichText, Stroke, Ui,
+    Vec2,
 };
 
 use crate::config::{
@@ -7,24 +8,30 @@ use crate::config::{
 };
 use crate::controller::{ControllerLayout, draw_controller_stage};
 use crate::theme::{
-    Palette, console_subtabs, helper_text, rounded_card, save_apply_btn, soft_btn,
+    Palette, console_section_label, console_segmented_row, console_select_row,
+    console_slider_row_ex, console_subtabs_with_actions, console_toggle_row_ex, draw_rgb_wheel,
+    helper_text, rounded_card, save_apply_btn, soft_btn,
 };
 
 // --- Controls & Keybinds Panel ---
 /// Renders interactive Controller diagram mapping, Keyboard/Mouse multi-context binds, and sensitivity.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_controls_panel(
     ui: &mut Ui,
     pal: &Palette,
     cfg: &mut LauncherConfig,
+    saved_cfg: &LauncherConfig,
     ctx_tab: &mut BindContext,
     ctrl_subtab: &mut usize,
     controller_layout: &mut ControllerLayout,
     detected_controller: ControllerLayout,
+    show_ps_section: bool,
     controller_auto_follow: &mut bool,
     ctrl_tex: &[egui::TextureHandle],
     selected_pad_btn: &mut Option<String>,
     capturing_bind: &mut Option<String>,
     on_save_apply: &mut bool,
+    on_revert: &mut bool,
     toast_out: &mut Option<String>,
 ) {
     if let Some(target_id) = capturing_bind.clone()
@@ -39,15 +46,49 @@ pub fn draw_controls_panel(
         }
     }
 
+    let has_ctrl_changes = cfg.controls_mode != saved_cfg.controls_mode
+        || cfg.use_both_inputs != saved_cfg.use_both_inputs
+        || cfg.keybinds != saved_cfg.keybinds
+        || (cfg.mouse_sensitivity - saved_cfg.mouse_sensitivity).abs() > 0.001
+        || cfg.invert_y != saved_cfg.invert_y
+        || cfg.gamepad_vibration != saved_cfg.gamepad_vibration
+        || (cfg.gamepad_deadzone - saved_cfg.gamepad_deadzone).abs() > 0.001
+        || cfg.mod_prompts != saved_cfg.mod_prompts
+        || cfg.ps_input_mode != saved_cfg.ps_input_mode
+        || cfg.ds_triggers != saved_cfg.ds_triggers
+        || cfg.ds_trigger_strength != saved_cfg.ds_trigger_strength
+        || cfg.ds_lightbar_mode != saved_cfg.ds_lightbar_mode
+        || cfg.ds_lightbar_rgb != saved_cfg.ds_lightbar_rgb
+        || cfg.ds_lightbar_brightness != saved_cfg.ds_lightbar_brightness
+        || cfg.ds_haptics_usb != saved_cfg.ds_haptics_usb;
+
     rounded_card(ui, pal, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            console_subtabs(ui, pal, &["CONTROLLER", "KEYBOARD & MOUSE", "SENSITIVITY & HOTKEYS"], ctrl_subtab);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let third_tab = if show_ps_section {
+            "SENSITIVITY, DUALSENSE & HOTKEYS"
+        } else {
+            "SENSITIVITY & HOTKEYS"
+        };
+        let actions_w = if has_ctrl_changes { 218.0 } else { 122.0 };
+        console_subtabs_with_actions(
+            ui,
+            pal,
+            &["CONTROLLER", "KEYBOARD & MOUSE", third_tab],
+            ctrl_subtab,
+            actions_w,
+            |ui| {
                 if ui.add(save_apply_btn(pal)).clicked() {
                     *on_save_apply = true;
                 }
-            });
-        });
+                if has_ctrl_changes
+                    && ui
+                        .add(soft_btn("↺ Revert", pal))
+                        .on_hover_text("Discard unsaved Controls & DualSense changes.")
+                        .clicked()
+                {
+                    *on_revert = true;
+                }
+            },
+        );
 
         ui.add_space(10.0);
         match *ctrl_subtab {
@@ -64,7 +105,7 @@ pub fn draw_controls_panel(
                 toast_out,
             ),
             1 => draw_kbm_table(ui, pal, cfg, ctx_tab, capturing_bind, toast_out),
-            _ => draw_sensitivity_and_hotkeys(ui, pal, cfg),
+            _ => draw_sensitivity_and_hotkeys(ui, pal, cfg, saved_cfg, detected_controller, show_ps_section),
         }
     });
 }
@@ -186,79 +227,255 @@ fn draw_kbm_table(
     }
 }
 
-/// Renders input device priority, sensitivity sliders, and in-game overlay hotkeys.
-fn draw_sensitivity_and_hotkeys(ui: &mut Ui, pal: &Palette, cfg: &mut LauncherConfig) {
-    ui.label(RichText::new("Input Device & Sensitivity").size(14.0).strong().color(pal.pink));
-    ui.add_space(6.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("Input Priority").color(pal.text_muted));
-        egui::ComboBox::from_id_salt("ctrl_mode_v5")
-            .width(240.0)
-            .selected_text(cfg.controls_mode.label())
-            .show_ui(ui, |ui| {
-                for m in [ControlsMode::Auto, ControlsMode::KeyboardMouse, ControlsMode::GamepadOnly] {
-                    ui.selectable_value(&mut cfg.controls_mode, m, m.label());
-                }
-            });
-        ui.add_space(16.0);
-        ui.label(RichText::new("On-Screen Prompts").color(pal.text_muted));
-        let prompt_opts = [
-            ("auto", "Auto (match device)"),
-            ("keys", "Keyboard Key Caps"),
-            ("playstation", "PlayStation"),
-            ("xbox", "Xbox"),
-        ];
-        let prompt_label = prompt_opts
-            .iter()
-            .find(|(k, _)| *k == cfg.mod_prompts.as_str())
-            .map_or("Auto (match device)", |(_, l)| *l);
-        egui::ComboBox::from_id_salt("ctrl_prompts_v4")
-            .width(190.0)
-            .selected_text(prompt_label)
-            .show_ui(ui, |ui| {
-                for (val, lbl) in prompt_opts {
-                    if ui.selectable_label(cfg.mod_prompts == val, lbl).clicked() {
-                        cfg.mod_prompts = val.to_owned();
+/// Renders DualSense/DualShock 4 customization (only when PS4/PS5 connected), input device priority, sensitivity, and hotkeys.
+fn draw_sensitivity_and_hotkeys(
+    ui: &mut Ui,
+    pal: &Palette,
+    cfg: &mut LauncherConfig,
+    saved_cfg: &LauncherConfig,
+    detected_controller: ControllerLayout,
+    show_ps_section: bool,
+) {
+    egui::ScrollArea::vertical().id_salt("ctrl_sens_scroll").show(ui, |ui| {
+        if show_ps_section {
+            let ps_title = if detected_controller == ControllerLayout::DualShock4 {
+                "PlayStation DualShock 4 Customization"
+            } else {
+                "PlayStation DualSense Customization"
+            };
+            console_section_label(ui, pal, ps_title);
+            Frame::new()
+                .fill(pal.card_alt.gamma_multiply(0.55))
+                .stroke(Stroke::new(1.0_f32, pal.cyan.gamma_multiply(0.45)))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(12))
+                .show(ui, |ui| {
+                    let ps_modes = [("auto", "Auto"), ("native", "Native HID"), ("sdl", "SDL3")];
+                    let ps_labels = ["Auto", "Native HID", "SDL3"];
+                    let mut ps_idx = ps_modes
+                        .iter()
+                        .position(|(k, _)| *k == cfg.ps_input_mode.as_str())
+                        .unwrap_or(0);
+                    let (ps_chg, _, ps_rev) = console_segmented_row(
+                        ui,
+                        pal,
+                        false,
+                        false,
+                        "PlayStation Input",
+                        &ps_labels,
+                        &mut ps_idx,
+                        cfg.ps_input_mode != saved_cfg.ps_input_mode,
+                    );
+                    if ps_rev {
+                        cfg.ps_input_mode = saved_cfg.ps_input_mode.clone();
+                    } else if ps_chg {
+                        cfg.ps_input_mode = ps_modes[ps_idx].0.to_owned();
                     }
-                }
-            });
-    });
-    if cfg.controls_mode == ControlsMode::KeyboardMouse {
-        ui.checkbox(&mut cfg.use_both_inputs, "Keep Controller active alongside Keyboard & Mouse");
-    }
-    ui.add_space(6.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("Mouse Sensitivity").color(pal.text_muted));
-        ui.add(egui::Slider::new(&mut cfg.mouse_sensitivity, 0.25..=3.0).step_by(0.05));
-        ui.add_space(16.0);
-        ui.label(RichText::new("Stick Deadzone").color(pal.text_muted));
-        ui.add(egui::Slider::new(&mut cfg.gamepad_deadzone, 0.02..=0.25).step_by(0.01));
-    });
-    ui.add_space(6.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.checkbox(&mut cfg.invert_y, "Invert Mouse Y-Axis");
-        ui.checkbox(&mut cfg.gamepad_vibration, "Gamepad Vibration");
-        ui.checkbox(&mut cfg.keybinds.scroll_weapons, "Scroll Wheel Cycles Weapons");
-        ui.checkbox(&mut cfg.keybinds.drive_ws_triggers, "W/S Drive Triggers");
-        ui.checkbox(&mut cfg.keybinds.vehicle_auto_center, "Vehicle Camera Auto-Center");
-    });
 
-    ui.add_space(14.0);
-    ui.label(RichText::new("In-Game Overlays & Hotkeys").size(14.0).strong().color(pal.pink));
-    ui.add_space(6.0);
-    for (key, desc) in [
-        ("F1", "Open / Close MiamiVice In-Game Settings Overlay"),
-        ("F2", "Toggle In-Game Mod Menu Overlay (enable in Mods tab)"),
-        ("F3", "Toggle Performance & Frame Generation HUD"),
-        ("F7", "Toggle First-Person Camera Mode"),
-        ("F8", "Cycle Vehicle Camera Auto-Center (Off / Auto / On)"),
-        ("Alt + Enter", "Safe Borderless Fullscreen Toggle"),
-    ] {
-        ui.horizontal(|ui| {
-            ui.add_sized([100.0, 20.0], egui::Label::new(RichText::new(key).strong().color(pal.cyan)));
-            ui.label(RichText::new(desc).color(pal.text));
+                    let mod_tr = cfg.ds_triggers != saved_cfg.ds_triggers;
+                    let (_, _, tr_rev) = console_toggle_row_ex(
+                        ui,
+                        pal,
+                        false,
+                        false,
+                        "DualSense Adaptive Triggers",
+                        &mut cfg.ds_triggers,
+                        mod_tr,
+                    );
+                    if tr_rev {
+                        cfg.ds_triggers = saved_cfg.ds_triggers;
+                    }
+
+                    let strengths = [("strong", "Strong (PS5)"), ("medium", "Medium"), ("weak", "Weak"), ("off", "Off")];
+                    let str_labels = ["Strong (PS5)", "Medium", "Weak", "Off"];
+                    let mut s_idx = strengths
+                        .iter()
+                        .position(|(k, _)| *k == cfg.ds_trigger_strength.as_str())
+                        .unwrap_or(0);
+                    let (s_chg, _, s_rev) = console_segmented_row(
+                        ui,
+                        pal,
+                        false,
+                        !cfg.ds_triggers,
+                        "Trigger Strength",
+                        &str_labels,
+                        &mut s_idx,
+                        cfg.ds_trigger_strength != saved_cfg.ds_trigger_strength,
+                    );
+                    if s_rev {
+                        cfg.ds_trigger_strength = saved_cfg.ds_trigger_strength.clone();
+                    } else if s_chg {
+                        cfg.ds_trigger_strength = strengths[s_idx].0.to_owned();
+                    }
+
+                    let lb_modes = [
+                        ("dynamic", "Dynamic (game)"),
+                        ("custom", "Custom RGB"),
+                        ("off", "Off"),
+                        ("blue", "Blue"),
+                        ("red", "Red"),
+                        ("amber", "Amber"),
+                        ("magenta", "Magenta"),
+                        ("white", "White"),
+                    ];
+                    let lb_labels: Vec<&str> = lb_modes.iter().map(|(_, l)| *l).collect();
+                    let mut lb_idx = lb_modes
+                        .iter()
+                        .position(|(k, _)| *k == cfg.ds_lightbar_mode.as_str())
+                        .unwrap_or(0);
+                    let (lb_chg, _, lb_rev) = console_select_row(
+                        ui,
+                        pal,
+                        false,
+                        false,
+                        "ds_lightbar_mode",
+                        "Light Bar",
+                        &lb_labels,
+                        &mut lb_idx,
+                        cfg.ds_lightbar_mode != saved_cfg.ds_lightbar_mode,
+                    );
+                    if lb_rev {
+                        cfg.ds_lightbar_mode = saved_cfg.ds_lightbar_mode.clone();
+                    } else if lb_chg {
+                        cfg.ds_lightbar_mode = lb_modes[lb_idx].0.to_owned();
+                        match cfg.ds_lightbar_mode.as_str() {
+                            "blue" => cfg.ds_lightbar_rgb = [0x00, 0x70, 0xFF],
+                            "red" => cfg.ds_lightbar_rgb = [0xFF, 0x00, 0x00],
+                            "amber" => cfg.ds_lightbar_rgb = [0xFF, 0x9E, 0x00],
+                            "magenta" => cfg.ds_lightbar_rgb = [0xF3, 0x30, 0xD9],
+                            "white" => cfg.ds_lightbar_rgb = [0xFF, 0xFF, 0xFF],
+                            "off" => cfg.ds_lightbar_rgb = [0x00, 0x00, 0x00],
+                            _ => {}
+                        }
+                    }
+
+                    if cfg.ds_lightbar_mode != "dynamic" {
+                        ui.add_space(8.0);
+                        let wheel_enabled = cfg.ds_lightbar_mode != "off";
+                        if draw_rgb_wheel(ui, pal, &mut cfg.ds_lightbar_rgb, &mut cfg.ds_lightbar_brightness, wheel_enabled) {
+                            cfg.ds_lightbar_mode = if cfg.ds_lightbar_rgb == [0, 0, 0] || cfg.ds_lightbar_brightness == 0 {
+                                "off".to_owned()
+                            } else {
+                                "custom".to_owned()
+                            };
+                        }
+                    }
+
+                    ui.add_space(6.0);
+                    let mod_haptics = cfg.ds_haptics_usb != saved_cfg.ds_haptics_usb;
+                    let (_, _, h_rev) = console_toggle_row_ex(
+                        ui,
+                        pal,
+                        false,
+                        false,
+                        "DualSense Haptics (USB)",
+                        &mut cfg.ds_haptics_usb,
+                        mod_haptics,
+                    );
+                    if h_rev {
+                        cfg.ds_haptics_usb = saved_cfg.ds_haptics_usb;
+                    }
+                });
+            ui.add_space(10.0);
+        }
+
+        ui.label(RichText::new("Input Device & Sensitivity").size(14.0).strong().color(pal.pink));
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Input Priority").color(pal.text_muted));
+            egui::ComboBox::from_id_salt("ctrl_mode_v5")
+                .width(240.0)
+                .selected_text(cfg.controls_mode.label())
+                .show_ui(ui, |ui| {
+                    for m in [ControlsMode::Auto, ControlsMode::KeyboardMouse, ControlsMode::GamepadOnly] {
+                        ui.selectable_value(&mut cfg.controls_mode, m, m.label());
+                    }
+                });
+            ui.add_space(16.0);
+            ui.label(RichText::new("On-Screen Prompts").color(pal.text_muted));
+            let prompt_opts = [
+                ("auto", "Auto (match device)"),
+                ("keys", "Keyboard Key Caps"),
+                ("playstation", "PlayStation"),
+                ("xbox", "Xbox"),
+            ];
+            let prompt_label = prompt_opts
+                .iter()
+                .find(|(k, _)| *k == cfg.mod_prompts.as_str())
+                .map_or("Auto (match device)", |(_, l)| *l);
+            egui::ComboBox::from_id_salt("ctrl_prompts_v4")
+                .width(190.0)
+                .selected_text(prompt_label)
+                .show_ui(ui, |ui| {
+                    for (val, lbl) in prompt_opts {
+                        if ui.selectable_label(cfg.mod_prompts == val, lbl).clicked() {
+                            cfg.mod_prompts = val.to_owned();
+                        }
+                    }
+                });
         });
-    }
+        if cfg.controls_mode == ControlsMode::KeyboardMouse {
+            ui.checkbox(&mut cfg.use_both_inputs, "Keep Controller active alongside Keyboard & Mouse");
+        }
+        ui.add_space(6.0);
+        let sens_disp = format!("{:.2}x", cfg.mouse_sensitivity);
+        let mod_sens = (cfg.mouse_sensitivity - saved_cfg.mouse_sensitivity).abs() > 0.001;
+        let (_, _, sens_rev) = console_slider_row_ex(
+            ui,
+            pal,
+            false,
+            false,
+            "Mouse Sensitivity",
+            &mut cfg.mouse_sensitivity,
+            0.25..=3.0,
+            &sens_disp,
+            mod_sens,
+        );
+        if sens_rev {
+            cfg.mouse_sensitivity = saved_cfg.mouse_sensitivity;
+        }
+        let dz_disp = format!("{:.2}", cfg.gamepad_deadzone);
+        let mod_dz = (cfg.gamepad_deadzone - saved_cfg.gamepad_deadzone).abs() > 0.001;
+        let (_, _, dz_rev) = console_slider_row_ex(
+            ui,
+            pal,
+            false,
+            false,
+            "Stick Deadzone",
+            &mut cfg.gamepad_deadzone,
+            0.02..=0.25,
+            &dz_disp,
+            mod_dz,
+        );
+        if dz_rev {
+            cfg.gamepad_deadzone = saved_cfg.gamepad_deadzone;
+        }
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut cfg.invert_y, "Invert Mouse Y-Axis");
+            ui.checkbox(&mut cfg.gamepad_vibration, "Gamepad Vibration");
+            ui.checkbox(&mut cfg.keybinds.scroll_weapons, "Scroll Wheel Cycles Weapons");
+            ui.checkbox(&mut cfg.keybinds.drive_ws_triggers, "W/S Drive Triggers");
+            ui.checkbox(&mut cfg.keybinds.vehicle_auto_center, "Vehicle Camera Auto-Center");
+        });
+
+        ui.add_space(14.0);
+        ui.label(RichText::new("In-Game Overlays & Hotkeys").size(14.0).strong().color(pal.pink));
+        ui.add_space(6.0);
+        for (key, desc) in [
+            ("F1", "Open / Close MiamiVice In-Game Settings Overlay"),
+            ("F2", "Toggle In-Game Mod Menu Overlay (enable in Mods tab)"),
+            ("F3", "Toggle Performance & Frame Generation HUD"),
+            ("F7", "Toggle First-Person Camera Mode"),
+            ("F8", "Cycle Vehicle Camera Auto-Center (Off / Auto / On)"),
+            ("Alt + Enter", "Safe Borderless Fullscreen Toggle"),
+        ] {
+            ui.horizontal(|ui| {
+                ui.add_sized([100.0, 20.0], egui::Label::new(RichText::new(key).strong().color(pal.cyan)));
+                ui.label(RichText::new(desc).color(pal.text));
+            });
+        }
+    });
 }
 
 /// Renders one keybind row with independent Press/Tap/Hold pills next to Primary and Secondary inputs.

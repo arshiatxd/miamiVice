@@ -1,0 +1,14 @@
+[package]
+name = "mivc-coop-plugin"
+description = "ScriptHook VI plugin bridging GTA VI script natives with MiamiVice UDP co-op."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[lints]
+workspace = true
