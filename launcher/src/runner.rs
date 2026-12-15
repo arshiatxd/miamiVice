@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -74,7 +74,6 @@ pub struct WorkerState {
     pub paused: bool,
     pub active_task: ActiveTask,
     pub active_pid: Option<u32>,
-    pub game_launched_at: Option<Instant>,
     pub stop_mode: StopMode,
     pub pre_pause_status: String,
     pub clear_pending_shader_task: bool,
@@ -470,6 +469,31 @@ fn is_store_paused_line(line: &str) -> bool {
     line.contains("dstorage store") && line.contains("writes paused")
 }
 
+/// Hard-links (else copies) legacy `nvngx_*.dll` files into `dlss\` when it lacks `nvngx_dlss.dll`, so one model folder holds every DLL.
+fn link_legacy_nvngx(legacy: &Path, target: &Path) {
+    if target.join("nvngx_dlss.dll").is_file() || !legacy.join("nvngx_dlss.dll").is_file() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(legacy) else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(target);
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let lower = name.to_string_lossy().to_ascii_lowercase();
+        if !matches!(lower.as_str(), "nvngx_dlss.dll" | "nvngx_dlssg.dll" | "nvngx_dlssd.dll") {
+            continue;
+        }
+        let dst = target.join(&name);
+        if dst.exists() {
+            continue;
+        }
+        if std::fs::hard_link(e.path(), &dst).is_err() {
+            let _ = std::fs::copy(e.path(), &dst);
+        }
+    }
+}
+
 pub fn build_launch_env(
     cfg: &LauncherConfig,
     hw: &HardwareInfo,
@@ -578,11 +602,14 @@ pub fn build_launch_env(
     env.insert("MIVC_DSTORAGE_STAGING_MB".into(), cfg.dstorage_staging_mb.to_string());
     if hw.is_16gb_or_less() {
         env.insert("MIVC_HOST_RAM_FLOOR_MB".into(), "768".into());
+        // Release unasked graphics PSOs on <=16 GB systems so pipeline workers never pause and stall UI/interiors.
+        env.insert("MIVC_KEEP_DRAWN_PIPELINES".into(), "0".into());
+        env.insert("MIVC_PIPELINE_RAM_FLOOR_MB".into(), "1024".into());
     }
     let kept_mips = if cfg.kept_mips_mb > 0 {
         cfg.kept_mips_mb
     } else {
-        crate::config::auto_kept_mips_mb(hw.vram_mb)
+        crate::config::auto_kept_mips_mb_for(hw)
     };
     if kept_mips > 0 {
         env.insert("MIVC_KEPT_MIPS_MB".into(), kept_mips.to_string());
@@ -625,10 +652,8 @@ pub fn build_launch_env(
     let sl_legacy = rt_path.join("nvidia-sdk").join("Streamline").join("bin").join("x64");
     let dlss_new = rt_path.join("dlss");
     let sl_new = rt_path.join("streamline");
-    let dlss_dir = if dlss_new.join("nvngx_dlss.dll").is_file()
-        || dlss_new.join("nvngx_dlssd.dll").is_file()
-        || dlss_new.join("nvngx_latewarp.dll").is_file()
-    {
+    link_legacy_nvngx(&sl_legacy, &dlss_new);
+    let dlss_dir = if dlss_new.join("nvngx_dlss.dll").is_file() {
         dlss_new.clone()
     } else if sl_legacy.join("nvngx_dlss.dll").is_file() {
         sl_legacy.clone()
@@ -710,58 +735,11 @@ pub fn build_launch_env(
         env.insert("MIVC_DLSS_PRESET".into(), dlss_preset.to_ascii_uppercase());
     }
     env.insert("MIVC_REFLEX".into(), cfg.reflex_mode.clone());
-    env.insert(
-        "MIVC_RAY_RECONSTRUCTION".into(),
-        if cfg.dlss_ray_reconstruction { "1" } else { "0" }.into(),
-    );
-    let latewarp_ok = dlss_dir.join("nvngx_latewarp.dll").is_file();
-    let frame_warp_on = match cfg.reflex_frame_warp {
-        crate::config::TriState::Off => false,
-        crate::config::TriState::On => true,
-        crate::config::TriState::Auto => hw.vendor == crate::gpu::GpuVendor::Nvidia && latewarp_ok,
-    };
-    env.insert(
-        "MIVC_FRAME_WARP".into(),
-        if frame_warp_on { "1" } else { "0" }.into(),
-    );
-    let reach_deg = if cfg.frame_warp_reach == 0 {
-        25
-    } else {
-        cfg.frame_warp_reach.clamp(5, 45)
-    };
-    env.insert(
-        "MIVC_FRAME_WARP_MAX_DEG".into(),
-        reach_deg.to_string(),
-    );
-    env.insert(
-        "MIVC_NEURAL_RENDERING".into(),
-        if cfg.dlss_neural_rendering { "1" } else { "0" }.into(),
-    );
-    env.insert(
-        "MIVC_NEURAL_RENDERING_SCALE".into(),
-        cfg.dlss_neural_rendering_scale.clamp(25, 100).to_string(),
-    );
-    let nr_compat_dll = rt_path.join("dlss-nr-compat").join("nvngx_dlssnr.dll");
-    if cfg.dlss_neural_rendering && !dlss_dir.join("nvngx_dlssnr.dll").is_file() && nr_compat_dll.is_file() {
-        env.insert(
-            "MIVC_DLSS_NR_COMPAT".into(),
-            rt_path.join("dlss-nr-compat").to_string_lossy().into_owned(),
-        );
-    }
     if let Some(v) = cfg.postfx_depth_of_field.env_flag() {
         env.insert("MIVC_DEPTH_OF_FIELD".into(), v.into());
     }
-    if let Some(v) = cfg.postfx_vignette.env_flag() {
-        env.insert("MIVC_VIGNETTE".into(), v.into());
-    }
     if let Some(v) = cfg.postfx_aim_vignette.env_flag() {
         env.insert("MIVC_AIM_VIGNETTE".into(), v.into());
-    }
-    if let Some(v) = cfg.postfx_dark_edges.env_flag() {
-        env.insert("MIVC_DARK_EDGES".into(), v.into());
-    }
-    if let Some(v) = cfg.postfx_heat_haze.env_flag() {
-        env.insert("MIVC_HEAT_HAZE".into(), v.into());
     }
     // AMD-only options: sent only when the card is AMD's, so a setting saved on one PC does nothing on another.
     if hw.vendor == crate::gpu::GpuVendor::Amd {
@@ -1588,10 +1566,6 @@ pub fn spawn_game(cfg: LauncherConfig, hw: HardwareInfo, worker: Arc<Mutex<Worke
         }
         st.busy = true;
         st.active_task = ActiveTask::GameRunning;
-        st.active_pid = None;
-        st.game_launched_at = Some(Instant::now());
-        st.stop_mode = StopMode::None;
-        st.paused = false;
         st.progress = 0.25;
         st.status = "Starting MiamiVice runtime...".into();
         st.push_log("=== Launching game ===");
@@ -1677,8 +1651,6 @@ pub fn spawn_game(cfg: LauncherConfig, hw: HardwareInfo, worker: Arc<Mutex<Worke
         let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
         st.busy = false;
         st.active_task = ActiveTask::Idle;
-        st.active_pid = None;
-        st.game_launched_at = None;
         st.progress = 0.0;
         st.stats_dirty = true;
         st.status = "Game session ended.".into();
@@ -2449,7 +2421,6 @@ fn run_game_with_log_tail(
         Ok(mut child) => {
             if let Ok(mut st) = worker.lock() {
                 st.active_pid = Some(child.id());
-                st.game_launched_at = Some(Instant::now());
             }
             let done = Arc::new(AtomicBool::new(false));
             let tail_handle = log_path.map(|p| {
@@ -2537,7 +2508,6 @@ fn stream_command(
         Ok(mut child) => {
             if let Ok(mut st) = worker.lock() {
                 st.active_pid = Some(child.id());
-                st.game_launched_at = Some(Instant::now());
             }
             let out_handle = child.stdout.take().map(|stdout| {
                 let w = Arc::clone(worker);
@@ -2800,6 +2770,7 @@ mod tests {
 
         let mut hw = HardwareInfo::default();
         hw.vram_mb = 10_240;
+        hw.total_ram_mb = 32_768;
         let env_10g = build_launch_env(&cfg, &hw, Some(GpuVendor::Nvidia));
         assert_eq!(env_10g.get("MIVC_DSTORAGE_HDD_CONCURRENCY").map(String::as_str), Some("2"));
         assert_eq!(env_10g.get("MIVC_DSTORAGE_HDD_OVERLAPPED_QD").map(String::as_str), Some("4"));
@@ -2814,6 +2785,10 @@ mod tests {
         assert!(!env_10g.contains_key("MIVC_KEPT_MIPS_MB"));
         assert!(!env_10g.contains_key("MIVC_DRS_TARGET_FPS"));
         assert!(!env_10g.contains_key("MIVC_DRS_MIN"));
+
+        hw.total_ram_mb = 16_384;
+        let env_10g_16gb = build_launch_env(&cfg, &hw, Some(GpuVendor::Nvidia));
+        assert_eq!(env_10g_16gb.get("MIVC_KEPT_MIPS_MB").map(String::as_str), Some("256"));
 
         hw.vram_mb = 8_192;
         let env_8g = build_launch_env(&cfg, &hw, Some(GpuVendor::Nvidia));
@@ -3041,5 +3016,39 @@ mod tests {
         assert_eq!(env_3600x.get("MIVC_PIPELINE_WORKERS").map(String::as_str), Some("3"));
         assert_eq!(env_3600x.get("MIVC_PIPELINE_SMOOTH").map(String::as_str), Some("1"));
         assert_eq!(env_3600x.get("MIVC_PIPELINE_WAIT_MS").map(String::as_str), Some("8"));
+        assert_eq!(env_3600x.get("MIVC_KEEP_DRAWN_PIPELINES").map(String::as_str), Some("0"));
+        assert_eq!(env_3600x.get("MIVC_PIPELINE_RAM_FLOOR_MB").map(String::as_str), Some("1024"));
+        assert_eq!(env_3600x.get("MIVC_FRAME_GENERATION").map(String::as_str), Some("2x"));
+        assert!(!env_3600x.contains_key("MIVC_RAY_RECONSTRUCTION"));
+        assert!(!env_3600x.contains_key("MIVC_FRAME_WARP"));
+        assert!(!env_3600x.contains_key("MIVC_NEURAL_RENDERING"));
+        assert!(!env_3600x.contains_key("MIVC_VIGNETTE"));
+        assert!(!env_3600x.contains_key("MIVC_DARK_EDGES"));
+        assert!(!env_3600x.contains_key("MIVC_HEAT_HAZE"));
+    }
+}
+
+#[cfg(test)]
+mod sdk_link_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_nvngx_files_join_a_dlss_folder_that_only_has_newer_sdks() {
+        let root = std::env::temp_dir().join(format!("mivc-sdk-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let legacy = root.join("nvidia-sdk/Streamline/bin/x64");
+        let dlss = root.join("dlss");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::create_dir_all(&dlss).unwrap();
+        std::fs::write(legacy.join("nvngx_dlss.dll"), b"dlss").unwrap();
+        std::fs::write(legacy.join("nvngx_dlssg.dll"), b"dlssg").unwrap();
+        std::fs::write(dlss.join("nvngx_dlssd.dll"), b"rr").unwrap();
+
+        link_legacy_nvngx(&legacy, &dlss);
+
+        assert!(dlss.join("nvngx_dlss.dll").is_file());
+        assert!(dlss.join("nvngx_dlssg.dll").is_file());
+        assert_eq!(std::fs::read(dlss.join("nvngx_dlssd.dll")).unwrap(), b"rr");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

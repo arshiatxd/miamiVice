@@ -11,7 +11,10 @@ use crate::i18n::{LANGUAGES, shape_display, tr};
 use crate::runner::{
     CacheStats, WorkerState, logs_dir, open_folder, spawn_desktop_shortcut, spawn_export_diagnostics,
 };
-use crate::theme::{Palette, console_section_label, console_select_row, helper_text, rounded_card, save_apply_btn, section_header, soft_btn};
+use crate::theme::{
+    Palette, console_segmented_row, console_select_row, helper_text, rounded_card, save_apply_btn,
+    section_header, soft_btn,
+};
 use crate::updater::{UpdateState, UpdateStatus, launch_apply_target, open_url, spawn_update_check, spawn_update_download};
 
 // --- Others & Runtime Log Panel ---
@@ -55,7 +58,21 @@ pub fn draw_others_panel(
             });
         });
         ui.add_space(6.0);
-        console_section_label(ui, pal, &tr(&cfg.launcher_language, "others.language"));
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(tr(&cfg.launcher_language, "others.language").to_ascii_uppercase())
+                    .size(12.0)
+                    .strong()
+                    .color(if pal.dark { pal.peach } else { pal.magenta }),
+            );
+            ui.label(
+                RichText::new("* work in progress (not completed)")
+                    .size(11.0)
+                    .italics()
+                    .color(pal.text_muted),
+            );
+        });
+        ui.add_space(4.0);
         let lang_labels: Vec<String> = LANGUAGES.iter().map(|(_, l)| shape_display(l)).collect();
         let lang_refs: Vec<&str> = lang_labels.iter().map(String::as_str).collect();
         let mut l_idx = LANGUAGES
@@ -78,9 +95,53 @@ pub fn draw_others_panel(
         } else if l_chg {
             cfg.launcher_language = LANGUAGES[l_idx].0.to_owned();
         }
-        ui.add_space(6.0);
-        ui.checkbox(&mut cfg.close_on_launch, "Minimize / close launcher after launching game");
-        ui.checkbox(&mut cfg.minimize_to_tray, "Minimize to System Tray instead of exiting on Close");
+        ui.add_space(8.0);
+        let win_opts = ["Keep Open", "Minimize on Launch", "Minimize to Tray"];
+        let mut win_idx = if cfg.minimize_to_tray {
+            2
+        } else if cfg.close_on_launch {
+            1
+        } else {
+            0
+        };
+        let win_dirty = cfg.minimize_to_tray != saved_cfg.minimize_to_tray
+            || cfg.close_on_launch != saved_cfg.close_on_launch;
+        let (w_chg, _, _) = console_segmented_row(
+            ui,
+            pal,
+            false,
+            false,
+            "Launcher Window Behavior",
+            &win_opts,
+            &mut win_idx,
+            win_dirty,
+        );
+        if w_chg {
+            match win_idx {
+                0 => {
+                    cfg.close_on_launch = false;
+                    cfg.minimize_to_tray = false;
+                }
+                1 => {
+                    cfg.close_on_launch = true;
+                    cfg.minimize_to_tray = false;
+                }
+                _ => {
+                    cfg.close_on_launch = true;
+                    cfg.minimize_to_tray = true;
+                }
+            }
+        }
+        helper_text(
+            ui,
+            pal,
+            match win_idx {
+                0 => "Stays open during gameplay; clicking X exits the launcher.",
+                1 => "Minimizes to the taskbar on launch; clicking X exits the launcher.",
+                _ => "Smoothly minimizes to the System Tray on launch and on X (right-click tray icon to Exit).",
+            },
+        );
+        ui.add_space(4.0);
         ui.checkbox(&mut cfg.preload_before_launch, "Verify shaders automatically before launch");
 
         ui.add_space(8.0);

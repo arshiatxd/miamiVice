@@ -200,13 +200,18 @@ pub fn describe_setting(
                         fg.engine_name, fg.effective_mult, fg.max_mult
                     )
                 },
-                warning: if fg.conflict_warning.is_some() {
-                    fg.conflict_warning
-                } else if fg.active && hw.vram_mb <= 7_000 && fg.effective_mult > 2 {
-                    Some("6 GB VRAM warning: 3x/4x Frame Gen adds ~620+ MB VRAM and can trigger a 5-FPS WDDM spill; use 2x or Off.".into())
-                } else {
-                    None
-                },
+                    warning: if fg.conflict_warning.is_some() {
+                        fg.conflict_warning
+                    } else if fg.active && hw.vram_mb <= 7_000 && fg.effective_mult > 2 {
+                        Some("6 GB VRAM warning: 3x/4x Frame Gen adds ~620+ MB VRAM and can trigger a 5-FPS WDDM spill; use 2x or Off.".into())
+                    } else if fg.active
+                        && fg.effective_mult >= 3
+                        && (hw.cpu_tier() <= crate::gpu::CpuTier::Mid6C12T || hw.vram_mb <= 10_500)
+                    {
+                        Some("3x/4x Frame Gen needs >=30 raw FPS to avoid heavy temporal ghosting; 2x is recommended on <=6C CPUs / <=10 GB cards.".into())
+                    } else {
+                        None
+                    },
                 preview_kind: "fg",
             }
         }
@@ -519,63 +524,11 @@ pub fn describe_setting(
             warning: None,
             preview_kind: "fg",
         },
-        "dlss_rr" => SettingDoc {
-            title: "DLSS Ray Reconstruction".into(),
-            summary: "Replaces hand-tuned denoisers with an AI network for sharper ray-traced reflections and global illumination (nvngx_dlssd.dll).".into(),
-            value_name: if cfg.dlss_ray_reconstruction { "On" } else { "Off" }.into(),
-            value_detail: "Best used with Ray Tracing enabled on GeForce RTX cards when NVIDIA DLSS Ray Reconstruction SDK is installed.".into(),
-            warning: None,
-            preview_kind: "fg",
-        },
-        "reflex_frame_warp" => SettingDoc {
-            title: "NVIDIA Reflex 2 Frame Warp".into(),
-            summary: "Reprojects camera view just before scanout using the latest mouse/stick sample to cut camera latency (nvngx_latewarp.dll).".into(),
-            value_name: cfg.reflex_frame_warp.label().into(),
-            value_detail: match cfg.reflex_frame_warp {
-                crate::config::TriState::Auto => "Auto enables Frame Warp automatically on NVIDIA GPUs when nvngx_latewarp.dll is installed.",
-                crate::config::TriState::On => "Forces Reflex 2 Frame Warp enabled when the runtime SDK is present.",
-                crate::config::TriState::Off => "Disabled; standard Reflex synchronization only.",
-            }.into(),
-            warning: None,
-            preview_kind: "fg",
-        },
-        "frame_warp_reach" => SettingDoc {
-            title: "Frame Warp Reach".into(),
-            summary: "Maximum camera rotation angle in degrees that Reflex 2 Frame Warp may reproject per frame.".into(),
-            value_name: if cfg.frame_warp_reach == 0 { "Auto (25 deg)".into() } else { format!("{} deg", cfg.frame_warp_reach) },
-            value_detail: "Auto uses 25 deg. Larger angles reduce latency during rapid flicks; smaller angles limit disocclusion artifacts at screen edges.".into(),
-            warning: None,
-            preview_kind: "fg",
-        },
-        "dlss_neural_rendering" => SettingDoc {
-            title: "DLSS 5 Neural Rendering".into(),
-            summary: "Experimental neural shading pass using nvngx_dlssnr.dll (RTX 50 signed, or RTX 20/30/40 openNR compat).".into(),
-            value_name: if cfg.dlss_neural_rendering { "On" } else { "Off" }.into(),
-            value_detail: "Requires installing DLSS 5 Neural Rendering in Performance > Upscaler SDKs.".into(),
-            warning: None,
-            preview_kind: "fg",
-        },
-        "dlss_neural_rendering_scale" => SettingDoc {
-            title: "Neural Rendering Resolution".into(),
-            summary: "Fraction of output resolution fed into the DLSS 5 Neural Rendering pass.".into(),
-            value_name: format!("{}%", cfg.dlss_neural_rendering_scale),
-            value_detail: "100% prioritizes fidelity; 75% / 50% / 25% cut neural shader cost on mid-range GPUs.".into(),
-            warning: None,
-            preview_kind: "fg",
-        },
         "postfx_depth_of_field" => SettingDoc {
             title: "Depth of Field".into(),
             summary: "Camera lens focus blur during aiming, cutscenes, and background vistas.".into(),
             value_name: cfg.postfx_depth_of_field.label().into(),
-            value_detail: "Auto follows the game; Off removes background bokeh blur for sharper clarity and a small FPS boost.".into(),
-            warning: None,
-            preview_kind: "none",
-        },
-        "postfx_vignette" => SettingDoc {
-            title: "Vignette".into(),
-            summary: "Cinematic corner darkening across general gameplay and cutscenes.".into(),
-            value_name: cfg.postfx_vignette.label().into(),
-            value_detail: "Off keeps corners brighter during night scenes.".into(),
+            value_detail: "Auto follows the game; Off swaps the compute DoF composite to the game's CS_SkipComposite stand-in and skips blur passes for sharper clarity and higher FPS.".into(),
             warning: None,
             preview_kind: "none",
         },
@@ -584,22 +537,6 @@ pub fn describe_setting(
             summary: "Tunnels and darkens screen corners when aiming weapons or driving at high speed.".into(),
             value_name: cfg.postfx_aim_vignette.label().into(),
             value_detail: "Off patches the title's SPOTMETER aiming/speed branches in-memory at launch (no shader cache rebuild needed).".into(),
-            warning: None,
-            preview_kind: "none",
-        },
-        "postfx_dark_edges" => SettingDoc {
-            title: "Dark Screen Edges".into(),
-            summary: "Stealth, crouch, and low-health outer-edge darkening filter.".into(),
-            value_name: cfg.postfx_dark_edges.label().into(),
-            value_detail: "Auto follows the game; Off keeps peripheral vision unobstructed.".into(),
-            warning: None,
-            preview_kind: "none",
-        },
-        "postfx_heat_haze" => SettingDoc {
-            title: "Heat Haze".into(),
-            summary: "Atmospheric heat distortion shimmering over hot asphalt, vehicle exhausts, and sunlit horizons.".into(),
-            value_name: cfg.postfx_heat_haze.label().into(),
-            value_detail: "Off eliminates wavy screen refraction over bright horizons.".into(),
             warning: None,
             preview_kind: "none",
         },

@@ -549,7 +549,23 @@ pub(crate) fn host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
     if this.is_null() {
         return None;
     }
-    make::ready(&pipeline(this).host)
+    let p = pipeline(this);
+    if crate::dof::disabled()
+        && let [only] = p.shaders.as_slice()
+        && only.stage == "compute"
+    {
+        if only.hash == "8bdf68156179f2a0"
+            && let Some(skip) = SKIP_COMPOSITE.get().and_then(|s| make::ready(s))
+        {
+            return Some(skip);
+        }
+        if matches!(crate::dof::program(&only.hash).map(|d| d.role), Some(crate::dof::Role::Prefilter))
+            && let Some(skip) = SKIP_PREFILTER.get().and_then(|s| make::ready(s))
+        {
+            return Some(skip);
+        }
+    }
+    make::ready(&p.host)
 }
 
 /// The quad mask variant of a title pipeline's host pipeline: its pixel
@@ -612,8 +628,33 @@ fn skipped_hashes() -> &'static [String] {
 
 /// Fast-path state of `MIVC_SKIP_PIPELINES`: 0 uninitialized, 1 empty, 2 active.
 static SKIP_ACTIVE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Title compute stand-ins captured for `MIVC_DEPTH_OF_FIELD=0`.
+static SKIP_COMPOSITE: OnceLock<Arc<make::Pending>> = OnceLock::new();
+static SKIP_PREFILTER: OnceLock<Arc<make::Pending>> = OnceLock::new();
+
+fn record_dof_standin(shaders: &[Arc<Shader>], host: &Arc<make::Pending>) {
+    if let [only] = shaders
+        && only.stage == "compute"
+    {
+        if only.hash == "0e0a8a266fe79a4a" {
+            if SKIP_COMPOSITE.set(Arc::clone(host)).is_ok() && crate::dof::disabled() {
+                tracing::info!("dof: CS_SkipComposite stand-in captured; compute DoF disabled");
+            }
+        } else if only.hash == "3e899614f7e93280" {
+            let _ = SKIP_PREFILTER.set(Arc::clone(host));
+        }
+    }
+}
 
 fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
+    if crate::dof::disabled()
+        && SKIP_COMPOSITE.get().and_then(|s| make::ready(s)).is_some()
+        && let [only] = shaders
+        && only.stage == "compute"
+        && crate::dof::is_bypass_compute(&only.hash)
+    {
+        return Some(only.hash.as_str());
+    }
     let hashes = skipped_hashes();
     if hashes.is_empty() {
         return None;
@@ -628,6 +669,9 @@ fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
 pub(crate) fn is_skipped(this: This) -> bool {
     if this.is_null() {
         return false;
+    }
+    if crate::dof::disabled() && SKIP_COMPOSITE.get().is_some() {
+        return skipped_shader(&pipeline(this).shaders).is_some();
     }
     match SKIP_ACTIVE.load(std::sync::atomic::Ordering::Acquire) {
         1 => false,
@@ -728,7 +772,9 @@ fn hand_out(
             record.shader(s);
         }
         created::note(host.key(), &record, &shaders);
-        make::created(host)
+        let pending = make::created(host);
+        record_dof_standin(&shaders, &pending);
+        pending
     };
     let quad = OnceLock::new();
     let pipeline = Box::new(Pipeline {

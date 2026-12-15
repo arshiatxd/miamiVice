@@ -142,6 +142,16 @@ fn lightbar_brightness() -> u8 {
     *BRIGHTNESS
 }
 
+/// Controls enhanced DualSense USB haptics flag (`MIVC_DS_HAPTICS_USB`, default `1`).
+pub(super) fn usb_haptics_enabled() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        !mivc_core::env("MIVC_DS_HAPTICS_USB")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"))
+    });
+    *ON
+}
+
 fn scale_lightbar_color(rgb: [u8; 3], brightness: u8) -> [u8; 3] {
     let b = u16::from(brightness.min(100));
     [
@@ -733,6 +743,19 @@ pub(super) fn rumble_report_with_lightbar(
     triggers: Triggers,
     lightbar: Option<[u8; 3]>,
 ) -> Vec<u8> {
+    rumble_report_with_options(pad, bluetooth, length, low, high, triggers, lightbar, usb_haptics_enabled())
+}
+
+fn rumble_report_with_options(
+    pad: Sony,
+    bluetooth: bool,
+    length: usize,
+    low: u16,
+    high: u16,
+    triggers: Triggers,
+    lightbar: Option<[u8; 3]>,
+    usb_haptics: bool,
+) -> Vec<u8> {
     let (low, high) = ((low >> 8) as u8, (high >> 8) as u8);
     let min_usb = if pad == Sony::DualSense && lightbar.is_some() {
         48
@@ -762,10 +785,15 @@ pub(super) fn rumble_report_with_lightbar(
             3
         }
     };
-    // DualSense: compatible vibration and haptics select, plus the triggers
-    // that carry an effect. DualShock 4: the motors only (not the light bar).
+    // DualSense: compatible vibration and haptics select (0x02 cleared when USB haptics are disabled).
     r[common] = match pad {
-        Sony::DualSense => 0x03,
+        Sony::DualSense => {
+            if !bluetooth && !usb_haptics {
+                0x01
+            } else {
+                0x03
+            }
+        }
         Sony::DualShock4 => 0x01,
     };
     let motors = match pad {
@@ -1759,6 +1787,17 @@ mod tests {
         let r = rumble_report(Sony::DualSense, false, 48, 0xFF00, 0x8000, Triggers::default());
         assert_eq!(r.len(), 48);
         assert_eq!(&r[..5], &[0x02, 0x03, 0x00, 0x80, 0xFF]);
+        let r_no_usb = rumble_report_with_options(
+            Sony::DualSense,
+            false,
+            48,
+            0xFF00,
+            0x8000,
+            Triggers::default(),
+            None,
+            false,
+        );
+        assert_eq!(&r_no_usb[..5], &[0x02, 0x01, 0x00, 0x80, 0xFF]);
         let r = rumble_report(Sony::DualShock4, false, 32, 0x1000, 0x2000, Triggers::default());
         assert_eq!(r.len(), 32);
         assert_eq!(&r[..6], &[0x05, 0x01, 0x00, 0x00, 0x20, 0x10]);

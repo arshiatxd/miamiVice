@@ -110,6 +110,32 @@ pub fn program(hash: &str) -> Option<&'static Program> {
     PROGRAMS.iter().find(|p| p.hash == hash)
 }
 
+// --- Depth-of-Field Bypass Flag ---
+/// True when `MIVC_DEPTH_OF_FIELD` explicitly disables post-process Depth of Field (`0`, `off`, `false`).
+pub fn disabled() -> bool {
+    static DISABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DISABLED.get_or_init(|| {
+        let off = mivc_core::env("MIVC_DEPTH_OF_FIELD")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false"));
+        if off {
+            tracing::info!("dof: depth of field disabled via MIVC_DEPTH_OF_FIELD=0");
+        }
+        off
+    })
+}
+
+/// Returns true when a compute shader stage belongs to DoF blur/classification passes skipped with DoF off.
+pub fn is_bypass_compute(hash: &str) -> bool {
+    matches!(
+        program(hash).map(|p| (p.stage, p.role)),
+        Some((
+            "compute",
+            Role::Focus | Role::Lens | Role::Classify | Role::Args | Role::Prefilter | Role::Blur
+        ))
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

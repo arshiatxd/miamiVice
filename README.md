@@ -27,10 +27,10 @@ MiamiVice is a Windows / DirectX 12 compatibility runtime (`MiamiViceRuntime.exe
 ## Features
 
 **Graphics & Upscaling**
-- Upscaling: NVIDIA DLSS (`310.9.16`), DLSS Ray Reconstruction (`310.9.16`), experimental **DLSS 5 Neural Rendering** (RTX 50 signed & RTX 20/30/40 unsigned openNR kept in `dlss-nr-compat\`) with `100% | 75% | 50% | 25%` scale, AMD FidelityFX FSR (`2.4.0` — FSR 4 on supported AMD GPUs, else FSR 3.1), Intel XeSS (`3.0.2`), or Title Native.
-- Frame generation: NVIDIA DLSS FG (RTX 40/50, and RTX 20/30 via [dlssg_sm86](https://github.com/sdli1995/dlssg_for_sm86) & [MFG-Unlocker](https://github.com/dashdogy/MFG-Unlocker)), AMD FSR 3 FG, Intel XeSS FG (`2x`–`4x`), and MiamiVice MVFG (`2x`–`8x`). HUD elements stay out of generated frames.
-- Low latency & post-processing: NVIDIA Reflex (`Off | On | On + Boost`), **NVIDIA Reflex 2 Frame Warp** (`Auto | Off | On`) with **Frame Warp Reach** (`Auto (25 deg)`–`45 deg`), AMD Anti-Lag 2, HDR, and 5 `[Auto | Off | On]` Post-FX switches (**Depth of field**, **Vignette**, **Aim and speed vignette**, **Dark screen edges**, **Heat haze**) without invalidating compiled shader caches.
-- Auto-Optimize: reads your discrete GPU, VRAM, hybrid P/E-core CPU, RAM, refresh rate, and drive tier to tune resolution, upscaler, frame generation pacing, shadows, world density, streaming, and advanced in-game options.
+- Upscaling: NVIDIA DLSS (`310.9.16`), AMD FidelityFX FSR (`2.4.0` — FSR 4 on supported AMD GPUs, else FSR 3.1), Intel XeSS (`3.0.2`), or Title Native. Experimental/optional DLLs (**DLSS 5 Neural Rendering**, **DLSS Ray Reconstruction**, **Reflex 2 Frame Warp**) are isolated to Optional SDKs (`dlss-nr\`, `dlss-nr-compat\`) so they do not alter active DLSS paths unless explicitly staged.
+- Frame generation: NVIDIA DLSS FG (RTX 40/50, and RTX 20/30 via [dlssg_sm86](https://github.com/sdli1995/dlssg_for_sm86) & [MFG-Unlocker](https://github.com/dashdogy/MFG-Unlocker)), AMD FSR 3 FG, Intel XeSS FG (`2x`–`4x`), and MiamiVice MVFG (`2x`–`8x`). Auto-Optimize caps Frame Generation at `2x` on `<=6C/12T` CPUs or mechanical HDDs to eliminate FG ghosting, and HUD elements stay out of generated frames.
+- Low latency & post-processing: NVIDIA Reflex (`Off | On | On + Boost`), AMD Anti-Lag 2, HDR, and wired `[Auto | Off | On]` switches for **Depth of field** (`MIVC_DEPTH_OF_FIELD`, shader stand-in bypass) and **Aim and speed vignette** (`MIVC_AIM_VIGNETTE`, in-memory PE patch) without invalidating compiled shader caches.
+- Auto-Optimize: reads your discrete GPU, VRAM, hybrid P/E-core CPU, RAM, refresh rate, and drive tier to tune resolution, upscaler, frame generation pacing, shadows, world density, HDD/SSD streaming, `3600` MB budget / `256` MB kept mips on 8–10 GB + `<=16 GB` RAM systems, and resets stale `untested.*` `settings.ini` overrides automatically.
 
 **Performance, Streaming & SDKs**
 - Built-in shader translator with separate NVIDIA and AMD caches, live background shader/PSO counters, floating bottom-corner mini progress overlay, pipeline warm-up before play, and Pause / Resume / Cancel for every job.
@@ -40,23 +40,23 @@ MiamiVice is a Windows / DirectX 12 compatibility runtime (`MiamiViceRuntime.exe
 
 **Launcher, Controls, Co-op & Localization**
 - **Steam-style Play / Running / Close Game button:** shows **Running** while the game is active and smoothly turns into a dark-red **Close Game** stop button on hover.
-- **Minimize to System Tray:** optional setting in **Others** that smoothly animates and minimizes the launcher to the Windows System Tray (`Open MiamiVice` / `Exit Launcher`) instead of exiting on Close.
-- **PlayStation DualSense / DualShock 4 Customization:** a topbar PlayStation controller shortcut and dedicated customization card appear automatically when a PS4/PS5 controller is connected, featuring a Drift-Lift-inspired HSV RGB LED color wheel, preset swatches, Light Sensitivity/Brightness slider, Adaptive Triggers + Trigger Strength (`Strong (PS5) | Medium | Weak | Off`), PlayStation Input (`Auto | Native HID | SDL3`), and USB Haptics.
-- **11-Language Support + RTL:** English, German, Spanish, French, Polish, Portuguese (Brazil), Turkish, Simplified Chinese, Traditional Chinese, **Persian (`fa`)**, and **Arabic (`ar`)** with Arabic/Persian contextual glyph shaping and full right-to-left UI mirroring.
+- **Launcher Window Behavior:** unified control in **Others** (`Keep Open` / `Minimize on Launch` / `Minimize to Tray`) with smooth hide/restore animations (`Open MiamiVice` / `Exit Launcher` tray menu).
+- **PlayStation DualSense / DualShock 4 Customization:** a topbar PlayStation controller shortcut and dedicated customization card appear automatically when a PS4/PS5 controller is connected, featuring a Drift-Lift-inspired HSV RGB LED color wheel, preset swatches, Light Sensitivity/Brightness slider, Adaptive Triggers + Trigger Strength (`Strong (PS5) | Medium | Weak | Off`), PlayStation Input (`Auto | Native HID | SDL3`), and wired USB Haptics (`MIVC_DS_HAPTICS_USB`).
+- **Localization (`* work in progress`):** 11-language framework (English, German, Spanish, French, Polish, Portuguese (Brazil), Turkish, Simplified Chinese, Traditional Chinese, **Persian (`fa`)**, and **Arabic (`ar`)**) with RTL mirroring and contextual glyph shaping.
 - **Controls & Remapping:** DualSense, DualShock 4, Xbox Series, Xbox 360, and RDR2 + GTA V hybrid PC keyboard & mouse defaults with tap/hold triggers, dual binds, and matching on-screen prompt overlays.
 - **Native 2-PC UDP Co-op:** built-in LAN/direct-UDP free-roam sync (`mivc_coop.asi` via ScriptHook VI `v0.8.1`) accessible from the in-game **F1 Settings → Co-op** tab and Mod Manager.
 - **Save Manager:** Save Garage editor, bidirectional **PS5 ↔ Xbox Series ↔ MiamiVice (v2)** save converter, one-click backups/restore, and experimental Xbox cloud saves.
 - **Mod Manager:** install, toggle, update, and remove mods & script hooks; supports browsing and drag-and-drop for `.zip`, `.dll`, and `.asi` packages with SHA-256 checks, Windows Defender scanning, and clean multi-file uninstall.
-- Inline (`↺`) and global **Revert** buttons, segmented switches & bright-contrast ComboBoxes, dark and light themes, guided tour, updater, and uninstaller.
+- Panel and global **Revert** buttons (sidebar/theme chrome never marks saved settings dirty), segmented switches, bright-contrast ComboBoxes, dark and light themes, guided tour, updater, and uninstaller.
 
 ---
 
 ## Quick Start
 
-1. Download `MiamiVice-Setup-v1.1.8.exe` or `MiamiVice-v1.1.8-win64.zip` from [Releases](https://github.com/arshiatxd/miamiVice/releases) and install it, preferably on an SSD.
+1. Download `MiamiVice-Setup-v1.1.9.exe` or `MiamiVice-v1.1.9-win64.zip` from [Releases](https://github.com/arshiatxd/miamiVice/releases) and install it, preferably on an SSD.
 2. Start `MiamiVice.exe`. A short tour shows where everything is.
 3. Click **Play** and pick the folder with `game_scarlett_master.exe`. Cache and save folders default to your fastest SSD unless you choose others.
-4. *(Optional)* In **Performance > Upscaler SDKs**, install Core SDKs (NVIDIA DLSS, Ray Reconstruction, Reflex 2 Frame Warp, Streamline, MFG-Unlocker) or Optional SDKs (DLSS 5, DLSS INT8, AMD FSR, Intel XeSS, SDL3).
+4. *(Optional)* In **Performance > Upscaler SDKs**, install Core SDKs (NVIDIA DLSS, NVIDIA Streamline, Universal MFG-Unlocker) or Optional SDKs (DLSS Ray Reconstruction, Reflex 2 Frame Warp, DLSS 5, DLSS INT8, AMD FidelityFX, Intel XeSS, SDL3).
 5. *(NVIDIA, recommended)* Raise the driver's shader heap to 2048 MiB once against `0x887A0005` crashes: in-game (`F1` → **Memory & Driver Heap**) or from an Administrator PowerShell: `.\MiamiViceRuntime.exe nv-profile --mb 2048`.
 6. In **Performance**, run **Compile All + Warm** to prepare shaders before the first run.
 7. In **Graphics & Display**, click **Auto-Optimize**, then **Play**.
@@ -136,16 +136,17 @@ Windows 10/11 64-bit and a DirectX 12 graphics card are needed on every tier. Th
 
 ## Release Notes
 
-Patch notes for each version are on the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (latest: [v1.1.8 release notes](docs/release-notes/v1.1.8.md), archive in [docs/release-notes](docs/release-notes)).
+Patch notes for each version are on the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (latest: [v1.1.9 release notes](docs/release-notes/v1.1.9.md), archive in [docs/release-notes](docs/release-notes)).
 
-### Verified Hardware Benchmark (Ryzen 5 3600X 6C/12T · 16 GB RAM · RTX 3080 10 GB · 7200 RPM HDD, 1440p + 4x DLSS FG)
+### Verified Hardware Benchmark (Ryzen 5 3600X 6C/12T · 16 GB RAM · RTX 3080 10 GB · 7200 RPM HDD)
 
-| Mode (Scale / Scene) | Loading Screen (Launch → World) | HUD FPS (Real / Shown · Ratio) | Prepare / `draw_desc` | `p95 delta` / VRAM | Visual / Stability Checks |
+| Mode (Scale / Scene) | Loading Screen (Launch → World) | HUD FPS (Real / Shown · Ratio) | Prepare / Frametime | VRAM / RAM | Visual / Stability Checks |
 |---|---|---|---|---|---|
-| DLSS Quality (`0.67`, Daylight) | `~62–65 s` *(warm HDD; `212–269 s` pre-v1.1.1)* | `17 (66) FPS` (`3.88x`) | `7.3–8.1 ms` / `51.6–54.3 ms` | `33.6–40.8 ms` / `7.36 GB` | Zero stalls (`PipelineWait=0`), clean shadows |
-| DLSS Balanced (`0.58`, Daylight) | `~62–65 s` *(warm HDD)* | `15 (53) FPS` (`3.53x`) | `8.0–9.5 ms` / `55.4–57.5 ms` | `24.4–44.8 ms` / `6.84 GB` | Smooth 4x cadence, zero banding |
-| DLSS Performance (`0.50`, Daylight) | `~63.4 s` *(warm HDD)* | `17 (66) FPS` (`3.88x`) | `7.3–8.5 ms` / `52.4–54.8 ms` | `34.8–41.2 ms` / `7.02 GB` | Crisp edges, `0` errors / `0` spilling |
-| DLSS Quality (`0.67`, Night `23:15` + RT ON) | `~62–65 s` *(warm HDD)* | `17 (65)` / `17 (64) FPS` (`3.76–3.82x`) | `7.8–8.4 ms` / `59.7–61.3 ms` | `44.4–48.3 ms` / `7.01 GB` | Zero Night `20s` stalls, zero RT shadow flicker across 80 frames |
+| **v1.1.9 Auto-Optimize** (`1080p` DLSS Quality `0.67` · `2x` DLSS FG · `30` cap · RT Off · Active traversal + Pause/Map) | `116.9 s` *(full boot + menus → world; `212–269 s` pre-v1.1.1)* | `17.2` avg (`12.8–29.7`) / `26–30 FPS` (`2x` capped) | `8.6 ms` avg / `60.3 ms` avg (`33.0 ms` in Pause/Map) | `5.27–5.32 GB` (`8.5 GB` cap) / `6.17–6.62 GB` | Zero FG ghosting, crisp textured roads/NPCs, instant Pause & Map open/close (`30 FPS`), `0` dropped draws after warm-up, `0` warnings/errors |
+| `1440p` DLSS Quality (`0.67`, Daylight · `4x` DLSS FG) | `~62–65 s` *(story load on warm HDD)* | `17 (66) FPS` (`3.88x`) | `7.3–8.1 ms` / `51.6–54.3 ms` `draw_desc` | `7.36 GB` | Zero stalls (`PipelineWait=0`), clean shadows |
+| `1440p` DLSS Balanced (`0.58`, Daylight · `4x` DLSS FG) | `~62–65 s` *(story load on warm HDD)* | `15 (53) FPS` (`3.53x`) | `8.0–9.5 ms` / `55.4–57.5 ms` `draw_desc` | `6.84 GB` | Smooth 4x cadence, zero banding |
+| `1440p` DLSS Performance (`0.50`, Daylight · `4x` DLSS FG) | `~63.4 s` *(story load on warm HDD)* | `17 (66) FPS` (`3.88x`) | `7.3–8.5 ms` / `52.4–54.8 ms` `draw_desc` | `7.02 GB` | Crisp edges, `0` errors / `0` spilling |
+| `1440p` DLSS Quality (`0.67`, Night `23:15` + RT ON · `4x` DLSS FG) | `~62–65 s` *(story load on warm HDD)* | `17 (65)` / `17 (64) FPS` (`3.76–3.82x`) | `7.8–8.4 ms` / `59.7–61.3 ms` `draw_desc` | `7.01 GB` | Zero Night `20s` stalls, zero RT shadow flicker |
 
 ---
 

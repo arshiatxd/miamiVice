@@ -216,9 +216,9 @@ pub const CATALOG: [SdkSpec; 11] = [
         name: "NVIDIA DLSS Ray Reconstruction",
         version: "310.9.16",
         tag_suffix: "",
-        summary: "Reduces noise in reflections and lighting on RTX cards.",
+        summary: "Optional runtime DLL (prepared for upcoming runtime integration).",
         experimental: false,
-        section: SdkSection::Core,
+        section: SdkSection::Optional,
         subdir: "dlss",
         repo: "NVIDIA/DLSS",
         release_tag: "",
@@ -231,9 +231,9 @@ pub const CATALOG: [SdkSpec; 11] = [
         name: "NVIDIA Reflex 2 Frame Warp",
         version: "310.7",
         tag_suffix: "",
-        summary: "Reduces camera input latency on RTX cards (optional).",
+        summary: "Optional runtime DLL (prepared for upcoming runtime integration).",
         experimental: false,
-        section: SdkSection::Core,
+        section: SdkSection::Optional,
         subdir: "dlss",
         repo: "skuza-oss/vodka-runtimes",
         release_tag: "latewarp-310.7",
@@ -276,10 +276,10 @@ pub const CATALOG: [SdkSpec; 11] = [
         name: "DLSS 5 Neural Rendering",
         version: "310.9.16",
         tag_suffix: "(RTX 50, NVIDIA-signed)",
-        summary: "Experimental · Neural Rendering for RTX 50 series.",
+        summary: "Optional experimental DLL isolated in dlss-nr\\ (prepared for upcoming integration).",
         experimental: true,
         section: SdkSection::Optional,
-        subdir: "dlss",
+        subdir: "dlss-nr",
         repo: "ShyVortex/dlss-unlocked",
         release_tag: "NR-v0.10.11",
         archive_url: Some("https://github.com/ShyVortex/dlss-unlocked/releases/download/NR-v0.10.11/dlss-unlocked-standalone-NR-v0.10.11.zip"),
@@ -928,11 +928,12 @@ mod tests {
         let dlss = rt.join("dlss");
         std::fs::create_dir_all(&dlss).unwrap();
         std::fs::write(dlss.join("nvngx_dlss.dll"), b"core").unwrap();
-        std::fs::write(dlss.join("nvngx_dlssnr.dll"), b"nr").unwrap();
+        std::fs::write(dlss.join("nvngx_dlssd.dll"), b"rr").unwrap();
 
-        remove_sdk("dlss-nr", &rt.display().to_string()).unwrap();
-        assert!(!dlss.join("nvngx_dlssnr.dll").exists());
+        remove_sdk("dlss-rr", &rt.display().to_string()).unwrap();
+        assert!(!dlss.join("nvngx_dlssd.dll").exists());
         assert!(dlss.join("nvngx_dlss.dll").is_file());
+        assert_eq!(find_spec("dlss-nr").unwrap().subdir, "dlss-nr");
 
         let _ = std::fs::remove_dir_all(&rt);
     }

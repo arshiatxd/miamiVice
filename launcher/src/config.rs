@@ -1650,12 +1650,14 @@ impl LauncherConfig {
         };
         let cpu_low = cpu_tier == CpuTier::Legacy;
         let advanced = auto_advanced_options(gfx_tier, cpu_low, self.cpu_draw_boost, slow_drive, self.ray_tracing);
-        for (key, _) in AUTO_ADVANCED_KEYS {
-            self.advanced_options.remove(&format!("untested.{key}"));
-        }
+        // Clear stale untested overrides before applying current tier defaults so prior Low/Off edits never linger.
+        self.advanced_options.retain(|k, _| !k.starts_with("untested."));
         for (key, value) in &advanced {
             self.advanced_options.insert(format!("untested.{key}"), (*value).to_owned());
         }
+        self.dlss_preset = "auto".into();
+        self.postfx_depth_of_field = TriState::Auto;
+        self.postfx_aim_vignette = TriState::Auto;
 
         self.upscaler = match hw.vendor {
             GpuVendor::Nvidia if sl_ok => UpscalerChoice::NvidiaDlss,
@@ -1801,7 +1803,7 @@ impl LauncherConfig {
             self.hdd_concurrency = 2;
             self.hdd_overlapped_qd = 4;
             self.hdd_merge_gap_kb = 256;
-            self.hdd_cache_mb = 2560;
+            self.hdd_cache_mb = if hw.is_16gb_or_less() { 1536 } else { 2560 };
             if is_nvme_pair {
                 self.dstorage_workers = if hw.logical_cpus <= 8 { 4 } else { (hw.logical_cpus as u32 / 2).clamp(6, 8) };
                 self.dstorage_staging_mb = if hw.is_8gb_tier() || hw.total_ram_mb <= 10_000 {
@@ -1838,7 +1840,7 @@ impl LauncherConfig {
             self.hdd_concurrency = 1;
             self.hdd_overlapped_qd = 2;
             self.hdd_merge_gap_kb = 512;
-            self.hdd_cache_mb = if mixed_hdd_ssd && !hw.is_8gb_tier() { 2048 } else { 1536 };
+            self.hdd_cache_mb = if mixed_hdd_ssd && !hw.is_8gb_tier() && !hw.is_16gb_or_less() { 2048 } else { 1536 };
             self.dstorage_staging_mb = 128;
             self.texture_stage_ms = 12;
         } else if mixed_hdd_ssd {
@@ -1847,7 +1849,7 @@ impl LauncherConfig {
             self.hdd_concurrency = 2;
             self.hdd_overlapped_qd = 4;
             self.hdd_merge_gap_kb = 256;
-            self.hdd_cache_mb = if hw.is_8gb_tier() { 1536 } else { 2560 };
+            self.hdd_cache_mb = if hw.is_8gb_tier() || hw.is_16gb_or_less() { 1536 } else { 2560 };
             self.dstorage_staging_mb = if hw.is_8gb_tier() || hw.total_ram_mb <= 10_000 {
                 128
             } else if hw.is_16gb_or_less() {
@@ -1862,7 +1864,7 @@ impl LauncherConfig {
             self.hdd_concurrency = 2;
             self.hdd_overlapped_qd = 4;
             self.hdd_merge_gap_kb = 256;
-            self.hdd_cache_mb = if hw.is_8gb_tier() { 1536 } else { 2560 };
+            self.hdd_cache_mb = if hw.is_8gb_tier() || hw.is_16gb_or_less() { 1536 } else { 2560 };
             self.dstorage_staging_mb = if hw.is_8gb_tier() || hw.total_ram_mb <= 10_000 {
                 128
             } else if hw.is_16gb_or_less() {
@@ -1910,7 +1912,7 @@ impl LauncherConfig {
         self.preload_before_launch = false;
         self.skip_startup_pipeline_hold = false;
         self.stream_budget_mb = auto_stream_budget_mb(hw);
-        self.kept_mips_mb = auto_kept_mips_mb(hw.vram_mb);
+        self.kept_mips_mb = auto_kept_mips_mb_for(hw);
         self.texture_store_cap_gb =
             cache_free_gb.map_or(0, |free| crate::gpu::recommended_store_cap_gb(cache_is_hdd, free));
 
@@ -2669,7 +2671,7 @@ impl LauncherConfig {
             ("water_reflection_res_x", water_rx),
             ("water_reflection_res_y", water_ry),
             ("async_compute_enabled", if is_low { "off" } else { "default" }),
-            ("transfer_queues_enabled", if is_low { "off" } else { "default" }),
+            ("transfer_queues_enabled", if is_strict_low { "off" } else { "default" }),
             ("vehicle_lod_bias", if is_low { "1" } else { "default" }),
             ("vehicle_hd_count", if is_low { "0" } else { "default" }),
             ("tree_quality", if is_low { "low" } else { "default" }),
@@ -2687,11 +2689,27 @@ impl LauncherConfig {
             ("lighting_quality", if is_strict_low { "low" } else { "default" }),
             ("decal_quality", if is_low { "low" } else { "default" }),
             ("fur_display_quality", if is_low { "low" } else { "default" }),
-            ("deepsurface_quality", if is_low { "low" } else { "default" }),
+            ("deepsurface_quality", if is_strict_low { "low" } else { "default" }),
             ("max_tex_upgrades_per_frame", if is_strict_low { "2" } else { "default" }),
         ];
         for (k, v) in low_extra {
             upsert_ini_key(&mut lines, "untested", k, v);
+        }
+        // Reset residual lighting/material/texture keys from older sessions before user advanced_options apply.
+        for stale_key in [
+            "timecycle_quality",
+            "alpha_transmission",
+            "subsurface_scatter_quality",
+            "tessellation",
+            "damage_models_enabled",
+            "hair_gpu_memory_budget",
+            "ped_prop_max_texture_quality",
+            "vehicle_max_texture_quality",
+            "weapon_max_texture_quality",
+            "water_lighting_quality",
+            "volumetrics_raymarch_resolution_unclamped",
+        ] {
+            upsert_ini_key(&mut lines, "untested", stale_key, "default");
         }
         // Advanced mode's choices go last; only options and choices the
         // runtime lists are written.
@@ -3077,7 +3095,7 @@ pub fn auto_pipelines_on_ssd(cache_is_hdd: bool, cache_root: &str, fastest_ssd: 
         && ssd_free_gb.is_some_and(|g| g >= PIPELINES_SSD_MIN_FREE_GB)
 }
 
-/// Caps auto Frame Gen multiplier by VRAM/RAM headroom (2x max on 6-8 GB laptops).
+/// Caps auto Frame Gen multiplier by VRAM/RAM/CPU/storage headroom to prevent heavy ghosting or WDDM spills.
 pub fn auto_fg_max_mult(
     hw: &HardwareInfo,
     vram_tier: VramTier,
@@ -3092,6 +3110,8 @@ pub fn auto_fg_max_mult(
     } else if vram_tier <= VramTier::Gb6
         || (vram_tier == VramTier::Gb8 && (hw.is_laptop() || ram_constrained))
         || (vram_tier == VramTier::Gb10 && ram_constrained)
+        || hw.cpu_tier() <= CpuTier::Mid6C12T
+        || hw.effective_game_storage_kind().is_hdd()
     {
         2
     } else if vram_tier == VramTier::Gb8 {
@@ -3121,7 +3141,7 @@ pub fn auto_thin_threads(hw: &HardwareInfo) -> u32 {
     }
 }
 
-/// Auto-picks `--stream-budget` in MB (0 = runtime auto) so 6-8 GB laptops avoid WDDM spill.
+/// Auto-picks `--stream-budget` in MB (0 = runtime auto) so 6-10 GB cards avoid WDDM spills.
 pub fn auto_stream_budget_mb(hw: &HardwareInfo) -> u32 {
     if hw.vram_mb == 0 {
         0
@@ -3131,6 +3151,8 @@ pub fn auto_stream_budget_mb(hw: &HardwareInfo) -> u32 {
         1800
     } else if hw.vram_mb <= 9_500 && (hw.is_laptop() || hw.is_16gb_or_less()) {
         2400
+    } else if hw.vram_mb <= 10_500 && hw.is_16gb_or_less() {
+        3600
     } else {
         0
     }
@@ -3143,6 +3165,18 @@ pub fn auto_kept_mips_mb(vram_mb: u64) -> u32 {
         128
     } else if vram_mb <= 9_500 {
         192
+    } else {
+        0
+    }
+}
+
+/// Returns auto-tuned kept mip cap considering both VRAM and 16 GB system RAM headroom.
+pub fn auto_kept_mips_mb_for(hw: &HardwareInfo) -> u32 {
+    let base = auto_kept_mips_mb(hw.vram_mb);
+    if base > 0 {
+        base
+    } else if hw.vram_mb > 0 && hw.vram_mb <= 10_500 && hw.total_ram_mb > 0 && hw.is_16gb_or_less() {
+        256
     } else {
         0
     }
@@ -4094,7 +4128,9 @@ mod tests {
         assert!(!c1.ray_tracing);
         assert!(c1.dstorage_hdd_io);
         assert_eq!(c1.thin_threads, 6);
-        assert_eq!(c1.stream_budget_mb, 0);
+        assert_eq!(c1.stream_budget_mb, 3600);
+        assert_eq!(c1.kept_mips_mb, 256);
+        assert_eq!(c1.hdd_cache_mb, 1536);
         assert_eq!(c1.effective_pipeline_smooth(&hw1), Some(true));
 
         // 1b. Friend's RTX 4050 Laptop (6 GB VRAM) + 4P+4E hybrid (12T/8P) + 24 GB RAM + 144 Hz + NVMe
@@ -4298,11 +4334,22 @@ mod tests {
         // Series X/S visual parity: GI, lighting, and timecycle stay at default for Series X/S & PC Mid/High/Ultra.
         let root = std::env::temp_dir().join(format!("mivc-parity-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        let title_dir = root.join("7952987A");
+        std::fs::create_dir_all(&title_dir).unwrap();
+        std::fs::write(
+            title_dir.join("settings.ini"),
+            "[untested]\ntimecycle_quality = low\nalpha_transmission = low\ndeepsurface_quality = low\n",
+        )
+        .unwrap();
         c1.data_root = root.to_string_lossy().into_owned();
         c1.sync_engine_settings_ini();
-        let ini = std::fs::read_to_string(root.join("7952987A").join("settings.ini")).unwrap();
+        let ini = std::fs::read_to_string(title_dir.join("settings.ini")).unwrap();
         assert!(ini.contains("global_illumination_quality = default"), "{ini}");
         assert!(ini.contains("lighting_quality = default"), "{ini}");
+        assert!(ini.contains("timecycle_quality = default"), "{ini}");
+        assert!(ini.contains("alpha_transmission = default"), "{ini}");
+        assert!(ini.contains("deepsurface_quality = default"), "{ini}");
+        assert!(ini.contains("transfer_queues_enabled = default"), "{ini}");
         assert!(!ini.contains("timecycle_quality = low"), "{ini}");
         let _ = std::fs::remove_dir_all(&root);
     }

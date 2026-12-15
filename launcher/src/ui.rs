@@ -206,7 +206,6 @@ pub struct MiamiViceApp {
     preflight_dismissed: bool,
     tray_anim: Option<TrayAnim>,
     force_exit: bool,
-    pending_close_after_launch: bool,
     nv_heap: crate::nvheap::SharedHeap,
 }
 
@@ -241,7 +240,7 @@ impl MiamiViceApp {
         let mut perf_subtab = 0usize;
         let mut ctrl_subtab = if detected_controller == ControllerLayout::KeyboardMouse { 1 } else { 0 };
         let mut selected_pad_btn = None;
-        let quick_popup_open = false;
+        let quick_popup_open = preview_mode.as_deref() == Some("home_quick");
         let mut upd_notes_expanded = false;
         let mut demo_progress = None;
         let mut tour_open = !cfg.tour_dismissed;
@@ -258,13 +257,13 @@ impl MiamiViceApp {
                     if let Ok(mut st) = updater.lock() {
                         st.dismissed = false;
                         st.status = crate::updater::UpdateStatus::Available(crate::updater::UpdateRelease {
-                            version: "1.1.801".into(),
+                            version: "1.1.9".into(),
                             html_url: "https://github.com/arshiatxd/miamiVice/releases/latest".into(),
-                            download_url: Some("https://github.com/arshiatxd/miamiVice/releases/download/v1.1.801/MiamiVice-Setup-v1.1.801.exe".into()),
-                            asset_name: Some("MiamiVice-Setup-v1.1.801.exe".into()),
+                            download_url: Some("https://github.com/arshiatxd/miamiVice/releases/download/v1.1.9/MiamiVice-Setup-v1.1.9.exe".into()),
+                            asset_name: Some("MiamiVice-Setup-v1.1.9.exe".into()),
                             asset_size: 29_900_000,
                             sha256: None,
-                            notes: "What's New in v1.1.8\n\n- Expanded SDK catalog (DLSS 5 signed/openNR, Ray Reconstruction, Reflex 2 Frame Warp) with update notifier\n- Replaced all steppers with segmented switches & ComboBoxes, added 5 Post-FX switches and inline/global Revert\n- Conditional PlayStation DualSense / DualShock 4 customization (RGB LED wheel, brightness slider, adaptive triggers)\n- 11-language support including Persian & Arabic RTL mirroring, live shader counters, mini progress bar, and .zip mod scan".into(),
+                            notes: "What's New in v1.1.9\n\n- Fixed v1.1.8 gameplay regressions (settings.ini stale key reset, DLSS NR folder isolation, <=16 GB pipeline RAM protection, 2x FG anti-ghosting pacing)\n- Wired Depth of Field toggle (CS_SkipComposite stand-in) and DualSense USB haptics toggle into runtime\n- Overhauled Auto-Optimize across Graphics & Performance for all hardware tiers\n- Removed per-row inline undo buttons, excluded sidebar/theme UI chrome from Save All dirty state, unified tray/minimize control, and added WIP notice to Language".into(),
                         });
                     }
                 }
@@ -299,16 +298,7 @@ impl MiamiViceApp {
                     cfg.dark_mode = true;
                     tab = Tab::Graphics;
                     gfx_subtab = 1;
-                    gfx_focus_key = "dlss_neural_rendering".into();
-                    cfg.dlss_neural_rendering = true;
-                }
-                "graphics_frame_warp_dirty" => {
-                    cfg.dark_mode = true;
-                    tab = Tab::Graphics;
-                    gfx_subtab = 1;
-                    gfx_focus_key = "frame_warp_reach".into();
-                    cfg.reflex_frame_warp = crate::config::TriState::Auto;
-                    cfg.dlss_ray_reconstruction = !cfg.dlss_ray_reconstruction;
+                    gfx_focus_key = "frame_gen".into();
                 }
                 "graphics_fg" => {
                     cfg.dark_mode = true;
@@ -325,7 +315,7 @@ impl MiamiViceApp {
                     cfg.dark_mode = true;
                     tab = Tab::Graphics;
                     gfx_subtab = 2;
-                    gfx_focus_key = "postfx_heat_haze".into();
+                    gfx_focus_key = "postfx_depth_of_field".into();
                 }
                 "graphics_cpu" => {
                     cfg.dark_mode = true;
@@ -528,7 +518,7 @@ impl MiamiViceApp {
         ));
 
         let saved_cfg = cfg.clone();
-        let saved_snapshot = serde_json::to_string(&cfg).unwrap_or_default();
+        let saved_snapshot = dirty_snapshot(&cfg);
         let tour_dont_show = cfg.tour_dismissed;
         let external_mods = scan_external_mods(&cfg.runtime_dir);
         let ui_progress = demo_progress.unwrap_or(0.0);
@@ -566,7 +556,6 @@ impl MiamiViceApp {
             preflight_dismissed: false,
             tray_anim: None,
             force_exit: false,
-            pending_close_after_launch: false,
             diag_expanded: false,
             demo_progress,
             ui_progress,
@@ -614,11 +603,9 @@ impl MiamiViceApp {
         if self.cfg.dark_mode { Palette::dark() } else { Palette::light() }
     }
 
-    /// Compares live configuration JSON against last saved baseline to toggle Save All visibility.
+    /// Compares non-chrome configuration JSON against last saved baseline to toggle Save All visibility.
     fn refresh_dirty(&mut self) {
-        if let Ok(cur) = serde_json::to_string(&self.cfg) {
-            self.dirty = cur != self.saved_snapshot;
-        }
+        self.dirty = dirty_snapshot(&self.cfg) != self.saved_snapshot;
     }
 
     /// Displays a transient toast notification for 5 seconds.
@@ -735,9 +722,7 @@ impl MiamiViceApp {
         match self.cfg.save_all(&self.hw) {
             Ok(()) => {
                 self.saved_cfg = self.cfg.clone();
-                if let Ok(snap) = serde_json::to_string(&self.cfg) {
-                    self.saved_snapshot = snap;
-                }
+                self.saved_snapshot = dirty_snapshot(&self.cfg);
                 self.dirty = false;
                 self.set_toast("Saved & applied all settings.");
             }
@@ -745,13 +730,21 @@ impl MiamiViceApp {
         }
     }
 
-    /// Discards unsaved edits and restores the last saved configuration snapshot.
+    /// Discards unsaved edits and restores the last saved configuration snapshot while keeping live UI chrome.
     fn revert_all(&mut self) {
+        let live_dark = self.cfg.dark_mode;
+        let live_sidebar = self.cfg.sidebar_open;
+        let live_tour = self.cfg.tour_dismissed;
+        let live_log_h = self.cfg.log_panel_height;
+        let live_pending = self.cfg.pending_shader_task.clone();
         self.cfg = self.saved_cfg.clone();
+        self.cfg.dark_mode = live_dark;
+        self.cfg.sidebar_open = live_sidebar;
+        self.cfg.tour_dismissed = live_tour;
+        self.cfg.log_panel_height = live_log_h;
+        self.cfg.pending_shader_task = live_pending;
         self.hw.refresh_drive(&self.cfg.game_exe);
-        if let Ok(snap) = serde_json::to_string(&self.cfg) {
-            self.saved_snapshot = snap;
-        }
+        self.saved_snapshot = dirty_snapshot(&self.saved_cfg);
         self.dirty = false;
         self.set_toast("Reverted unsaved changes.");
     }
@@ -792,7 +785,7 @@ impl MiamiViceApp {
         self.sdk_updates.lock().unwrap_or_else(|e| e.into_inner()).notices.len()
     }
 
-    /// Triggers animated minimize-to-tray when enabled, or closes the launcher normally.
+    /// Triggers animated minimize-to-tray when enabled, or closes the launcher normally (title-bar X).
     fn request_hide_or_close(&mut self, ctx: &egui::Context) {
         if self.cfg.minimize_to_tray && !self.force_exit {
             if self.tray_anim.is_none() {
@@ -800,6 +793,17 @@ impl MiamiViceApp {
             }
         } else {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// After a game launch the launcher only minimizes (to the tray when enabled) so the game link stays alive.
+    fn minimize_after_launch(&mut self, ctx: &egui::Context) {
+        if self.cfg.minimize_to_tray {
+            if self.tray_anim.is_none() {
+                self.tray_anim = Some(TrayAnim::Hiding(Instant::now()));
+            }
+        } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
     }
 
@@ -1051,6 +1055,8 @@ impl MiamiViceApp {
                 }
                 if t_resp.on_hover_text(if self.cfg.dark_mode { "Switch to Light Mode" } else { "Switch to Dark Mode" }).clicked() {
                     self.cfg.dark_mode = !self.cfg.dark_mode;
+                    self.saved_cfg.dark_mode = self.cfg.dark_mode;
+                    let _ = self.cfg.save_json_only();
                 }
 
                 if center_win_btn(ui, pal, min_r, "win_min", WinBtnKind::Minimize, "Minimize") {
@@ -1432,21 +1438,7 @@ impl eframe::App for MiamiViceApp {
             self.save_with_feedback();
             spawn_game(self.cfg.clone(), self.hw.clone(), Arc::clone(&self.worker));
             if self.cfg.close_on_launch {
-                self.pending_close_after_launch = true;
-            }
-        }
-        if self.pending_close_after_launch {
-            let (busy, task, pid) = {
-                let st = self.worker.lock().unwrap_or_else(|e| e.into_inner());
-                (st.busy, st.active_task, st.active_pid)
-            };
-            if busy && task == ActiveTask::GameRunning && pid.is_some() {
-                self.pending_close_after_launch = false;
-                self.request_hide_or_close(ctx);
-            } else if !busy {
-                self.pending_close_after_launch = false;
-            } else {
-                ctx.request_repaint_after(Duration::from_millis(50));
+                self.minimize_after_launch(ctx);
             }
         }
         if let Some(msg) = pending_toast {
@@ -1522,7 +1514,7 @@ impl eframe::App for MiamiViceApp {
                         self.revert_all();
                     }
                     if act.close_or_tray_requested {
-                        self.pending_close_after_launch = true;
+                        self.minimize_after_launch(ctx);
                     }
                 } else {
                     let full = ui.max_rect();
@@ -1766,6 +1758,8 @@ impl eframe::App for MiamiViceApp {
                 ui.painter().line_segment([Pos2::new(cx + dx, cy), Pos2::new(cx - dx, cy + 5.5)], st);
                 if resp.on_hover_text(if self.cfg.sidebar_open { "Collapse sidebar" } else { "Expand sidebar" }).clicked() {
                     self.cfg.sidebar_open = !self.cfg.sidebar_open;
+                    self.saved_cfg.sidebar_open = self.cfg.sidebar_open;
+                    let _ = self.cfg.save_json_only();
                 }
             });
 
@@ -1818,8 +1812,7 @@ impl eframe::App for MiamiViceApp {
                 self.tray_anim = None;
                 if hiding {
                     crate::tray::show_tray_icon(ctx);
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                    crate::tray::hide_main_window();
                 }
             }
         }
@@ -1958,5 +1951,37 @@ fn handle_borderless_resize(ctx: &egui::Context) {
         if ctx.input(|i| i.pointer.primary_pressed()) && !ctx.is_using_pointer() {
             ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
         }
+    }
+}
+
+/// Serializes launcher settings with ephemeral UI chrome normalized so sidebar/theme toggles stay clean.
+fn dirty_snapshot(cfg: &LauncherConfig) -> String {
+    let mut norm = cfg.clone();
+    norm.dark_mode = false;
+    norm.sidebar_open = false;
+    norm.tour_dismissed = false;
+    norm.log_panel_height = 0.0;
+    norm.pending_shader_task.clear();
+    serde_json::to_string(&norm).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dirty_snapshot;
+    use crate::config::LauncherConfig;
+
+    #[test]
+    fn ui_chrome_changes_do_not_dirty_saved_snapshot() {
+        let a = LauncherConfig::default();
+        let mut b = a.clone();
+        b.sidebar_open = !a.sidebar_open;
+        b.dark_mode = !a.dark_mode;
+        b.tour_dismissed = !a.tour_dismissed;
+        b.log_panel_height = 420.0;
+        b.pending_shader_task = "warm_active".into();
+        assert_eq!(dirty_snapshot(&a), dirty_snapshot(&b));
+
+        b.shadow_quality = 1;
+        assert_ne!(dirty_snapshot(&a), dirty_snapshot(&b));
     }
 }

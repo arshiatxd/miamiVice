@@ -29,11 +29,6 @@ fn has_graphics_changes(cfg: &LauncherConfig, saved: &LauncherConfig) -> bool {
         || cfg.upscale_quality != saved.upscale_quality
         || (cfg.sharpening - saved.sharpening).abs() > 0.001
         || cfg.dlss_preset != saved.dlss_preset
-        || cfg.dlss_ray_reconstruction != saved.dlss_ray_reconstruction
-        || cfg.reflex_frame_warp != saved.reflex_frame_warp
-        || cfg.frame_warp_reach != saved.frame_warp_reach
-        || cfg.dlss_neural_rendering != saved.dlss_neural_rendering
-        || cfg.dlss_neural_rendering_scale != saved.dlss_neural_rendering_scale
         || cfg.frame_gen != saved.frame_gen
         || cfg.frame_gen_multiplier != saved.frame_gen_multiplier
         || cfg.hudless_fg != saved.hudless_fg
@@ -49,10 +44,7 @@ fn has_graphics_changes(cfg: &LauncherConfig, saved: &LauncherConfig) -> bool {
         || cfg.ambient_specular != saved.ambient_specular
         || cfg.motion_blur != saved.motion_blur
         || cfg.postfx_depth_of_field != saved.postfx_depth_of_field
-        || cfg.postfx_vignette != saved.postfx_vignette
         || cfg.postfx_aim_vignette != saved.postfx_aim_vignette
-        || cfg.postfx_dark_edges != saved.postfx_dark_edges
-        || cfg.postfx_heat_haze != saved.postfx_heat_haze
         || cfg.texture_max_dim != saved.texture_max_dim
         || cfg.anisotropic != saved.anisotropic
         || (cfg.mip_lod_bias - saved.mip_lod_bias).abs() > 0.001
@@ -133,10 +125,6 @@ pub fn draw_graphics_panel(
                         && std::env::var("MIVC_PREVIEW_STATE").as_deref() == Ok("graphics_lighting")
                     {
                         left_scroll = left_scroll.vertical_scroll_offset(320.0);
-                    } else if *sub_tab == 1
-                        && std::env::var("MIVC_PREVIEW_STATE").as_deref() == Ok("graphics_frame_warp_dirty")
-                    {
-                        left_scroll = left_scroll.vertical_scroll_offset(260.0);
                     }
                     left_scroll.show(ui, |ui| match *sub_tab {
                             0 => draw_display_tab(ui, pal, cfg, saved_cfg, hw, focus_key),
@@ -153,10 +141,16 @@ pub fn draw_graphics_panel(
                 |ui| {
                     ui.set_min_width(right_w);
                     ui.set_max_width(right_w);
-                    let doc = describe_setting(focus_key, cfg, hw, sl_ok, fsr_ok);
-                    console_detail_pane(ui, pal, &doc, cfg, hw);
-                    ui.add_space(6.0);
-                    console_budget_pane(ui, pal, cfg, hw);
+                    egui::ScrollArea::vertical()
+                        .id_salt(("graphics_right", *sub_tab))
+                        .max_height(pane_h)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            let doc = describe_setting(focus_key, cfg, hw, sl_ok, fsr_ok);
+                            console_detail_pane(ui, pal, &doc, cfg, hw);
+                            ui.add_space(6.0);
+                            console_budget_pane(ui, pal, cfg, hw);
+                        });
                 },
             );
         });
@@ -624,69 +618,6 @@ fn draw_upscaling_tab(
         cfg.preset = HardwarePreset::Custom;
     }
 
-    let mod_rr = cfg.dlss_ray_reconstruction != saved_cfg.dlss_ray_reconstruction;
-    let (c_rr, f_rr, r_rr) = console_toggle_row_ex(
-        ui,
-        pal,
-        focus_key == "dlss_rr",
-        false,
-        "DLSS Ray Reconstruction",
-        &mut cfg.dlss_ray_reconstruction,
-        mod_rr,
-    );
-    if f_rr {
-        *focus_key = "dlss_rr".into();
-    }
-    if r_rr {
-        cfg.dlss_ray_reconstruction = saved_cfg.dlss_ray_reconstruction;
-    } else if c_rr {
-        cfg.preset = HardwarePreset::Custom;
-    }
-
-    let mod_nr = cfg.dlss_neural_rendering != saved_cfg.dlss_neural_rendering;
-    let (c_nr, f_nr, r_nr) = console_toggle_row_ex(
-        ui,
-        pal,
-        focus_key == "dlss_neural_rendering",
-        false,
-        "DLSS 5 Neural Rendering",
-        &mut cfg.dlss_neural_rendering,
-        mod_nr,
-    );
-    if f_nr {
-        *focus_key = "dlss_neural_rendering".into();
-    }
-    if r_nr {
-        cfg.dlss_neural_rendering = saved_cfg.dlss_neural_rendering;
-    } else if c_nr {
-        cfg.preset = HardwarePreset::Custom;
-    }
-
-    if cfg.dlss_neural_rendering {
-        const NR_SCALES: [(u32, &str); 4] = [(100, "100%"), (75, "75%"), (50, "50%"), (25, "25%")];
-        let nr_labels = ["100%", "75%", "50%", "25%"];
-        let mut nr_idx = NR_SCALES.iter().position(|(s, _)| *s == cfg.dlss_neural_rendering_scale).unwrap_or(0);
-        let (nr_chg, f_nrs, nr_rev) = console_segmented_row(
-            ui,
-            pal,
-            focus_key == "dlss_neural_rendering_scale",
-            false,
-            "Neural Rendering Resolution",
-            &nr_labels,
-            &mut nr_idx,
-            cfg.dlss_neural_rendering_scale != saved_cfg.dlss_neural_rendering_scale,
-        );
-        if f_nrs {
-            *focus_key = "dlss_neural_rendering_scale".into();
-        }
-        if nr_rev {
-            cfg.dlss_neural_rendering_scale = saved_cfg.dlss_neural_rendering_scale;
-        } else if nr_chg {
-            cfg.dlss_neural_rendering_scale = NR_SCALES[nr_idx].0;
-            cfg.preset = HardwarePreset::Custom;
-        }
-    }
-
     let fg_resolved = cfg.resolve_frame_gen(hw, sl_ok, fsr_ok);
     let vsync_locks = cfg.frame_lock == FRAME_LOCK_VSYNC;
     let fg_strings: Vec<String> = FrameGenChoice::ALL
@@ -751,6 +682,15 @@ fn draw_upscaling_tab(
             let yellow = Color32::from_rgb(255, 212, 72);
             ui.label(
                 RichText::new("6 GB VRAM warning: 3x/4x Frame Gen adds ~620+ MB VRAM and can trigger a 5-FPS WDDM spill; use 2x or Off.")
+                    .size(11.0)
+                    .color(yellow),
+            );
+        } else if fg_resolved.effective_mult >= 3
+            && (hw.cpu_tier() <= crate::gpu::CpuTier::Mid6C12T || hw.vram_mb <= 10_500)
+        {
+            let yellow = Color32::from_rgb(255, 212, 72);
+            ui.label(
+                RichText::new("3x/4x Frame Gen needs >=30 raw FPS to avoid heavy temporal ghosting; 2x is recommended on <=6C CPUs / <=10 GB cards.")
                     .size(11.0)
                     .color(yellow),
             );
@@ -845,56 +785,6 @@ fn draw_upscaling_tab(
     } else if r_chg {
         cfg.reflex_mode = reflex_vals[r_idx].to_owned();
         cfg.preset = HardwarePreset::Custom;
-    }
-
-    let tri_labels = ["Auto", "Off", "On"];
-    let mut fw_idx = TriState::ALL.iter().position(|t| *t == cfg.reflex_frame_warp).unwrap_or(0);
-    let mod_fw = cfg.reflex_frame_warp != saved_cfg.reflex_frame_warp;
-    let (c_fw, f_fw, r_fw) = console_segmented_row(
-        ui,
-        pal,
-        focus_key == "reflex_frame_warp",
-        false,
-        "NVIDIA Reflex 2 Frame Warp",
-        &tri_labels,
-        &mut fw_idx,
-        mod_fw,
-    );
-    if f_fw {
-        *focus_key = "reflex_frame_warp".into();
-    }
-    if r_fw {
-        cfg.reflex_frame_warp = saved_cfg.reflex_frame_warp;
-    } else if c_fw {
-        cfg.reflex_frame_warp = TriState::ALL[fw_idx];
-        cfg.preset = HardwarePreset::Custom;
-    }
-
-    if cfg.reflex_frame_warp != TriState::Off {
-        let reaches = [0u32, 10, 15, 20, 25, 30, 35, 45];
-        let reach_labels = ["Auto (25 deg)", "10 deg", "15 deg", "20 deg", "25 deg", "30 deg", "35 deg", "45 deg"];
-        let mut fwr_idx = reaches.iter().position(|r| *r == cfg.frame_warp_reach).unwrap_or(0);
-        let mod_fwr = cfg.frame_warp_reach != saved_cfg.frame_warp_reach;
-        let (fwr_chg, f_fwr, fwr_rev) = console_select_row(
-            ui,
-            pal,
-            focus_key == "frame_warp_reach",
-            false,
-            "frame_warp_reach",
-            "Frame Warp Reach",
-            &reach_labels,
-            &mut fwr_idx,
-            mod_fwr,
-        );
-        if f_fwr {
-            *focus_key = "frame_warp_reach".into();
-        }
-        if fwr_rev {
-            cfg.frame_warp_reach = saved_cfg.frame_warp_reach;
-        } else if fwr_chg {
-            cfg.frame_warp_reach = reaches[fwr_idx];
-            cfg.preset = HardwarePreset::Custom;
-        }
     }
 
     advanced_dropdown(ui, pal, cfg, focus_key, "upscaling");
@@ -995,15 +885,13 @@ fn draw_lighting_tab(
     } else if c_rt {
         cfg.preset = HardwarePreset::Custom;
     }
-    ui.label(
-        RichText::new(if rt_locked {
-            "Locked off on <=8 GB VRAM / <=8 GB RAM or non-DXR GPUs to prevent RT VRAM spills."
-        } else {
-            "Not fully optimized yet; may cause visual artifacts."
-        })
-        .size(11.0)
-        .color(pal.peach),
-    );
+    if rt_locked {
+        ui.label(
+            RichText::new("Locked off on <=8 GB VRAM / <=8 GB RAM or non-DXR GPUs to prevent RT VRAM spills.")
+                .size(11.0)
+                .color(pal.peach),
+        );
+    }
 
     let mod_sr = cfg.shader_replace_enabled != saved_cfg.shader_replace_enabled;
     let (c_sr, f_sr, r_sr) = console_toggle_row_ex(
@@ -1085,10 +973,7 @@ fn draw_lighting_tab(
     let tri_opts = ["Auto", "Off", "On"];
     for (fk, label, val, saved_val) in [
         ("postfx_depth_of_field", "Depth of field", &mut cfg.postfx_depth_of_field, saved_cfg.postfx_depth_of_field),
-        ("postfx_vignette", "Vignette", &mut cfg.postfx_vignette, saved_cfg.postfx_vignette),
         ("postfx_aim_vignette", "Aim and speed vignette", &mut cfg.postfx_aim_vignette, saved_cfg.postfx_aim_vignette),
-        ("postfx_dark_edges", "Dark screen edges", &mut cfg.postfx_dark_edges, saved_cfg.postfx_dark_edges),
-        ("postfx_heat_haze", "Heat haze", &mut cfg.postfx_heat_haze, saved_cfg.postfx_heat_haze),
     ] {
         let mut idx = TriState::ALL.iter().position(|t| *t == *val).unwrap_or(0);
         let (chg, f, rev) = console_segmented_row(

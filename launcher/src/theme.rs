@@ -10,7 +10,7 @@ use crate::config::{
 };
 use crate::descriptions::SettingDoc;
 use crate::gpu::{GpuTier, HardwareInfo};
-use crate::icons::{paint_cancel_circle_icon, paint_pause_circle_icon, paint_revert_icon};
+use crate::icons::{paint_cancel_circle_icon, paint_pause_circle_icon};
 
 // --- Color Palette ---
 /// Defines Dark and Light Vice City color tokens for panels and console controls.
@@ -578,22 +578,8 @@ pub fn console_slider_row(
     (changed, focus)
 }
 
-/// Renders a subtle circular `↺` revert button beside modified settings.
-pub fn revert_icon_btn(ui: &mut Ui, pal: &Palette, tooltip: &str) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
-    let bg = if resp.hovered() {
-        pal.peach.gamma_multiply(0.24)
-    } else {
-        pal.peach.gamma_multiply(0.10)
-    };
-    let fg = if resp.hovered() { Color32::WHITE } else { pal.peach };
-    ui.painter().circle_filled(rect.center(), 9.0, bg);
-    paint_revert_icon(ui.painter(), rect.center(), 5.0, fg);
-    resp.on_hover_text(tooltip).clicked()
-}
-
 /// Renders a horizontal segmented pill switch row (2-4 options, per-option text fitting so pills never clip or overlap).
-/// Returns `(changed, focused, revert_clicked)`.
+/// Returns `(changed, focused, false)`.
 pub fn console_segmented_row(
     ui: &mut Ui,
     pal: &Palette,
@@ -602,25 +588,15 @@ pub fn console_segmented_row(
     label: &str,
     options: &[&str],
     active_idx: &mut usize,
-    dirty: bool,
+    _dirty: bool,
 ) -> (bool, bool, bool) {
     let w = ui.available_width();
     let (rect, row_resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
     let (lbl_col, val_col) = paint_console_row_bg(ui, pal, rect, selected, row_resp.hovered());
     let draw_lbl = if locked { lbl_col.gamma_multiply(0.55) } else { lbl_col };
 
-    let rev_space = if dirty { 26.0 } else { 0.0 };
-    let mut revert_clicked = false;
-    if dirty {
-        let rev_rect = Rect::from_center_size(Pos2::new(rect.right() - 15.0, rect.center().y), Vec2::splat(20.0));
-        let rev_resp = ui.interact(rev_rect, ui.id().with((label, "seg_rev")), Sense::click());
-        let bg = if rev_resp.hovered() { pal.peach.gamma_multiply(0.26) } else { pal.peach.gamma_multiply(0.12) };
-        ui.painter().circle_filled(rev_rect.center(), 9.0, bg);
-        paint_revert_icon(ui.painter(), rev_rect.center(), 4.8, pal.peach);
-        if rev_resp.on_hover_text("Revert to saved value").clicked() {
-            revert_clicked = true;
-        }
-    }
+    let rev_space = 0.0_f32;
+    let revert_clicked = false;
 
     // Measure label & per-option text so pills never clip or collide even with longer labels ("On + Boost", "On-Screen Button Prompts").
     let lbl_font = FontId::proportional(13.0);
@@ -761,7 +737,7 @@ pub fn console_select_row(
     label: &str,
     options: &[&str],
     active_idx: &mut usize,
-    dirty: bool,
+    _dirty: bool,
 ) -> (bool, bool, bool) {
     let w = ui.available_width();
     let (rect, row_resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
@@ -776,18 +752,8 @@ pub fn console_select_row(
         draw_lbl,
     );
 
-    let rev_space = if dirty { 26.0 } else { 0.0 };
-    let mut revert_clicked = false;
-    if dirty {
-        let rev_rect = Rect::from_center_size(Pos2::new(rect.right() - 15.0, rect.center().y), Vec2::splat(20.0));
-        let rev_resp = ui.interact(rev_rect, ui.id().with((id_salt, "sel_rev")), Sense::click());
-        let bg = if rev_resp.hovered() { pal.peach.gamma_multiply(0.26) } else { pal.peach.gamma_multiply(0.12) };
-        ui.painter().circle_filled(rev_rect.center(), 9.0, bg);
-        paint_revert_icon(ui.painter(), rev_rect.center(), 4.8, pal.peach);
-        if rev_resp.on_hover_text("Revert to saved value").clicked() {
-            revert_clicked = true;
-        }
-    }
+    let rev_space = 0.0_f32;
+    let revert_clicked = false;
 
     let box_w = 196.0_f32.min((rect.width() * 0.48).max(120.0));
     let combo_rect = Rect::from_min_max(
@@ -832,7 +798,7 @@ pub fn console_select_row(
     (changed, focused, revert_clicked)
 }
 
-/// Toggle row supporting dirty indicator + inline revert button; returns `(changed, focused, revert_clicked)`.
+/// Toggle row; returns `(changed, focused, false)`.
 pub fn console_toggle_row_ex(
     ui: &mut Ui,
     pal: &Palette,
@@ -840,7 +806,7 @@ pub fn console_toggle_row_ex(
     locked: bool,
     label: &str,
     value: &mut bool,
-    dirty: bool,
+    _dirty: bool,
 ) -> (bool, bool, bool) {
     let w = ui.available_width();
     let (rect, row_resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
@@ -855,18 +821,8 @@ pub fn console_toggle_row_ex(
         draw_lbl,
     );
 
-    let rev_space = if dirty { 26.0 } else { 0.0 };
-    let mut revert_clicked = false;
-    if dirty {
-        let rev_rect = Rect::from_center_size(Pos2::new(rect.right() - 15.0, rect.center().y), Vec2::splat(20.0));
-        let rev_resp = ui.interact(rev_rect, ui.id().with((label, "tgl_rev")), Sense::click());
-        let bg = if rev_resp.hovered() { pal.peach.gamma_multiply(0.26) } else { pal.peach.gamma_multiply(0.12) };
-        ui.painter().circle_filled(rev_rect.center(), 9.0, bg);
-        paint_revert_icon(ui.painter(), rev_rect.center(), 4.8, pal.peach);
-        if rev_resp.on_hover_text("Revert to saved value").clicked() {
-            revert_clicked = true;
-        }
-    }
+    let rev_space = 0.0_f32;
+    let revert_clicked = false;
 
     let pill_rect = Rect::from_center_size(Pos2::new(rect.right() - 28.0 - rev_space, rect.center().y), Vec2::new(38.0, 19.0));
     let pill_resp = ui.interact(pill_rect, ui.id().with((label, "tgl")), Sense::click());
@@ -907,7 +863,7 @@ pub fn console_toggle_row_ex(
     (changed, focus, revert_clicked)
 }
 
-/// Slider row supporting dirty indicator + inline revert button; returns `(changed, focused, revert_clicked)`.
+/// Slider row; returns `(changed, focused, false)`.
 pub fn console_slider_row_ex(
     ui: &mut Ui,
     pal: &Palette,
@@ -917,7 +873,7 @@ pub fn console_slider_row_ex(
     value: &mut f32,
     range: RangeInclusive<f32>,
     display: &str,
-    dirty: bool,
+    _dirty: bool,
 ) -> (bool, bool, bool) {
     let w = ui.available_width();
     let (rect, row_resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
@@ -932,18 +888,8 @@ pub fn console_slider_row_ex(
         draw_lbl,
     );
 
-    let rev_space = if dirty { 26.0 } else { 0.0 };
-    let mut revert_clicked = false;
-    if dirty {
-        let rev_rect = Rect::from_center_size(Pos2::new(rect.right() - 15.0, rect.center().y), Vec2::splat(20.0));
-        let rev_resp = ui.interact(rev_rect, ui.id().with((label, "sld_rev")), Sense::click());
-        let bg = if rev_resp.hovered() { pal.peach.gamma_multiply(0.26) } else { pal.peach.gamma_multiply(0.12) };
-        ui.painter().circle_filled(rev_rect.center(), 9.0, bg);
-        paint_revert_icon(ui.painter(), rev_rect.center(), 4.8, pal.peach);
-        if rev_resp.on_hover_text("Revert to saved value").clicked() {
-            revert_clicked = true;
-        }
-    }
+    let rev_space = 0.0_f32;
+    let revert_clicked = false;
 
     ui.painter().text(
         Pos2::new(rect.right() - 10.0 - rev_space, rect.center().y),

@@ -1463,7 +1463,7 @@ fn draw_sdk_subtab(
     ui.horizontal_wrapped(|ui| {
         if ui
             .add_enabled(!busy, primary_btn("Install All Core SDKs", pal))
-            .on_hover_text("Downloads and SHA-256 verifies NVIDIA DLSS, Ray Reconstruction, Reflex 2 Frame Warp, Streamline, and Universal MFG-Unlocker.")
+            .on_hover_text("Downloads and SHA-256 verifies NVIDIA DLSS, Streamline, and Universal MFG-Unlocker.")
             .clicked()
         {
             spawn_install_core_sdks(cfg.runtime_dir.clone(), Arc::clone(worker));

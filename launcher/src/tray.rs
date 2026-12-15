@@ -1,17 +1,21 @@
 // --- Windows System Tray Integration ---
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::core::BOOL;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
-    GetCursorPos, GetMessageW, HICON, IDI_APPLICATION, LoadIconW, MF_STRING, MSG, PostMessageW,
-    RegisterClassW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD,
-    TrackPopupMenu, WM_APP, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+    EnumWindows, GW_OWNER, GetCursorPos, GetMessageW, GetWindow, GetWindowTextW,
+    GetWindowThreadProcessId, HICON, IDI_APPLICATION, LoadIconW, MF_STRING, MSG, PostMessageW,
+    RegisterClassW, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow, TPM_BOTTOMALIGN,
+    TPM_LEFTALIGN, TPM_RETURNCMD, TrackPopupMenu, WM_APP, WM_DESTROY, WM_LBUTTONDBLCLK,
+    WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
 };
 
 const TRAY_CALLBACK_MSG: u32 = WM_APP + 101;
@@ -19,6 +23,7 @@ const CMD_OPEN: u32 = 1001;
 const CMD_EXIT: u32 = 1002;
 const MSG_SHOW_ICON: u32 = WM_APP + 102;
 const MSG_HIDE_ICON: u32 = WM_APP + 103;
+const MAIN_WINDOW_TITLE: &str = "MiamiVice";
 
 static TRAY_STARTED: AtomicBool = AtomicBool::new(false);
 static TRAY_VISIBLE: AtomicBool = AtomicBool::new(false);
@@ -31,6 +36,57 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+// --- Main Window Show / Hide (direct Win32, independent of the egui event loop) ---
+unsafe extern "system" fn find_main_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let mut pid = 0u32;
+    // SAFETY: plain Win32 queries on the enumerated top-level window.
+    unsafe {
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid != GetCurrentProcessId() || !GetWindow(hwnd, GW_OWNER).is_null() {
+            return 1;
+        }
+        let mut buf = [0u16; 64];
+        let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        if n > 0 && String::from_utf16_lossy(&buf[..n as usize]) == MAIN_WINDOW_TITLE {
+            *(lparam as *mut usize) = hwnd as usize;
+            return 0;
+        }
+    }
+    1
+}
+
+fn main_hwnd() -> Option<HWND> {
+    let mut found = 0usize;
+    // SAFETY: callback only writes the matching HWND into `found`, which outlives the call.
+    unsafe { EnumWindows(Some(find_main_cb), &mut found as *mut usize as LPARAM) };
+    (found != 0).then_some(found as HWND)
+}
+
+/// Hides the launcher window from screen and taskbar while it lives in the tray.
+pub fn hide_main_window() {
+    if let Some(h) = main_hwnd() {
+        // SAFETY: valid HWND of this process.
+        unsafe { ShowWindow(h, SW_HIDE) };
+    }
+}
+
+/// Shows, restores, and focuses the launcher window.
+pub fn show_main_window() {
+    if let Some(h) = main_hwnd() {
+        // SAFETY: valid HWND of this process.
+        unsafe {
+            ShowWindow(h, SW_SHOW);
+            ShowWindow(h, SW_RESTORE);
+            SetForegroundWindow(h);
+        }
+    }
+    if let Some(ctx) = EGUI_CTX.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        ctx.request_repaint();
+    }
+}
+
 fn fill_nid(hwnd: HWND) -> NOTIFYICONDATAW {
     // SAFETY: zeroed NOTIFYICONDATAW is valid before setting cbSize and fields.
     let mut nid: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
@@ -39,7 +95,7 @@ fn fill_nid(hwnd: HWND) -> NOTIFYICONDATAW {
     nid.uID = 1;
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.uCallbackMessage = TRAY_CALLBACK_MSG;
-    // SAFETY: Win32 icon lookup in current module (resource ID 1 from winres), fallback to IDI_APPLICATION.
+    // SAFETY: icon lookup in this module (winres icon ID 1), falling back to the stock application icon.
     nid.hIcon = unsafe {
         let hmod = GetModuleHandleW(std::ptr::null());
         let icon = LoadIconW(hmod, 1usize as *const u16);
@@ -49,8 +105,7 @@ fn fill_nid(hwnd: HWND) -> NOTIFYICONDATAW {
             icon
         }
     };
-    let tip = "MiamiVice Launcher";
-    for (dst, ch) in nid.szTip.iter_mut().zip(tip.encode_utf16()) {
+    for (dst, ch) in nid.szTip.iter_mut().zip("MiamiVice Launcher".encode_utf16()) {
         *dst = ch;
     }
     nid
@@ -78,14 +133,9 @@ unsafe extern "system" fn tray_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             let ev = (lparam as u32) & 0xFFFF;
             if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {
                 RESTORE_REQUESTED.store(true, Ordering::Release);
-                if let Some(ctx) = EGUI_CTX.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    ctx.request_repaint();
-                }
+                show_main_window();
             } else if ev == WM_RBUTTONUP {
-                // SAFETY: Win32 popup menu lifecycle on the tray message window thread.
+                // SAFETY: popup menu lifecycle on the tray message window thread.
                 unsafe {
                     let menu = CreatePopupMenu();
                     if !menu.is_null() {
@@ -108,18 +158,10 @@ unsafe extern "system" fn tray_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                         DestroyMenu(menu);
                         if cmd as u32 == CMD_OPEN {
                             RESTORE_REQUESTED.store(true, Ordering::Release);
-                            if let Some(ctx) = EGUI_CTX.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                                ctx.request_repaint();
-                            }
+                            show_main_window();
                         } else if cmd as u32 == CMD_EXIT {
                             EXIT_REQUESTED.store(true, Ordering::Release);
-                            if let Some(ctx) = EGUI_CTX.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                                ctx.request_repaint();
-                            }
+                            show_main_window();
                         }
                     }
                 }
@@ -129,12 +171,12 @@ unsafe extern "system" fn tray_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
         WM_DESTROY => {
             if TRAY_VISIBLE.swap(false, Ordering::AcqRel) {
                 let nid = fill_nid(hwnd);
-                // SAFETY: clean up tray icon on window teardown.
+                // SAFETY: removes the tray icon on window teardown.
                 unsafe { Shell_NotifyIconW(NIM_DELETE, &nid) };
             }
             0
         }
-        // SAFETY: forward unhandled window messages to default Win32 handler.
+        // SAFETY: forwards unhandled messages to the default Win32 handler.
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
 }
@@ -146,7 +188,7 @@ pub fn init(ctx: &egui::Context) {
         return;
     }
     std::thread::spawn(|| {
-        // SAFETY: registers a hidden message window class and pumps Win32 tray events for the lifetime of the launcher.
+        // SAFETY: registers a hidden message window class and pumps its messages for the launcher's lifetime.
         unsafe {
             let hmod = GetModuleHandleW(std::ptr::null());
             let cls_name = wide("MiamiViceTrayMsgClass");
@@ -183,7 +225,7 @@ pub fn show_tray_icon(ctx: &egui::Context) {
     init(ctx);
     let raw = *TRAY_HWND.lock().unwrap_or_else(|e| e.into_inner());
     if raw != 0 {
-        // SAFETY: valid message window HWND owned by tray thread.
+        // SAFETY: valid message window HWND owned by the tray thread.
         unsafe { PostMessageW(raw as HWND, MSG_SHOW_ICON, 0, 0) };
     }
 }
@@ -192,7 +234,7 @@ pub fn show_tray_icon(ctx: &egui::Context) {
 pub fn hide_tray_icon() {
     let raw = *TRAY_HWND.lock().unwrap_or_else(|e| e.into_inner());
     if raw != 0 {
-        // SAFETY: valid message window HWND owned by tray thread.
+        // SAFETY: valid message window HWND owned by the tray thread.
         unsafe { PostMessageW(raw as HWND, MSG_HIDE_ICON, 0, 0) };
     }
 }

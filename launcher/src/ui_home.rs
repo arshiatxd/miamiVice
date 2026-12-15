@@ -192,7 +192,7 @@ pub fn draw_home_panel(
                     let drop_w = banner_rect.width().min(540.0);
                     let drop_rect = Rect::from_min_size(
                         Pos2::new(banner_rect.left(), banner_rect.bottom() + 6.0),
-                        Vec2::new(drop_w, 178.0),
+                        Vec2::new(drop_w, 212.0),
                     );
                     let drop_bg = if pal.dark {
                         Color32::from_rgba_unmultiplied(18, 12, 34, 235)
@@ -236,7 +236,7 @@ pub fn draw_home_panel(
                     };
                     egui::ScrollArea::vertical()
                         .id_salt("home_update_patch_notes")
-                        .max_height(132.0)
+                        .max_height(164.0)
                         .auto_shrink([false, false])
                         .show(&mut d_ui, |ui| {
                             ui.add(
@@ -317,17 +317,9 @@ pub fn draw_home_panel(
         }
     }
 
-    let (busy, paused, active_task, active_pid, game_launched_at, progress, status_txt) = {
+    let (busy, paused, active_task, progress, status_txt) = {
         let st = worker.lock().unwrap_or_else(|e| e.into_inner());
-        (
-            st.busy,
-            st.paused,
-            st.active_task,
-            st.active_pid,
-            st.game_launched_at,
-            st.progress,
-            st.status.clone(),
-        )
+        (st.busy, st.paused, st.active_task, st.progress, st.status.clone())
     };
     let active_progress = if let Some((p, ref s)) = upd_progress {
         Some((p, s.as_str()))
@@ -454,14 +446,7 @@ pub fn draw_home_panel(
         *quick_popup_open = !*quick_popup_open;
     }
 
-    let game_running = busy && active_task == ActiveTask::GameRunning;
-    // Require a live runtime PID and a 3-second launch grace period so a quick/double click on Play never kills the game.
-    let can_stop_game = game_running
-        && active_pid.is_some()
-        && game_launched_at.is_some_and(|t| t.elapsed() >= Duration::from_secs(3));
-    if game_running && !can_stop_game {
-        ctx.request_repaint_after(Duration::from_millis(200));
-    }
+    let can_stop_game = busy && active_task == ActiveTask::GameRunning;
     let play_resp = ui.allocate_rect(play_rect, if !busy || can_stop_game { Sense::click() } else { Sense::hover() });
     let close_hover_t = ctx.animate_bool_with_time(
         egui::Id::new("play_close_game_anim"),
@@ -546,7 +531,7 @@ pub fn draw_home_panel(
     if can_stop_game {
         play_resp.on_hover_text("Click to close the running game");
     }
-    if can_stop_game && close_hover_t >= 0.75 && play_clicked {
+    if can_stop_game && play_clicked {
         stop_worker_process(worker, false);
         actions.toast = Some("Closing game...".into());
     } else if !busy && play_clicked {
@@ -614,8 +599,8 @@ pub fn draw_home_panel(
     let popup_anim = ctx.animate_bool_with_time(egui::Id::new("quick_popup_fade"), *quick_popup_open, 0.15);
     if popup_anim > 0.01 {
         let ease = 1.0 - (1.0 - popup_anim).powi(3);
-        let pop_w = (full.width() - 36.0).clamp(320.0, 464.0);
-        let pop_h = (full.height() - 92.0).clamp(340.0, 468.0);
+        let pop_w = (full.width() - 36.0).clamp(360.0, 492.0);
+        let pop_h = (full.height() - 88.0).clamp(360.0, 504.0);
         let pop_x = if rtl {
             play_rect.left().min(full.right() - pop_w - 18.0).max(full.left() + 18.0)
         } else {
@@ -637,6 +622,58 @@ pub fn draw_home_panel(
     }
 
     actions
+}
+
+/// Renders a compact pill toggle button for Quick Settings segmented options.
+fn quick_pill_btn(ui: &mut Ui, pal: &Palette, active: bool, text: &str, width: f32) -> egui::Response {
+    let fill = if active { pal.pink } else { pal.card_alt };
+    let txt_col = if active { Color32::WHITE } else { pal.text_muted };
+    let stroke = if active {
+        Stroke::new(1.0_f32, pal.cyan.gamma_multiply(0.45))
+    } else {
+        Stroke::new(1.0_f32, pal.border.gamma_multiply(0.75))
+    };
+    ui.add_sized(
+        [width, 26.0],
+        egui::Button::new(RichText::new(text).size(12.0).strong().color(txt_col))
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(CornerRadius::same(6)),
+    )
+}
+
+/// Renders an inline pill switch matching launcher toggle controls inside Quick Settings.
+fn quick_toggle_switch(ui: &mut Ui, pal: &Palette, locked: bool, value: &mut bool) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let (pill_rect, pill_resp) = ui.allocate_exact_size(Vec2::new(38.0, 20.0), Sense::click());
+        if !locked && pill_resp.clicked() {
+            *value = !*value;
+            changed = true;
+        }
+        let track_col = if *value {
+            pal.toggle_pink
+        } else if pal.dark {
+            Color32::from_rgba_unmultiplied(156, 138, 174, 150)
+        } else {
+            Color32::from_rgb(198, 178, 188)
+        };
+        let draw_track = if locked { track_col.gamma_multiply(0.55) } else { track_col };
+        ui.painter().rect_filled(pill_rect, CornerRadius::same(10), draw_track);
+        ui.painter().rect_stroke(
+            pill_rect,
+            CornerRadius::same(10),
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 95)),
+            egui::StrokeKind::Inside,
+        );
+        let knob_x = if *value { pill_rect.right() - 9.5 } else { pill_rect.left() + 9.5 };
+        ui.painter().circle_filled(Pos2::new(knob_x, pill_rect.center().y), 6.2, Color32::WHITE);
+        let lbl = if locked { "Off (No DXR)" } else if *value { "On" } else { "Off" };
+        let lbl_col = if locked { pal.text_muted.gamma_multiply(0.7) } else if *value { pal.text } else { pal.text_muted };
+        ui.label(RichText::new(lbl).size(12.5).color(lbl_col));
+    });
+    changed
 }
 
 /// Renders the expanded Home Quick Settings popover above the Play dock.
@@ -692,14 +729,6 @@ fn draw_quick_popup(
                 let (sl_ok, fsr_ok) = cfg.sdk_presence();
                 actions.toast = Some(cfg.apply_auto_optimize(hw, sl_ok, fsr_ok));
             }
-            if dirty
-                && ui
-                    .add(soft_btn("↺ Revert", pal))
-                    .on_hover_text("Discard unsaved Quick Settings changes.")
-                    .clicked()
-            {
-                actions.revert_requested = true;
-            }
         });
     });
 
@@ -707,74 +736,94 @@ fn draw_quick_popup(
     child.separator();
     child.add_space(6.0);
 
-    let scroll_h = (rect.height() - 122.0).max(150.0);
+    // Reserve dedicated footer space so scrollable controls never collide with bottom action buttons.
+    let footer_h = 42.0_f32;
+    let scroll_h = (child.available_height() - footer_h).max(160.0);
+    let inner_w = child.available_width();
+    let label_w = 124.0_f32;
+    let ctrl_w = (inner_w - label_w - 20.0).clamp(210.0, 314.0);
+
     egui::ScrollArea::vertical()
         .id_salt("quick_popup_scroll")
         .max_height(scroll_h)
+        .min_scrolled_height(scroll_h)
+        .auto_shrink([false, false])
         .show(&mut child, |ui| {
-            egui::Grid::new("quick_popup_grid").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
-                ui.label(RichText::new("Preset").color(pal.text_muted));
-                let mut chosen = cfg.preset;
-                egui::ComboBox::from_id_salt("pop_preset").width(248.0).selected_text(chosen.label()).show_ui(ui, |ui| {
-                    for p in HardwarePreset::ALL {
-                        ui.selectable_value(&mut chosen, p, p.label());
-                    }
-                });
-                if chosen != cfg.preset {
-                    cfg.apply_preset(chosen, hw);
-                }
-                ui.end_row();
-
-                ui.label(RichText::new("Console Profile").color(pal.text_muted));
-                ui.horizontal(|ui| {
-                    if ui.selectable_label(cfg.custom_console_series_x, "Xbox Series X").clicked() && !cfg.custom_console_series_x {
-                        cfg.custom_console_series_x = true;
-                        cfg.preset = HardwarePreset::Custom;
-                    }
-                    if ui.selectable_label(!cfg.custom_console_series_x, "Xbox Series S").clicked() && cfg.custom_console_series_x {
-                        cfg.custom_console_series_x = false;
-                        cfg.preset = HardwarePreset::Custom;
-                    }
-                });
-                ui.end_row();
-
-                ui.label(RichText::new("Display Mode").color(pal.text_muted));
-                egui::ComboBox::from_id_salt("pop_disp")
-                    .width(248.0)
-                    .selected_text(match cfg.display_mode {
-                        DisplayMode::Borderless => "Borderless Fullscreen",
-                        DisplayMode::Windowed => "Windowed",
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut cfg.display_mode, DisplayMode::Borderless, "Borderless Fullscreen");
-                        ui.selectable_value(&mut cfg.display_mode, DisplayMode::Windowed, "Windowed");
+            egui::Grid::new("quick_popup_grid")
+                .num_columns(2)
+                .spacing([12.0, 9.0])
+                .min_col_width(label_w)
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Preset").color(pal.text_muted));
+                    let mut chosen = cfg.preset;
+                    egui::ComboBox::from_id_salt("pop_preset").width(ctrl_w).selected_text(chosen.label()).show_ui(ui, |ui| {
+                        for p in HardwarePreset::ALL {
+                            ui.selectable_value(&mut chosen, p, p.label());
+                        }
                     });
-                ui.end_row();
+                    if chosen != cfg.preset {
+                        cfg.apply_preset(chosen, hw);
+                    }
+                    ui.end_row();
 
-                ui.label(RichText::new("Resolution").color(pal.text_muted));
-                egui::ComboBox::from_id_salt("pop_res").width(248.0).selected_text(cfg.resolution.label()).show_ui(ui, |ui| {
-                    for &(w, h) in &hw.available_resolutions {
-                        let r = DisplayResolution::new(w, h);
-                        if ui.selectable_value(&mut cfg.resolution, r, r.label()).changed() {
+                    ui.label(RichText::new("Console Profile").color(pal.text_muted));
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let half_w = ((ctrl_w - 6.0) * 0.5).floor();
+                        let sx_active = cfg.effective_console_series_x();
+                        if quick_pill_btn(ui, pal, sx_active, "Xbox Series X", half_w).clicked() && !sx_active {
+                            cfg.custom_console_series_x = true;
                             cfg.preset = HardwarePreset::Custom;
                         }
-                    }
-                });
-                ui.end_row();
+                        if quick_pill_btn(ui, pal, !sx_active, "Xbox Series S", half_w).clicked() && sx_active {
+                            cfg.custom_console_series_x = false;
+                            cfg.preset = HardwarePreset::Custom;
+                        }
+                    });
+                    ui.end_row();
 
-                ui.label(RichText::new("Upscaler").color(pal.text_muted));
-                ui.horizontal(|ui| {
-                    egui::ComboBox::from_id_salt("pop_up").width(126.0).selected_text(cfg.upscaler.label()).show_ui(ui, |ui| {
-                        for u in UpscalerChoice::ALL {
-                            if ui.selectable_value(&mut cfg.upscaler, u, u.label()).changed() {
+                    ui.label(RichText::new("Display Mode").color(pal.text_muted));
+                    egui::ComboBox::from_id_salt("pop_disp")
+                        .width(ctrl_w)
+                        .selected_text(match cfg.display_mode {
+                            DisplayMode::Borderless => "Borderless Fullscreen",
+                            DisplayMode::Windowed => "Windowed",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut cfg.display_mode, DisplayMode::Borderless, "Borderless Fullscreen");
+                            ui.selectable_value(&mut cfg.display_mode, DisplayMode::Windowed, "Windowed");
+                        });
+                    ui.end_row();
+
+                    ui.label(RichText::new("Resolution").color(pal.text_muted));
+                    egui::ComboBox::from_id_salt("pop_res").width(ctrl_w).selected_text(cfg.resolution.label()).show_ui(ui, |ui| {
+                        for &(w, h) in &hw.available_resolutions {
+                            let r = DisplayResolution::new(w, h);
+                            if ui.selectable_value(&mut cfg.resolution, r, r.label()).changed() {
                                 cfg.preset = HardwarePreset::Custom;
                             }
                         }
                     });
-                    let q_locked = cfg.upscaler == UpscalerChoice::Native;
-                    ui.add_enabled_ui(!q_locked, |ui| {
+                    ui.end_row();
+
+                    ui.label(RichText::new("Upscaler").color(pal.text_muted));
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let up_w = (ctrl_w * 0.52).floor();
+                        let uq_w = (ctrl_w - up_w - 6.0).max(96.0);
+                        egui::ComboBox::from_id_salt("pop_up").width(up_w).selected_text(cfg.upscaler.label()).show_ui(ui, |ui| {
+                            for u in UpscalerChoice::ALL {
+                                if ui.selectable_value(&mut cfg.upscaler, u, u.label()).changed() {
+                                    cfg.preset = HardwarePreset::Custom;
+                                }
+                            }
+                        });
+                        let q_locked = cfg.upscaler == UpscalerChoice::Native;
+                        if q_locked {
+                            ui.disable();
+                        }
                         egui::ComboBox::from_id_salt("pop_uq")
-                            .width(114.0)
+                            .width(uq_w)
                             .selected_text(if q_locked { "Locked" } else { cfg.upscale_quality.label() })
                             .show_ui(ui, |ui| {
                                 for q in UpscaleQuality::ALL {
@@ -784,77 +833,102 @@ fn draw_quick_popup(
                                 }
                             });
                     });
-                });
-                ui.end_row();
+                    ui.end_row();
 
-                ui.label(RichText::new("Frame Generation").color(pal.text_muted));
-                ui.horizontal(|ui| {
-                    egui::ComboBox::from_id_salt("pop_fg").width(146.0).selected_text(cfg.frame_gen.label()).show_ui(ui, |ui| {
-                        for fg in FrameGenChoice::ALL {
-                            if ui.selectable_value(&mut cfg.frame_gen, fg, fg.label()).changed() {
-                                cfg.preset = HardwarePreset::Custom;
+                    ui.label(RichText::new("Frame Generation").color(pal.text_muted));
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        let pill_w = 40.0_f32;
+                        let fg_w = (ctrl_w - pill_w * 3.0 - 16.0).max(136.0);
+                        egui::ComboBox::from_id_salt("pop_fg").width(fg_w).selected_text(cfg.frame_gen.label()).show_ui(ui, |ui| {
+                            for fg in FrameGenChoice::ALL {
+                                if ui.selectable_value(&mut cfg.frame_gen, fg, fg.label()).changed() {
+                                    cfg.preset = HardwarePreset::Custom;
+                                }
                             }
+                        });
+                        let mult_locked = cfg.frame_gen == FrameGenChoice::Off;
+                        if mult_locked {
+                            ui.disable();
                         }
-                    });
-                    let mult_locked = cfg.frame_gen == FrameGenChoice::Off;
-                    ui.add_enabled_ui(!mult_locked, |ui| {
                         for m in [2u32, 3, 4] {
-                            if ui.selectable_label(cfg.frame_gen_multiplier == m, format!("{m}x")).clicked() && cfg.frame_gen_multiplier != m {
+                            if quick_pill_btn(ui, pal, cfg.frame_gen_multiplier == m && !mult_locked, &format!("{m}x"), pill_w).clicked()
+                                && cfg.frame_gen_multiplier != m
+                            {
                                 cfg.frame_gen_multiplier = m;
                                 cfg.preset = HardwarePreset::Custom;
                             }
                         }
                     });
-                });
-                ui.end_row();
+                    ui.end_row();
 
-                ui.label(RichText::new("Ray Tracing").color(pal.text_muted));
-                let rt_lbl = if cfg.ray_tracing { "On" } else { "Off" };
-                if ui.checkbox(&mut cfg.ray_tracing, rt_lbl).changed() {
-                    cfg.preset = HardwarePreset::Custom;
-                }
-                ui.end_row();
+                    ui.label(RichText::new("Ray Tracing").color(pal.text_muted));
+                    let rt_locked = !hw.dxr_supported;
+                    if quick_toggle_switch(ui, pal, rt_locked, &mut cfg.ray_tracing) {
+                        cfg.preset = HardwarePreset::Custom;
+                    }
+                    ui.end_row();
 
-                ui.label(RichText::new("NVIDIA Reflex").color(pal.text_muted));
-                ui.horizontal(|ui| {
-                    for (val, lbl) in [("off", "Off"), ("on", "On"), ("on+boost", "Boost")] {
-                        if ui.selectable_label(cfg.reflex_mode == val, lbl).clicked() && cfg.reflex_mode != val {
-                            cfg.reflex_mode = val.to_owned();
+                    ui.label(RichText::new("NVIDIA Reflex").color(pal.text_muted));
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        let seg_w = ((ctrl_w - 10.0) / 3.0).floor();
+                        for (val, lbl) in [("off", "Off"), ("on", "On"), ("boost", "Boost")] {
+                            if quick_pill_btn(ui, pal, cfg.reflex_mode == val, lbl, seg_w).clicked() && cfg.reflex_mode != val {
+                                cfg.reflex_mode = val.to_owned();
+                                cfg.preset = HardwarePreset::Custom;
+                            }
+                        }
+                    });
+                    ui.end_row();
+
+                    ui.label(RichText::new("GPU Cache").color(pal.text_muted));
+                    egui::ComboBox::from_id_salt("pop_cache").width(ctrl_w).selected_text(cfg.vendor_cache_mode.label()).show_ui(ui, |ui| {
+                        for m in [VendorCacheMode::AutoDetect, VendorCacheMode::Nvidia, VendorCacheMode::Amd] {
+                            ui.selectable_value(&mut cfg.vendor_cache_mode, m, m.label());
+                        }
+                    });
+                    ui.end_row();
+
+                    ui.label(RichText::new("Frame Lock").color(pal.text_muted));
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let slider_w = (ctrl_w - 76.0).max(120.0);
+                        ui.spacing_mut().slider_width = slider_w;
+                        let mut val = cfg.frame_lock.min(FRAME_LOCK_UNLIMITED) as f32;
+                        if ui.add(egui::Slider::new(&mut val, 0.0..=(FRAME_LOCK_UNLIMITED as f32)).step_by(1.0).show_value(false)).changed() {
+                            cfg.frame_lock = val.round() as u32;
                             cfg.preset = HardwarePreset::Custom;
                         }
-                    }
+                        let col = if cfg.frame_lock == FRAME_LOCK_VSYNC { pal.cyan } else if cfg.frame_lock > FRAME_LOCK_MAX_CAP { pal.peach } else { pal.pink };
+                        ui.add_sized(
+                            [68.0, 22.0],
+                            egui::Label::new(RichText::new(frame_lock_label(cfg.frame_lock)).strong().color(col)),
+                        );
+                    });
+                    ui.end_row();
                 });
-                ui.end_row();
-
-                ui.label(RichText::new("GPU Cache").color(pal.text_muted));
-                egui::ComboBox::from_id_salt("pop_cache").width(248.0).selected_text(cfg.vendor_cache_mode.label()).show_ui(ui, |ui| {
-                    for m in [VendorCacheMode::AutoDetect, VendorCacheMode::Nvidia, VendorCacheMode::Amd] {
-                        ui.selectable_value(&mut cfg.vendor_cache_mode, m, m.label());
-                    }
-                });
-                ui.end_row();
-            });
-
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Frame Lock").color(pal.text_muted));
-                let mut val = cfg.frame_lock.min(FRAME_LOCK_UNLIMITED) as f32;
-                if ui.add(egui::Slider::new(&mut val, 0.0..=(FRAME_LOCK_UNLIMITED as f32)).step_by(1.0).show_value(false)).changed() {
-                    cfg.frame_lock = val.round() as u32;
-                    cfg.preset = HardwarePreset::Custom;
-                }
-                let col = if cfg.frame_lock == FRAME_LOCK_VSYNC { pal.cyan } else if cfg.frame_lock > FRAME_LOCK_MAX_CAP { pal.peach } else { pal.pink };
-                ui.label(RichText::new(frame_lock_label(cfg.frame_lock)).strong().color(col));
-            });
         });
 
-    child.with_layout(Layout::bottom_up(Align::Max), |ui| {
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add(save_apply_btn(pal)).clicked() {
-                    actions.save_requested = true;
-                }
-            });
+    child.add_space(4.0);
+    child.separator();
+    child.add_space(6.0);
+    child.horizontal(|ui| {
+        if dirty {
+            if ui
+                .add(soft_btn("↺ Revert", pal))
+                .on_hover_text("Discard unsaved Quick Settings changes.")
+                .clicked()
+            {
+                actions.revert_requested = true;
+            }
+        } else {
+            ui.label(RichText::new("All changes saved").size(11.5).color(pal.text_muted));
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.add(save_apply_btn(pal)).clicked() {
+                actions.save_requested = true;
+            }
         });
     });
 }
