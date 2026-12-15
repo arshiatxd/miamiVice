@@ -134,10 +134,6 @@ Windows 10/11 64-bit and a DirectX 12 graphics card are needed on every tier. Th
 
 ---
 
-## Release Notes
-
-Patch notes for each version are on the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (latest: [v1.1.8 release notes](docs/release-notes/v1.1.8.md), archive in [docs/release-notes](docs/release-notes)).
-
 ### Verified Hardware Benchmark (Ryzen 5 3600X 6C/12T · 16 GB RAM · RTX 3080 10 GB · 7200 RPM HDD, 1440p + 4x DLSS FG)
 
 | Mode (Scale / Scene) | Loading Screen (Launch → World) | HUD FPS (Real / Shown · Ratio) | Prepare / `draw_desc` | `p95 delta` / VRAM | Visual / Stability Checks |
