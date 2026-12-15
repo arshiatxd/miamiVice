@@ -1,6 +1,6 @@
 <h1 align="center">
   <br>
-  <img src="launcher/assets/logo.png" alt="MiamiVice" width="380" />
+  <img src="assets/logo.png" alt="MiamiVice" width="380" />
   <br>
 </h1>
 
