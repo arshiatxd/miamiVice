@@ -317,9 +317,17 @@ pub fn draw_home_panel(
         }
     }
 
-    let (busy, paused, active_task, progress, status_txt) = {
+    let (busy, paused, active_task, active_pid, game_launched_at, progress, status_txt) = {
         let st = worker.lock().unwrap_or_else(|e| e.into_inner());
-        (st.busy, st.paused, st.active_task, st.progress, st.status.clone())
+        (
+            st.busy,
+            st.paused,
+            st.active_task,
+            st.active_pid,
+            st.game_launched_at,
+            st.progress,
+            st.status.clone(),
+        )
     };
     let active_progress = if let Some((p, ref s)) = upd_progress {
         Some((p, s.as_str()))
@@ -446,7 +454,14 @@ pub fn draw_home_panel(
         *quick_popup_open = !*quick_popup_open;
     }
 
-    let can_stop_game = busy && active_task == ActiveTask::GameRunning;
+    let game_running = busy && active_task == ActiveTask::GameRunning;
+    // Require a live runtime PID and a 3-second launch grace period so a quick/double click on Play never kills the game.
+    let can_stop_game = game_running
+        && active_pid.is_some()
+        && game_launched_at.is_some_and(|t| t.elapsed() >= Duration::from_secs(3));
+    if game_running && !can_stop_game {
+        ctx.request_repaint_after(Duration::from_millis(200));
+    }
     let play_resp = ui.allocate_rect(play_rect, if !busy || can_stop_game { Sense::click() } else { Sense::hover() });
     let close_hover_t = ctx.animate_bool_with_time(
         egui::Id::new("play_close_game_anim"),
@@ -531,7 +546,7 @@ pub fn draw_home_panel(
     if can_stop_game {
         play_resp.on_hover_text("Click to close the running game");
     }
-    if can_stop_game && play_clicked {
+    if can_stop_game && close_hover_t >= 0.75 && play_clicked {
         stop_worker_process(worker, false);
         actions.toast = Some("Closing game...".into());
     } else if !busy && play_clicked {

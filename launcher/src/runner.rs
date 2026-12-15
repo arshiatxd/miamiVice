@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -74,6 +74,7 @@ pub struct WorkerState {
     pub paused: bool,
     pub active_task: ActiveTask,
     pub active_pid: Option<u32>,
+    pub game_launched_at: Option<Instant>,
     pub stop_mode: StopMode,
     pub pre_pause_status: String,
     pub clear_pending_shader_task: bool,
@@ -1587,6 +1588,10 @@ pub fn spawn_game(cfg: LauncherConfig, hw: HardwareInfo, worker: Arc<Mutex<Worke
         }
         st.busy = true;
         st.active_task = ActiveTask::GameRunning;
+        st.active_pid = None;
+        st.game_launched_at = Some(Instant::now());
+        st.stop_mode = StopMode::None;
+        st.paused = false;
         st.progress = 0.25;
         st.status = "Starting MiamiVice runtime...".into();
         st.push_log("=== Launching game ===");
@@ -1672,6 +1677,8 @@ pub fn spawn_game(cfg: LauncherConfig, hw: HardwareInfo, worker: Arc<Mutex<Worke
         let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
         st.busy = false;
         st.active_task = ActiveTask::Idle;
+        st.active_pid = None;
+        st.game_launched_at = None;
         st.progress = 0.0;
         st.stats_dirty = true;
         st.status = "Game session ended.".into();
@@ -2442,6 +2449,7 @@ fn run_game_with_log_tail(
         Ok(mut child) => {
             if let Ok(mut st) = worker.lock() {
                 st.active_pid = Some(child.id());
+                st.game_launched_at = Some(Instant::now());
             }
             let done = Arc::new(AtomicBool::new(false));
             let tail_handle = log_path.map(|p| {
@@ -2529,6 +2537,7 @@ fn stream_command(
         Ok(mut child) => {
             if let Ok(mut st) = worker.lock() {
                 st.active_pid = Some(child.id());
+                st.game_launched_at = Some(Instant::now());
             }
             let out_handle = child.stdout.take().map(|stdout| {
                 let w = Arc::clone(worker);

@@ -206,6 +206,7 @@ pub struct MiamiViceApp {
     preflight_dismissed: bool,
     tray_anim: Option<TrayAnim>,
     force_exit: bool,
+    pending_close_after_launch: bool,
     nv_heap: crate::nvheap::SharedHeap,
 }
 
@@ -257,10 +258,10 @@ impl MiamiViceApp {
                     if let Ok(mut st) = updater.lock() {
                         st.dismissed = false;
                         st.status = crate::updater::UpdateStatus::Available(crate::updater::UpdateRelease {
-                            version: "1.1.8".into(),
+                            version: "1.1.801".into(),
                             html_url: "https://github.com/arshiatxd/miamiVice/releases/latest".into(),
-                            download_url: Some("https://github.com/arshiatxd/miamiVice/releases/download/v1.1.8/MiamiVice-Setup-v1.1.8.exe".into()),
-                            asset_name: Some("MiamiVice-Setup-v1.1.8.exe".into()),
+                            download_url: Some("https://github.com/arshiatxd/miamiVice/releases/download/v1.1.801/MiamiVice-Setup-v1.1.801.exe".into()),
+                            asset_name: Some("MiamiVice-Setup-v1.1.801.exe".into()),
                             asset_size: 29_900_000,
                             sha256: None,
                             notes: "What's New in v1.1.8\n\n- Expanded SDK catalog (DLSS 5 signed/openNR, Ray Reconstruction, Reflex 2 Frame Warp) with update notifier\n- Replaced all steppers with segmented switches & ComboBoxes, added 5 Post-FX switches and inline/global Revert\n- Conditional PlayStation DualSense / DualShock 4 customization (RGB LED wheel, brightness slider, adaptive triggers)\n- 11-language support including Persian & Arabic RTL mirroring, live shader counters, mini progress bar, and .zip mod scan".into(),
@@ -565,6 +566,7 @@ impl MiamiViceApp {
             preflight_dismissed: false,
             tray_anim: None,
             force_exit: false,
+            pending_close_after_launch: false,
             diag_expanded: false,
             demo_progress,
             ui_progress,
@@ -1430,7 +1432,21 @@ impl eframe::App for MiamiViceApp {
             self.save_with_feedback();
             spawn_game(self.cfg.clone(), self.hw.clone(), Arc::clone(&self.worker));
             if self.cfg.close_on_launch {
+                self.pending_close_after_launch = true;
+            }
+        }
+        if self.pending_close_after_launch {
+            let (busy, task, pid) = {
+                let st = self.worker.lock().unwrap_or_else(|e| e.into_inner());
+                (st.busy, st.active_task, st.active_pid)
+            };
+            if busy && task == ActiveTask::GameRunning && pid.is_some() {
+                self.pending_close_after_launch = false;
                 self.request_hide_or_close(ctx);
+            } else if !busy {
+                self.pending_close_after_launch = false;
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(50));
             }
         }
         if let Some(msg) = pending_toast {
@@ -1506,7 +1522,7 @@ impl eframe::App for MiamiViceApp {
                         self.revert_all();
                     }
                     if act.close_or_tray_requested {
-                        self.request_hide_or_close(ctx);
+                        self.pending_close_after_launch = true;
                     }
                 } else {
                     let full = ui.max_rect();
