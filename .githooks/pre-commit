@@ -1,0 +1,4 @@
+#!/bin/sh
+# Blocks a commit whose staged files fail the repository policy (assets, comment length).
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
+exec cargo xtask policy --staged
