@@ -25,12 +25,22 @@ pub enum Target {
     /// The driver's low latency mode (`mivc_gpu::reflex`): 0 off, 1 on,
     /// 2 on with boost.
     Reflex,
+    /// NVIDIA Reflex 2 late camera warp (`mivc_gpu::framewarp`): 0 off, 1 on.
+    FrameWarp,
+    /// Maximum frame warp rotation angle in degrees (`mivc_gpu::framewarp`).
+    FrameWarpReach,
     /// What answers the title's upscaler (`mivc_gpu::dlss`): 0 the
     /// title's own, 1 DLSS, 2 FSR.
     Upscaler,
     /// The upscaled picture's sharpening (`mivc_gpu::sharpen`): 0 off
     /// to 1.
     Sharpening,
+    /// AI Ray Reconstruction denoiser in place of standard DLSS SR (`mivc_gpu::rr`).
+    RayReconstruction,
+    /// DLSS 5 Neural Rendering over presented frames (`mivc_gpu::dlss::nr`).
+    NeuralRendering,
+    /// DLSS 5 Neural Rendering working resolution scale (`mivc_gpu::dlss::nr`).
+    NeuralRenderingScale,
     /// Live exposure brightness offset in EV (`mivc_gpu::planes`): -2.0 to +2.0.
     Exposure,
     HudPlacement,
@@ -75,10 +85,15 @@ impl Target {
             Target::Upscaler => Some("DLSS where the card has it, else FSR"),
             Target::UpscalerScale => Some("performance"),
             Target::Sharpening => Some("off"),
+            Target::RayReconstruction => Some("off"),
+            Target::NeuralRendering => Some("off"),
+            Target::NeuralRenderingScale => Some("100%"),
             Target::Exposure => Some("0.0 EV"),
             Target::HudPlacement => Some("centered"),
             Target::HudScale => Some("100%"),
             Target::Reflex => Some("on"),
+            Target::FrameWarp => Some("off"),
+            Target::FrameWarpReach => Some("1.9"),
             Target::FrameGeneration => Some("off"),
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
             Target::TextureDetail => Some("full"),
@@ -96,8 +111,13 @@ impl Target {
             Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => true,
             Target::UpscalerScale
             | Target::Reflex
+            | Target::FrameWarp
+            | Target::FrameWarpReach
             | Target::Upscaler
             | Target::Sharpening
+            | Target::RayReconstruction
+            | Target::NeuralRendering
+            | Target::NeuralRenderingScale
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
@@ -380,6 +400,36 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("MIVC_EXPOSURE"),
     },
     Setting {
+        key: "ray_reconstruction",
+        page: Page::Picture,
+        label: "Ray Reconstruction",
+        about: "Use DLSS to denoise ray-traced reflections and shadows. Requires nvngx_dlssd.dll in dlss\\.",
+        target: Target::RayReconstruction,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Now,
+        env: Some("MIVC_RR"),
+    },
+    Setting {
+        key: "neural_rendering",
+        page: Page::Picture,
+        label: "Neural Rendering (DLSS 5)",
+        about: "Off by default. Requires DLSS upscaler + dlss-nr/ (RTX 50) or dlss-nr-compat/ (RTX 20/30/40, driver >= 610.88).",
+        target: Target::NeuralRendering,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "neural_rendering_scale",
+        page: Page::Picture,
+        label: "Neural Rendering resolution",
+        about: "Working resolution of the DLSS 5 Neural Rendering model (display resolution stays unchanged).",
+        target: Target::NeuralRenderingScale,
+        choices: &[c("100%", 1.0), c("75%", 0.75), c("50%", 0.5), c("25%", 0.25)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
         key: "frame_generation",
         page: Page::Picture,
         label: "Frame generation",
@@ -408,6 +458,26 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("off", 0.0), c("on", 1.0), c("boost", 2.0)],
         when: When::Now,
         env: Some("MIVC_REFLEX"),
+    },
+    Setting {
+        key: "frame_warp",
+        page: Page::Picture,
+        label: "Reflex 2 Frame Warp",
+        about: "Experimental. Warps the 3D view to your aim on RTX GPUs (requires nvngx_latewarp.dll and an upscaler; works standalone or with DLSS FG). Off by default.",
+        target: Target::FrameWarp,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "frame_warp_reach",
+        page: Page::Picture,
+        label: "Frame Warp reach",
+        about: "Maximum degrees Frame Warp may turn a frame (1.0 to 15.0 deg; 1.9 keeps NGX's single-pass gather kernel).",
+        target: Target::FrameWarpReach,
+        choices: &[c("1.0", 1.0), c("1.5", 1.5), c("1.9", 1.9), c("2.5", 2.5), c("3.0", 3.0), c("4.0", 4.0)],
+        when: When::Now,
+        env: Some("MIVC_FRAME_WARP_MAX_DEG"),
     },
     Setting {
         key: "texture_detail",

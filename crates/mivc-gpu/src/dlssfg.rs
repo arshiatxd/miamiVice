@@ -651,17 +651,28 @@ struct Inputs {
     vectors_jittered: bool,
     vectors_at_output: bool,
     camera: Option<Camera>,
+    consumed: crate::framewarp::ConsumedInput,
+    serial: u64,
+    nr_epoch: u64,
 }
 
 static COPIES: Mutex<Option<Arc<InputCopies>>> = Mutex::new(None);
 
 /// Inputs by the title list their dispatch was recorded into, until that
-/// list is submitted; and whether there are any.
-static PENDING: Mutex<Vec<(usize, Inputs)>> = Mutex::new(Vec::new());
+/// list is submitted (or None on an explicit upscale miss); and whether there are any.
+static PENDING: Mutex<Vec<(usize, Option<Inputs>)>> = Mutex::new(Vec::new());
 static PENDING_ANY: AtomicBool = AtomicBool::new(false);
 
 /// The inputs of the dispatch last submitted, until a present takes them.
-static SUBMITTED: Mutex<Option<Inputs>> = Mutex::new(None);
+static SUBMITTED: Mutex<Option<Option<Inputs>>> = Mutex::new(None);
+
+fn take_submitted() -> Option<Inputs> {
+    let submitted = held(&SUBMITTED).take();
+    if matches!(submitted, Some(None)) && crate::framewarp::active() {
+        crate::framewarp::missed_present();
+    }
+    submitted.flatten()
+}
 
 // Since the last report.
 /// By generator ([`Generator::index`]).
@@ -746,17 +757,29 @@ fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<
     Some(made)
 }
 
+fn wants_inputs() -> bool {
+    generated_each() != 0
+        || (crate::slfg::live() && asked() != 0)
+        || crate::xefg::on()
+        || crate::framewarp::wants_inputs()
+        || crate::dlss::nr::epoch() != 0
+}
+
 /// Records depth, motion vectors, and camera from the title's upscaler dispatch.
 pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
-    // Streamline's frame generation (`crate::slfg`) tags the same copies.
-    if generated_each() == 0 && !(crate::slfg::live() && asked() != 0) && !crate::xefg::on() {
+    // Streamline's frame generation (`crate::slfg`), Frame Warp, XeSS FG and NR share these copies.
+    if !wants_inputs() {
         return;
     }
     let _zone = mivc_tracy::zone!("frame generation: copy the frame's inputs");
     let (Some(depth), Some(vectors)) = (crate::resource::host_resource(d.depth), crate::resource::host_resource(d.vectors)) else {
+        missed_upscale(Some(title_list));
         return;
     };
-    let Some(copies) = input_copies(depth, vectors) else { return };
+    let Some(copies) = input_copies(depth, vectors) else {
+        missed_upscale(Some(title_list));
+        return;
+    };
     const COPY_SOURCE: u32 = 0x800;
     crate::list::uses(list, d.depth, COPY_SOURCE);
     crate::list::uses(list, d.vectors, COPY_SOURCE);
@@ -775,6 +798,9 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     }
     list.hold(Box::new(copies.clone()));
     COPIED.fetch_add(1, Relaxed);
+    static SERIAL: AtomicU64 = AtomicU64::new(0);
+    let nr_epoch = crate::dlss::nr::epoch();
+    let serial = if nr_epoch == 0 { 0 } else { SERIAL.fetch_add(1, Relaxed) + 1 };
     let inputs = Inputs {
         copies,
         render: d.render,
@@ -788,15 +814,50 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
         vectors_jittered: d.vectors_jittered,
         vectors_at_output: d.vectors_at_output,
         camera: CAMERA_SOURCE.get().and_then(|read| read()),
+        consumed: crate::framewarp::snapshot_consumed(),
+        serial,
+        nr_epoch,
     };
+    let warp = crate::framewarp::active().then(|| {
+        let view = inputs.camera.as_ref().filter(|_| !inputs.reset).and_then(|c| View::of(c, &inputs));
+        (view, inputs.consumed)
+    });
+    let cut = pending_input(title_list, Some(inputs));
+    if let Some((view, consumed)) = warp {
+        crate::framewarp::publish_view(view.filter(|_| !cut), consumed);
+    }
+}
+
+/// Replaces pending inputs on `title_list` with an explicit miss marker.
+pub(crate) fn missed_upscale(title_list: Option<This>) {
+    if let Some(title_list) = title_list && wants_inputs() {
+        pending_input(title_list, None);
+    }
+    if crate::framewarp::active() {
+        crate::framewarp::publish_view(None, crate::framewarp::snapshot_consumed());
+    }
+}
+
+fn pending_input(title_list: This, later: Option<Inputs>) -> bool {
     let key = title_list as usize;
+    if key == 0 {
+        return true;
+    }
     let mut pending = held(&PENDING);
-    // A list may record another upscaler dispatch before it is submitted: the later is kept with the
-    // earlier's reset (a change of size's), so no frame is generated across the change.
-    if replace_pending(&mut pending, key, inputs, |later, earlier| later.reset |= earlier.reset) {
+    let mut cut = false;
+    let dropped = replace_pending(&mut pending, key, later, |later, earlier| {
+        if let (Some(later), Some(earlier)) = (later, earlier) {
+            later.reset |= earlier.reset;
+        } else {
+            cut = true;
+        }
+    });
+    if dropped {
         UNSUBMITTED.fetch_add(1, Relaxed);
+        cut = true;
     }
     PENDING_ANY.store(true, Relaxed);
+    cut
 }
 
 fn take_pending<T>(pending: &mut Vec<(usize, T)>, list: usize) -> Option<T> {
@@ -838,11 +899,13 @@ pub(crate) fn submitted(lists: &[This]) {
     }
     let mut pending = held(&PENDING);
     for &list in lists {
-        if let Some(mut inputs) = take_pending(&mut pending, list as usize) {
+        if let Some(mut entry) = take_pending(&mut pending, list as usize) {
             let mut submitted = held(&SUBMITTED);
             // A dispatch no present took: its reset still counts.
-            inputs.reset |= submitted.as_ref().is_some_and(|earlier| earlier.reset);
-            *submitted = Some(inputs);
+            if let (Some(inputs), Some(Some(earlier))) = (&mut entry, submitted.as_ref()) {
+                inputs.reset |= earlier.reset;
+            }
+            *submitted = Some(entry);
         }
     }
     PENDING_ANY.store(!pending.is_empty(), Relaxed);
@@ -874,6 +937,69 @@ fn a_second_dispatch_on_a_list_keeps_the_first_ones_reset() {
     assert_eq!(take_pending(&mut full, 0), None);
 }
 
+/// Per-frame depth, motion vector, and epoch inputs passed to DLSS 5 Neural Rendering.
+pub(crate) struct NrInputs {
+    pub(crate) depth: ID3D12Resource,
+    pub(crate) vectors: ID3D12Resource,
+    pub(crate) render: [u32; 2],
+    pub(crate) vectors_size: [u32; 2],
+    pub(crate) vectors_scale: [f32; 2],
+    pub(crate) reset: bool,
+    pub(crate) depth_inverted: bool,
+    pub(crate) serial: u64,
+    pub(crate) hold: Box<dyn std::any::Any + Send>,
+}
+
+/// Peeks or consumes submitted inputs for Neural Rendering before FG/Frame Warp.
+pub(crate) fn peek_for_nr(epoch: u64) -> Option<NrInputs> {
+    let taken_later = crate::xefg::presents()
+        || (crate::slfg::live() && asked() != 0)
+        || generated_each() != 0
+        || crate::framewarp::active();
+    let submitted = &mut *held(&SUBMITTED);
+    let result = submitted.as_ref().and_then(Option::as_ref).and_then(|i| {
+        if i.nr_epoch != epoch {
+            return None;
+        }
+        Some(NrInputs {
+            depth: i.copies.depth.clone(),
+            vectors: i.copies.vectors.clone(),
+            render: i.render,
+            vectors_size: i.vectors_size,
+            vectors_scale: i.vectors_scale,
+            reset: i.reset,
+            depth_inverted: i.depth_inverted,
+            serial: i.serial,
+            hold: Box::new(i.copies.clone()),
+        })
+    });
+    if !taken_later {
+        *submitted = None;
+    }
+    result
+}
+
+pub(crate) fn release_nr_inputs() {
+    if !wants_inputs() && asked() == 0 {
+        forget_inputs();
+        *held(&COPIES) = None;
+    }
+}
+
+/// Takes submitted upscaler depth + camera inputs for Reflex 2 Frame Warp.
+pub(crate) fn take_for_framewarp() -> Option<crate::framewarp::WarpFrameInputs> {
+    let i = take_submitted()?;
+    let view = i.camera.as_ref().and_then(|c| View::of(c, &i))?;
+    Some(crate::framewarp::WarpFrameInputs {
+        depth: i.copies.depth.clone(),
+        depth_size: i.render,
+        depth_inverted: i.depth_inverted,
+        reset: i.reset,
+        view,
+        consumed: i.consumed,
+    })
+}
+
 /// Per-frame depth, motion vector, and camera inputs passed to Intel XeSS FG.
 pub(crate) struct XefgInputs {
     pub(crate) depth: ID3D12Resource,
@@ -890,7 +1016,7 @@ pub(crate) struct XefgInputs {
 
 /// The inputs of the last frame submitted, taken. Our copies rest in [`INPUT_REST`] between lists.
 pub(crate) fn take_for_xefg() -> Option<XefgInputs> {
-    let i = held(&SUBMITTED).take()?;
+    let i = take_submitted()?;
     let camera = i.camera.as_ref().and_then(|c| View::of(c, &i)).map(|v| (single(&v.from_world), single(&v.to_clip)));
     Some(XefgInputs {
         depth: i.copies.depth.clone(),
@@ -928,18 +1054,18 @@ fn single(m: &M4) -> [[f32; 4]; 4] {
 /// A camera as the feature wants it. Vectors are rows and a matrix stands
 /// to their right, as in the title: translation in the fourth row.
 #[derive(Clone, Copy)]
-struct View {
+pub(crate) struct View {
     /// Camera space to the world, and back.
-    to_world: M4,
-    from_world: M4,
+    pub(crate) to_world: M4,
+    pub(crate) from_world: M4,
     /// Camera space to clip space without jitter, and back.
-    to_clip: M4,
-    from_clip: M4,
-    near: f32,
-    far: f32,
+    pub(crate) to_clip: M4,
+    pub(crate) from_clip: M4,
+    pub(crate) near: f32,
+    pub(crate) far: f32,
     /// Radians.
-    fov: f32,
-    aspect: f32,
+    pub(crate) fov: f32,
+    pub(crate) aspect: f32,
 }
 
 impl View {
@@ -999,13 +1125,13 @@ impl View {
     }
 
     /// This camera's clip space to `other`'s.
-    fn clip_to_clip_of(&self, other: &View) -> M4 {
+    pub(crate) fn clip_to_clip_of(&self, other: &View) -> M4 {
         mul(&mul(&mul(&self.from_clip, &self.to_world), &other.from_world), &other.to_clip)
     }
 
     /// The camera in the world: its right, up and forward axes and its
     /// position.
-    fn axes(&self) -> [[f32; 3]; 4] {
+    pub(crate) fn axes(&self) -> [[f32; 3]; 4] {
         let row = |i: usize, sign: f64| [0, 1, 2].map(|j| (self.to_world[i][j] * sign) as f32);
         [row(0, 1.0), row(1, 1.0), row(2, -1.0), row(3, 1.0)]
     }
@@ -1115,6 +1241,29 @@ fn late_pacer_skips_only_superseded_generated_pictures() {
     assert!(q.is_empty());
 }
 
+/// A warped picture under DLSS-G needs its distortion field, or depth and vectors disagree.
+fn use_warped_picture(path: Option<crate::framewarp::WarpPath>, warped: bool, recorded: bool) -> bool {
+    use crate::framewarp::WarpPath;
+    warped && match path {
+        Some(WarpPath::FrameGeneration) => true,
+        Some(WarpPath::RotationField) => recorded,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn distortion_field_and_warped_picture_are_paired() {
+    use crate::framewarp::WarpPath::{FrameGeneration, RotationField};
+    for recorded in [false, true] {
+        assert!(!use_warped_picture(None, true, recorded));
+        assert!(!use_warped_picture(Some(RotationField), false, recorded));
+        assert!(!use_warped_picture(Some(FrameGeneration), false, recorded));
+        assert!(use_warped_picture(Some(FrameGeneration), true, recorded));
+        assert_eq!(use_warped_picture(Some(RotationField), true, recorded), recorded);
+    }
+}
+
 const MAX_QUEUED_FRAMES: usize = 3;
 const MAX_STALLED_FRAMES: usize = 5;
 const BACKPRESSURE_QUEUE_PRESENT_US: u64 = 22_000;
@@ -1152,6 +1301,8 @@ struct Presenting {
     anew: bool,
     step: Duration,
     failures: u32,
+    warp_field: Option<crate::framewarp::field::Field>,
+    field_refused: bool,
 }
 
 /// Present-queue and swap-chain state under `SWAP_PRESENTER` (decoupled from `PRESENTING`).
@@ -1519,6 +1670,8 @@ impl Presenting {
             anew: true,
             step: Duration::from_micros(33_333),
             failures: 0,
+            warp_field: None,
+            field_refused: false,
         })
     }
 
@@ -1810,6 +1963,8 @@ struct Evaluation<'a> {
     /// The colour without the interface (`crate::hudless`), read as
     /// `DLSSG.HUDLess`; none: the input stays empty.
     hudless: Option<&'a ID3D12Resource>,
+    /// Frame Warp's rotation field, read as `DLSSG.BidirectionalDistortionField`.
+    field: Option<&'a ID3D12Resource>,
 }
 
 /// Evaluates NGX's generated frame `index` (from 1) on `list`; the result
@@ -1834,7 +1989,10 @@ fn evaluate(list: &ID3D12GraphicsCommandList, e: &Evaluation, index: u32) -> u32
     );
     map.set_resource(c"DLSSG.UI", std::ptr::null_mut());
     map.set_resource(c"DLSSG.UIAlpha", std::ptr::null_mut());
-    map.set_resource(c"DLSSG.BidirectionalDistortionField", std::ptr::null_mut());
+    map.set_resource(
+        c"DLSSG.BidirectionalDistortionField",
+        e.field.map_or(std::ptr::null_mut(), |t| t.as_raw() as *mut c_void),
+    );
     map.set_resource(c"DLSSG.OutputInterpolated", e.pictures.generated[index as usize - 1].as_raw());
     map.set_resource(c"DLSSG.OutputReal", std::ptr::null_mut());
     map.set_resource(c"DLSSG.OutputDisableInterpolation", std::ptr::null_mut());
@@ -2225,7 +2383,7 @@ pub(crate) fn present(
     if let Some(last) = p.last.replace(now) {
         p.step = now.duration_since(last);
     }
-    let inputs = held(&SUBMITTED).take();
+    let inputs = take_submitted();
     if plain {
         return flush_and_step_aside(presenting, host, &STEPPED_ASIDE, amd_path);
     }
@@ -2313,6 +2471,21 @@ pub(crate) fn present(
     let frame_ms = p.step.as_secs_f32() * 1000.0;
     // Hudless copy is only needed when overlays are empty and not on AMD's proxy path.
     let hudless = if over.is_empty() && !amd_path { hudless } else { None };
+    // Only DLSS-G reads a distortion field; the other generators keep the plain warp.
+    let warp_path = if amd_path || size != window || !crate::framewarp::with_fg_active() {
+        None
+    } else if generator == Generator::Dlss {
+        crate::framewarp::generation_path(p.field_refused)
+    } else {
+        Some(crate::framewarp::WarpPath::FrameGeneration)
+    };
+    if crate::framewarp::active() && warp_path.is_none() {
+        use crate::framewarp::WarpState::{BlockedByFg, FieldRefused};
+        crate::framewarp::note(if p.field_refused && generator == Generator::Dlss { FieldRefused } else { BlockedByFg });
+    }
+    let mut fw_work = crate::framewarp::WarpWork::default();
+    let mut field = p.warp_field.take();
+    let (mut field_recorded, mut field_failed) = (false, false);
     let ran = p.run_gen(host, |list| {
         if feature.is_none() {
             made = Some(make_feature(list, wanted).map(Arc::new));
@@ -2320,7 +2493,43 @@ pub(crate) fn present(
         }
         // SAFETY: open list; title textures are bracketed for copy-source and our resources stay in rest state.
         unsafe {
-            let (mut read, mut unread) = crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_SOURCE);
+            let target = warp_path.and_then(|path| {
+                let fw_in = crate::framewarp::WarpFrameInputs {
+                    depth: inputs.copies.depth.clone(),
+                    depth_size: inputs.render,
+                    depth_inverted: inputs.depth_inverted,
+                    reset,
+                    view,
+                    consumed: inputs.consumed,
+                };
+                crate::framewarp::record_warp(host, list, shown, window, format, &fw_in, path, &mut fw_work)
+            });
+            // After the first warp, still frames get a zero field; an old rotation is never reused.
+            if warp_path == Some(crate::framewarp::WarpPath::RotationField) && (target.is_some() || field.is_some()) {
+                let old = field.as_ref().map(|f| f.texture.clone());
+                match crate::framewarp::field::Field::ensure(&mut field, &host.device, window) {
+                    Ok(()) => {
+                        if let Some(f) = field.as_ref().filter(|f| old.as_ref() != Some(&f.texture)) {
+                            let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+                            crate::hostmem::committed(crate::hostmem::Pool::FrameGen, &heap, &f.texture);
+                        }
+                        drop(old);
+                        let scale = inputs.vectors_scale.map(|v| if v == 0.0 { 1.0 } else { v });
+                        field_recorded = field.as_ref().is_some_and(|f| f.record(list, &view, &target.unwrap_or(view), scale));
+                        field_failed = !field_recorded;
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "frame warp: could not create the DLSS-G distortion field");
+                        field_failed = true;
+                    }
+                }
+            }
+            let fw_src = fw_work.output.as_ref().filter(|_| use_warped_picture(warp_path, target.is_some(), field_recorded));
+            let (mut read, mut unread) = if fw_src.is_none() {
+                crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_SOURCE)
+            } else {
+                Default::default()
+            };
             for plane in over {
                 let (there, from) = crate::barriers::bracket(plane.0, crate::barriers::ACCESS_COPY_SOURCE);
                 read.extend(there);
@@ -2328,7 +2537,10 @@ pub(crate) fn present(
             }
             crate::barriers::record_textures(list, &read);
             list.ResourceBarrier(&[transition(&pictures.kept, PICTURE_REST, D3D12_RESOURCE_STATE_COPY_DEST)]);
-            list.CopyResource(&pictures.kept, &shown.texture);
+            list.CopyResource(&pictures.kept, fw_src.unwrap_or(&shown.texture));
+            if let (Some(warped), Some(hudless_tex)) = (fw_src, &hudless) {
+                list.CopyResource(hudless_tex, warped);
+            }
             for ((ours, _), plane) in pictures.over.iter().zip(over) {
                 list.ResourceBarrier(&[transition(ours, OVER_REST, D3D12_RESOURCE_STATE_COPY_DEST)]);
                 list.CopyResource(ours, &plane.0.texture);
@@ -2370,6 +2582,7 @@ pub(crate) fn present(
                             reset,
                             count: each,
                             hudless: hudless.as_ref(),
+                            field: field.as_ref().filter(|_| field_recorded).map(|f| &f.texture),
                         };
                         for index in 1..=each {
                             let result = evaluate(list, &evaluation, index);
@@ -2472,7 +2685,18 @@ pub(crate) fn present(
     });
     // What the generation list names, until `gen_fence` passes.
     let gen_value = p.gen_sent;
-    p.retire_gen(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone(), hudless.clone())));
+    let field_used = field.as_ref().filter(|_| field_recorded).cloned();
+    p.retire_gen(Box::new((pictures.clone(), inputs.copies.clone(), feature.clone(), hudless.clone(), fw_work, field_used)));
+    if field_failed {
+        p.field_refused = true;
+        crate::framewarp::note(crate::framewarp::WarpState::FieldRefused);
+        tracing::warn!("frame warp: distortion field unavailable, leaving DLSS-G unwarped until resize");
+    } else {
+        p.warp_field = field;
+    }
+    if shown.rest().is_some() {
+        p.retire_gen(Box::new(shown.texture.clone()));
+    }
     match made {
         Some(Some(new)) => {
             if let Some(old) = p.feature.replace(new) {
@@ -2613,6 +2837,7 @@ pub(crate) fn before_resize() -> bool {
         p.pause_fsr_proxy();
         p.anew = true;
         p.earlier = None;
+        p.field_refused = false;
         (Some((p.gen_fence.clone(), p.gen_sent)), dropped)
     };
     if dropped != 0 {
@@ -2621,6 +2846,7 @@ pub(crate) fn before_resize() -> bool {
     wake_pacer();
     WAITING.notify_all();
     wait_pacer_show_idle();
+    crate::framewarp::clear_field_refused();
     wait_all_fences(gen_target)
 }
 
@@ -3000,7 +3226,7 @@ fn streamline_projection_rejects_invalid_inputs() {
 /// The inputs of the frame last submitted, taken (each frame's once), for
 /// Streamline's frame generation. Consume the frame even with generation off.
 pub(crate) fn for_streamline(enabled: bool) -> Option<ForStreamline> {
-    let inputs = held(&SUBMITTED).take()?;
+    let inputs = take_submitted()?;
     if !enabled {
         return None;
     }

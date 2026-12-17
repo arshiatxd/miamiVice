@@ -184,8 +184,8 @@ fn last(kind: u32) -> &'static AtomicU64 {
     &LAST[(kind as usize).min(LAST.len() - 1)]
 }
 
-/// Computes the next monotonic tick and wait duration for event `kind`.
-fn next_tick(kind: u32) -> (u64, Duration) {
+/// The next monotonic tick for event `kind` and its absolute deadline.
+fn next_tick(kind: u32) -> (u64, Instant) {
     let mut clock = clock();
     let c = clock.get_or_insert_with(|| {
         let asked = effective_interval(SIXTIETH);
@@ -225,10 +225,7 @@ fn next_tick(kind: u32) -> (u64, Duration) {
     let tick =
         (c.first + (elapsed / interval + 1) as u64).max(last(kind).load(Ordering::Relaxed) + 1);
     let at = u128::from(tick - c.first) * interval;
-    (
-        tick,
-        Duration::from_nanos(at.saturating_sub(elapsed) as u64),
-    )
+    (tick, c.start + Duration::from_nanos(at.min(u128::from(u64::MAX)) as u64))
 }
 
 // --- High-Resolution Frame Wait ---
@@ -275,24 +272,24 @@ thread_local! {
     static FRAME_TIMER: RefCell<Option<HighResTimer>> = RefCell::new(HighResTimer::new());
 }
 
-fn high_res_sleep(dur: Duration) {
-    if dur.is_zero() {
-        return;
-    }
-    let deadline = Instant::now() + dur;
+/// Blocks until an absolute `deadline` (no drift from lock or bookkeeping time); the time blocked.
+/// Absolute frame-wait deadlines adapted from skuza-oss/vodka 0e53bc9 (GPL-3.0).
+fn sleep_until(deadline: Instant) -> Duration {
+    let began = Instant::now();
     let margin = Duration::from_micros(450);
-    if dur > margin {
-        let coarse = dur - margin;
-        let waited = FRAME_TIMER.with(|cell| {
-            cell.borrow().as_ref().is_some_and(|t| t.wait(coarse))
-        });
+    let remaining = deadline.saturating_duration_since(began);
+    if remaining > margin {
+        let coarse = remaining - margin;
+        let waited = FRAME_TIMER.with(|cell| cell.borrow().as_ref().is_some_and(|t| t.wait(coarse)));
         if !waited {
-            std::thread::sleep(coarse);
+            // The plain sleep overshoots by up to ~1 ms, so it stops earlier and spins longer.
+            std::thread::sleep(coarse.saturating_sub(Duration::from_millis(1)));
         }
     }
     while Instant::now() < deadline {
         std::hint::spin_loop();
     }
+    began.elapsed()
 }
 
 /// Resolves `(tick, sleep_duration, signalled)` so missed ticks fire immediately without sleeping.
@@ -319,7 +316,9 @@ pub(crate) extern "system" fn wait(
     mivc_tracy::title_thread_name("title: waits for frame events");
     let _zones = crate::submitzones::enter(crate::submitzones::Place::FrameWait);
     let origin = kind == ORIGIN;
-    let (next, raw_wait) = next_tick(kind);
+    let entered = Instant::now();
+    let (next, due) = next_tick(kind);
+    let raw_wait = due.saturating_duration_since(entered);
     let limit = Duration::from_millis(u64::from(timeout_ms));
     let _timed = crate::framewaits::call(if limit < clock_interval() {
         crate::framewaits::Call::EventPoll
@@ -328,8 +327,12 @@ pub(crate) extern "system" fn wait(
     });
     let prev = last(kind).load(Ordering::Relaxed);
     let (tick, wait, signalled) = resolve_tick_wait(next, prev, raw_wait, limit);
-    crate::framewaits::slept(wait.as_micros() as u64);
-    high_res_sleep(wait);
+    let blocked = if wait.is_zero() {
+        Duration::ZERO
+    } else {
+        sleep_until(if signalled { due } else { entered + limit })
+    };
+    crate::framewaits::slept(blocked.as_micros() as u64);
     let hr = if signalled {
         last(kind).fetch_max(tick, Ordering::Relaxed);
         S_OK
@@ -340,7 +343,7 @@ pub(crate) extern "system" fn wait(
     {
         use crate::copystat::{C, add};
         add(C::PaceWaits, 1);
-        add(C::PaceUs, wait.min(limit).as_micros() as u64);
+        add(C::PaceUs, blocked.as_micros() as u64);
     }
     // A frame begun on a time-out takes no tick: its flip still does.
     if origin && (hr == S_OK || flags & TOKEN_ON_TIMEOUT != 0) {
@@ -426,6 +429,15 @@ mod tests {
         // A title paced at 30 is never sped up.
         let thirty = Duration::from_micros(33_333);
         assert_eq!(wanted_interval(thirty, floor, 11, true), thirty);
+    }
+
+    #[test]
+    fn sleep_until_holds_absolute_deadlines() {
+        let past = Instant::now();
+        assert!(sleep_until(past) < Duration::from_millis(1));
+        let due = Instant::now() + Duration::from_millis(3);
+        sleep_until(due);
+        assert!(Instant::now() >= due);
     }
 
     #[test]

@@ -392,6 +392,13 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         },
         // One of the option's own values, by its text.
         Target::HudPlacement | Target::HudScale | Target::Reflex => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
+        Target::FrameWarp | Target::NeuralRendering | Target::NeuralRenderingScale => None,
+        Target::FrameWarpReach => mivc_gpu::framewarp::parse_reach_env(&text).map(f64::from),
+        Target::RayReconstruction => match text.trim().to_ascii_lowercase().as_str() {
+            "0" | "off" | "false" | "no" => Some(0.0),
+            "1" | "on" | "true" | "yes" => Some(1.0),
+            _ => None,
+        },
         // The same, or the variable's numbers: 0 none, 1 or 2 one picture
         // to each frame, 3 two, 4 three, 5 four, 6 five, 7 six, 8 seven.
         Target::FrameGeneration => match text.trim() {
@@ -464,12 +471,19 @@ fn ours(target: Target, value: Option<f64>) {
             Some(2.0) => Mode::Boost,
             _ => Mode::On,
         }),
+        Target::FrameWarp => mivc_gpu::framewarp::set_mode(mivc_gpu::framewarp::Mode::from_u8(
+            value.unwrap_or(0.0) as u8,
+        )),
+        Target::FrameWarpReach => mivc_gpu::framewarp::set_reach(value.map(|v| v as f32)),
         Target::FrameGeneration => {
             mivc_gpu::dlssfg::ask(value.unwrap_or(0.0) as u32);
         }
         Target::Upscaler => mivc_gpu::dlss::ask_upscaler(value.map(|v| v as u32)),
         Target::UpscalerScale => mivc_gpu::dlss::ask_scale(value.unwrap_or(0.5)),
         Target::Sharpening => mivc_gpu::sharpen::ask(value.unwrap_or(0.0)),
+        Target::RayReconstruction => mivc_gpu::rr::ask(value.map(|v| v != 0.0)),
+        Target::NeuralRendering => mivc_gpu::dlss::nr::ask(value.map(|v| v != 0.0)),
+        Target::NeuralRenderingScale => mivc_gpu::dlss::nr::ask_scale(value),
         Target::Exposure => mivc_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
         Target::HudPlacement => mivc_gpu::hud_layout::ask_placement(value.unwrap_or(0.0)),
         Target::HudScale => mivc_gpu::hud_layout::ask_scale(value.unwrap_or(1.0)),
@@ -524,9 +538,12 @@ fn display_choice(target: Target, text: &str) -> String {
 fn ours_status(target: Target) -> String {
     match target {
         Target::Reflex => mivc_gpu::reflex::status(),
+        Target::FrameWarp | Target::FrameWarpReach => mivc_gpu::framewarp::status(),
         Target::FrameGeneration => mivc_gpu::dlssfg::status(),
         Target::Upscaler | Target::UpscalerScale => mivc_gpu::dlss::status(),
         Target::Sharpening => mivc_gpu::sharpen::status(),
+        Target::RayReconstruction => mivc_gpu::rr::status(),
+        Target::NeuralRendering | Target::NeuralRenderingScale => mivc_gpu::dlss::nr::status(),
         Target::Exposure => mivc_gpu::planes::exposure_status(),
         Target::HudPlacement | Target::HudScale => String::new(),
         Target::FrameGenerator => mivc_gpu::dlssfg::status(),
@@ -966,8 +983,13 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             )),
             Target::UpscalerScale
             | Target::Reflex
+            | Target::FrameWarp
+            | Target::FrameWarpReach
             | Target::Upscaler
             | Target::Sharpening
+            | Target::RayReconstruction
+            | Target::NeuralRendering
+            | Target::NeuralRenderingScale
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
@@ -1012,8 +1034,13 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             }
             Target::UpscalerScale
             | Target::Reflex
+            | Target::FrameWarp
+            | Target::FrameWarpReach
             | Target::Upscaler
             | Target::Sharpening
+            | Target::RayReconstruction
+            | Target::NeuralRendering
+            | Target::NeuralRenderingScale
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure

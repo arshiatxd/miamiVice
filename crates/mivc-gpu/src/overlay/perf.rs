@@ -633,6 +633,7 @@ pub(super) struct PerfSnapshot {
     shared_used_bytes: u64,
     shared_budget_bytes: u64,
     fg_label: Option<String>,
+    fw_label: Option<String>,
     pipelines_total: u64,
     shaders_making: u64,
     shaders_waiting: u64,
@@ -722,6 +723,9 @@ pub(super) fn paint_perf(snap: &PerfSnapshot, out_w: u32, out_h: u32) -> Option<
             detail_h += 20.0 * s;
         }
         if snap.fg_label.is_some() {
+            detail_h += 20.0 * s;
+        }
+        if snap.fw_label.is_some() {
             detail_h += 20.0 * s;
         }
         if pad_line(snap.pad_state).is_some() {
@@ -973,6 +977,12 @@ pub(super) fn paint_perf(snap: &PerfSnapshot, out_w: u32, out_h: u32) -> Option<
             c.text_right(col2_right, mid, fg, detail_val, palette::MANGO_GREEN);
             y += 20.0 * s;
         }
+        if let Some(fw) = &snap.fw_label {
+            let mid = y + 9.0 * s;
+            c.text(x_left, mid, "Frame Warp", detail_label, palette::CYAN);
+            c.text_right(col2_right, mid, fw, detail_val, palette::TEXT);
+            y += 20.0 * s;
+        }
         // --- Pad row: kind, battery, power ---
         if let Some((text, tone)) = pad_line(snap.pad_state) {
             let mid = y + 9.0 * s;
@@ -1083,6 +1093,7 @@ mod sampler {
             Pool::Bind => [0, 240, 255],
             Pool::FrameGen => [255, 92, 168],
             Pool::Sharpen => [140, 232, 176],
+            Pool::RayReconstruction => [120, 198, 255],
             Pool::Upload => [168, 196, 92],
             Pool::ReadBack => [204, 164, 126],
             Pool::Diagnostics => [164, 164, 196],
@@ -1179,6 +1190,19 @@ mod sampler {
                     .filter(|_| each > 0)
                     .map(|fg_gen| format!("{} {}x", fg_gen.name(), each + 1)),
             };
+            let fw_label = crate::framewarp::overlay_stats().map(|fw| {
+                use crate::framewarp::WarpState;
+                match fw.state {
+                    WarpState::Active => format!("Reflex 2 ({:.1}ms {:.1}°)", fw.age_ms, fw.warp_deg),
+                    WarpState::Ready => "Reflex 2 ready".into(),
+                    WarpState::MissingDll => "no latewarp DLL".into(),
+                    WarpState::NgxFailed => "NGX failed".into(),
+                    WarpState::BlockedByFg => "off with FG".into(),
+                    WarpState::FieldRefused => "field refused".into(),
+                    WarpState::Stretched => "off: stretched".into(),
+                    WarpState::CalibratingMouse => "calibrating mouse".into(),
+                }
+            });
 
             PerfSnapshot {
                 mode,
@@ -1199,6 +1223,7 @@ mod sampler {
                 shared_used_bytes,
                 shared_budget_bytes,
                 fg_label,
+                fw_label,
                 pipelines_total: made + loaded,
                 shaders_making: making,
                 shaders_waiting: waiting,
@@ -1322,6 +1347,7 @@ mod tests {
             shared_used_bytes: 900_000_000,
             shared_budget_bytes: 7_300_000_000,
             fg_label: None,
+            fw_label: None,
             pipelines_total: 3267,
             shaders_making: 0,
             shaders_waiting: 0,

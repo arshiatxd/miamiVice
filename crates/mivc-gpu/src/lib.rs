@@ -38,6 +38,8 @@ pub mod tableslots;
 pub mod bvh;
 pub mod dlss;
 pub mod dlssfg;
+pub mod rr;
+pub mod framewarp;
 /// The programs of the title's depth of field, listed; nothing acts on them yet.
 pub mod dof;
 pub mod mfg;
@@ -203,3 +205,11 @@ pub use watch::{
 };
 
 pub mod hud_layout;
+
+/// Reads an opt-out environment switch that defaults to enabled unless set to `0` or `off`.
+pub(crate) fn enabled_by_default(name: &str) -> bool {
+    !mivc_core::env(name).is_ok_and(|value| {
+        let value = value.trim();
+        value == "0" || value.eq_ignore_ascii_case("off")
+    })
+}

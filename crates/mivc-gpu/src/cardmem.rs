@@ -34,6 +34,7 @@ pub(crate) fn class(pool: Pool) -> Class {
         | Pool::RayTracing
         | Pool::FrameGen
         | Pool::Sharpen
+        | Pool::RayReconstruction
         | Pool::Upload
         | Pool::ReadBack
         | Pool::Diagnostics
@@ -175,6 +176,16 @@ fn look() -> (Option<Figures>, u64) {
         add(LOOKS_OVER, 1);
     }
     (l.figures, l.heaps)
+}
+
+pub(crate) fn fresh_figures() -> Option<Figures> {
+    let asked = ASKED.load(Relaxed);
+    crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, _, shared]| Figures {
+        budget: if asked == 0 { system } else { system.min(asked) },
+        system,
+        used,
+        shared,
+    })
 }
 
 pub(crate) fn figures() -> Option<Figures> {

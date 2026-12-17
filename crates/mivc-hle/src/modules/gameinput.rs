@@ -870,9 +870,19 @@ impl Hub {
         // the settings overlay or pipeline prewarm owns input.
         // --- F10 > Controls: the raw buttons before the menu reads them, so a pad bind sees this poll's press ---
         padcfg::set_menu_raw(pads.iter().flatten().fold(0, |b, p| b | p.buttons));
-        let blocked = menu_input(&pads, &keys) || mivc_gpu::pipeline::holding_input();
+        let taken = menu_input(&pads, &keys);
+        let holding = mivc_gpu::pipeline::holding_input();
+        let blocked = taken || holding;
+        mivc_gpu::framewarp::set_menu_locked(blocked);
         // Then the player's binds and dead zone (the menu read the pad as is).
         let pads = padcfg::apply(pads);
+        if !blocked {
+            if mivc_gpu::framewarp::active() {
+                mivc_gpu::framewarp::set_vehicle(!matches!(crate::vehicle::seat(), crate::vehicle::Seat::None));
+            }
+            let (rx, ry) = pads.iter().flatten().next().map_or((0.0, 0.0), |p| (p.right_x, p.right_y));
+            mivc_gpu::framewarp::record_stick(rx, ry);
+        }
         let events = self.state().poll(&self.devices, pads, keys, blocked);
         stats::polled();
         self.deliver(events);

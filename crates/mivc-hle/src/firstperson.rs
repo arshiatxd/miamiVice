@@ -29,7 +29,9 @@ pub fn mod_enabled() -> bool {
 
 /// The option's value (`crate::settings`).
 pub fn set(on: bool) {
-    ON.store(on && mod_enabled(), Ordering::Release);
+    let enabled = on && mod_enabled();
+    ON.store(enabled, Ordering::Release);
+    mivc_gpu::framewarp::set_first_person(enabled);
 }
 
 pub fn on() -> bool {

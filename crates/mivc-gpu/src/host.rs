@@ -8691,6 +8691,32 @@ impl Host {
         Ok(())
     }
 
+    /// Returns the active DXGI adapter description without invoking title emulation.
+    pub(crate) fn nr_adapter(&self) -> Option<DXGI_ADAPTER_DESC1> {
+        // SAFETY: live DXGI adapter queried for Neural Rendering eligibility.
+        unsafe { self.adapter.as_ref()?.GetDesc1() }.ok()
+    }
+
+    /// Graphics queue timestamp frequency in Hz for GPU timing passes.
+    pub(crate) fn graphics_timestamp_frequency(&self) -> Option<u64> {
+        // SAFETY: live graphics command queue.
+        unsafe { self.queues[crate::queues::GRAPHICS].GetTimestampFrequency().ok() }.filter(|&f| f > 0)
+    }
+
+    /// Runs a private layer list over the title's presented picture and marks compute-queue ordering.
+    pub(crate) fn run_own_over_picture(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        fence: &ID3D12Fence,
+        value: u64,
+    ) -> windows::core::Result<()> {
+        let locking = crate::submitzones::within(crate::submitzones::Kind::Lock);
+        let _submitted = self.submitted.lock().unwrap_or_else(|e| e.into_inner());
+        drop(locking);
+        self.graphics_send(crate::queues::SEND_LAYER_PASSES, |_| false);
+        self.run_own(list, fence, value)
+    }
+
     /// Whether a dedicated direct queue handles swap-chain presentation.
     pub(crate) fn has_present_queue(&self) -> bool {
         self.present_queue.is_some()
@@ -13061,6 +13087,7 @@ impl Host {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
             let fg_drained = crate::dlssfg::before_resize();
+            crate::framewarp::before_resize();
             crate::slfg::resizing();
             let pq_drained = self.drain_present_queue();
             if !fg_drained || !pq_drained {
@@ -13107,6 +13134,9 @@ impl Host {
                 }
             }
         }
+        let enhanced = crate::dlss::nr::present(self, shown, [own.0, own.1], format);
+        let shown = enhanced.as_deref().unwrap_or(shown);
+        let texture = &shown.texture;
         // Frame generation shows the frame itself, behind the frames it
         // generates before it, unless the frame is read back at once.
         let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
@@ -13186,14 +13216,46 @@ impl Host {
                 None => &p.copy,
             };
             copy.reset();
+            if let Some(scene) = enhanced.as_ref() {
+                copy.hold(Box::new(scene.clone()));
+            }
             let list = &copy.list;
             // Its card time under its own name; it goes with the
             // submission made of it below (`crate::cardzones::layer`).
             if !p.uses_present_queue {
                 crate::cardzones::layer(list, false, "layer: the present's copy");
             }
+            let xefg_active = crate::xefg::presents();
+            let direct_warped = if whole && !(streamline && crate::dlssfg::asked_count() != 0) && !xefg_active && crate::framewarp::active() {
+                crate::dlssfg::take_for_framewarp().and_then(|fw_in| {
+                    let mut work = crate::framewarp::WarpWork::default();
+                    let target = crate::framewarp::record_warp(
+                        self,
+                        list,
+                        shown,
+                        [width, height],
+                        format,
+                        &fw_in,
+                        crate::framewarp::WarpPath::Direct,
+                        &mut work,
+                    );
+                    let res = target.and_then(|_| work.output.clone());
+                    copy.hold(Box::new((fw_in.depth, work)));
+                    res
+                })
+            } else {
+                if streamline && crate::dlssfg::asked_count() != 0 && crate::framewarp::active() {
+                    crate::framewarp::note(crate::framewarp::WarpState::BlockedByFg);
+                }
+                None
+            };
+            let copy_src = direct_warped.as_ref().unwrap_or(texture);
             let reads = if whole { crate::barriers::ACCESS_COPY_SOURCE } else { crate::barriers::ACCESS_SHADER_RESOURCE };
-            let (mut read, mut unread) = crate::barriers::bracket(shown, reads);
+            let (mut read, mut unread) = if direct_warped.is_none() {
+                crate::barriers::bracket(shown, reads)
+            } else {
+                Default::default()
+            };
             for plane in &over {
                 let (there, from) = crate::barriers::bracket(plane.0, crate::barriers::ACCESS_SHADER_RESOURCE);
                 read.extend(there);
@@ -13202,7 +13264,7 @@ impl Host {
             crate::barriers::record_textures(list, &read);
             // Intel's swap chain takes the HUD-less picture as a legacy COPY_SOURCE state and moves it with legacy
             // barriers, so the picture must be in exactly the COPY_SOURCE layout; taken there for the tag and back below.
-            let exact: Vec<[crate::barriers::Texture; 2]> = if whole && crate::xefg::presents() {
+            let exact: Vec<[crate::barriers::Texture; 2]> = if whole && xefg_active {
                 shown
                     .layouts()
                     .into_iter()
@@ -13221,7 +13283,7 @@ impl Host {
             // XeSS frame generation: the frame's inputs, with the picture before the interface planes as the HUD-less
             // one.
             if whole
-                && let Some(inputs) = crate::xefg::tag(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height])
+                && let Some(inputs) = crate::xefg::tag(list, copy_src, D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height])
             {
                 copy.hold(Box::new(inputs));
             }
@@ -13235,7 +13297,7 @@ impl Host {
             };
             if whole {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
-                list.CopyResource(&back, texture);
+                list.CopyResource(&back, copy_src);
             }
             if drawn {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);

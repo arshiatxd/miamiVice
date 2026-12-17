@@ -206,8 +206,39 @@ fn give(wanted: u8) {
     GIVEN.store(wanted, Relaxed);
 }
 
+/// NVAPI query function signature (`nvapi_QueryInterface`).
+pub(crate) type Query = unsafe extern "C" fn(u32) -> *mut c_void;
+
+/// Loads and initializes NVAPI, returning `nvapi_QueryInterface`.
+pub(crate) fn interface() -> Result<Query, String> {
+    static QUERY: OnceLock<Result<Query, String>> = OnceLock::new();
+    QUERY
+        .get_or_init(|| {
+            use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+            let name: Vec<u16> = "nvapi64.dll\0".encode_utf16().collect();
+            // SAFETY: terminated UTF-16 name.
+            let module = unsafe { LoadLibraryW(name.as_ptr()) };
+            if module.is_null() {
+                return Err("no nvapi64.dll: the card's driver is not NVIDIA's".into());
+            }
+            // SAFETY: loaded module and terminated ANSI symbol name.
+            let query = unsafe { GetProcAddress(module, c"nvapi_QueryInterface".as_ptr().cast()) }
+                .ok_or("nvapi64.dll has no nvapi_QueryInterface")?;
+            let query: Query = unsafe { std::mem::transmute(query) };
+            let initialize = unsafe { query(INITIALIZE) };
+            if initialize.is_null() {
+                return Err("NVAPI has no NvAPI_Initialize".into());
+            }
+            let status = unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(initialize)() };
+            if status != 0 {
+                return Err(format!("NvAPI_Initialize: status {status}"));
+            }
+            Ok(query)
+        })
+        .clone()
+}
+
 fn load() -> Result<Api, String> {
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
     let host = crate::host::host().ok_or("no host device")?;
     if crate::slfg::reflex_ready() {
         unsafe extern "C" fn unused_mode(_: *mut c_void, _: *mut SleepMode) -> i32 {
@@ -222,28 +253,14 @@ fn load() -> Result<Api, String> {
         tracing::info!("Reflex: through Streamline (its frame generation needs Streamline's Reflex and PCL markers)");
         return Ok(Api { streamline: true, device: 0, set_sleep_mode: unused_mode, sleep: unused_sleep, marker: unused_marker });
     }
-    let name: Vec<u16> = "nvapi64.dll\0".encode_utf16().collect();
-    // SAFETY: a terminated name.
-    let module = unsafe { LoadLibraryW(name.as_ptr()) };
-    if module.is_null() {
-        return Err("no nvapi64.dll: the card's driver is not NVIDIA's".into());
-    }
-    // SAFETY: a loaded module and a terminated name.
-    let query = unsafe { GetProcAddress(module, c"nvapi_QueryInterface".as_ptr().cast()) }
-        .ok_or("nvapi64.dll has no nvapi_QueryInterface")?;
-    // SAFETY: NVAPI's one export, which takes a function's number and
-    // returns the function or null.
-    let query: unsafe extern "C" fn(u32) -> *mut c_void = unsafe { std::mem::transmute(query) };
+    let query = interface()?;
     let find = |id: u32, name: &str| {
-        // SAFETY: as above.
+        // SAFETY: NVAPI query interface.
         let f = unsafe { query(id) };
         if f.is_null() { Err(format!("NVAPI has no {name}")) } else { Ok(f) }
     };
-    // SAFETY: each is NVAPI's function of that number, with its signature
-    // from NVAPI's header.
-    let (initialize, set_sleep_mode, sleep, marker) = unsafe {
+    let (set_sleep_mode, sleep, marker) = unsafe {
         (
-            std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(find(INITIALIZE, "NvAPI_Initialize")?),
             std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *mut SleepMode) -> i32>(find(
                 SET_SLEEP_MODE,
                 "NvAPI_D3D_SetSleepMode",
@@ -255,11 +272,6 @@ fn load() -> Result<Api, String> {
             )?),
         )
     };
-    // SAFETY: NVAPI's initialisation, which takes nothing.
-    let status = unsafe { initialize() };
-    if status != 0 {
-        return Err(format!("NvAPI_Initialize: status {status}"));
-    }
     Ok(Api { streamline: false, device: host.device.as_raw() as usize, set_sleep_mode, sleep, marker })
 }
 

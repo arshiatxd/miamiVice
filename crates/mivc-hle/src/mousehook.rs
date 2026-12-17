@@ -131,6 +131,7 @@ pub fn add_motion(dx: i32, dy: i32) {
     if BASE.load(Ordering::Relaxed) != 0 {
         CAM_DX.fetch_add(dx, Ordering::Relaxed);
         CAM_DY.fetch_add(dy, Ordering::Relaxed);
+        mivc_gpu::framewarp::record_mouse_counts(dx, dy);
     }
 }
 
@@ -138,6 +139,7 @@ pub fn add_motion(dx: i32, dy: i32) {
 pub fn clear_motion() {
     CAM_DX.store(0, Ordering::Relaxed);
     CAM_DY.store(0, Ordering::Relaxed);
+    mivc_gpu::framewarp::discard_mouse();
 }
 
 /// Whether the mouse turns the camera directly now: the hook is in, the
@@ -164,7 +166,12 @@ fn take_motion(block: usize) -> (i32, i32) {
     }
     let dx = CAM_DX.swap(0, Ordering::AcqRel);
     let dy = CAM_DY.swap(0, Ordering::AcqRel);
-    let (dx, dy) = if last == 0 || now.saturating_sub(last) >= LIVE_US { (0, 0) } else { (dx, dy) };
+    let (dx, dy) = if last == 0 || now.saturating_sub(last) >= LIVE_US {
+        mivc_gpu::framewarp::discard_mouse();
+        (0, 0)
+    } else {
+        (dx, dy)
+    };
     *latch = (block, now, dx, dy);
     (dx, dy)
 }
@@ -188,22 +195,25 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
     unsafe { *slot = ret };
 
     if !mouse::mouse_captured() {
+        mivc_gpu::framewarp::set_look_locked(true);
         clear_motion();
         LAST_LOOK_US.store(now_us(), Ordering::Relaxed);
         return;
     }
     if cached_radial_wheel_active() || mouse::right_stick_mouse_active() {
+        mivc_gpu::framewarp::set_look_locked(true);
         clear_motion();
         return;
     }
+    mivc_gpu::framewarp::set_look_locked(false);
     let (dx, dy) = take_motion(block as usize);
     if dx == 0 && dy == 0 {
         return;
     }
+    let sens = *CAMERA_SENS * mouse::camera_look_sensitivity();
+    let invert_y = mouse::look_invert_y();
     let _ = std::panic::catch_unwind(|| {
         let base = BASE.load(Ordering::Relaxed);
-        let sens = *CAMERA_SENS * mouse::camera_look_sensitivity();
-        let invert_y = mouse::look_invert_y();
         // SAFETY: `block` is the live `LookInputBlock` whose callee just
         // filled `+0x00..+0x38`; `base + ENGINE_TIME_MS` lies inside mapped `.data`.
         unsafe {
@@ -211,6 +221,7 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
             let zoom_y = (block as *const u8).add(0x34).cast::<f32>().read_unaligned();
             let sx = if zoom_x.is_finite() && (0.02..=2.0).contains(&zoom_x) { zoom_x } else { 1.0 };
             let sy = if zoom_y.is_finite() && (0.02..=2.0).contains(&zoom_y) { zoom_y } else { 1.0 };
+            mivc_gpu::framewarp::mark_input_consumed([sens * sx, if invert_y { sens * sy } else { -sens * sy }]);
             // Z up, right handed: the mouse right (+dx) turns clockwise
             // (-heading), the mouse up (-dy) raises the pitch.
             let dh = -(dx as f32) * sens * sx;

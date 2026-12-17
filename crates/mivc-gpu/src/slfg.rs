@@ -419,9 +419,41 @@ fn same_path(a: &Path, b: &Path) -> bool {
     norm(a) == norm(b)
 }
 
+/// Checks that `path` has a valid Authenticode signature from `signer`.
+pub(crate) fn verify_signed_by(path: &Path, signer: &str) -> Result<(), String> {
+    verify_trust(path, Some(signer))
+}
+
 /// The interposer is NVIDIA's, by its Authenticode signature.
 fn verify_signature(path: &Path) -> Result<(), String> {
+    verify_trust(path, None)
+}
+
+fn verify_trust(path: &Path, signer: Option<&str>) -> Result<(), String> {
     use windows_sys::Win32::Security::WinTrust::*;
+    #[repr(C)]
+    struct ProviderCert {
+        size: u32,
+        cert: *const c_void,
+    }
+    #[link(name = "wintrust")]
+    unsafe extern "system" {
+        fn WTHelperProvDataFromStateData(state: *mut c_void) -> *mut c_void;
+        fn WTHelperGetProvSignerFromChain(provider: *mut c_void, signer: u32, counter_signer: i32, counter: u32) -> *mut c_void;
+        fn WTHelperGetProvCertFromChain(signer: *mut c_void, cert: u32) -> *mut ProviderCert;
+    }
+    #[link(name = "crypt32")]
+    unsafe extern "system" {
+        fn CertGetNameStringW(
+            cert: *const c_void,
+            kind: u32,
+            flags: u32,
+            kind_parameter: *const c_void,
+            name: *mut u16,
+            length: u32,
+        ) -> u32;
+    }
+    const SIMPLE_DISPLAY: u32 = 4;
     let file = wide(path);
     let mut info = WINTRUST_FILE_INFO {
         cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32,
@@ -440,19 +472,43 @@ fn verify_signature(path: &Path) -> Result<(), String> {
         ..Default::default()
     };
     let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-    // SAFETY: filled structures that live through both calls.
-    let code = unsafe { WinVerifyTrust(std::ptr::null_mut(), &mut action, (&raw mut data).cast()) };
-    data.dwStateAction = WTD_STATEACTION_CLOSE;
-    // SAFETY: as above; closes the state the first call opened.
-    unsafe { WinVerifyTrust(std::ptr::null_mut(), &mut action, (&raw mut data).cast()) };
-    if code == 0 {
-        Ok(())
-    } else {
-        Err(format!(
+    // SAFETY: filled structures live through both verify and close calls.
+    let (code, signed_by) = unsafe {
+        let code = WinVerifyTrust(std::ptr::null_mut(), &mut action, (&raw mut data).cast());
+        let signed_by = if code == 0 && signer.is_some() {
+            let provider = WTHelperProvDataFromStateData(data.hWVTStateData);
+            let first = if provider.is_null() { std::ptr::null_mut() } else { WTHelperGetProvSignerFromChain(provider, 0, 0, 0) };
+            let cert = if first.is_null() { std::ptr::null_mut() } else { WTHelperGetProvCertFromChain(first, 0) };
+            if cert.is_null() || (*cert).cert.is_null() {
+                None
+            } else {
+                let mut name = [0u16; 256];
+                let length = CertGetNameStringW((*cert).cert, SIMPLE_DISPLAY, 0, std::ptr::null(), name.as_mut_ptr(), name.len() as u32);
+                (length > 1).then(|| String::from_utf16_lossy(&name[..length as usize - 1]))
+            }
+        } else {
+            None
+        };
+        data.dwStateAction = WTD_STATEACTION_CLOSE;
+        WinVerifyTrust(std::ptr::null_mut(), &mut action, (&raw mut data).cast());
+        (code, signed_by)
+    };
+    if code != 0 {
+        return Err(format!(
             "{} is not validly signed ({:#x}; MIVC_STREAMLINE_VERIFY=0 skips the check)",
             path.display(),
             code as u32
-        ))
+        ));
+    }
+    match (signer, signed_by) {
+        (None, _) => Ok(()),
+        (Some(wanted), Some(name)) if name == wanted => Ok(()),
+        (Some(wanted), other) => Err(format!(
+            "{} signer {} does not match {}",
+            path.display(),
+            other.as_deref().unwrap_or("unknown"),
+            wanted
+        )),
     }
 }
 
