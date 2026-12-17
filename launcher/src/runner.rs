@@ -1351,10 +1351,8 @@ pub fn spawn_warm_psos_only(
     });
 }
 
-/// Bundles latest runtime logs, launcher config, `settings.xml`, `crashes.log`, and hardware preflight summary into a `.zip`.
-/// The files a diagnostics zip carries that exist now, as (source, name in the zip): the launcher
-/// config, the game's settings.ini, menu_style.ini, settings.xml and crashes.log, and the 2 newest
-/// runtime session logs (`miamivice-<secs>.log`, written by Play and `--launch`).
+/// The diagnostics zip's files that exist, as (source, zip name): launcher config, settings.ini,
+/// menu_style.ini, settings.xml, crashes.log and the 2 newest `miamivice-<secs>.log` runtime logs.
 fn diagnostics_files(cfg: &LauncherConfig, logs: &Path) -> Vec<(PathBuf, String)> {
     let ini = cfg.engine_settings_ini_path();
     let mut files = vec![
@@ -1381,6 +1379,7 @@ fn diagnostics_files(cfg: &LauncherConfig, logs: &Path) -> Vec<(PathBuf, String)
     files
 }
 
+/// Bundles latest runtime logs, launcher config, `settings.xml`, `crashes.log`, and hardware preflight summary into a `.zip`.
 pub fn spawn_export_diagnostics(
     cfg: LauncherConfig,
     hw: HardwareInfo,
