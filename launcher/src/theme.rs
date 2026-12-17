@@ -5,11 +5,9 @@ use egui::{
     Vec2,
 };
 
-use crate::config::{
-    FrameGenChoice, HardwarePreset, LauncherConfig, UpscaleQuality, UpscalerChoice,
-};
+use crate::config::{HardwarePreset, LauncherConfig};
 use crate::descriptions::SettingDoc;
-use crate::gpu::{GpuTier, HardwareInfo};
+use crate::gpu::HardwareInfo;
 use crate::icons::{paint_cancel_circle_icon, paint_pause_circle_icon};
 
 // --- Color Palette ---
@@ -1286,126 +1284,29 @@ pub fn console_detail_pane(
         });
 }
 
-/// Paints a minimal schematic illustration inside the right contextual preview card.
-/// Estimates live VRAM (MB), CPU load fraction, GPU load fraction, and VRAM status color from settings + hardware.
+/// Live VRAM use/total (MB), CPU and GPU load and the VRAM color, from [`crate::gpu::estimate_resources`].
 pub fn estimate_system_budgets(cfg: &LauncherConfig, hw: &HardwareInfo) -> (u64, u64, f32, f32, Color32) {
-    let total_vram = hw.vram_mb.max(2048);
-    let scale = match cfg.upscaler {
-        UpscalerChoice::Native => 1.0_f32,
-        _ => match cfg.upscale_quality {
-            UpscaleQuality::Quality => 0.67,
-            UpscaleQuality::Balanced => 0.58,
-            UpscaleQuality::Performance => 0.50,
-            UpscaleQuality::DlaaNative => 1.0,
-        },
-    };
-    let px_ratio = ((cfg.resolution.width as f32 * cfg.resolution.height as f32) / (1920.0 * 1080.0)).clamp(0.25, 4.2);
-    let base_mb = if cfg.effective_console_series_x() { 1450.0 } else { 1100.0 };
-    let rt_targets = px_ratio * (720.0 * scale + 310.0);
-    let fg_mb = if cfg.frame_gen == FrameGenChoice::Off {
-        0.0
-    } else if cfg.frame_gen_multiplier >= 4 {
-        680.0
-    } else if cfg.frame_gen_multiplier == 3 {
-        520.0
-    } else {
-        360.0
-    };
-    let stream_scale = if cfg.stream_budget_mb > 0 {
-        (cfg.stream_budget_mb as f32 / 2400.0).clamp(0.55, 1.55)
-    } else {
-        1.0
-    };
-    let kept_mb = if cfg.kept_mips_mb > 0 {
-        cfg.kept_mips_mb as f32
-    } else {
-        crate::config::auto_kept_mips_mb(hw.vram_mb) as f32
-    };
-    let tex_mb = (match cfg.texture_max_dim {
-        0 => 2800.0,
-        4096 => 2100.0,
-        2048 => 1150.0,
-        _ => 650.0,
-    } * stream_scale
-        + kept_mb * 0.65
-        - ((cfg.mip_lod_bias + 1.5).max(0.0) * 140.0))
-        .max(400.0);
-    let shadow_mb = match cfg.shadow_quality.min(3) {
-        0 => 180.0,
-        1 => 350.0,
-        2 => 610.0,
-        _ => 940.0,
-    };
-    let refl_mb = match cfg.reflection_quality.min(3) {
-        0 => 90.0,
-        1 => 210.0,
-        2 => 400.0,
-        _ => 670.0,
-    };
-    let water_mb = if cfg.water_quality > 0 { 185.0 } else { 40.0 };
-    let dxr_mb = if cfg.ray_tracing { 1120.0 } else { 0.0 };
-    let world_mb = cfg.lod_scale * 220.0
-        + cfg.draw_scale * 110.0
-        + cfg.population_density * 90.0
-        + cfg.crowd_density * 60.0
-        + cfg.vehicle_density * 90.0
-        + cfg.traffic_density * 65.0
-        + cfg.grass_lod * 110.0;
+    let e = crate::gpu::estimate_resources(cfg, hw);
+    (e.vram_mb, e.vram_total_mb, e.cpu_load, e.gpu_load, budget_color(e.vram_ratio()))
+}
 
-    let used_mb = (base_mb + rt_targets + fg_mb + tex_mb + shadow_mb + refl_mb + water_mb + dxr_mb + world_mb)
-        .max(1024.0)
-        .round() as u64;
-    let vram_ratio = used_mb as f32 / total_vram as f32;
-    let vram_col = if vram_ratio < 0.75 {
+/// Blue under 75%, yellow to 80%, red past 80% of the card's or the system's memory.
+fn budget_color(ratio: f32) -> Color32 {
+    if ratio < 0.75 {
         Color32::from_rgb(56, 178, 255)
-    } else if vram_ratio <= 0.80 {
+    } else if ratio <= 0.80 {
         Color32::from_rgb(245, 202, 56)
     } else {
         Color32::from_rgb(245, 72, 82)
-    };
-
-    let cpu_threads = (hw.effective_frame_threads() as f32).clamp(4.0, 24.0);
-    let cpu_headroom = (12.0 / cpu_threads).clamp(0.55, 1.35);
-    let cull_relief = ((cfg.small_cull_threshold - 1.0) * 0.055).clamp(-0.04, 0.14);
-    let raw_cpu = (0.18
-        + cfg.population_density * 0.14
-        + cfg.crowd_density * 0.10
-        + cfg.vehicle_density * 0.14
-        + cfg.traffic_density * 0.10
-        + cfg.lod_scale * 0.10
-        + cfg.draw_scale * 0.10
-        + cfg.grass_lod * 0.08
-        + (cfg.shadow_quality as f32) * 0.03
-        + if cfg.ray_tracing { 0.12 } else { 0.0 }
-        - cull_relief)
-        * if cfg.cpu_draw_boost { 0.78 } else { 1.0 }
-        * cpu_headroom
-        + if vram_ratio > 0.80 { (vram_ratio - 0.80) * 0.35 } else { 0.0 };
-
-    let gpu_power = match hw.gpu_tier {
-        GpuTier::Entry => 1.32,
-        GpuTier::Mid => 1.0,
-        GpuTier::High => 0.72,
-    };
-    let internal_px = (px_ratio * scale * scale).clamp(0.18, 3.6);
-    let raw_gpu = (0.16
-        + internal_px * 0.26
-        + (cfg.shadow_quality as f32) * 0.055
-        + (cfg.reflection_quality as f32) * 0.06
-        + if cfg.water_quality > 0 { 0.05 } else { 0.0 }
-        + if cfg.ray_tracing { 0.24 } else { 0.0 }
-        + if cfg.ambient_specular { 0.03 } else { 0.0 }
-        + if cfg.anisotropic >= 8 { 0.02 } else { 0.0 })
-        * gpu_power
-        + if vram_ratio > 0.75 { (vram_ratio - 0.75) * 0.75 } else { 0.0 };
-
-    (used_mb, total_vram, raw_cpu.clamp(0.08, 1.0), raw_gpu.clamp(0.08, 1.0), vram_col)
+    }
 }
 
 /// Renders the RDR2/GTA V style Video Memory, CPU Load, and GPU Load budget meter card.
 pub fn console_budget_pane(ui: &mut Ui, pal: &Palette, cfg: &LauncherConfig, hw: &HardwareInfo) {
     let (vram_used, vram_total, cpu_load, gpu_load, vram_col) = estimate_system_budgets(cfg, hw);
     let vram_frac = (vram_used as f32 / vram_total.max(1) as f32).clamp(0.02, 1.0);
+    let ram_frac = crate::gpu::estimate_resources(cfg, hw).ram_load_ratio().clamp(0.02, 1.0);
+    let ram_col = budget_color(ram_frac);
     let pane_w = ui.available_width().max(180.0);
 
     Frame::new()
@@ -1453,6 +1354,7 @@ pub fn console_budget_pane(ui: &mut Ui, pal: &Palette, cfg: &LauncherConfig, hw:
             for (lbl, pct, col) in [
                 ("CPU LOAD", cpu_load, pal.pink),
                 ("GPU LOAD", gpu_load, pal.cyan),
+                ("SYSTEM RAM", ram_frac, ram_col),
             ] {
                 ui.horizontal(|ui| {
                     ui.add_sized([74.0, 16.0], egui::Label::new(RichText::new(lbl).size(10.5).strong().color(pal.text_muted)));

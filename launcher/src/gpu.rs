@@ -1429,9 +1429,290 @@ pub fn detect_fastest_ssd() -> Option<char> {
         .map(|d| d.letter)
 }
 
+// --- Resource Estimator ---
+/// Windows and the launcher's share of system memory, left out of the game's headroom.
+pub const OS_RESERVE_MB: u64 = 2_500;
+
+/// The game's predicted card memory, working set and loads for one settings profile.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResourceEstimate {
+    /// Card memory the game adds over the desktop, in MiB.
+    pub vram_mb: u64,
+    pub vram_total_mb: u64,
+    /// The runtime's working set, in MiB.
+    pub ram_mb: u64,
+    pub ram_total_mb: u64,
+    /// Free memory the pipeline workers keep (`MIVC_PIPELINE_RAM_FLOOR_MB`), in MiB.
+    pub ram_floor_mb: u64,
+    pub cpu_load: f32,
+    pub gpu_load: f32,
+}
+
+impl ResourceEstimate {
+    pub fn vram_ratio(&self) -> f32 {
+        self.vram_mb as f32 / self.vram_total_mb.max(1) as f32
+    }
+
+    /// System memory taken by the game, Windows and the pipeline floor together.
+    pub fn ram_load_ratio(&self) -> f32 {
+        (self.ram_mb + OS_RESERVE_MB + self.ram_floor_mb) as f32 / self.ram_total_mb.max(1) as f32
+    }
+}
+
+/// The runtime's streamed-texture pool in MiB: `--stream-budget`, else `pager::auto_stream_budget`.
+pub fn stream_pool_mb(stream_budget_mb: u32, vram_mb: u64, series_x: bool) -> u64 {
+    if stream_budget_mb > 0 {
+        return u64::from(stream_budget_mb);
+    }
+    let title_pool = if series_x { 4_800 } else { 3_977 };
+    if vram_mb == 0 || vram_mb >= 11_500 {
+        return title_pool;
+    }
+    let usable = vram_mb * 923 / 1000;
+    let floor = (usable / 3).max(1_800.min(usable.saturating_sub(2_560)));
+    usable.saturating_sub(4_096 + usable / 16).max(floor)
+}
+
+/// Kept mip cap in MiB as the runtime applies it (`mips::kept_limit`).
+pub fn kept_mips_cap_mb(cfg: &crate::config::LauncherConfig, hw: &HardwareInfo) -> u64 {
+    let asked = if cfg.kept_mips_mb > 0 { cfg.kept_mips_mb } else { crate::config::auto_kept_mips_mb_for(hw) };
+    if asked > 0 {
+        return u64::from(asked);
+    }
+    if hw.vram_mb == 0 {
+        return 0;
+    }
+    let target = hw.vram_mb * 923 / 1000 * 15 / 16;
+    if cfg.dstorage_hdd_io { (target / 7).clamp(384, 1_536) } else { (target / 14).clamp(192, 768) }
+}
+
+/// Predicts the game's footprint from the settings, per component.
+/// Constants are fit to measured runs (F:/ggs/capt/v119_bench, F:/ggs/capt/v120_bench/autoopt).
+pub fn estimate_resources(cfg: &crate::config::LauncherConfig, hw: &HardwareInfo) -> ResourceEstimate {
+    use crate::config::{FrameGenChoice, TriState, UpscaleQuality, UpscalerChoice};
+    let series_x = cfg.effective_console_series_x();
+    let upscaled = cfg.upscaler != UpscalerChoice::Native;
+    let scale = match cfg.upscale_quality {
+        _ if !upscaled => 1.0_f32,
+        UpscaleQuality::DlaaNative => 1.0,
+        UpscaleQuality::Quality => 0.667,
+        UpscaleQuality::Balanced => 0.58,
+        UpscaleQuality::Performance => 0.5,
+    };
+    let out_mpx = (cfg.resolution.width as f32 * cfg.resolution.height as f32 / 1.0e6).clamp(0.3, 8.3);
+    let render_mpx = out_mpx * scale * scale;
+    let fg_mult = if cfg.frame_gen == FrameGenChoice::Off { 1 } else { cfg.frame_gen_multiplier.clamp(2, 8) };
+    let fg_on = fg_mult > 1;
+    let rr = upscaled && cfg.dlss_ray_reconstruction;
+    let nr = upscaled && cfg.dlss_neural_rendering;
+    let nr_scale = cfg.dlss_neural_rendering_scale.clamp(25, 100) as f32 / 100.0;
+    let warp = cfg.reflex_frame_warp == TriState::On;
+    let dof = cfg.postfx_depth_of_field != TriState::Off;
+    let q = |v: u8, t: [f32; 4]| t[usize::from(v.min(3))];
+
+    // Textures: what the detail level asks for, held to the streamed pool.
+    let tex_demand = match cfg.texture_max_dim {
+        1024 => 1_700.0,
+        0 => 5_600.0,
+        _ if hw.vram_mb <= 10_500 => 3_400.0,
+        _ => 5_600.0,
+    } * (0.45 + 0.55 * cfg.lod_scale.clamp(0.3, 1.5));
+    let pool = stream_pool_mb(cfg.stream_budget_mb, hw.vram_mb, series_x) as f32;
+    let world = cfg.lod_scale * 220.0
+        + cfg.draw_scale * 110.0
+        + cfg.population_density * 90.0
+        + cfg.crowd_density * 60.0
+        + cfg.vehicle_density * 90.0
+        + cfg.traffic_density * 65.0
+        + cfg.grass_lod * 110.0;
+    let vram = if series_x { 1_150.0 } else { 850.0 }
+        + render_mpx * 260.0
+        + out_mpx * 120.0
+        + if upscaled { out_mpx * 60.0 } else { 0.0 }
+        + if fg_on { out_mpx * (170.0 + 75.0 * (fg_mult - 2) as f32) } else { 0.0 }
+        + if rr { 150.0 + out_mpx * 90.0 } else { 0.0 }
+        + if nr { 300.0 + out_mpx * nr_scale * 200.0 } else { 0.0 }
+        + if warp { 60.0 + out_mpx * 40.0 } else { 0.0 }
+        + if dof { render_mpx * 16.0 } else { 0.0 }
+        + q(cfg.shadow_quality, [120.0, 260.0, 480.0, 800.0])
+        + q(cfg.reflection_quality, [60.0, 150.0, 300.0, 520.0])
+        + q(cfg.water_quality, [40.0, 120.0, 200.0, 200.0])
+        + if cfg.ray_tracing { 900.0 + render_mpx * 120.0 } else { 0.0 }
+        + tex_demand.min(pool)
+        + kept_mips_cap_mb(cfg, hw) as f32
+        + world;
+
+    let keep_pipelines = match cfg.keep_drawn_pipelines {
+        TriState::On => true,
+        TriState::Off => false,
+        TriState::Auto => !hw.is_16gb_or_less(),
+    };
+    let ram = if series_x { 3_400.0 } else { 3_000.0 }
+        + if cfg.dstorage_hdd_io { cfg.hdd_cache_mb.clamp(512, 8_192) as f32 } else { 512.0 }
+        + cfg.dstorage_staging_mb as f32
+        + 250.0
+        + if keep_pipelines { 900.0 } else { 350.0 }
+        + cfg.pipeline_workers.max(2) as f32 * 120.0
+        + pool * 0.15
+        + (cfg.population_density + cfg.vehicle_density) * 150.0
+        + if cfg.ray_tracing { 400.0 } else { 0.0 }
+        + if fg_on { 80.0 } else { 0.0 };
+    let ram_floor_mb = if cfg.pipeline_ram_floor_mb > 0 {
+        u64::from(cfg.pipeline_ram_floor_mb.min(8_192))
+    } else if hw.is_16gb_or_less() {
+        1_024
+    } else {
+        0
+    };
+
+    let vram_total_mb = hw.vram_mb.max(2_048);
+    let vram_ratio = vram / vram_total_mb as f32;
+    let threads = (hw.effective_frame_threads() as f32).clamp(4.0, 24.0);
+    let cull_relief = ((cfg.small_cull_threshold - 1.0) * 0.055).clamp(-0.04, 0.14);
+    let cpu = (0.18
+        + cfg.population_density * 0.14
+        + cfg.crowd_density * 0.10
+        + cfg.vehicle_density * 0.14
+        + cfg.traffic_density * 0.10
+        + cfg.lod_scale * 0.10
+        + cfg.draw_scale * 0.10
+        + cfg.grass_lod * 0.08
+        + f32::from(cfg.shadow_quality) * 0.03
+        + if cfg.ray_tracing { 0.12 } else { 0.0 }
+        + if fg_on { 0.02 * (fg_mult - 1) as f32 } else { 0.0 }
+        + if warp { 0.03 } else { 0.0 }
+        + if cfg.dstorage_hdd_io { 0.03 } else { 0.0 }
+        - cull_relief)
+        * if cfg.cpu_draw_boost { 0.78 } else { 1.0 }
+        * (12.0 / threads).clamp(0.55, 1.35)
+        + (vram_ratio - 0.80).max(0.0) * 0.35;
+    let gpu_power = match hw.gpu_tier {
+        GpuTier::Entry => 1.32,
+        GpuTier::Mid => 1.0,
+        GpuTier::High => 0.72,
+    };
+    let gpu = (0.16
+        + (render_mpx / 2.0736).clamp(0.18, 3.6) * 0.26
+        + f32::from(cfg.shadow_quality) * 0.055
+        + f32::from(cfg.reflection_quality) * 0.06
+        + if cfg.water_quality > 0 { 0.05 } else { 0.0 }
+        + if cfg.ray_tracing { 0.24 } else { 0.0 }
+        + if cfg.ambient_specular { 0.03 } else { 0.0 }
+        + if cfg.anisotropic >= 8 { 0.02 } else { 0.0 }
+        + if fg_on { 0.06 + 0.03 * (fg_mult - 2) as f32 } else { 0.0 }
+        + if rr { 0.08 } else { 0.0 }
+        + if nr { 0.25 * nr_scale * nr_scale } else { 0.0 }
+        + if warp { 0.04 } else { 0.0 }
+        + if dof { 0.02 } else { 0.0 })
+        * gpu_power
+        + (vram_ratio - 0.75).max(0.0) * 0.75;
+
+    ResourceEstimate {
+        vram_mb: vram.max(1_024.0).round() as u64,
+        vram_total_mb,
+        ram_mb: ram.round() as u64,
+        ram_total_mb: hw.total_ram_mb.max(4_096),
+        ram_floor_mb,
+        cpu_load: cpu.clamp(0.08, 1.0),
+        gpu_load: gpu.clamp(0.08, 1.0),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The v1.1.9 bench run (F:/ggs/capt/v119_bench): RTX 3080 10 GB, 16 GB, HDD, 1080p DLSS Quality 2x FG.
+    fn v119_profile() -> (crate::config::LauncherConfig, HardwareInfo) {
+        use crate::config::{DisplayResolution, FrameGenChoice, HardwarePreset, LauncherConfig, TriState, UpscaleQuality, UpscalerChoice};
+        let hw = HardwareInfo {
+            gpu_name: "NVIDIA GeForce RTX 3080".into(),
+            vram_mb: 10_051,
+            total_ram_mb: 16_295,
+            gpu_tier: GpuTier::High,
+            game_is_hdd: true,
+            game_storage_kind: StorageKind::Hdd7200,
+            ..HardwareInfo::default()
+        };
+        let cfg = LauncherConfig {
+            preset: HardwarePreset::XboxSeriesS,
+            resolution: DisplayResolution::new(1920, 1080),
+            upscaler: UpscalerChoice::NvidiaDlss,
+            upscale_quality: UpscaleQuality::Quality,
+            frame_gen: FrameGenChoice::DlssFg,
+            frame_gen_multiplier: 2,
+            postfx_depth_of_field: TriState::Auto,
+            texture_max_dim: 2048,
+            stream_budget_mb: 0,
+            kept_mips_mb: 256,
+            dstorage_hdd_io: true,
+            hdd_cache_mb: 1536,
+            dstorage_staging_mb: 192,
+            pipeline_workers: 3,
+            shadow_quality: 1,
+            reflection_quality: 2,
+            water_quality: 1,
+            ray_tracing: false,
+            lod_scale: 0.5,
+            draw_scale: 0.45,
+            crowd_density: 0.35,
+            traffic_density: 0.35,
+            population_density: 0.45,
+            vehicle_density: 0.45,
+            grass_lod: 0.25,
+            ..LauncherConfig::default()
+        };
+        (cfg, hw)
+    }
+
+    #[test]
+    fn estimator_lands_within_ten_percent_of_the_v119_measurement() {
+        let (cfg, hw) = v119_profile();
+        let e = estimate_resources(&cfg, &hw);
+        // Measured: 6111-6122 MiB on the card less a 716 MiB desktop; 6.2-7.1 GB working set.
+        assert!((e.vram_mb as f32 / 5_400.0 - 1.0).abs() <= 0.10, "{e:?}");
+        assert!((e.ram_mb as f32 / 6_600.0 - 1.0).abs() <= 0.10, "{e:?}");
+        assert_eq!(stream_pool_mb(0, 10_051, false), 4_602);
+    }
+
+    #[test]
+    fn estimator_tracks_every_memory_setting() {
+        use crate::config::{LauncherConfig, TriState};
+        let (base, hw) = v119_profile();
+        let e0 = estimate_resources(&base, &hw);
+        let with_cfg = |f: &dyn Fn(&mut LauncherConfig)| {
+            let mut c = base.clone();
+            f(&mut c);
+            estimate_resources(&c, &hw)
+        };
+        let fg3 = with_cfg(&|c: &mut LauncherConfig| c.frame_gen_multiplier = 3);
+        let fg4 = with_cfg(&|c: &mut LauncherConfig| c.frame_gen_multiplier = 4);
+        assert!(e0.vram_mb < fg3.vram_mb && fg3.vram_mb < fg4.vram_mb);
+        let more_vram: [(&str, &dyn Fn(&mut LauncherConfig)); 7] = [
+            ("rr", &|c: &mut LauncherConfig| c.dlss_ray_reconstruction = true),
+            ("nr", &|c: &mut LauncherConfig| c.dlss_neural_rendering = true),
+            ("warp", &|c: &mut LauncherConfig| c.reflex_frame_warp = TriState::On),
+            ("rt", &|c: &mut LauncherConfig| c.ray_tracing = true),
+            ("kept", &|c: &mut LauncherConfig| c.kept_mips_mb = 768),
+            ("textures", &|c: &mut LauncherConfig| c.texture_max_dim = 0),
+            ("dlaa", &|c: &mut LauncherConfig| c.upscale_quality = crate::config::UpscaleQuality::DlaaNative),
+        ];
+        for (name, f) in more_vram {
+            assert!(with_cfg(f).vram_mb > e0.vram_mb, "{name}");
+        }
+        assert!(with_cfg(&|c: &mut LauncherConfig| c.postfx_depth_of_field = TriState::Off).vram_mb < e0.vram_mb);
+        assert!(with_cfg(&|c: &mut LauncherConfig| c.stream_budget_mb = 1_600).vram_mb < e0.vram_mb);
+        let more_ram: [(&str, &dyn Fn(&mut LauncherConfig)); 4] = [
+            ("hdd cache", &|c: &mut LauncherConfig| c.hdd_cache_mb = 2_560),
+            ("keep pipelines", &|c: &mut LauncherConfig| c.keep_drawn_pipelines = TriState::On),
+            ("stream budget", &|c: &mut LauncherConfig| c.stream_budget_mb = 6_000),
+            ("staging", &|c: &mut LauncherConfig| c.dstorage_staging_mb = 512),
+        ];
+        for (name, f) in more_ram {
+            assert!(with_cfg(f).ram_mb > e0.ram_mb, "{name}");
+        }
+        assert!(with_cfg(&|c: &mut LauncherConfig| c.pipeline_ram_floor_mb = 2_048).ram_load_ratio() > e0.ram_load_ratio());
+    }
 
     fn with(ram_mb: u64, commit_limit_mb: u64) -> HardwareInfo {
         HardwareInfo { total_ram_mb: ram_mb, commit_limit_mb, ..HardwareInfo::default() }
