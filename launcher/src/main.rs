@@ -4,6 +4,7 @@ mod unzip;
 mod config;
 mod controller;
 mod descriptions;
+mod download;
 mod embedded;
 mod gpu;
 mod i18n;

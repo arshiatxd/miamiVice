@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
-use crate::runner::{ActiveTask, WorkerState};
+use crate::download::{Job, Stage};
+use crate::runner::WorkerState;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -53,69 +54,54 @@ fn quiet(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
-fn fetch(runtime_dir: &str) -> Result<String, String> {
+/// Fetches, verifies and unpacks the SDK through `job`; the staging folder never outlives it.
+pub fn install(runtime_dir: &str, job: &mut Job) -> Result<String, String> {
     let tmp = std::env::temp_dir().join("MiamiViceXess");
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).map_err(|e| format!("Creating {}: {e}", tmp.display()))?;
-    let zip = tmp.join("xess.zip");
-    let result = (|| {
-        let ok = quiet(Command::new("curl.exe").args(["-sSL", "--proto", "=https", "--proto-redir", "=https", "--fail", "--max-time", "1800", "-o"]).arg(&zip).arg(URL))
-            .status()
-            .map_err(|e| format!("The download of the XeSS SDK did not start: {e}"))?
-            .success();
-        if !ok || !zip.is_file() {
-            return Err("The download of the XeSS SDK failed: check the connection or GitHub.".to_owned());
-        }
-        let got = crate::modmanifest::sha256_file(&zip).map_err(|e| format!("Reading the download: {e}"))?;
-        if !got.eq_ignore_ascii_case(SHA256) {
-            return Err(format!("The download's SHA-256 ({got}) is not the release's ({SHA256}); nothing was installed."));
-        }
-        let dest = dir(runtime_dir);
-        std::fs::create_dir_all(&dest).map_err(|e| format!("Creating {}: {e}", dest.display()))?;
-        let q = |p: &Path| p.display().to_string().replace('\'', "''");
-        let pairs = FILES.iter().map(|(e, f)| format!("'{e}|{f}'")).collect::<Vec<_>>().join(",");
-        let ps = format!(
-            "Add-Type -AssemblyName System.IO.Compression.FileSystem; $z = [IO.Compression.ZipFile]::OpenRead('{}'); try {{ foreach ($p in @({pairs})) {{ $n, $f = $p -split '\\|', 2; $e = $z.GetEntry($n); if (-not $e) {{ exit 5 }}; [IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path '{}' $f), $true) }} }} finally {{ $z.Dispose() }}; exit 0",
-            q(&zip),
-            q(&dest)
-        );
-        let status = quiet(Command::new("powershell").args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps]))
-            .status()
-            .map_err(|e| format!("Unpacking the XeSS SDK: {e}"))?;
-        match status.code() {
-            Some(0) if installed(runtime_dir) => Ok(format!("Intel XeSS SDK {RELEASE} installed in {}: XeSS upscaler and frame generation.", dest.display())),
-            Some(5) => Err("The XeSS SDK does not hold the files expected; nothing was installed.".to_owned()),
-            _ => Err("Unpacking the XeSS SDK failed (close the game first).".to_owned()),
-        }
-    })();
+    let result = unpack(runtime_dir, &tmp.join("xess.zip"), job);
     let _ = std::fs::remove_dir_all(&tmp);
     result
 }
 
+fn unpack(runtime_dir: &str, zip: &Path, job: &mut Job) -> Result<String, String> {
+    job.fetch(URL, zip, 0)?;
+    job.verify(zip, SHA256)?;
+    let dest = dir(runtime_dir);
+    std::fs::create_dir_all(&dest).map_err(|e| format!("Creating {}: {e}", dest.display()))?;
+    job.check()?;
+    job.stage(Stage::Extract, format!("{} files", FILES.len()));
+    let q = |p: &Path| p.display().to_string().replace('\'', "''");
+    let pairs = FILES.iter().map(|(e, f)| format!("'{e}|{f}'")).collect::<Vec<_>>().join(",");
+    let ps = format!(
+        "Add-Type -AssemblyName System.IO.Compression.FileSystem; $z = [IO.Compression.ZipFile]::OpenRead('{}'); try {{ foreach ($p in @({pairs})) {{ $n, $f = $p -split '\\|', 2; $e = $z.GetEntry($n); if (-not $e) {{ exit 5 }}; [IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path '{}' $f), $true) }} }} finally {{ $z.Dispose() }}; exit 0",
+        q(zip),
+        q(&dest)
+    );
+    let status = quiet(Command::new("powershell").args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps]))
+        .status()
+        .map_err(|e| format!("Unpacking the XeSS SDK: {e}"))?;
+    job.stage(Stage::Install, "checking files");
+    match status.code() {
+        Some(0) if installed(runtime_dir) => Ok(format!("Intel XeSS SDK {RELEASE} installed in {}: XeSS upscaler and frame generation.", dest.display())),
+        Some(5) => Err("The XeSS SDK does not hold the files expected; nothing was installed.".to_owned()),
+        _ => Err("Unpacking the XeSS SDK failed (close the game first).".to_owned()),
+    }
+}
+
 /// Downloads, checks and unpacks the SDK on a thread of its own.
 pub fn spawn_fetch(runtime_dir: String, worker: Arc<Mutex<WorkerState>>) {
-    {
-        let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
-        if st.busy {
-            return;
-        }
-        st.busy = true;
-        st.active_task = ActiveTask::InstallingSdk;
-        st.progress = 0.05;
-        st.status = format!("Downloading the Intel XeSS SDK {RELEASE} (77 MB)...");
+    let label = format!("Intel XeSS SDK {RELEASE}");
+    if !crate::download::claim_worker(&worker, &label) {
+        return;
     }
     std::thread::spawn(move || {
-        let msg = match fetch(&runtime_dir) {
+        let mut job = crate::download::worker_job(&label, &worker);
+        let r = install(&runtime_dir, &mut job);
+        let msg = match job.finish(r) {
             Ok(m) | Err(m) => m,
         };
-        let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
-        st.push_log(format!("[xess] {msg}"));
-        st.toast_pending = Some(msg.clone());
-        st.status = msg;
-        st.busy = false;
-        st.paused = false;
-        st.active_task = ActiveTask::Idle;
-        st.progress = 1.0;
+        crate::download::release_worker(&worker, "xess", &msg);
     });
 }
 

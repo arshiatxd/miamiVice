@@ -3,11 +3,10 @@
 
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
-use crate::runner::{ActiveTask, WorkerState};
+use crate::download::{Job, Stage};
+use crate::runner::WorkerState;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -140,103 +139,44 @@ fn quoted(p: &Path) -> String {
     p.display().to_string().replace('\'', "''")
 }
 
-fn set_status(worker: &Arc<Mutex<WorkerState>>, progress: f32, status: String) {
-    let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
-    st.progress = progress;
-    st.status = status;
-}
-
 /// Downloads, checks and unpacks the release on a thread of its own.
 pub fn spawn_fetch(runtime_dir: String, worker: Arc<Mutex<WorkerState>>) {
-    {
-        let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
-        if st.busy {
-            return;
-        }
-        st.busy = true;
-        st.active_task = ActiveTask::InstallingSdk;
-        st.progress = 0.02;
-        st.status = format!("Downloading dlssg_sm86 {RELEASE}...");
+    let label = format!("dlssg_sm86 {RELEASE}");
+    if !crate::download::claim_worker(&worker, &label) {
+        return;
     }
     std::thread::spawn(move || {
-        let result = fetch(&runtime_dir, &worker);
-        let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
-        let msg = match result {
+        let mut job = crate::download::worker_job(&label, &worker);
+        let r = install(&runtime_dir, &mut job);
+        let msg = match job.finish(r) {
             Ok(m) | Err(m) => m,
         };
-        st.push_log(format!("[dlssg_sm86] {msg}"));
-        st.toast_pending = Some(msg.clone());
-        st.status = msg;
-        st.busy = false;
-        st.paused = false;
-        st.active_task = ActiveTask::Idle;
-        st.progress = 1.0;
+        crate::download::release_worker(&worker, "dlssg_sm86", &msg);
     });
 }
 
-fn fetch(runtime_dir: &str, worker: &Arc<Mutex<WorkerState>>) -> Result<String, String> {
+/// Fetches, verifies and unpacks the release through `job`; the staging folder never outlives it.
+pub fn install(runtime_dir: &str, job: &mut Job) -> Result<String, String> {
     let tmp = std::env::temp_dir().join("MiamiViceSm86");
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).map_err(|e| format!("Creating {}: {e}", tmp.display()))?;
+    let result = unpack(runtime_dir, &tmp, job);
+    let _ = std::fs::remove_dir_all(&tmp);
+    result
+}
+
+fn unpack(runtime_dir: &str, tmp: &Path, job: &mut Job) -> Result<String, String> {
     let zip = tmp.join(format!("dlssg-release-{RELEASE}-x64.zip"));
-    let mut child = Command::new("curl.exe")
-        .args(["-sSL", "--proto", "=https", "--proto-redir", "=https", "--fail", "--max-time", "1800", "-o"])
-        .arg(&zip)
-        .arg(URL)
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("The download of dlssg_sm86 did not start: {e}"))?;
-    loop {
-        match child.try_wait() {
-            Ok(Some(exit)) => {
-                if !exit.success() || !zip.is_file() {
-                    let _ = std::fs::remove_dir_all(&tmp);
-                    return Err("The download of dlssg_sm86 failed: check the connection or GitHub.".into());
-                }
-                break;
-            }
-            Ok(None) => {
-                let got = std::fs::metadata(&zip).map(|m| m.len()).unwrap_or(0);
-                let part = (got as f32 / ZIP_BYTES as f32).clamp(0.0, 1.0);
-                set_status(
-                    worker,
-                    0.02 + 0.8 * part,
-                    format!(
-                        "Downloading dlssg_sm86 {RELEASE}: {:.0} / {:.0} MB",
-                        got as f64 / 1_048_576.0,
-                        ZIP_BYTES as f64 / 1_048_576.0
-                    ),
-                );
-                std::thread::sleep(Duration::from_millis(200));
-            }
-            Err(e) => {
-                let _ = child.kill();
-                let _ = std::fs::remove_dir_all(&tmp);
-                return Err(format!("The download of dlssg_sm86 stopped: {e}"));
-            }
-        }
-    }
-    set_status(worker, 0.84, "Checking the download's SHA-256...".into());
-    let got = crate::modmanifest::sha256_file(&zip).map_err(|e| format!("Reading the download: {e}"))?;
-    if !got.eq_ignore_ascii_case(SHA256) {
-        let _ = std::fs::remove_dir_all(&tmp);
-        return Err(format!("The download's SHA-256 ({got}) is not the release's ({SHA256}); it was deleted and nothing was installed."));
-    }
+    job.fetch(URL, &zip, ZIP_BYTES)?;
+    job.verify(&zip, SHA256)?;
     let dest = dir(runtime_dir);
     std::fs::create_dir_all(&dest).map_err(|e| format!("Creating {}: {e}", dest.display()))?;
-    set_status(worker, 0.9, "Unpacking dlssg_sm86...".into());
-    let names = NEEDED
-        .iter()
-        .chain(SR_FILES.iter())
-        .chain(NOTICES.iter())
-        .map(|n| format!("'{n}'"))
-        .collect::<Vec<_>>()
-        .join(",");
+    job.check()?;
+    let names: Vec<&str> = NEEDED.iter().chain(SR_FILES.iter()).chain(NOTICES.iter()).copied().collect();
+    job.stage(Stage::Extract, format!("{} files", names.len()));
+    let list = names.iter().map(|n| format!("'{n}'")).collect::<Vec<_>>().join(",");
     let ps = format!(
-        "Add-Type -AssemblyName System.IO.Compression.FileSystem; $z = [IO.Compression.ZipFile]::OpenRead('{zip}'); try {{ foreach ($n in @({names})) {{ $e = $z.GetEntry($n); if (-not $e) {{ exit 5 }}; $t = Join-Path '{dest}' ($n -replace '/', '\\'); New-Item -ItemType Directory -Force -Path (Split-Path $t) | Out-Null; [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $t, $true) }} }} finally {{ $z.Dispose() }}; exit 0",
+        "Add-Type -AssemblyName System.IO.Compression.FileSystem; $z = [IO.Compression.ZipFile]::OpenRead('{zip}'); try {{ foreach ($n in @({list})) {{ $e = $z.GetEntry($n); if (-not $e) {{ exit 5 }}; $t = Join-Path '{dest}' ($n -replace '/', '\\'); New-Item -ItemType Directory -Force -Path (Split-Path $t) | Out-Null; [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $t, $true) }} }} finally {{ $z.Dispose() }}; exit 0",
         zip = quoted(&zip),
         dest = quoted(&dest),
     );
@@ -245,12 +185,12 @@ fn fetch(runtime_dir: &str, worker: &Arc<Mutex<WorkerState>>) -> Result<String, 
         .creation_flags(CREATE_NO_WINDOW)
         .status()
         .map_err(|e| format!("Unpacking dlssg_sm86: {e}"))?;
-    let _ = std::fs::remove_dir_all(&tmp);
     match status.code() {
         Some(0) => {}
         Some(5) => return Err("The release does not hold the files expected (its layout changed); nothing was installed.".into()),
         _ => return Err("Unpacking dlssg_sm86 failed.".into()),
     }
+    job.stage(Stage::Install, "checking files");
     if !sr_installed(runtime_dir) {
         return Err(format!("Some dlssg_sm86 files are missing in {} after unpacking.", dest.display()));
     }

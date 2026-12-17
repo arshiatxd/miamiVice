@@ -1708,6 +1708,7 @@ impl eframe::App for MiamiViceApp {
             });
 
         self.draw_mini_progress_overlay(ctx, &pal, rtl);
+        crate::download::draw_cards(ctx, &pal, rtl);
 
         if self.tab != Tab::Home && !self.status_toast.is_empty() {
             let sr = ctx.screen_rect();
