@@ -10,7 +10,7 @@ use crate::gpu::{CpuTier, GpuTier, GpuVendor, HardwareInfo, StorageKind, VramTie
 pub const FRAME_LOCK_VSYNC: u32 = 0;
 pub const FRAME_LOCK_MAX_CAP: u32 = 240;
 pub const FRAME_LOCK_UNLIMITED: u32 = 241;
-pub const CURRENT_CONFIG_REVISION: u32 = 4;
+pub const CURRENT_CONFIG_REVISION: u32 = 5;
 
 fn default_pipeline_smooth() -> String {
     "auto".into()
@@ -43,6 +43,29 @@ fn default_true() -> bool {
 
 fn default_frame_warp_reach() -> u32 {
     0
+}
+
+/// Frame Warp reach choices the runtime accepts, in tenths of a degree (0 = Auto, 1.9).
+pub const FRAME_WARP_REACH_TENTHS: [u32; 6] = [10, 15, 19, 25, 30, 40];
+
+/// Snaps `tenths` to the nearest of [`FRAME_WARP_REACH_TENTHS`] (0 stays Auto).
+pub fn snap_frame_warp_reach(tenths: u32) -> u32 {
+    if tenths == 0 {
+        return 0;
+    }
+    FRAME_WARP_REACH_TENTHS.iter().copied().min_by_key(|v| v.abs_diff(tenths)).unwrap_or(19)
+}
+
+/// The runtime's `frame_warp_reach` text for `tenths` (0 = Auto, 1.9).
+pub fn frame_warp_reach_text(tenths: u32) -> &'static str {
+    match snap_frame_warp_reach(tenths) {
+        10 => "1.0",
+        15 => "1.5",
+        25 => "2.5",
+        30 => "3.0",
+        40 => "4.0",
+        _ => "1.9",
+    }
 }
 
 /// Accepts legacy `bool` (`false -> Off`, `true -> On`) or `TriState` strings (`auto`, `off`, `on`).
@@ -767,6 +790,7 @@ pub struct LauncherConfig {
     pub dlss_ray_reconstruction: bool,
     #[serde(default, deserialize_with = "deserialize_tristate_or_bool")]
     pub reflex_frame_warp: TriState,
+    /// Frame Warp reach in tenths of a degree, one of [`FRAME_WARP_REACH_TENTHS`] (0 = Auto, 1.9).
     #[serde(default = "default_frame_warp_reach")]
     pub frame_warp_reach: u32,
     #[serde(default)]
@@ -2114,6 +2138,13 @@ impl LauncherConfig {
             self.keybinds.migrate_to_layout_v4();
             changed = true;
         }
+        // Reach was whole degrees before revision 5; it is tenths now, snapped to the runtime's choices.
+        let old_reach = if self.config_revision < 5 { self.frame_warp_reach.saturating_mul(10) } else { self.frame_warp_reach };
+        let reach = snap_frame_warp_reach(old_reach);
+        if reach != self.frame_warp_reach {
+            self.frame_warp_reach = reach;
+            changed = true;
+        }
         if self.config_revision < CURRENT_CONFIG_REVISION {
             self.config_revision = CURRENT_CONFIG_REVISION;
             changed = true;
@@ -2663,11 +2694,7 @@ impl LauncherConfig {
         upsert_ini_key(&mut lines, "picture", "neural_rendering_scale", nr_scale);
         let warp_on = self.reflex_frame_warp == TriState::On;
         upsert_ini_key(&mut lines, "picture", "frame_warp", if warp_on { "on" } else { "off" });
-        let reach = match self.frame_warp_reach {
-            0 => "1.9".to_owned(),
-            d => format!("{:.1}", (d as f32).clamp(1.0, 4.0)),
-        };
-        upsert_ini_key(&mut lines, "picture", "frame_warp_reach", &reach);
+        upsert_ini_key(&mut lines, "picture", "frame_warp_reach", frame_warp_reach_text(self.frame_warp_reach));
 
         let rt_qual = if self.ray_tracing { "default" } else { "low" };
         let rt_sw = if self.ray_tracing { "on" } else { "off" };
@@ -4399,5 +4426,45 @@ mod tests {
         assert_eq!(c_false.reflex_frame_warp, TriState::Off);
         let c_auto: LauncherConfig = serde_json::from_str(r#"{"reflex_frame_warp":"Auto"}"#).unwrap();
         assert_eq!(c_auto.reflex_frame_warp, TriState::Auto);
+    }
+
+    #[test]
+    fn frame_warp_reach_round_trips_the_runtime_choices_verbatim() {
+        let root = std::env::temp_dir().join(format!("mivc-reach-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let ini_path = root.join("7952987A").join("settings.ini");
+        let cases = [(0u32, "1.9"), (10, "1.0"), (15, "1.5"), (19, "1.9"), (25, "2.5"), (30, "3.0"), (40, "4.0")];
+        for (tenths, text) in cases {
+            let cfg = LauncherConfig {
+                data_root: root.to_string_lossy().into_owned(),
+                reflex_frame_warp: TriState::On,
+                frame_warp_reach: tenths,
+                ..LauncherConfig::default()
+            };
+            cfg.sync_engine_settings_ini();
+            let ini = std::fs::read_to_string(&ini_path).unwrap();
+            assert!(ini.contains(&format!("frame_warp_reach = {text}")), "{tenths}: {ini}");
+            assert_eq!(ini.matches("frame_warp_reach =").count(), 1, "{ini}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+
+        // Revision 4 stored whole degrees: 2 deg becomes 1.9, past 4 deg becomes 4.0, Auto stays Auto.
+        let load = |json: &str| {
+            let mut c: LauncherConfig = serde_json::from_str(json).unwrap();
+            c.apply_migrations();
+            c.frame_warp_reach
+        };
+        for (old, new) in [(0u32, 0u32), (1, 10), (2, 19), (3, 30), (4, 40), (7, 40)] {
+            assert_eq!(load(&format!(r#"{{"config_revision": 4, "frame_warp_reach": {old}}}"#)), new, "rev 4: {old}");
+        }
+        // Revision 5 keeps listed tenths across loads and snaps off-list ones to the nearest choice.
+        for t in FRAME_WARP_REACH_TENTHS {
+            let mut c: LauncherConfig = serde_json::from_str(&format!(r#"{{"config_revision": 5, "frame_warp_reach": {t}}}"#)).unwrap();
+            assert!(!c.apply_migrations() && !c.apply_migrations(), "{t}");
+            assert_eq!(c.frame_warp_reach, t);
+        }
+        assert_eq!(load(r#"{"config_revision": 5, "frame_warp_reach": 20}"#), 19);
+        assert_eq!(load(r#"{"config_revision": 5, "frame_warp_reach": 7}"#), 10);
+        assert_eq!(load(r#"{"config_revision": 5}"#), 0);
     }
 }

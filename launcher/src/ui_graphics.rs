@@ -857,8 +857,8 @@ fn draw_upscaling_tab(
         cfg.preset = HardwarePreset::Custom;
     }
     if cfg.reflex_frame_warp == TriState::On {
-        let reach_vals = [0u32, 1, 2, 3, 4];
-        let reach_labels = ["Auto", "1 deg", "2 deg", "3 deg", "4 deg"];
+        let reach_vals = [0u32, 10, 15, 19, 25, 30, 40];
+        let reach_labels = ["Auto", "1.0 deg", "1.5 deg", "1.9 deg", "2.5 deg", "3.0 deg", "4.0 deg"];
         let mut r_i = reach_vals.iter().position(|v| *v == cfg.frame_warp_reach).unwrap_or(0);
         let (r_chg2, f_rc, r_rev2) = console_select_row(
             ui, pal, focus_key == "frame_warp_reach", false, "frame_warp_reach", "Frame Warp Reach",
