@@ -9,8 +9,26 @@ const MAX_HLSL_SIZE: usize = 4 * 1024 * 1024;
 const MAX_ENCODED_RUN: usize = 512;
 
 const ALLOWED_EXTENSIONS: &[&str] = &[
-    "rs", "toml", "md", "txt", "lock", "yml", "yaml", "json", "hlsl", "hlsli", "interface",
-    "views", "c", "cpp", "h", "ps1", "cmd", "sh", "py", "cs",
+    "rs",
+    "toml",
+    "md",
+    "txt",
+    "lock",
+    "yml",
+    "yaml",
+    "json",
+    "hlsl",
+    "hlsli",
+    "interface",
+    "views",
+    "c",
+    "cpp",
+    "h",
+    "ps1",
+    "cmd",
+    "sh",
+    "py",
+    "cs",
 ];
 const ALLOWED_NAMES: &[&str] = &[
     ".gitignore",
@@ -258,7 +276,10 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
         MAX_FILE_SIZE
     };
     if content.len() > limit {
-        problems.push(format!("{} bytes exceeds the {limit}-byte limit", content.len()));
+        problems.push(format!(
+            "{} bytes exceeds the {limit}-byte limit",
+            content.len()
+        ));
     }
     for (magic, what) in FORBIDDEN_MAGIC {
         if content.starts_with(magic) {
@@ -320,11 +341,162 @@ fn longest_hex_literal_run(content: &[u8]) -> usize {
     longest
 }
 
+// --- Comment Length ---
+
+/// Longest comment block a change may add, not counting a leading credit.
+const MAX_COMMENT_LINES: usize = 2;
+
+/// Fails on comment blocks over MAX_COMMENT_LINES that the change adds; see `added_diff`.
+pub fn comments(root: &Path, staged: bool, range: Option<&str>) -> Result<()> {
+    let long = long_comments(&added_diff(root, staged, range)?);
+    if long.is_empty() {
+        println!("comment length: no added block over {MAX_COMMENT_LINES} lines");
+        return Ok(());
+    }
+    for c in &long {
+        eprintln!("COMMENT: {c}");
+    }
+    bail!(
+        "{} added comment block(s) over {MAX_COMMENT_LINES} lines; trim them \
+         (`// ---` headers and a 2-line credit are exempt)",
+        long.len()
+    )
+}
+
+/// The `-U0` diff the comment check reads: `range` if given, else the index when
+/// `staged`, else uncommitted changes plus untracked files (nothing outside git).
+fn added_diff(root: &Path, staged: bool, range: Option<&str>) -> Result<String> {
+    let git = |args: &[&str]| -> Option<Vec<u8>> {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .output()
+            .ok()?;
+        out.status.success().then_some(out.stdout)
+    };
+    let what = match (range, staged) {
+        (Some(r), _) => r,
+        (None, true) => "--cached",
+        (None, false) => "HEAD",
+    };
+    let paths = ["--", "*.rs", "*.hlsl", "*.hlsli"];
+    let mut args = vec![
+        "-c",
+        "core.quotepath=off",
+        "diff",
+        "-U0",
+        "--no-color",
+        "--no-ext-diff",
+        what,
+    ];
+    args.extend(paths);
+    let Some(out) = git(&args) else {
+        anyhow::ensure!(range.is_none() && !staged, "git diff {what} failed");
+        return Ok(String::new());
+    };
+    let mut diff = String::from_utf8_lossy(&out).into_owned();
+    if range.is_none() && !staged {
+        let mut ls = vec!["ls-files", "-z", "--others", "--exclude-standard"];
+        ls.extend(paths);
+        let others = git(&ls).unwrap_or_default();
+        for path in others.split(|&b| b == 0).filter(|s| !s.is_empty()) {
+            let path = String::from_utf8_lossy(path);
+            let Ok(text) = std::fs::read_to_string(root.join(&*path)) else {
+                continue;
+            };
+            diff.push_str(&format!("+++ b/{path}\n@@ -0,0 +1 @@\n"));
+            for line in text.lines() {
+                diff.push('+');
+                diff.push_str(line);
+                diff.push('\n');
+            }
+        }
+    }
+    Ok(diff)
+}
+
+/// Comment blocks over MAX_COMMENT_LINES among the lines a `-U0` diff adds to
+/// .rs/.hlsl files, as `path:line (n lines)`. Pure, for testing.
+pub fn long_comments(diff: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let (mut file, mut checked, mut line) = ("", false, 0usize);
+    let mut block: Vec<(usize, &str)> = Vec::new();
+    for l in diff.lines() {
+        if let Some(path) = l.strip_prefix("+++ ") {
+            flush(file, &mut block, &mut found);
+            file = path.strip_prefix("b/").unwrap_or(path);
+            checked = [".rs", ".hlsl", ".hlsli"]
+                .iter()
+                .any(|e| file.ends_with(*e));
+        } else if let Some(hunk) = l.strip_prefix("@@ ") {
+            flush(file, &mut block, &mut found);
+            line = hunk
+                .split_whitespace()
+                .find_map(|w| w.strip_prefix('+'))
+                .and_then(|w| w.split(',').next())
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0);
+        } else if let Some(added) = l.strip_prefix('+') {
+            let t = added.trim();
+            if checked && t.starts_with("//") && !t.starts_with("// ---") {
+                block.push((line, t));
+            } else {
+                flush(file, &mut block, &mut found);
+            }
+            line += 1;
+        } else if l.starts_with(' ') {
+            flush(file, &mut block, &mut found);
+            line += 1;
+        }
+    }
+    flush(file, &mut block, &mut found);
+    found
+}
+
+fn flush(file: &str, block: &mut Vec<(usize, &str)>, found: &mut Vec<String>) {
+    let credit = block.iter().position(|(_, t)| is_credit(t)).map_or(0, |i| {
+        let continues = !block[i].1.ends_with(['.', ')']);
+        if continues && i + 1 < block.len() {
+            2
+        } else {
+            1
+        }
+    });
+    if block.len() - credit > MAX_COMMENT_LINES {
+        let note = if credit > 0 {
+            format!(", {credit} a credit")
+        } else {
+            String::new()
+        };
+        found.push(format!(
+            "{file}:{} ({} lines{note})",
+            block[0].0,
+            block.len()
+        ));
+    }
+    block.clear();
+}
+
+/// A block may hold one credit, 2 lines if the first runs on, e.g. `// Adapted from <repo> (GPL-3.0).`
+fn is_credit(line: &str) -> bool {
+    let l = line.to_ascii_lowercase();
+    [
+        "adapted from",
+        "ported from",
+        "derived from",
+        "copyright",
+        "spdx-license-identifier",
+    ]
+    .iter()
+    .any(|k| l.contains(k))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::check;
+    use super::{check, long_comments};
 
-    /// Enforces the policy wherever tests run, even in clones without the hook.
+    /// Enforces the asset policy wherever tests run, even in clones without the hook.
+    /// Comment length depends on uncommitted work, so only `cargo xtask policy` checks it.
     #[test]
     fn repository_passes_policy() {
         super::run(&crate::workspace_root(), false).unwrap();
@@ -395,5 +567,72 @@ mod tests {
             table.join(",\n    ")
         );
         assert!(check("src/table.rs", src.as_bytes()).is_empty());
+    }
+
+    #[test]
+    fn flags_added_comment_blocks_over_two_lines() {
+        let d = [
+            "+++ b/src/a.rs",
+            "@@ -10,0 +11,8 @@ fn f() {",
+            "+// one",
+            "+// two",
+            "+let x = 1;",
+            "+    /// one",
+            "+    /// two",
+            "+    /// three",
+            "+// --- Section ---",
+            "+// after a header",
+        ];
+        assert_eq!(long_comments(&d.join("\n")), ["src/a.rs:14 (3 lines)"]);
+    }
+
+    #[test]
+    fn allows_a_two_line_credit_before_two_lines() {
+        let head = ["+++ b/src/w.rs", "@@ -0,0 +1,5 @@"];
+        let credit = [
+            "+// Adapted from someone/repo v1 (abc123),",
+            "+// GPL-3.0-or-later.",
+        ];
+        let ok: Vec<&str> = head
+            .into_iter()
+            .chain(credit)
+            .chain(["+// a", "+// b"])
+            .collect();
+        assert!(long_comments(&ok.join("\n")).is_empty());
+        let long: Vec<&str> = ok.into_iter().chain(["+// c"]).collect();
+        assert_eq!(
+            long_comments(&long.join("\n")),
+            ["src/w.rs:1 (5 lines, 2 a credit)"]
+        );
+        let after_docs = [
+            "+++ b/src/t.rs",
+            "@@ -0,0 +1,3 @@",
+            "+//! What this module does,",
+            "+//! in two lines.",
+            "+// Adapted from vodka (skuza-oss/vodka, GPL-3.0-or-later), translate/t.rs.",
+        ];
+        assert!(long_comments(&after_docs.join("\n")).is_empty());
+    }
+
+    #[test]
+    fn ignores_removed_lines_other_files_and_separate_hunks() {
+        let d = [
+            "+++ b/docs/notes.md",
+            "@@ -0,0 +1,3 @@",
+            "+// a",
+            "+// b",
+            "+// c",
+            "+++ b/src/b.hlsl",
+            "@@ -1,3 +0,0 @@",
+            "-// a",
+            "-// b",
+            "-// c",
+            "@@ -9,0 +7,2 @@",
+            "+// a",
+            "+// b",
+            "@@ -20,0 +18 @@",
+            "+// c",
+        ];
+        assert!(long_comments(&d.join("\n")).is_empty());
     }
 }

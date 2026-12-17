@@ -24,6 +24,9 @@ enum Cmd {
         /// Check only what is staged for commit (used by the pre-commit hook).
         #[arg(long)]
         staged: bool,
+        /// Check comment length on what this git range adds (e.g. `abc..def`).
+        #[arg(long, value_name = "RANGE")]
+        diff: Option<String>,
     },
     /// Point git at .githooks/ so every commit runs the policy check.
     InstallHooks,
@@ -39,7 +42,11 @@ enum Cmd {
 fn main() -> Result<()> {
     let root = workspace_root();
     match Cli::parse().command {
-        Cmd::Policy { staged } => policy::run(&root, staged),
+        Cmd::Policy { staged, diff } => {
+            let assets = policy::run(&root, staged);
+            let comments = policy::comments(&root, staged, diff.as_deref());
+            assets.and(comments)
+        }
         Cmd::Logstats { logs } => logstats::run(&logs),
         Cmd::InstallHooks => {
             let status = Command::new("git")
