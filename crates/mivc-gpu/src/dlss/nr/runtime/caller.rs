@@ -169,9 +169,8 @@ impl Imports {
         }
         let base = module.cast::<u8>();
         let size = info.SizeOfImage as usize;
-        // SAFETY: the Windows loader mapped this verified DLL's DOS and NT
-        // headers. Read only headers and the IAT, never form a slice over
-        // the entire image (which can include inaccessible or mutable pages).
+        // SAFETY: the loader mapped this verified DLL's DOS/NT headers. Read only them and
+        // the IAT, never a slice over the whole image (inaccessible or mutable pages).
         let offset = unsafe { base.add(0x3c).cast::<u32>().read_unaligned() } as usize;
         if offset + size_of::<IMAGE_NT_HEADERS64>() > size {
             return Err(INVALID);
@@ -195,8 +194,7 @@ impl Imports {
         if start == 0 || end > size || !start.is_multiple_of(step) || !end.is_multiple_of(step) {
             return Err(INVALID);
         }
-        // Match resolved kernel32 addresses instead of trusting arbitrary
-        // import names or forwarding through an already intercepted slot.
+        // Match resolved kernel32 addresses, not import names or already intercepted slots.
         // SAFETY: kernel32 is loaded for the lifetime of this process.
         let kernel = unsafe { GetModuleHandleW(windows_sys::w!("kernel32.dll")) };
         if kernel.is_null() {

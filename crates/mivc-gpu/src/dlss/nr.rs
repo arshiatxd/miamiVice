@@ -39,10 +39,8 @@ const MAX_RATIO: f32 = 2.0;
 /// Evaluations NGX refuses in a row before neural rendering is given up.
 const GIVE_UP_AFTER: u32 = 8;
 
-// Only settings.ini drives these choices. No shader preparation inputs,
-// polling, global search path changes or environment overrides.
-// Zero is off, one is waiting for the runtime check. Values above one
-// identify a specific activation, so a late probe cannot undo an F10 edit.
+// settings.ini alone drives NR (no env var, unlike RR/reach, whose env wins and locks F10).
+// 0 = off, 1 = awaiting the runtime check, >1 = one activation (a late probe can't undo F10).
 const PENDING: u64 = 1;
 static ASKED_SCALE: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
 static EPOCH: AtomicU64 = AtomicU64::new(0);

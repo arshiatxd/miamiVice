@@ -38,9 +38,8 @@ fn held(rx: f32, ry: f32, seconds: f64) -> [i64; 2] {
     [(sx * seconds * STICK_SCALE).round() as i64, (sy * seconds * STICK_SCALE).round() as i64]
 }
 
-// Start with a level, stationary view, a calibrated mouse and a stick held at
-// (0.5, 0.5) over the last frame while the title camera turned right and down.
-// Both pending polls and the held stick mark the stick as driving the camera.
+// Level, still view, calibrated mouse, stick held at (0.5, 0.5) while the camera turned right
+// and down: both pending polls and the held stick mark the stick as driving the camera.
 fn pose(orbit: Option<&str>, pitch: Option<&str>) -> (PoseTracker, View, ConsumedInput) {
     let mut tracker = PoseTracker::new(CameraTuning::parse(orbit, pitch));
     let view = test_view([5.0, 2.0, 1.0], 0.0, 0.0);

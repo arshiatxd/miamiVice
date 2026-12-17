@@ -60,17 +60,16 @@ static ENV_INIT: OnceLock<CameraTuning> = OnceLock::new();
 
 // Adapted from tomk134/vodka-fw v0.7.0-fw4 (02792df) with the Build 21
 // defaults (0ede3b2), both GPL-3.0-or-later.
-// Both controls apply to prediction only. Keep training on the full observed motion.
-// Both default to 0: moving the eye around the pivot uncovers a strip beside
-// near objects (the character first) that the warp cannot fill, and a stick
-// pushed sideways is rarely level, so its foretold pitch pushes a band without
-// a picture onto the top or bottom of the screen.
-#[derive(Clone, Copy, Debug, PartialEq)]
+
+// Prediction-only scales, 0 outside tests: orbiting uncovers unfillable strips beside near
+// objects, and a sideways stick's foretold pitch adds an empty band.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct CameraTuning {
     orbit: f64,
     stick_pitch: f64,
 }
 
+#[cfg(test)]
 impl CameraTuning {
     fn parse(orbit: Option<&str>, stick_pitch: Option<&str>) -> Self {
         fn fraction(value: Option<&str>) -> f64 {
@@ -99,7 +98,6 @@ static WITH_FG: AtomicBool = AtomicBool::new(true);
 /// Default 1.9 deg keeps `nvngx_latewarp.dll` on its clean single-pass gather kernel (<2.0 deg).
 const DEFAULT_REACH_DEG: f32 = 1.9;
 static MAX_DEG_BITS: AtomicU32 = AtomicU32::new(DEFAULT_REACH_DEG.to_bits());
-static INPUT_DELAY_MS_BITS: AtomicU32 = AtomicU32::new(0.0f32.to_bits());
 
 /// Parses `MIVC_FRAME_WARP_MAX_DEG` using the same finite-and-clamped policy
 /// across both the GPU runtime and the F10 settings display.
@@ -252,26 +250,13 @@ fn camera_tuning() -> &'static CameraTuning {
         {
             MAX_DEG_BITS.store(deg.clamp(0.5, 15.0).to_bits(), Ordering::Relaxed);
         }
-        if let Ok(v) = mivc_core::env("MIVC_FRAME_WARP_INPUT_DELAY_MS")
-            && let Ok(ms) = v.trim().parse::<f32>()
-            && ms.is_finite()
-        {
-            INPUT_DELAY_MS_BITS.store(ms.clamp(0.0, 50.0).to_bits(), Ordering::Relaxed);
-        }
-        let orbit = mivc_core::env("MIVC_FRAME_WARP_ORBIT").ok();
-        let pitch = mivc_core::env("MIVC_FRAME_WARP_PITCH").ok();
-        let tuning = CameraTuning::parse(orbit.as_deref(), pitch.as_deref());
         tracing::info!(
             with_fg = WITH_FG.load(Ordering::Relaxed),
             fg_field = fg_field(),
-            orbit = tuning.orbit,
-            stick_pitch = tuning.stick_pitch,
-            edge_pad = edge_pad(),
             max_deg = f32::from_bits(MAX_DEG_BITS.load(Ordering::Relaxed)),
-            input_delay_ms = f32::from_bits(INPUT_DELAY_MS_BITS.load(Ordering::Relaxed)),
             "frame warp: effective tuning (MIVC_FRAME_WARP_* overrides applied)"
         );
-        tuning
+        CameraTuning::default()
     })
 }
 
@@ -357,24 +342,8 @@ fn fg_field() -> bool {
     *FIELD.get_or_init(|| switch(mivc_core::env("MIVC_FRAME_WARP_FG_FIELD").ok().as_deref(), true))
 }
 
-/// Default mirrored margin per edge, in output pixels.
-const DEFAULT_EDGE_PAD: u32 = 96;
-
-fn margin_pixels(value: Option<&str>) -> u32 {
-    // Output pixels per edge (96 unless set; 0 disables), aligned to whole
-    // compute groups. A value that is not a whole number keeps the default.
-    value
-        .and_then(|s| s.trim().parse::<u32>().ok())
-        .unwrap_or(DEFAULT_EDGE_PAD)
-        .min(256)
-        / 8
-        * 8
-}
-
-fn edge_pad() -> u32 {
-    static PAD: OnceLock<u32> = OnceLock::new();
-    *PAD.get_or_init(|| margin_pixels(mivc_core::env("MIVC_FRAME_WARP_EDGE_PAD").ok().as_deref()))
-}
+/// Mirrored margin per edge, in output pixels (whole compute groups of 8).
+const EDGE_PAD: u32 = 96;
 
 /// Snapshot of live Reflex 2 Frame Warp metrics for the expanded F9 overlay.
 #[derive(Clone, Copy, Debug)]
@@ -432,9 +401,7 @@ pub fn status() -> String {
     overlay_stats().map(|s| s.status()).unwrap_or_default()
 }
 
-// ============================================================================
-// 1. Live Raw Mouse + Controller Input Tracker & Online Camera Calibration
-// ============================================================================
+// --- 1. Live Raw Mouse + Controller Input Tracker & Online Camera Calibration ---
 
 /// Fixed-point scale for integrated controller stick units (`sx * dt`, 1e-6 precision).
 const STICK_SCALE: f64 = 1_000_000.0;
@@ -922,10 +889,8 @@ impl PoseTracker {
             self.mouse_yaw.observe_mouse(mouse[0], yaw, c.scale[0], p.scale[0]);
             self.mouse_pitch.observe_mouse(mouse[1], pitch, c.scale[1], p.scale[1]);
         }
-        // The title camera's own turn rate. A slow pan is smoothed over about a
-        // quarter second and a fast turn over about a frame: a rate's
-        // unevenness is all there is to see on a slow pan, while a fast
-        // turn's start and stop must be followed.
+        // The title camera's turn rate: a slow pan smoothed over ~0.25 s (unevenness is all there
+        // is to see), a fast turn over ~1 frame (its start and stop must be followed).
         let seconds = dt as f64 * 1e-9;
         self.frame_s = if self.frame_s == 0.0 { seconds } else { self.frame_s + (seconds - self.frame_s) * 0.1 };
         let frame_s = self.frame_s.max(1e-4);
@@ -1005,9 +970,8 @@ impl PoseTracker {
         let use_mouse = remaining != [0.0; 2] || (pad == [0.0; 2]
             && (mouse != [0.0; 2] || (stick == [0.0; 2] && b.mouse_ts >= b.stick_ts)));
         let ts = if use_mouse { b.mouse_ts } else { b.stick_ts };
-        // The warp runs a few milliseconds earlier or later after the frame's
-        // input from one frame to the next while frames are shown at an even
-        // pace: predict the turn of the smoothed, even time.
+        // The warp's lag behind the frame's input varies by a few ms while frames show at an
+        // even pace: predict the turn at the smoothed, even time.
         let consumed = if use_mouse { c.mouse_ts } else { c.stick_ts };
         let span = now.saturating_sub(consumed) as f64 * 1e-9;
         let mut even = 1.0;
@@ -1026,9 +990,8 @@ impl PoseTracker {
                 0.0
             };
             let turn = if use_mouse {
-                // Many counts are the turn itself. A few are one count more or
-                // less from frame to frame, a large part of a slow pan's step:
-                // there the turn is the mouse's rate over the even time.
+                // A one-count jitter is a large part of a slow pan's step, so there
+                // the turn is the mouse's rate over the even time.
                 let rate = self.mouse_rate(now.saturating_sub(delay)).unwrap_or([0.0; 2]);
                 let exact = ((remaining[0].hypot(remaining[1]) - 2.0) / 6.0).clamp(0.0, 1.0);
                 let scale = [self.mouse_yaw.weighted_scale(), self.mouse_pitch.weighted_scale()];
@@ -1180,9 +1143,7 @@ impl LazyPose {
 
 }
 
-// ============================================================================
-// 2. Camera Geometry & Matrix Helpers
-// ============================================================================
+// --- 2. Camera Geometry & Matrix Helpers ---
 
 #[inline]
 fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -1319,9 +1280,7 @@ fn to_f32_16(m: &[[f64; 4]; 4]) -> [f32; 16] {
     out
 }
 
-// ============================================================================
-// 3. NVIDIA Reflex 2 (`nvngx_latewarp.dll`) Discovery & Direct NGX Backend
-// ============================================================================
+// --- 3. NVIDIA Reflex 2 (`nvngx_latewarp.dll`) Discovery & Direct NGX Backend ---
 
 /// Searches standard VODKA and NVIDIA NGX folders for `nvngx_latewarp.dll`.
 pub fn latewarp_dll_path() -> Option<PathBuf> {
@@ -1505,9 +1464,8 @@ impl NgxLatewarpState {
             );
         }
 
-        // Populate the 4 row-major camera matrices and leave `Latewarp.MatrixBuffer`
-        // null so `nvngx_latewarp.dll` selects Kernel D (clean single-pass gather,
-        // no scatter holes or blue-noise dither) whenever rotation < 2.0 deg.
+        // Fill the 4 row-major matrices, leave `Latewarp.MatrixBuffer` null: the DLL then picks
+        // Kernel D (single-pass gather, no scatter holes or dither) below 2.0 deg of rotation.
         self.mats[0] = to_f32_16(&target.from_world);
         self.mats[1] = to_f32_16(&target.to_clip);
         self.mats[2] = to_f32_16(&rendered.from_world);
@@ -1604,9 +1562,7 @@ impl Drop for NgxLatewarpState {
     }
 }
 
-// ============================================================================
-// 4. GPU Timestamp Timer & Frame Warp Engine
-// ============================================================================
+// --- 4. GPU Timestamp Timer & Frame Warp Engine ---
 
 struct GpuTimer {
     heap: ID3D12QueryHeap,
@@ -1876,15 +1832,13 @@ pub(crate) fn record_warp(
     }
 
     let now = now_ns();
-    let delay_ns =
-        (f32::from_bits(INPUT_DELAY_MS_BITS.load(Ordering::Relaxed)) as f64 * 1_000_000.0) as u64;
 
     let c = inputs.consumed;
     let pred = {
         let mut tracker = POSE.lock().unwrap_or_else(|e| e.into_inner());
         let reset = inputs.reset || look_locked() || c.generation != GENERATION.load(Ordering::Acquire)
             || c.first != FIRST_PERSON.load(Ordering::Relaxed) || c.vehicle != VEHICLE.load(Ordering::Relaxed);
-        tracker.predict(&inputs.view, c, now, delay_ns, reset)
+        tracker.predict(&inputs.view, c, now, 0, reset)
     };
     // Until this frame is warped: a sticky failure, a mouse being learned, or
     // armed and waiting for a turn.
@@ -1960,12 +1914,7 @@ pub(crate) fn record_warp(
         }
     }
 
-    let pad = edge_pad();
-    let padded = if pad == 0 {
-        None
-    } else {
-        eng.margin.record(host, list, hudless_tex, &output, inputs, &target_view, pad)
-    };
+    let padded = eng.margin.record(host, list, hudless_tex, &output, inputs, &target_view, EDGE_PAD);
     let ok = if let Some((ok, hold)) = padded {
         work.margin = Some(hold);
         ok
@@ -2045,16 +1994,6 @@ mod tests {
         assert_eq!(WarpPath::Direct.radius(2.0), 2.0);
         assert_eq!(WarpPath::FrameGeneration.radius(2.0), 2.0);
         assert_eq!(WarpPath::RotationField.radius(2.0), 0.0);
-        // Unset or not a whole number: the 96 px default. Explicit 0 disables.
-        for value in [None, Some(""), Some("-96"), Some("NaN"), Some("bad")] {
-            assert_eq!(margin_pixels(value), 96, "{value:?}");
-        }
-        for value in [Some("0"), Some(" 0 "), Some("1"), Some("7")] {
-            assert_eq!(margin_pixels(value), 0, "{value:?}");
-        }
-        assert_eq!(margin_pixels(Some(" 96 ")), 96);
-        assert_eq!(margin_pixels(Some("99")), 96);
-        assert_eq!(margin_pixels(Some("1024")), 256);
     }
 
     #[test]

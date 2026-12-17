@@ -519,9 +519,8 @@ impl Margin {
         }
         let pass = self.pass.as_ref()?;
         let slot = free_slot(&pass.slots)?;
-        // Both presentation paths submit to the same graphics queue. The
-        // barriers order each use of the shared textures. Never reconfigure
-        // an NGX handle for a different size while it can still be in use.
+        // Both presentation paths share one graphics queue; barriers order the shared textures.
+        // Never resize an NGX handle while it can still be in use.
         let index = target_slot(&self.targets, |t| t.layout == layout)?;
         let entry = &mut self.targets[index];
         if entry.as_ref().is_none_or(|t| t.layout != layout) {

@@ -14,10 +14,8 @@ use crate::host;
 pub(crate) const REST: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 const FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
 
-// Streamline v2.14.16 ProgrammingGuideDLSS_G sections 5.1 and 5.4 specify
-// signed offsets in normalized UV space. Follow the SDK's UV example directly.
-// Whether the plugin also applies mvecScale to this input at non-unit scales is
-// an open question in NVIDIA-RTX/Streamline#63.
+// Signed offsets in normalized UV, per Streamline v2.14.16 ProgrammingGuideDLSS_G 5.1/5.4.
+// Whether mvecScale also applies here at non-unit scales is open (NVIDIA-RTX/Streamline#63).
 const SOURCE: &str = r#"
 cbuffer Constants : register(b0) {
     row_major float4x4 target_to_rendered;
@@ -63,9 +61,8 @@ fn projection(from: &View, to: &View) -> Option<[f32; 16]> {
     if !m.iter().all(|v| v.is_finite()) {
         return None;
     }
-    // w is affine over the screen. With positive w the extrema of x/w
-    // and y/w also lie at corners. Reject a pole or an FP16 overflow for
-    // the entire frame instead of making individual texels inconsistent.
+    // w is affine over the screen, so with positive w the extrema of x/w and y/w lie at corners.
+    // Reject a pole or FP16 overflow for the whole frame rather than leave texels inconsistent.
     for x in [-1.0_f32, 1.0] {
         for y in [-1.0_f32, 1.0] {
             let component = |i: usize| x * m[i] + y * m[i + 4] + m[i + 12];

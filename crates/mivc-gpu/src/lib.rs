@@ -206,10 +206,3 @@ pub use watch::{
 
 pub mod hud_layout;
 
-/// Reads an opt-out environment switch that defaults to enabled unless set to `0` or `off`.
-pub(crate) fn enabled_by_default(name: &str) -> bool {
-    !mivc_core::env(name).is_ok_and(|value| {
-        let value = value.trim();
-        value == "0" || value.eq_ignore_ascii_case("off")
-    })
-}

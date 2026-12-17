@@ -66,9 +66,8 @@ impl Session {
             .chain(Some(0))
             .collect();
         compat.copy.recheck(&compat.path)?;
-        // SAFETY: absolute path to the still-pinned, hash-verified DLL. Its
-        // dependencies are system libraries. Do not search its directory,
-        // the current directory, PATH or the executable's directory.
+        // SAFETY: absolute path to the pinned, hash-verified DLL (system deps only). Never
+        // search its directory, the current directory, PATH or the executable's directory.
         let module = unsafe {
             LoadLibraryExW(
                 path.as_ptr(),

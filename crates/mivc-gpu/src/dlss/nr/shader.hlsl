@@ -1,25 +1,5 @@
-// DLSS 5 neural rendering's own passes (`crate::dlss::nr`), compiled on demand
-// like the sharpener's (`cs_5_1`).
-//
-// The model is shown an 8-bit, display-encoded picture at its working size:
-// the "proxy". The encode pass makes it from the title's picture: an SDR
-// picture as it is (or smaller), an HDR10 picture (PQ, BT.2020) brought to
-// linear BT.709 relative to the paper white and pressed into [0, 1) by one
-// hue-keeping scalar (x / sqrt(x^2 + 1) on the peak channel: midtones stay
-// nearly as they are, the paper white lands at 0.71, nothing clips).
-//
-// The resolve pass lays the model's answer on the title's picture at its
-// own size, per channel, in linear light:
-//
-//     result = (original + K) * (given + K) / (shown + K) - K
-//
-// with `shown` what the model was shown and `given` what it gave (both
-// enlarged where it worked smaller). Where the picture is what the model
-// was shown, that is the model's own answer; where the picture is finer
-// (the model worked smaller) or brighter (an HDR highlight the proxy
-// pressed down), the model's change is carried over as a ratio, which an
-// 8-bit step of the proxy cannot blow up. Near black it is the change
-// itself.
+// DLSS 5 NR passes (`crate::dlss::nr`, cs_5_1). Encode: 8-bit proxy; HDR10 -> linear 709, x/sqrt(x^2+1) on the peak.
+// Resolve, per channel in linear light: result = (original + K) * (given + K) / (shown + K) - K.
 
 cbuffer Params : register(b0) {
     uint g_mode;       // 0 encode, 1 resolve

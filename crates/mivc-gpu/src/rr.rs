@@ -17,19 +17,9 @@ pub const BUILT_IN: &str = "pass:29/28/28/28/34/28,albedo:0,specular:2f0sq,norma
 const FFX_HDR: u32 = 1 << 0;
 const GIVE_UP_AFTER: u64 = 30;
 
-// Tequila 94e3ef8 lets fades reuse guides for up to 600 frames. These
-// caches hold title addresses, not resource identities. Allow a tighter
-// window but never extend the existing four-frame lifetime.
+// Caches hold title addresses, not resource identities (Tequila 94e3ef8 reuses
+// guides for 600 frames), so a guide older than 4 frames is stale.
 const MAX_FRESH_FRAMES: u64 = 4;
-
-fn guide_age_limit(value: &str) -> u64 {
-    value.trim().parse::<u64>().unwrap_or(MAX_FRESH_FRAMES).clamp(1, MAX_FRESH_FRAMES)
-}
-
-fn fresh_frames() -> u64 {
-    static LIMIT: OnceLock<u64> = OnceLock::new();
-    *LIMIT.get_or_init(|| guide_age_limit(&mivc_core::env("MIVC_RR_FRESH_FRAMES").unwrap_or_default()))
-}
 
 /// Override from `settings.rs`: 0 = unset (use env), 1 = off, 2 = on.
 static ASKED_OVERRIDE: AtomicU8 = AtomicU8::new(0);
@@ -72,7 +62,7 @@ pub fn asked() -> bool {
         2 => true,
         _ => {
             static ENV: OnceLock<bool> = OnceLock::new();
-            *ENV.get_or_init(|| env_flag("MIVC_RR").or_else(|| env_flag("DARNER_RR")).unwrap_or(false))
+            *ENV.get_or_init(|| env_flag("MIVC_RR").unwrap_or(false))
         }
     }
 }
@@ -100,26 +90,9 @@ pub fn status() -> String {
     }
 }
 
-pub(crate) fn preset() -> u32 {
-    static PRESET: OnceLock<u32> = OnceLock::new();
-    *PRESET.get_or_init(|| {
-        let raw = mivc_core::env("MIVC_RR_PRESET").unwrap_or_default();
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "default" => 0,
-            "a" => 1,
-            "b" => 2,
-            "c" => 3,
-            "d" => 4,
-            "e" => 5,
-            "f" => 6,
-            "g" => 7,
-            "j" => 10,
-            "k" => 11,
-            "l" => 12,
-            "m" => 13,
-            _ => 6,
-        }
-    })
+/// DLSS Ray Reconstruction preset F.
+pub(crate) const fn preset() -> u32 {
+    6
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -274,9 +247,7 @@ impl Map {
 fn map() -> Option<Result<&'static Map, &'static str>> {
     static MAP: OnceLock<Option<Result<Map, String>>> = OnceLock::new();
     MAP.get_or_init(|| {
-        let raw = mivc_core::env("MIVC_RR_GBUFFER")
-            .or_else(|_| std::env::var("DARNER_RR_GBUFFER"))
-            .ok();
+        let raw = mivc_core::env("MIVC_RR_GBUFFER").ok();
         let spec = raw.as_deref().unwrap_or(BUILT_IN).trim();
         if spec.eq_ignore_ascii_case("none") {
             None
@@ -350,39 +321,9 @@ pub(crate) fn note_hit_distance(resource: usize) {
     *HIT.lock().unwrap_or_else(|e| e.into_inner()) = Some((resource, crate::queue::presented() + 1));
 }
 
-/// Whether `MIVC_RR_<name>` (or `DARNER_RR_<name>`) turns a part of the
-/// guides off: read once, as the environment is the launch's.
-fn turned_off(cell: &OnceLock<bool>, larp: &str, darner: Option<&str>) -> bool {
-    *cell.get_or_init(|| env_flag(larp).or_else(|| darner.and_then(env_flag)) == Some(false))
-}
-
-fn camera_off() -> bool {
-    static OFF: OnceLock<bool> = OnceLock::new();
-    turned_off(&OFF, "MIVC_RR_CAMERA", None)
-}
-
-fn translation_off() -> bool {
-    static OFF: OnceLock<bool> = OnceLock::new();
-    turned_off(&OFF, "MIVC_RR_TRANSLATION", None)
-}
-
-fn hit_off() -> bool {
-    static OFF: OnceLock<bool> = OnceLock::new();
-    turned_off(&OFF, "MIVC_RR_HIT", Some("DARNER_RR_HIT"))
-}
-
 fn view(fresh: &std::ops::RangeInclusive<u64>) -> Option<View> {
-    if camera_off() {
-        return None;
-    }
-    let (mut v, frame) = (*VIEW.lock().unwrap_or_else(|e| e.into_inner()))?;
-    if !fresh.contains(&frame) {
-        return None;
-    }
-    if translation_off() {
-        v.world_to_view[3] = [0.0, 0.0, 0.0, 1.0];
-    }
-    Some(v)
+    let (v, frame) = (*VIEW.lock().unwrap_or_else(|e| e.into_inner()))?;
+    fresh.contains(&frame).then_some(v)
 }
 
 // Both SR and RR call took() on success. This survives the periodic reset
@@ -518,22 +459,20 @@ pub(crate) fn gather(
     } else {
         return fallback(&format!("G-buffer {} not yet seen", gbuffer::pass_key(&map.pass)));
     };
-    let limit = fresh_frames();
+    let limit = MAX_FRESH_FRAMES;
     let fresh = now.saturating_sub(limit)..=now;
     if !fresh.contains(&bound.frame) {
         return fallback(&format!("G-buffer {} not bound in the last {limit} frames", gbuffer::pass_key(&map.pass)));
     }
     let mut held = Vec::new();
     let mut hit_tex = None;
-    if !hit_off() {
-        let noted = *HIT.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((res, frame)) = noted
-            && fresh.contains(&frame)
-            && let Ok(tex) = prepared_texture(list, res, "specular hit distance", &mut held, [1, 1])
-            && matches!(unsafe { tex.GetDesc() }.Format.0 as u32, 41 | 54)
-        {
-            hit_tex = Some(tex);
-        }
+    let noted = *HIT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((res, frame)) = noted
+        && fresh.contains(&frame)
+        && let Ok(tex) = prepared_texture(list, res, "specular hit distance", &mut held, [1, 1])
+        && matches!(unsafe { tex.GetDesc() }.Format.0 as u32, 41 | 54)
+    {
+        hit_tex = Some(tex);
     }
     let mut slot_tex = |slot: usize, name: &str| -> Result<ID3D12Resource, String> {
         let &addr = bound.slots.get(slot).ok_or_else(|| format!("{name}: slot {slot} missing"))?;
@@ -644,15 +583,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fade_override_can_only_shorten_the_guide_lifetime() {
-        for value in ["", "invalid", "-1", "4", "30", "600"] {
-            assert_eq!(guide_age_limit(value), 4);
-        }
-        assert_eq!(guide_age_limit(" 2 "), 2);
-        assert_eq!(guide_age_limit("0"), 1);
-    }
-
-    #[test]
     fn built_in_map_matches_default_gbuffer() {
         let map = Map::parse(BUILT_IN).unwrap();
         assert_eq!(map.pass, vec![29, 28, 28, 28, 34, 28]);
@@ -689,11 +619,6 @@ mod tests {
         assert!(!switching(true));
         assert!(switching(false));
         LAST_TAKEN.store(0, Relaxed);
-    }
-
-    #[test]
-    fn default_rr_preset_is_f() {
-        assert_eq!(preset(), 6);
     }
 
     #[test]

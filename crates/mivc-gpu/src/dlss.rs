@@ -1565,12 +1565,6 @@ fn release_idle(slot: &Mutex<FeatureSlot>) -> bool {
     feature.is_some()
 }
 
-/// Keep the DLSS Super Resolution feature resident while Ray Reconstruction is active.
-fn keep_sr_with_rr() -> bool {
-    static KEEP: OnceLock<bool> = OnceLock::new();
-    *KEEP.get_or_init(|| crate::enabled_by_default("MIVC_DLSS_KEEP_SR"))
-}
-
 fn standby_request(rr: FeatureRequest, resident: bool, refused: Option<FeatureRequest>) -> Option<FeatureRequest> {
     let sr = FeatureRequest { packed: None, ..rr };
     (!resident && refused != Some(sr)).then_some(sr)
@@ -2007,9 +2001,8 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 if succeeded(result) {
                     ctx.handed(true);
                     evaluated_reset = Some(rr_reset);
-                    if !keep_sr_with_rr() {
-                        release_idle(&ctx.feature);
-                    } else if made && crate::enabled_by_default("MIVC_RR_PREWARM_SR") {
+                    // SR stays resident under RR; prewarm its standby once RR is made.
+                    if made {
                         let mut slot = ctx.feature.lock().unwrap_or_else(|e| e.into_inner());
                         if let Some(sr) = standby_request(request, slot.feature.is_some(), slot.refused)
                             && crate::cardmem::fresh_figures().is_some_and(|m| prewarm_room(m.budget, m.used))
