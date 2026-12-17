@@ -248,6 +248,16 @@ impl Host {
         root: &ID3D12RootSignature,
         cs: &[u8],
     ) -> Result<ID3D12PipelineState, String> {
+        self.compute_pipeline_cached(root, cs, None).map_err(|e| self.explained(e))
+    }
+
+    /// [`Host::compute_pipeline_with`] handed `cached`, an earlier run's driver blob.
+    pub fn compute_pipeline_cached(
+        &self,
+        root: &ID3D12RootSignature,
+        cs: &[u8],
+        cached: Option<&[u8]>,
+    ) -> windows::core::Result<ID3D12PipelineState> {
         let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
             // SAFETY: a borrowed pointer the descriptor never releases.
             pRootSignature: unsafe { std::mem::transmute_copy(root) },
@@ -255,11 +265,12 @@ impl Host {
                 pShaderBytecode: cs.as_ptr().cast(),
                 BytecodeLength: cs.len(),
             },
+            CachedPSO: cached_pso(cached),
             ..Default::default()
         };
         let _zone = mivc_tracy::zone!("pipeline: create (compute)");
-        // SAFETY: the description points at live data.
-        unsafe { self.device.CreateComputePipelineState(&desc) }.map_err(|e| self.explained(e))
+        // SAFETY: the description and the cached blob point at live data.
+        unsafe { self.device.CreateComputePipelineState(&desc) }
     }
 
     /// The error with the debug layer's messages since the last call, if
@@ -309,6 +320,18 @@ impl Host {
         vs: &[u8],
         ps: &[u8],
     ) -> Result<ID3D12PipelineState, String> {
+        self.pipeline_cached(root, vs, ps, None)?.map_err(err)
+    }
+
+    /// [`Host::pipeline_with`] handed `cached`, an earlier run's driver blob. The driver's
+    /// own result is kept apart, so a refused blob can be retried without it.
+    pub fn pipeline_cached(
+        &self,
+        root: &ID3D12RootSignature,
+        vs: &[u8],
+        ps: &[u8],
+        cached: Option<&[u8]>,
+    ) -> Result<windows::core::Result<ID3D12PipelineState>, String> {
         let inputs = sig(vs, FourCC::ISG1)?;
         let names: Vec<CString> = inputs
             .iter()
@@ -376,10 +399,10 @@ impl Host {
             desc.DSVFormat = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
             desc.DepthStencilState.StencilEnable = true.into();
         }
+        desc.CachedPSO = cached_pso(cached);
         let _zone = mivc_tracy::zone!("pipeline: create (graphics)");
-        // SAFETY: the description points at live data.
-        let pso = unsafe { self.device.CreateGraphicsPipelineState(&desc) };
-        pso.map_err(err)
+        // SAFETY: the description and the cached blob point at live data.
+        Ok(unsafe { self.device.CreateGraphicsPipelineState(&desc) })
     }
 
     /// A mesh pipeline from a mesh and a pixel shader (user data of the mesh
@@ -405,6 +428,17 @@ impl Host {
         ms: &[u8],
         ps: &[u8],
     ) -> Result<ID3D12PipelineState, String> {
+        self.mesh_pipeline_cached(root, ms, ps, None)?.map_err(err)
+    }
+
+    /// [`Host::mesh_pipeline_with`] handed `cached`, an earlier run's driver blob.
+    pub fn mesh_pipeline_cached(
+        &self,
+        root: &ID3D12RootSignature,
+        ms: &[u8],
+        ps: &[u8],
+        cached: Option<&[u8]>,
+    ) -> Result<windows::core::Result<ID3D12PipelineState>, String> {
         /// A stream subobject: its type, then its description, pointer-aligned.
         #[repr(C, align(8))]
         struct Sub<T>(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE, T);
@@ -420,6 +454,7 @@ impl Host {
             targets: Sub<D3D12_RT_FORMAT_ARRAY>,
             dsv: Sub<DXGI_FORMAT>,
             samples: Sub<DXGI_SAMPLE_DESC>,
+            cached: Sub<D3D12_CACHED_PIPELINE_STATE>,
         }
         let outputs = sig(ps, FourCC::OSG1)?;
         let mut blend = D3D12_BLEND_DESC::default();
@@ -482,6 +517,7 @@ impl Host {
                     Quality: 0,
                 },
             ),
+            cached: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CACHED_PSO, cached_pso(cached)),
         };
         let desc = D3D12_PIPELINE_STATE_STREAM_DESC {
             SizeInBytes: size_of::<Stream>(),
@@ -489,9 +525,17 @@ impl Host {
         };
         let device: ID3D12Device2 = self.device.cast().map_err(err)?;
         let _zone = mivc_tracy::zone!("pipeline: create (mesh)");
-        // SAFETY: the stream points at live data and outlives the call.
-        unsafe { device.CreatePipelineState(&desc) }.map_err(err)
+        // SAFETY: the stream and the cached blob point at live data and outlive the call.
+        Ok(unsafe { device.CreatePipelineState(&desc) })
     }
+}
+
+/// An earlier run's driver blob for a pipeline description, or none.
+fn cached_pso(blob: Option<&[u8]>) -> D3D12_CACHED_PIPELINE_STATE {
+    blob.map_or_else(D3D12_CACHED_PIPELINE_STATE::default, |b| D3D12_CACHED_PIPELINE_STATE {
+        pCachedBlob: b.as_ptr().cast(),
+        CachedBlobSizeInBytes: b.len(),
+    })
 }
 
 /// A vertex shader that feeds `ps`'s inputs (zeros) and a position.

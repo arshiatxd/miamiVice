@@ -1042,6 +1042,23 @@ pub fn save_pipeline_cache() {
     blobs::save_created();
 }
 
+/// An offline preparation pipeline through the blob store, so it persists and reloads
+/// (`blobs::pipeline`).
+pub(crate) fn offline_blob(
+    name: &str,
+    kind: &str,
+    create: impl Fn(
+        Option<&[u8]>,
+    ) -> windows::core::Result<windows::Win32::Graphics::Direct3D12::ID3D12PipelineState>,
+) -> windows::core::Result<windows::Win32::Graphics::Direct3D12::ID3D12PipelineState> {
+    blobs::pipeline(name, kind, create)
+}
+
+/// Pipeline blobs still queued for the disk (`blobs::queued_writes`).
+pub(crate) fn offline_blobs_queued() -> u64 {
+    blobs::queued_writes()
+}
+
 /// The diagnostics report's line of the pipeline blobs (`blobs::report`).
 #[cfg(feature = "diagnostics")]
 pub(crate) fn blobs_report() {

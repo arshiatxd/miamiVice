@@ -98,6 +98,21 @@ fn build() -> &'static [u8; 32] {
     })
 }
 
+/// Shaders found in the cache and translated since the start, for offline preparation.
+pub fn cache_counts() -> (u64, u64) {
+    counts()
+}
+
+/// The translator's cache identity as hex: a scan index made under another one is stale.
+pub fn cache_key_hex() -> String {
+    blake3::Hash::from_bytes(*build()).to_hex().to_string()
+}
+
+/// The translation of `container`, through the disk cache.
+pub fn translated(container: &[u8]) -> Result<HostShader, String> {
+    host_shader(container)
+}
+
 /// Translates `container` into the disk shader cache if not already present.
 pub fn warm_shader(container: &[u8]) -> Result<bool, String> {
     let misses_before = MISSES.load(Ordering::Relaxed);
@@ -118,6 +133,71 @@ pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
 pub(crate) fn host_shader_quad_masked(container: &[u8]) -> Result<HostShader, String> {
     let translate = |c: &[u8]| mivc_shader::emit::translate_quad_masked(c).map_err(|e| e.to_string());
     translation(container, "shader-quad-mask.dxil", translate)
+}
+
+// --- Offline pipelines (technique adapted from vodka, skuza-oss/vodka, GPL-3.0-or-later) ---
+/// The gameplay adapter as an offline pipeline host, so warmed driver caches match play.
+pub fn offline_host() -> Result<mivc_shader::emit::host::Host, String> {
+    let host = crate::host::host().ok_or("no host device for offline pipelines")?;
+    Ok(mivc_shader::emit::host::Host { device: host.device.clone() })
+}
+
+/// One host pipeline for `shader` with a stub partner, made through the pipeline blob store
+/// so it persists. `Ok(true)`: created from an earlier run's blob, no driver compile.
+pub fn offline_pipeline(
+    host: &mivc_shader::emit::host::Host,
+    shader: &HostShader,
+    stub_ps: &HostShader,
+) -> Result<bool, String> {
+    use windows::Win32::Graphics::Direct3D12::*;
+    let fail = |e: String| windows::core::Error::new(windows::Win32::Foundation::E_FAIL, e);
+    let stub_vs;
+    let (kind, first, second) = match shader.stage {
+        HwStage::Cs => ("compute", shader, shader),
+        HwStage::Vs => ("graphics", shader, stub_ps),
+        HwStage::Ms => ("mesh", shader, stub_ps),
+        _ => {
+            stub_vs = mivc_shader::emit::host::stub_vs(shader)?;
+            ("graphics", &stub_vs, shader)
+        }
+    };
+    let root = match shader.stage {
+        HwStage::Cs => host.root_signature_for(&[(shader, D3D12_SHADER_VISIBILITY_ALL)])?,
+        HwStage::Ms => host.root_signature_for(&[
+            (first, D3D12_SHADER_VISIBILITY_MESH),
+            (second, D3D12_SHADER_VISIBILITY_PIXEL),
+        ])?,
+        _ => host.root_signature(first, second)?,
+    };
+    let mut h = blake3::Hasher::new();
+    for part in [b"offline".as_slice(), kind.as_bytes(), &first.dxil, &second.dxil, build()] {
+        h.update(&(part.len() as u64).to_le_bytes());
+        h.update(part);
+    }
+    let name = h.finalize().to_hex()[..32].to_owned();
+    let loaded = std::cell::Cell::new(false);
+    crate::pipeline::offline_blob(&name, kind, |cached| {
+        let made = match shader.stage {
+            HwStage::Cs => host.compute_pipeline_cached(&root, &shader.dxil, cached),
+            HwStage::Ms => host
+                .mesh_pipeline_cached(&root, &first.dxil, &second.dxil, cached)
+                .map_err(fail)?,
+            _ => host.pipeline_cached(&root, &first.dxil, &second.dxil, cached).map_err(fail)?,
+        };
+        loaded.set(cached.is_some() && made.is_ok());
+        made
+    })
+    .map_err(|e| e.message().to_string())?;
+    Ok(loaded.get())
+}
+
+/// Waits up to `limit` for queued pipeline blobs to reach the disk; returns those left.
+pub fn flush_offline_pipelines(limit: std::time::Duration) -> u64 {
+    let began = std::time::Instant::now();
+    while crate::pipeline::offline_blobs_queued() > 0 && began.elapsed() < limit {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    crate::pipeline::offline_blobs_queued()
 }
 
 fn translation(
