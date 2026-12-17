@@ -191,6 +191,20 @@ pub(super) fn rasterize_unicode(
     }
 }
 
+/// Rasterises one right-to-left span as a single GDI string (joined, bidi-ordered), cut in logical
+/// order with '…' to fit `max_w_px`. Returns the coverage mask and its width, or `None` off Windows.
+pub(super) fn rasterize_rtl_span(text: &str, max_w_px: u32, height_px: u32, scale_bits: u32) -> Option<(Vec<u8>, u32)> {
+    #[cfg(windows)]
+    {
+        windows_gdi::rasterize_span(text, max_w_px, height_px, scale_bits)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (text, max_w_px, height_px, scale_bits);
+        None
+    }
+}
+
 #[cfg(windows)]
 mod windows_gdi {
     use std::collections::HashMap;
@@ -258,6 +272,17 @@ mod windows_gdi {
         fn SetBkMode(hdc: *mut c_void, mode: i32) -> i32;
         fn SetTextColor(hdc: *mut c_void, color: u32) -> u32;
         fn TextOutW(hdc: *mut c_void, x: i32, y: i32, text: *const u16, count: i32) -> i32;
+        #[allow(clippy::too_many_arguments)]
+        fn ExtTextOutW(
+            hdc: *mut c_void,
+            x: i32,
+            y: i32,
+            options: u32,
+            rect: *const c_void,
+            text: *const u16,
+            count: u32,
+            dx: *const i32,
+        ) -> i32;
         fn GetTextExtentPoint32W(hdc: *mut c_void, text: *const u16, count: i32, size: *mut GdiSize) -> i32;
         fn GetTextFaceW(hdc: *mut c_void, count: i32, face: *mut u16) -> i32;
         fn GdiFlush() -> i32;
@@ -266,6 +291,7 @@ mod windows_gdi {
     const TRANSPARENT: i32 = 1;
     const ANTIALIASED_QUALITY: u32 = 4;
     const FW_NORMAL: i32 = 400;
+    const ETO_RTLREADING: u32 = 0x0080;
 
     fn installed(families: &[&str]) -> Vec<u16> {
         let wide = |name: &str| name.encode_utf16().chain([0]).collect::<Vec<u16>>();
@@ -304,12 +330,16 @@ mod windows_gdi {
         static LATIN: OnceLock<Vec<u16>> = OnceLock::new();
         static CJK_SC: OnceLock<Vec<u16>> = OnceLock::new();
         static CJK_TC: OnceLock<Vec<u16>> = OnceLock::new();
+        static ARABIC: OnceLock<Vec<u16>> = OnceLock::new();
         if mivc_core::i18n::char_width(c) == 2 {
             if traditional_cjk {
                 CJK_TC.get_or_init(|| installed(&["Microsoft JhengHei UI", "Microsoft JhengHei", "Microsoft YaHei UI"]))
             } else {
                 CJK_SC.get_or_init(|| installed(&["Microsoft YaHei UI", "Microsoft YaHei", "SimHei"]))
             }
+        } else if matches!(c as u32, 0x0600..=0x06FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF) {
+            // Consolas has no Arabic-script glyphs or presentation forms.
+            ARABIC.get_or_init(|| installed(&["Segoe UI", "Tahoma"]))
         } else {
             LATIN.get_or_init(|| installed(&["Consolas", "Segoe UI", "Tahoma"]))
         }
@@ -419,5 +449,126 @@ mod windows_gdi {
         }
         cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, alpha.clone());
         Some(alpha)
+    }
+
+    type SpanKey = (String, u32, u32);
+    const SPAN_CACHE_CAP: usize = 256;
+
+    /// Shaped spans for one (language, scale), newest 256 kept.
+    #[derive(Default)]
+    struct SpanCache {
+        context: (String, u32),
+        order: std::collections::VecDeque<SpanKey>,
+        map: HashMap<SpanKey, (Vec<u8>, u32)>,
+    }
+
+    fn span_cache() -> &'static Mutex<SpanCache> {
+        static CACHE: OnceLock<Mutex<SpanCache>> = OnceLock::new();
+        CACHE.get_or_init(|| Mutex::new(SpanCache::default()))
+    }
+
+    pub(super) fn rasterize_span(text: &str, max_w_px: u32, height_px: u32, scale_bits: u32) -> Option<(Vec<u8>, u32)> {
+        if max_w_px == 0 || height_px == 0 {
+            return None;
+        }
+        let key = (text.to_owned(), max_w_px, height_px);
+        let context = (mivc_core::i18n::language().to_owned(), scale_bits);
+        {
+            let mut cache = span_cache().lock().unwrap_or_else(|e| e.into_inner());
+            if cache.context != context {
+                *cache = SpanCache { context, ..SpanCache::default() };
+            }
+            if let Some(hit) = cache.map.get(&key) {
+                return Some(hit.clone());
+            }
+        }
+        let face = face_for('\u{0628}', false);
+        let font_px = ((height_px as f32 * 0.88).round() as i32).max(8);
+        // SAFETY: DC, DIB section, and font are owned by this call and released before return.
+        let out = unsafe {
+            let dc = CreateCompatibleDC(std::ptr::null_mut());
+            if dc.is_null() {
+                return None;
+            }
+            let font = CreateFontW(-font_px, 0, 0, 0, FW_NORMAL, 0, 0, 0, 1, 0, 0, ANTIALIASED_QUALITY, 0, face.as_ptr());
+            if font.is_null() {
+                DeleteDC(dc);
+                return None;
+            }
+            let old_font = SelectObject(dc, font);
+            let extent = |s: &str| {
+                let units: Vec<u16> = s.encode_utf16().collect();
+                let mut size = GdiSize { cx: 0, cy: 0 };
+                GetTextExtentPoint32W(dc, units.as_ptr(), units.len() as i32, &mut size);
+                size
+            };
+            let mut shown = text.to_owned();
+            if extent(text).cx.max(0) as u32 > max_w_px {
+                shown = String::from("…");
+                let mut cut = String::new();
+                for c in text.chars() {
+                    cut.push(c);
+                    let next = format!("{cut}…");
+                    if extent(&next).cx.max(0) as u32 > max_w_px {
+                        break;
+                    }
+                    shown = next;
+                }
+            }
+            let size = extent(&shown);
+            let w = (size.cx.max(1) as u32).min(max_w_px);
+            let info = BitmapInfo {
+                header: BitmapInfoHeader {
+                    size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                    width: w as i32,
+                    height: -(height_px as i32),
+                    planes: 1,
+                    bit_count: 32,
+                    compression: 0,
+                    size_image: 0,
+                    x_pels_per_meter: 0,
+                    y_pels_per_meter: 0,
+                    clr_used: 0,
+                    clr_important: 0,
+                },
+                colors: [0],
+            };
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let bmp = CreateDIBSection(dc, &info, 0, &mut bits, std::ptr::null_mut(), 0);
+            let mut out = None;
+            if !bmp.is_null() && !bits.is_null() {
+                let old_bmp = SelectObject(dc, bmp);
+                let total = (w * height_px) as usize;
+                std::ptr::write_bytes(bits.cast::<u32>(), 0, total);
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, 0x00FF_FFFF);
+                let units: Vec<u16> = shown.encode_utf16().collect();
+                let y = ((height_px as i32 - size.cy) / 2).max(0);
+                let n = units.len() as u32;
+                ExtTextOutW(dc, 0, y, ETO_RTLREADING, std::ptr::null(), units.as_ptr(), n, std::ptr::null());
+                GdiFlush();
+                let raw = std::slice::from_raw_parts(bits.cast::<u32>(), total);
+                let lum = |p: u32| ((((p >> 16) & 0xFF) + 2 * ((p >> 8) & 0xFF) + (p & 0xFF)) / 4) as u8;
+                out = Some((raw.iter().map(|&p| lum(p)).collect::<Vec<u8>>(), w));
+                SelectObject(dc, old_bmp);
+            }
+            if !bmp.is_null() {
+                DeleteObject(bmp);
+            }
+            SelectObject(dc, old_font);
+            DeleteObject(font);
+            DeleteDC(dc);
+            out
+        }?;
+        let mut cache = span_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if cache.map.len() >= SPAN_CACHE_CAP {
+            if let Some(old) = cache.order.pop_front() {
+                cache.map.remove(&old);
+            }
+        }
+        if cache.map.insert(key.clone(), out.clone()).is_none() {
+            cache.order.push_back(key);
+        }
+        Some(out)
     }
 }

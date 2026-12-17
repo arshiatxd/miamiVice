@@ -837,9 +837,9 @@ pub(super) fn paint_perf(snap: &PerfSnapshot, out_w: u32, out_h: u32) -> Option<
     if snap.shaders_waiting > 0 {
         let mid = y + 9.0 * s;
         let msg = if snap.shaders_making > 0 {
-            format!("Shaders: {} compiling ({} queued)", snap.shaders_making, snap.shaders_waiting.saturating_sub(snap.shaders_making))
+            mivc_core::i18n::format("overlay.shaders_compiling", &[&snap.shaders_making, &snap.shaders_waiting.saturating_sub(snap.shaders_making)])
         } else {
-            format!("Shaders: {} queued", snap.shaders_waiting)
+            mivc_core::i18n::format("overlay.shaders_queued", &[&snap.shaders_waiting])
         };
         c.text(x_left, mid, &msg, sub_font, palette::PEACH);
         y += 22.0 * s;
@@ -848,7 +848,7 @@ pub(super) fn paint_perf(snap: &PerfSnapshot, out_w: u32, out_h: u32) -> Option<
     // 6. Frametime header + green line graph
     {
         let mid = y + graph_hdr_h * 0.5;
-        c.text(x_left, mid, "Frametime", small_font, palette::CORAL);
+        c.text(x_left, mid, mivc_core::i18n::text("overlay.frametime"), small_font, palette::CORAL);
         let right_ms = snap.frame_ms.map_or_else(|| "-- ms".to_owned(), |ms| format!("{ms:.1} ms"));
         c.text_right(col2_right, mid, &right_ms, (TITLE_FACE, px(13.5), 700), palette::TEXT);
         y += graph_hdr_h;
@@ -914,7 +914,7 @@ pub(super) fn paint_perf(snap: &PerfSnapshot, out_w: u32, out_h: u32) -> Option<
             gb_f64(snap.vram_target_bytes),
             gb_f64(snap.vram_budget_bytes)
         );
-        c.text(x_left, mid, "VRAM Budget", detail_label, palette::PURPLE);
+        c.text(x_left, mid, mivc_core::i18n::text("overlay.vram_budget"), detail_label, palette::PURPLE);
         c.text_right(
             col2_right,
             mid,

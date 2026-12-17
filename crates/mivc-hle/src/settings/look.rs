@@ -284,8 +284,8 @@ const PERF_MODES: [perf::Mode; 3] = [perf::Mode::Hidden, perf::Mode::Compact, pe
 fn perf_mode_name(mode: perf::Mode) -> &'static str {
     match mode {
         perf::Mode::Hidden => t("menu.choice.off"),
-        perf::Mode::Compact => "Compact",
-        perf::Mode::Detailed => "Detailed",
+        perf::Mode::Compact => t("look.perf_mode.compact"),
+        perf::Mode::Detailed => t("look.perf_mode.detailed"),
     }
 }
 
@@ -367,8 +367,8 @@ type Help = (String, String, String, String, Option<(String, bool)>, Vec<(String
 /// The help card of a pad row.
 fn pad_help(item: Item) -> Help {
     let effect = t("controls.pad.effect").to_owned();
-    let now = Some(("TAKES EFFECT NOW".to_owned(), true));
-    let action = Some(("ACTION".to_owned(), false));
+    let now = Some((t("look.tag.now").to_owned(), true));
+    let action = Some((t("look.tag.action").to_owned(), false));
     match item {
         Item::PadVibration => {
             let v = padcfg::vibration();
@@ -820,7 +820,7 @@ fn view(s: &State) -> View {
                 Item::PerfMode => {
                     let now = perf::mode();
                     Line::Row {
-                        label: "Resource Monitor (F3 / F9)".to_owned(),
+                        label: t("look.perf_mode.label").to_owned(),
                         value: perf_mode_name(now).to_owned(),
                         values: perf_words.clone(),
                         control: Control::Choice,
@@ -957,7 +957,7 @@ fn view(s: &State) -> View {
                 t("look.menu_style.about").to_owned(),
                 cur.clone(),
                 format!("Active: {cur}"),
-                Some(("TAKES EFFECT NOW".to_owned(), true)),
+                Some((t("look.tag.now").to_owned(), true)),
                 vec![(style_words[0].clone(), !menu::classic(s)), (style_words[1].clone(), menu::classic(s))],
                 Vec::new(),
             )
@@ -967,7 +967,7 @@ fn view(s: &State) -> View {
             t("look.restart.about").to_owned(),
             t("look.restart.value").to_owned(),
             "Press Enter twice to restart the runtime cleanly.".to_owned(),
-            Some(("ACTION".to_owned(), false)),
+            Some((t("look.tag.action").to_owned(), false)),
             Vec::new(),
             Vec::new(),
         ),
@@ -979,7 +979,7 @@ fn view(s: &State) -> View {
                 t("controls.about.keyboard_driving").to_owned(),
                 cur,
                 format!("Applies after restarting the game ({})", if crate::vehicle::keyboard_driving() { "currently on" } else { "currently off" }),
-                Some(("ON RESTART".to_owned(), false)),
+                Some((t("look.tag.restart").to_owned(), false)),
                 vec![(t("menu.choice.off").to_owned(), !on), (t("menu.choice.on").to_owned(), on)],
                 Vec::new(),
             )
@@ -993,7 +993,7 @@ fn view(s: &State) -> View {
                 t("look.text.about").to_owned(),
                 cur.clone(),
                 format!("Scale multiplier: {:.2}x", text_size(s).2),
-                Some(("TAKES EFFECT NOW".to_owned(), true)),
+                Some((t("look.tag.now").to_owned(), true)),
                 TEXTS.iter().map(|x| (t(x.1).to_owned(), x.0 == text_size(s).0)).collect(),
                 Vec::new(),
             )
@@ -1013,7 +1013,7 @@ fn view(s: &State) -> View {
                 t("look.heap.about").to_owned(),
                 cur.clone(),
                 format!("Current driver heap: {cur}"),
-                Some(("ON RESTART".to_owned(), false)),
+                Some((t("look.tag.restart").to_owned(), false)),
                 super::extra::HEAPS.iter().map(|&mb| (heap_name(Some(mb)), read == Some(Some(mb)))).collect(),
                 notes,
             )
@@ -1022,11 +1022,11 @@ fn view(s: &State) -> View {
             let m = perf::mode();
             let cur = perf_mode_name(m).to_owned();
             (
-                "Resource Monitor (F3 / F9)".to_owned(),
-                "Cycles the top-left performance HUD between Hidden, Compact MangoHud card with live frametime line graph, and Detailed VRAM breakdown.".to_owned(),
+                t("look.perf_mode.label").to_owned(),
+                t("look.perf_mode.about").to_owned(),
                 cur,
-                "F3 or F9 cycles this mode at any time during gameplay.".to_owned(),
-                Some(("TAKES EFFECT NOW".to_owned(), true)),
+                t("look.perf_mode.summary").to_owned(),
+                Some((t("look.tag.now").to_owned(), true)),
                 PERF_MODES.iter().map(|&pm| (perf_mode_name(pm).to_owned(), pm == m)).collect(),
                 Vec::new(),
             )
@@ -1054,7 +1054,7 @@ fn view(s: &State) -> View {
                 about.to_owned(),
                 val,
                 "Install, switch on or off and remove mods in the launcher's Mod Manager.".to_owned(),
-                Some(("ENV LOCKED".to_owned(), false)),
+                Some((t("look.tag.env").to_owned(), false)),
                 Vec::new(),
                 Vec::new(),
             )
@@ -1071,11 +1071,11 @@ fn view(s: &State) -> View {
                 notes.push(mivc_core::i18n::format("look.start.fixed_by", &[&o.first.unwrap_or("")]));
             }
             let tag = if fixed {
-                ("ENV LOCKED".to_owned(), false)
+                (t("look.tag.env").to_owned(), false)
             } else if immediate {
-                ("TAKES EFFECT NOW".to_owned(), true)
+                (t("look.tag.now").to_owned(), true)
             } else {
-                ("ON RESTART".to_owned(), false)
+                (t("look.tag.restart").to_owned(), false)
             };
             (
                 t(&format!("look.start.{}.label", o.key)).to_owned(),
@@ -1094,7 +1094,7 @@ fn view(s: &State) -> View {
                 t("look.see.about").to_owned(),
                 cur.clone(),
                 format!("Backdrop transparency: {cur}"),
-                Some(("TAKES EFFECT NOW".to_owned(), true)),
+                Some((t("look.tag.now").to_owned(), true)),
                 menu::SEES.iter().map(|&v| (format!("{v} %"), v == menu::see(s))).collect(),
                 Vec::new(),
             )
@@ -1113,7 +1113,7 @@ fn view(s: &State) -> View {
                 t("look.console.about").to_owned(),
                 cur,
                 mivc_core::i18n::format("menu.status.this_run", &[&console_name(running)]),
-                Some((if fixed { "ENV LOCKED" } else { "ON RESTART" }.to_owned(), false)),
+                Some((t(if fixed { "look.tag.env" } else { "look.tag.restart" }).to_owned(), false)),
                 vec![(console_words[0].clone(), !chosen), (console_words[1].clone(), chosen)],
                 notes,
             )
@@ -1155,7 +1155,7 @@ fn view(s: &State) -> View {
             let (active_badge, running_summary, when_tag) = match (&opt.env, opt.def.env) {
                 (Some((text, _)), Some(var)) => {
                     notes.push(mivc_core::i18n::format("menu.effect.env", &[&var, text]));
-                    (text.clone(), format!("Locked by {var}={text}"), Some(("ENV LOCKED".to_owned(), false)))
+                    (text.clone(), format!("Locked by {var}={text}"), Some((t("look.tag.env").to_owned(), false)))
                 }
                 _ => {
                     let when = opt.when(s.live);
@@ -1171,7 +1171,7 @@ fn view(s: &State) -> View {
                         running
                     };
                     let badge = with_size(s, opt, opt.wanted, opt.display_text(opt.wanted));
-                    let tag = (if soon { "TAKES EFFECT NOW" } else { "ON RESTART" }.to_owned(), soon);
+                    let tag = (t(if soon { "look.tag.now" } else { "look.tag.restart" }).to_owned(), soon);
                     (badge, summary, Some(tag))
                 }
             };
@@ -1464,7 +1464,7 @@ fn coop_help(kind: &str) -> Help {
         about.to_owned(),
         val,
         summary,
-        Some(("TAKES EFFECT NOW".to_owned(), true)),
+        Some((t("look.tag.now").to_owned(), true)),
         Vec::new(),
         notes,
     )
@@ -1670,11 +1670,11 @@ fn draw_row_control(
             let mut end = sx - geo.s(12.0);
             if env_locked {
                 let ef = (BODY_FACE, geo.px(13.0), 600);
-                let ew = c.width("env", ef) + geo.s(14.0);
+                let ew = c.width(t("look.env_badge"), ef) + geo.s(14.0);
                 let eh = geo.s(19.0);
                 c.rounded_rect(end - ew, mid - eh * 0.5, end, mid + eh * 0.5, geo.s(4.0), palette::BG_SIDEBAR, 0.9);
                 c.rounded_outline(end - ew, mid - eh * 0.5, end, mid + eh * 0.5, geo.s(4.0), geo.s(1.0).max(1.0), palette::PEACH, 0.6);
-                c.text_center(end - ew * 0.5, mid, "env", ef, palette::PEACH);
+                c.text_center(end - ew * 0.5, mid, t("look.env_badge"), ef, palette::PEACH);
                 end -= ew + geo.s(10.0);
             }
             c.text_right(end, mid, word, font, ink);
@@ -1697,11 +1697,11 @@ fn draw_row_control(
                 }
             } else if env_locked {
                 let ef = (BODY_FACE, geo.px(13.0), 600);
-                let ew = c.width("env", ef) + geo.s(14.0);
+                let ew = c.width(t("look.env_badge"), ef) + geo.s(14.0);
                 let eh = geo.s(19.0);
                 c.rounded_rect(end - ew, mid - eh * 0.5, end, mid + eh * 0.5, geo.s(4.0), palette::BG_SIDEBAR, 0.9);
                 c.rounded_outline(end - ew, mid - eh * 0.5, end, mid + eh * 0.5, geo.s(4.0), geo.s(1.0).max(1.0), palette::PEACH, 0.6);
-                c.text_center(end - ew * 0.5, mid, "env", ef, palette::PEACH);
+                c.text_center(end - ew * 0.5, mid, t("look.env_badge"), ef, palette::PEACH);
                 end -= ew + geo.s(10.0);
             }
 
@@ -2149,19 +2149,19 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     let vram_txt = if v.hw.vram_budget_mb > 0 {
         format!("{} / {} MB ({:.0}%)", v.hw.vram_used_mb, v.hw.vram_budget_mb, vram_pct * 100.0)
     } else {
-        "N/A".to_owned()
+        t("overlay.na").to_owned()
     };
-    c.text(hw_x0, geo.y(hw_y0 + 24.0), "VIDEO MEMORY", hw_lbl_f, palette::TEXT_MUTED);
+    c.text(hw_x0, geo.y(hw_y0 + 24.0), t("overlay.hw.vram"), hw_lbl_f, palette::TEXT_MUTED);
     c.text_right(hw_x1, geo.y(hw_y0 + 24.0), &vram_txt, hw_val_f, palette::VRAM_GOLD);
     draw_progress_bar(&mut c, hw_x0, geo.y(hw_y0 + 40.0), hw_w, geo.s(10.0), vram_pct, palette::VRAM_GOLD, geo.s(5.0));
 
     let cpu_pct = (v.hw.cpu_percent / 100.0).clamp(0.0, 1.0);
-    c.text(hw_x0, geo.y(hw_y0 + 78.0), "CPU LOAD", hw_lbl_f, palette::TEXT_MUTED);
+    c.text(hw_x0, geo.y(hw_y0 + 78.0), t("overlay.hw.cpu"), hw_lbl_f, palette::TEXT_MUTED);
     c.text_right(hw_x1, geo.y(hw_y0 + 78.0), &load_with_temp(v.hw.cpu_percent, v.hw.cpu_temp_c), hw_val_f, palette::TEXT);
     draw_progress_bar(&mut c, hw_x0, geo.y(hw_y0 + 92.0), hw_w * 0.85, geo.s(8.0), cpu_pct, palette::PINK, geo.s(4.0));
 
     let gpu_pct = (v.hw.gpu_percent / 100.0).clamp(0.0, 1.0);
-    c.text(hw_x0, geo.y(hw_y0 + 124.0), "GPU LOAD", hw_lbl_f, palette::TEXT_MUTED);
+    c.text(hw_x0, geo.y(hw_y0 + 124.0), t("overlay.hw.gpu"), hw_lbl_f, palette::TEXT_MUTED);
     c.text_right(hw_x1, geo.y(hw_y0 + 124.0), &load_with_temp(v.hw.gpu_percent, v.hw.gpu_temp_c), hw_val_f, palette::TEXT);
     draw_progress_bar(&mut c, hw_x0, geo.y(hw_y0 + 138.0), hw_w * 0.85, geo.s(8.0), gpu_pct, palette::CYAN, geo.s(4.0));
 
@@ -2171,9 +2171,9 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     let foot_mid = geo.y(foot_y + footer_h * 0.5);
     let foot_f = (BODY_FACE, geo.px(14.0), 400);
     let hints = if v.pad {
-        "D-Pad Move   Left/Right Change   LB/RB Tab   A Select   B Close   Y Reset"
+        t("look.hints.pad")
     } else {
-        "Up/Down Move   Left/Right Change   Q/E Tab   Enter Select   Esc Close   F10 Hide"
+        t("look.hints.keys")
     };
     let hint_w = c.width(hints, foot_f);
     c.text_right(geo.x(rx1 - pad_x), foot_mid, hints, foot_f, palette::TEXT_MUTED);
@@ -2316,7 +2316,7 @@ mod tests {
             help_text: "some help text that wraps".into(),
             active_badge: "b".into(),
             running_summary: "Active: b".into(),
-            when_tag: Some(("TAKES EFFECT NOW".into(), true)),
+            when_tag: Some((t("look.tag.now").into(), true)),
             options: vec![("a".into(), true), ("b".into(), false)],
             choosing: None,
             notes: vec!["note".into()],

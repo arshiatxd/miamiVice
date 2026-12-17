@@ -1,0 +1,11 @@
+[package]
+name = "mivc-text"
+description = "Dependency-free Persian/Arabic joining and visual reordering for painters without a shaper."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

@@ -488,74 +488,134 @@ fn raster(panel: &Panel, look: Look) -> Picture {
         y += rh;
     }
     let is_zh_tw = mivc_core::i18n::language() == "zh-TW";
+    let rtl = matches!(mivc_core::i18n::language(), "fa" | "ar");
+    // One glyph cell at unscaled `left`: ASCII from the bitmap font, anything else through GDI.
+    let draw_cell = |pixels: &mut [[u8; 3]], c: char, left: u32, top: u32, big: u32, colour: [u8; 3]| {
+        if c == ' ' {
+            return;
+        }
+        if c.is_ascii() {
+            let glyph = font::glyph(c);
+            let left = left + big;
+            // The picture's pixels for one of the glyph's.
+            let k = look.scale * big as f32;
+            let (x0, y0) = (px(left), px(top));
+            let x1 = px(left + glyph[0].len() as u32 * big).min(width);
+            let y1 = px(top + GLYPH_H * big).min(height);
+            for y in y0..y1 {
+                let (v0, v1) = ((y - y0) as f32 / k, (y + 1 - y0) as f32 / k);
+                for x in x0..x1 {
+                    let (u0, u1) = ((x - x0) as f32 / k, (x + 1 - x0) as f32 / k);
+                    let mut cover = 0.0f32;
+                    for gy in (v0 as usize)..glyph.len().min(v1.ceil() as usize) {
+                        let tall = v1.min(gy as f32 + 1.0) - v0.max(gy as f32);
+                        for gx in (u0 as usize)..glyph[gy].len().min(u1.ceil() as usize) {
+                            if glyph[gy][gx] {
+                                cover += tall * (u1.min(gx as f32 + 1.0) - u0.max(gx as f32));
+                            }
+                        }
+                    }
+                    let cover = (cover / ((u1 - u0) * (v1 - v0))).clamp(0.0, 1.0);
+                    if cover > 0.0 {
+                        let at = (y * width + x) as usize;
+                        let under = pixels[at];
+                        pixels[at] = std::array::from_fn(|n| {
+                            (f32::from(under[n]) + (f32::from(colour[n]) - f32::from(under[n])) * cover).round() as u8
+                        });
+                    }
+                }
+            }
+        } else {
+            let cw = mivc_core::i18n::char_width(c) as u32 * big;
+            let (x0, y0) = (px(left), px(top));
+            let cell_w_px = px(cw * CELL_W).max(1);
+            let cell_h_px = px(GLYPH_H * big).max(1);
+            if let Some(mask) = font::rasterize_unicode(c, cell_w_px, cell_h_px, is_zh_tw) {
+                blend(pixels, width, &mask, (x0, y0, cell_w_px, cell_h_px), colour);
+            }
+        }
+    };
     for (column, top, big, text, colour) in texts {
-        let mut col = column;
-        for c in text.chars() {
+        let width_of = |c: char| mivc_core::i18n::char_width(c) as u32 * big;
+        // fa/ar: Arabic-script runs go to GDI as one cached string so joined letters touch; digit and Latin
+        // runs (live values) stay per-cell. Runs are laid right to left; per-cell is also the fallback.
+        if rtl && text.chars().any(arabic_letter) {
+            let right = look.margin + u32::from(panel.columns).saturating_sub(column) * CELL_W;
+            let (h_px, full, bits) = (px(GLYPH_H * big).max(1), px(right - look.margin), look.scale.to_bits());
+            let runs = rtl_runs(text);
+            let shaped: Option<Vec<Option<(Vec<u8>, u32)>>> = runs
+                .iter()
+                .map(|&(arabic, run)| match arabic {
+                    true => font::rasterize_rtl_span(run, full, h_px, bits).map(Some),
+                    false => Some(None),
+                })
+                .collect();
+            if let Some(shaped) = shaped {
+                let mut at = right;
+                for (&(_, run), mask) in runs.iter().zip(shaped) {
+                    let room = at.saturating_sub(look.margin);
+                    if let Some((mask, mw)) = mask {
+                        let units = (mw as f32 / look.scale).ceil() as u32;
+                        if units > room {
+                            if let Some((cut, cw)) = font::rasterize_rtl_span(run, px(room), h_px, bits) {
+                                blend(&mut pixels, width, &cut, (px(at).saturating_sub(cw), px(top), cw, h_px), colour);
+                            }
+                            break;
+                        }
+                        blend(&mut pixels, width, &mask, (px(at).saturating_sub(mw), px(top), mw, h_px), colour);
+                        at -= units;
+                        continue;
+                    }
+                    let cells = |s: &str| s.chars().map(width_of).sum::<u32>() * CELL_W;
+                    let fits = cells(run) <= room;
+                    let shown: String = if fits {
+                        run.to_owned()
+                    } else {
+                        let mut used = width_of('…') * CELL_W;
+                        let cut: String = run
+                            .chars()
+                            .take_while(|&c| {
+                                used += width_of(c) * CELL_W;
+                                used <= room
+                            })
+                            .collect();
+                        cut + "…"
+                    };
+                    let mut left = at - cells(&shown).min(room);
+                    for c in shown.chars() {
+                        draw_cell(&mut pixels, c, left, top, big, colour);
+                        left += width_of(c) * CELL_W;
+                    }
+                    if !fits {
+                        break;
+                    }
+                    at -= cells(&shown);
+                }
+                continue;
+            }
+        }
+        // RTL: cut in logical order so the sentence start survives, then shape and mirror the span.
+        let (shown, mut col): (std::borrow::Cow<'_, str>, u32) = if rtl {
+            let room = u32::from(panel.columns).saturating_sub(column);
+            let fit: String = if text.chars().map(width_of).sum::<u32>() <= room {
+                text.to_owned()
+            } else {
+                let mut used = width_of('…');
+                let cut: String = text.chars().take_while(|&c| { used += width_of(c); used <= room }).collect();
+                cut + "…"
+            };
+            let vis = mivc_core::i18n::visual(&fit).into_owned();
+            let w: u32 = vis.chars().map(width_of).sum();
+            (vis.into(), u32::from(panel.columns).saturating_sub(column + w))
+        } else {
+            (text.into(), column)
+        };
+        for c in shown.chars() {
             let cw = mivc_core::i18n::char_width(c) as u32 * big;
             if col + cw > u32::from(panel.columns) {
                 break;
             }
-            if c == ' ' {
-                col += cw;
-                continue;
-            }
-            if c.is_ascii() {
-                let glyph = font::glyph(c);
-                let left = look.margin + col * CELL_W + big;
-                // The picture's pixels for one of the glyph's.
-                let k = look.scale * big as f32;
-                let (x0, y0) = (px(left), px(top));
-                let x1 = px(left + glyph[0].len() as u32 * big).min(width);
-                let y1 = px(top + GLYPH_H * big).min(height);
-                for y in y0..y1 {
-                    let (v0, v1) = ((y - y0) as f32 / k, (y + 1 - y0) as f32 / k);
-                    for x in x0..x1 {
-                        let (u0, u1) = ((x - x0) as f32 / k, (x + 1 - x0) as f32 / k);
-                        let mut cover = 0.0f32;
-                        for gy in (v0 as usize)..glyph.len().min(v1.ceil() as usize) {
-                            let tall = v1.min(gy as f32 + 1.0) - v0.max(gy as f32);
-                            for gx in (u0 as usize)..glyph[gy].len().min(u1.ceil() as usize) {
-                                if glyph[gy][gx] {
-                                    cover += tall * (u1.min(gx as f32 + 1.0) - u0.max(gx as f32));
-                                }
-                            }
-                        }
-                        let cover = (cover / ((u1 - u0) * (v1 - v0))).clamp(0.0, 1.0);
-                        if cover > 0.0 {
-                            let at = (y * width + x) as usize;
-                            let under = pixels[at];
-                            pixels[at] = std::array::from_fn(|n| {
-                                (f32::from(under[n]) + (f32::from(colour[n]) - f32::from(under[n])) * cover).round() as u8
-                            });
-                        }
-                    }
-                }
-            } else {
-                let left = look.margin + col * CELL_W;
-                let (x0, y0) = (px(left), px(top));
-                let cell_w_px = px(cw * CELL_W).max(1);
-                let cell_h_px = px(GLYPH_H * big).max(1);
-                if let Some(mask) = font::rasterize_unicode(c, cell_w_px, cell_h_px, is_zh_tw) {
-                    let x1 = (x0 + cell_w_px).min(width);
-                    let y1 = (y0 + cell_h_px).min(height);
-                    for y in y0..y1 {
-                        let my = (y - y0) as usize;
-                        for x in x0..x1 {
-                            let mx = (x - x0) as usize;
-                            let alpha = mask[my * cell_w_px as usize + mx];
-                            if alpha > 0 {
-                                let cover = f32::from(alpha) / 255.0;
-                                let at = (y * width + x) as usize;
-                                let under = pixels[at];
-                                pixels[at] = std::array::from_fn(|n| {
-                                    (f32::from(under[n]) + (f32::from(colour[n]) - f32::from(under[n])) * cover).round()
-                                        as u8
-                                });
-                            }
-                        }
-                    }
-                }
-            }
+            draw_cell(&mut pixels, c, look.margin + col * CELL_W, top, big, colour);
             col += cw;
         }
     }
@@ -564,6 +624,51 @@ fn raster(panel: &Panel, look: Look) -> Picture {
         height,
         pixels,
         rgba: None,
+    }
+}
+
+/// Splits right-to-left text into logical runs: Arabic-script (`true`, shaped by GDI) and digits/Latin
+/// (`false`, drawn per cell). Spaces and punctuation stay in the run they follow.
+fn rtl_runs(text: &str) -> Vec<(bool, &str)> {
+    let mut runs = Vec::new();
+    let (mut start, mut kind) = (0, None);
+    for (i, c) in text.char_indices() {
+        let strong = if arabic_letter(c) { Some(true) } else { c.is_alphanumeric().then_some(false) };
+        match (kind, strong) {
+            (Some(k), Some(s)) if k != s => {
+                runs.push((k, &text[start..i]));
+                (start, kind) = (i, Some(s));
+            }
+            (None, Some(s)) => kind = Some(s),
+            _ => {}
+        }
+    }
+    if start < text.len() {
+        runs.push((kind.unwrap_or(true), &text[start..]));
+    }
+    runs
+}
+
+/// Arabic-script letters, without the Arabic-Indic and Persian digits.
+fn arabic_letter(c: char) -> bool {
+    matches!(c as u32, 0x0600..=0x065F | 0x066A..=0x06EF | 0x06FA..=0x06FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF)
+}
+
+/// Lays a `w` x `h` GDI coverage mask at (`x0`, `y0`) over the picture in `colour`, clipped to it.
+fn blend(pixels: &mut [[u8; 3]], width: u32, mask: &[u8], (x0, y0, w, h): (u32, u32, u32, u32), colour: [u8; 3]) {
+    let height = pixels.len() as u32 / width.max(1);
+    for y in y0..(y0 + h).min(height) {
+        for x in x0..(x0 + w).min(width) {
+            let alpha = mask[((y - y0) * w + (x - x0)) as usize];
+            if alpha > 0 {
+                let cover = f32::from(alpha) / 255.0;
+                let at = (y * width + x) as usize;
+                let under = pixels[at];
+                pixels[at] = std::array::from_fn(|n| {
+                    (f32::from(under[n]) + (f32::from(colour[n]) - f32::from(under[n])) * cover).round() as u8
+                });
+            }
+        }
     }
 }
 
@@ -1236,5 +1341,18 @@ mod tests {
         assert_eq!(super::unpack_rect(0), None);
         let packed = super::pack_rect(16, 16, 300, 226);
         assert_eq!(super::unpack_rect(packed), Some((16, 16, 300, 226)));
+    }
+}
+
+#[cfg(test)]
+mod rtl_run_tests {
+    use super::rtl_runs;
+
+    #[test]
+    fn live_numbers_split_from_shaped_words() {
+        assert_eq!(rtl_runs("زمان فریم: 16.7 ms"), vec![(true, "زمان فریم: "), (false, "16.7 ms")]);
+        assert_eq!(rtl_runs("۱۶ فریم"), vec![(false, "۱۶ "), (true, "فریم")]);
+        assert_eq!(rtl_runs("VRAM حافظه"), vec![(false, "VRAM "), (true, "حافظه")]);
+        assert_eq!(rtl_runs("فقط متن"), vec![(true, "فقط متن")]);
     }
 }

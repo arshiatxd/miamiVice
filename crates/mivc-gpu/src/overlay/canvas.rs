@@ -10,6 +10,7 @@ pub const TITLE_FACE: &str = "Bahnschrift SemiBold";
 pub const HEAD_FACE: &str = "Bahnschrift SemiBold Condensed";
 pub const BODY_FACE: &str = "Segoe UI";
 pub const CHINESE_FACE: &str = "Microsoft YaHei UI";
+pub const CHINESE_TC_FACE: &str = "Microsoft JhengHei UI";
 
 /// Exact dark Vice Violet palette tokens matching `launcher/src/theme.rs` (`Palette::dark()`).
 pub mod palette {
@@ -224,7 +225,13 @@ impl Canvas {
     }
 
     fn font(&mut self, (face, px, weight): Font) -> *mut c_void {
-        let face = if self.chinese { CHINESE_FACE } else { face };
+        // Bahnschrift has no CJK or Arabic glyphs; Segoe UI covers Persian/Arabic.
+        let face = match mivc_core::i18n::language() {
+            "zh-TW" if self.chinese => CHINESE_TC_FACE,
+            _ if self.chinese => CHINESE_FACE,
+            "fa" | "ar" => BODY_FACE,
+            _ => face,
+        };
         *self.fonts.entry((face, px, weight)).or_insert_with(|| {
             let name: Vec<u16> = face.encode_utf16().chain([0]).collect();
             // SAFETY: creates a private GDI font deleted in Drop.

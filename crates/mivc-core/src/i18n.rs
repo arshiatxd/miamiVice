@@ -201,6 +201,12 @@ pub fn display_width(text: &str) -> usize {
     text.chars().map(char_width).sum()
 }
 
+/// Text for a painter that draws one character at a time (the classic F10 grid): Persian and
+/// Arabic come back joined and in visual order. GDI string painters take the plain text.
+pub fn visual(text: &str) -> Cow<'_, str> {
+    if matches!(language(), "fa" | "ar") { mivc_text::shape_rtl(text) } else { Cow::Borrowed(text) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
