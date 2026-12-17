@@ -119,18 +119,17 @@ fn headless_session_log() -> Option<(std::process::Stdio, std::process::Stdio)> 
     Some((file.into(), err.into()))
 }
 
-/// Writes the Play button's launch env as sorted `KEY=VALUE` lines to `out`, or to stdout
-/// when no path follows `--dump-env`; it syncs no ini/xml and starts nothing.
-fn run_dump_env(out: Option<&str>) -> std::io::Result<()> {
+/// Writes the Play button's launch env as sorted `KEY=VALUE` lines, then `[settings.ini]` and the
+/// text a launch would sync there, to `out`; it saves no config, writes nothing to the game, starts nothing.
+fn run_dump_env(out: &str) -> std::io::Result<()> {
     let mut hw = HardwareInfo::detect(None);
-    let cfg = LauncherConfig::load_or_default(&hw);
+    let cfg = LauncherConfig::load_readonly(&hw);
     hw.refresh_drive(&cfg.game_exe);
     let env = build_launch_env(&cfg, &hw, None);
-    let text: String = env.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
-    match out {
-        Some(path) => std::fs::write(path, text),
-        None => std::io::Write::write_all(&mut std::io::stdout(), text.as_bytes()),
-    }
+    let mut text: String = env.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
+    text.push_str("\n[settings.ini]\n");
+    text.push_str(&cfg.engine_settings_ini_text());
+    std::fs::write(out, text)
 }
 
 // --- Entry Point ---
@@ -139,7 +138,7 @@ fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if let Some(i) = args.iter().position(|a| a == "--dump-env") {
         let out = args.get(i + 1).filter(|a| !a.starts_with("--"));
-        if run_dump_env(out.map(String::as_str)).is_err() {
+        if !out.is_some_and(|path| run_dump_env(path).is_ok()) {
             std::process::exit(1);
         }
         return Ok(());

@@ -511,13 +511,6 @@ pub fn build_launch_env(
     let _ = std::fs::create_dir_all(&tex_store);
     let _ = std::fs::create_dir_all(&cfg.data_root);
 
-    let toml_path = Path::new(&cfg.runtime_dir).join("miamivice.toml");
-    if toml_path.is_file() {
-        env.insert(
-            "MIVC_CONFIG".into(),
-            toml_path.to_string_lossy().into_owned(),
-        );
-    }
     env.insert(
         "MIVC_GAME_DIR".into(),
         game_dir.to_string_lossy().into_owned(),
@@ -537,18 +530,6 @@ pub fn build_launch_env(
     if let Some(dir) = ssd_pipelines_dir(cfg, hw, vendor) {
         let _ = std::fs::create_dir_all(&dir);
         env.insert("MIVC_PIPELINE_CACHE_DIR".into(), dir.to_string_lossy().into_owned());
-    }
-
-    env.insert(
-        "MIVC_MENU_FILE".into(),
-        cfg.menu_file_path().to_string_lossy().into_owned(),
-    );
-    if let Ok(self_exe) = std::env::current_exe() {
-        env.insert(
-            "MIVC_MENU_PLAY".into(),
-            self_exe.to_string_lossy().into_owned(),
-        );
-        env.insert("MIVC_MENU_ARGS".into(), "--launch".into());
     }
 
     let is_borderless = cfg.display_mode == DisplayMode::Borderless;
@@ -602,8 +583,19 @@ pub fn build_launch_env(
     env.insert("MIVC_DSTORAGE_STAGING_MB".into(), cfg.dstorage_staging_mb.to_string());
     if hw.is_16gb_or_less() {
         env.insert("MIVC_HOST_RAM_FLOOR_MB".into(), "768".into());
-        // Release unasked graphics PSOs on <=16 GB systems so pipeline workers never pause and stall UI/interiors.
-        env.insert("MIVC_KEEP_DRAWN_PIPELINES".into(), "0".into());
+    }
+    // Auto releases unasked PSOs on <=16 GB systems so pipeline workers never stall UI/interiors.
+    let keep = match cfg.keep_drawn_pipelines {
+        crate::config::TriState::On => Some("1"),
+        crate::config::TriState::Off => Some("0"),
+        crate::config::TriState::Auto => hw.is_16gb_or_less().then_some("0"),
+    };
+    if let Some(v) = keep {
+        env.insert("MIVC_KEEP_DRAWN_PIPELINES".into(), v.into());
+    }
+    if cfg.pipeline_ram_floor_mb > 0 {
+        env.insert("MIVC_PIPELINE_RAM_FLOOR_MB".into(), cfg.pipeline_ram_floor_mb.min(8192).to_string());
+    } else if hw.is_16gb_or_less() {
         env.insert("MIVC_PIPELINE_RAM_FLOOR_MB".into(), "1024".into());
     }
     let kept_mips = if cfg.kept_mips_mb > 0 {
@@ -748,13 +740,8 @@ pub fn build_launch_env(
     }
     env.insert(
         "MIVC_TEXTURE_DETAIL".into(),
-        match cfg.texture_max_dim {
-            0 => "full",
-            1024 => "2 levels down",
-            _ if hw.vram_mb <= 10_500 => "1 level down",
-            _ => "full",
-        }
-        .into(),
+        ["full", "1 level down", "2 levels down"][usize::from(crate::config::texture_detail_levels(cfg.texture_max_dim))]
+            .into(),
     );
 
     // CPU world draw/density scales and low-stutter engine threading toggles.
@@ -848,10 +835,6 @@ pub fn build_launch_env(
         cfg.ds_lightbar_brightness.min(100).to_string(),
     );
     env.insert("MIVC_DS_HAPTICS_USB".into(), if cfg.ds_haptics_usb { "1" } else { "0" }.into());
-    let lang = cfg.launcher_language.trim();
-    if !lang.is_empty() && !lang.eq_ignore_ascii_case("auto") {
-        env.insert("MIVC_LANGUAGE".into(), lang.to_owned());
-    }
 
     env.insert("MIVC_DYNAMIC_WEATHER".into(), dynamic_weather_value(&cfg.dynamic_weather).into());
     if crate::modcatalog::is_on(&cfg.runtime_dir, "scripthook") {
@@ -1369,6 +1352,35 @@ pub fn spawn_warm_psos_only(
 }
 
 /// Bundles latest runtime logs, launcher config, `settings.xml`, `crashes.log`, and hardware preflight summary into a `.zip`.
+/// The files a diagnostics zip carries that exist now, as (source, name in the zip): the launcher
+/// config, the game's settings.ini, menu_style.ini, settings.xml and crashes.log, and the 2 newest
+/// runtime session logs (`miamivice-<secs>.log`, written by Play and `--launch`).
+fn diagnostics_files(cfg: &LauncherConfig, logs: &Path) -> Vec<(PathBuf, String)> {
+    let ini = cfg.engine_settings_ini_path();
+    let mut files = vec![
+        (cfg.config_file_path(), "miamivice_launcher.json".to_owned()),
+        (ini.clone(), "settings.ini".to_owned()),
+        (ini.with_file_name("menu_style.ini"), "menu_style.ini".to_owned()),
+        (cfg.game_settings_xml_path(), "settings.xml".to_owned()),
+        (ini.with_file_name("crashes.log"), "crashes.log".to_owned()),
+    ];
+    let mut recent: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(logs)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("miamivice-") && n.ends_with(".log")))
+        .filter_map(|e| Some((e.metadata().ok().filter(|m| m.is_file())?.modified().ok()?, e.path())))
+        .collect();
+    recent.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, p) in recent.into_iter().take(2) {
+        if let Some(name) = p.file_name() {
+            files.push((p.clone(), name.to_string_lossy().into_owned()));
+        }
+    }
+    files.retain(|(p, _)| p.is_file());
+    files
+}
+
 pub fn spawn_export_diagnostics(
     cfg: LauncherConfig,
     hw: HardwareInfo,
@@ -1436,51 +1448,8 @@ pub fn spawn_export_diagnostics(
             );
             let _ = std::fs::write(stage_dir.join("system_info.txt"), sys_txt);
 
-            let cfg_json = cfg.config_file_path();
-            if cfg_json.is_file() {
-                let _ = std::fs::copy(&cfg_json, stage_dir.join("miamivice_launcher.json"));
-            }
-            let menu_cfg = cfg.menu_file_path();
-            if menu_cfg.is_file() {
-                let _ = std::fs::copy(&menu_cfg, stage_dir.join("miamivice-settings.txt"));
-            }
-
-            let settings_xml = Path::new(&cfg.data_root)
-                .join("7952987A")
-                .join("storage")
-                .join("settings.xml");
-            if settings_xml.is_file() {
-                let _ = std::fs::copy(&settings_xml, stage_dir.join("settings.xml"));
-            }
-            let crashes_log = Path::new(&cfg.data_root)
-                .join("7952987A")
-                .join("crashes.log");
-            if crashes_log.is_file() {
-                let _ = std::fs::copy(&crashes_log, stage_dir.join("crashes.log"));
-            }
-
-            if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-                let logs_dir = PathBuf::from(local).join("MiamiVice").join("logs");
-                if let Ok(entries) = std::fs::read_dir(&logs_dir) {
-                    let mut files: Vec<(SystemTime, PathBuf)> = entries
-                        .flatten()
-                        .filter_map(|e| {
-                            let p = e.path();
-                            if p.is_file() {
-                                let m = e.metadata().ok()?.modified().ok()?;
-                                Some((m, p))
-                            } else {
-                                None
-                            }
-                        })
-                        .collect();
-                    files.sort_by(|a, b| b.0.cmp(&a.0));
-                    for (_, p) in files.into_iter().take(2) {
-                        if let Some(name) = p.file_name() {
-                            let _ = std::fs::copy(&p, stage_dir.join(name));
-                        }
-                    }
-                }
+            for (src, name) in diagnostics_files(&cfg, &logs_dir()) {
+                let _ = std::fs::copy(&src, stage_dir.join(name));
             }
 
             let ui_logs = worker
@@ -1544,11 +1513,7 @@ pub fn spawn_export_diagnostics(
 }
 
 fn open_session_log_file() -> Option<(PathBuf, Arc<Mutex<std::fs::File>>)> {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Temp"))
-        .join("MiamiVice")
-        .join("logs");
+    let base = logs_dir();
     std::fs::create_dir_all(&base).ok()?;
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2790,6 +2755,12 @@ mod tests {
         let env_10g_16gb = build_launch_env(&cfg, &hw, Some(GpuVendor::Nvidia));
         assert_eq!(env_10g_16gb.get("MIVC_KEPT_MIPS_MB").map(String::as_str), Some("256"));
 
+        // 2048 streams one level down on every card, 16 GB ones included.
+        hw.vram_mb = 16_384;
+        let env_16g = build_launch_env(&cfg, &hw, Some(GpuVendor::Nvidia));
+        assert_eq!(env_16g.get("MIVC_TEXTURE_DETAIL").map(String::as_str), Some("1 level down"));
+        assert!(!env_16g.contains_key("MIVC_LANGUAGE") && !env_16g.contains_key("MIVC_MENU_FILE"));
+
         hw.vram_mb = 8_192;
         let env_8g = build_launch_env(&cfg, &hw, Some(GpuVendor::Nvidia));
         assert_eq!(env_8g.get("MIVC_KEPT_MIPS_MB").map(String::as_str), Some("192"));
@@ -2799,6 +2770,60 @@ mod tests {
         assert_eq!(env_6g.get("MIVC_KEPT_MIPS_MB").map(String::as_str), Some("128"));
         assert_eq!(env_6g.get("MIVC_PIPELINE_SMOOTH").map(String::as_str), Some("1"));
         assert_eq!(env_6g.get("MIVC_PIPELINE_WAIT_MS").map(String::as_str), Some("8"));
+    }
+
+    #[test]
+    fn diagnostics_collect_the_real_settings_files_and_the_newest_logs() {
+        let root = std::env::temp_dir().join(format!("mivc-diag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let data = root.join("7952987A");
+        let logs = root.join("logs");
+        std::fs::create_dir_all(data.join("storage").join("settings")).unwrap();
+        std::fs::create_dir_all(&logs).unwrap();
+        for f in ["settings.ini", "menu_style.ini", "crashes.log"] {
+            std::fs::write(data.join(f), "x").unwrap();
+        }
+        std::fs::write(data.join("storage").join("settings").join("settings.xml"), "x").unwrap();
+        std::fs::write(root.join("miamivice_launcher.json"), "{}").unwrap();
+        std::fs::write(logs.join("unrelated.log"), "x").unwrap();
+        for (i, n) in ["miamivice-1.log", "miamivice-2.log", "miamivice-3.log"].iter().enumerate() {
+            let p = logs.join(n);
+            std::fs::write(&p, "x").unwrap();
+            let t = UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 + i as u64);
+            std::fs::File::options().write(true).open(&p).unwrap().set_modified(t).unwrap();
+        }
+        let cfg = LauncherConfig {
+            data_root: root.to_string_lossy().into_owned(),
+            runtime_dir: root.to_string_lossy().into_owned(),
+            ..LauncherConfig::default()
+        };
+        let names: Vec<String> = diagnostics_files(&cfg, &logs).into_iter().map(|(_, n)| n).collect();
+        assert_eq!(
+            names,
+            ["miamivice_launcher.json", "settings.ini", "menu_style.ini", "settings.xml", "crashes.log", "miamivice-3.log", "miamivice-2.log"]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn keep_drawn_and_ram_floor_auto_match_v119_and_overrides_apply() {
+        use crate::config::TriState;
+        let env_of = |keep: TriState, floor: u32, ram: u64| {
+            let cfg = LauncherConfig { keep_drawn_pipelines: keep, pipeline_ram_floor_mb: floor, ..LauncherConfig::default() };
+            let hw = HardwareInfo { total_ram_mb: ram, vram_mb: 10_240, ..HardwareInfo::default() };
+            let env = build_launch_env(&cfg, &hw, Some(GpuVendor::Nvidia));
+            (
+                env.get("MIVC_KEEP_DRAWN_PIPELINES").cloned(),
+                env.get("MIVC_PIPELINE_RAM_FLOOR_MB").cloned(),
+            )
+        };
+        let s = |v: &str| Some(v.to_owned());
+        assert_eq!(env_of(TriState::Auto, 0, 16_384), (s("0"), s("1024")));
+        assert_eq!(env_of(TriState::Auto, 0, 32_768), (None, None));
+        assert_eq!(env_of(TriState::On, 0, 16_384), (s("1"), s("1024")));
+        assert_eq!(env_of(TriState::Off, 0, 32_768), (s("0"), None));
+        assert_eq!(env_of(TriState::Auto, 2048, 32_768), (None, s("2048")));
+        assert_eq!(env_of(TriState::Auto, 99_999, 16_384), (s("0"), s("8192")));
     }
 
     #[test]

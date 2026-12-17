@@ -717,9 +717,9 @@ impl MiamiViceApp {
         self.refresh_saves();
     }
 
-    /// Saves launcher JSON, miamivice.toml, F1/F2 seed, controls.ini, and game settings.xml.
+    /// Saves launcher JSON, controls.ini, and game settings.xml.
     fn save_with_feedback(&mut self) {
-        match self.cfg.save_all(&self.hw) {
+        match self.cfg.save_all() {
             Ok(()) => {
                 self.saved_cfg = self.cfg.clone();
                 self.saved_snapshot = dirty_snapshot(&self.cfg);

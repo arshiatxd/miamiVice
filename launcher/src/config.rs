@@ -360,16 +360,6 @@ impl UpscaleQuality {
         }
     }
 
-    /// Returns the Streamline/FSR preset identifier string.
-    pub fn dlss_arg(self) -> &'static str {
-        match self {
-            Self::Quality => "quality",
-            Self::Balanced => "balanced",
-            Self::Performance => "performance",
-            Self::DlaaNative => "dlaa",
-        }
-    }
-
     /// Returns the numeric internal resolution scale factor for the runtime.
     pub fn scale_arg(self) -> &'static str {
         match self {
@@ -2054,10 +2044,6 @@ impl LauncherConfig {
         Path::new(&self.runtime_dir).join("miamivice_launcher.json")
     }
 
-    pub fn menu_file_path(&self) -> PathBuf {
-        Path::new(&self.runtime_dir).join("miamivice-settings.txt")
-    }
-
     pub fn controls_ini_path(&self) -> PathBuf {
         Path::new(&self.runtime_dir).join("controls.ini")
     }
@@ -2068,12 +2054,21 @@ impl LauncherConfig {
     }
 
     pub fn load_or_default(hw: &HardwareInfo) -> Self {
+        Self::load_from(&Self::config_candidates(), hw, true)
+    }
+
+    /// The saved config with its migrations applied in memory only: nothing is written back.
+    pub fn load_readonly(hw: &HardwareInfo) -> Self {
+        Self::load_from(&Self::config_candidates(), hw, false)
+    }
+
+    fn config_candidates() -> [PathBuf; 2] {
+        [Self::default().config_file_path(), PathBuf::from("miamivice_launcher.json")]
+    }
+
+    fn load_from(candidates: &[PathBuf], hw: &HardwareInfo, save_migrated: bool) -> Self {
         let mut cfg = Self::default();
         let mut loaded_from_disk = false;
-        let candidates = [
-            cfg.config_file_path(),
-            PathBuf::from("miamivice_launcher.json"),
-        ];
         for path in candidates {
             if let Ok(text) = std::fs::read_to_string(&path)
                 && let Ok(parsed) = serde_json::from_str::<Self>(&text)
@@ -2108,8 +2103,7 @@ impl LauncherConfig {
             cfg.ray_tracing = false;
         }
         cfg.auto_assign_ssd_paths(hw);
-        cfg.import_ingame_menu_overrides();
-        if migrated {
+        if migrated && save_migrated {
             let _ = cfg.save_json_only();
         }
         cfg
@@ -2162,138 +2156,13 @@ impl LauncherConfig {
         changed
     }
 
-    pub fn import_ingame_menu_overrides(&mut self) {
-        let primary = self.menu_file_path();
-        let legacy = Path::new(&self.runtime_dir).join("victory-settings.txt");
-        let Ok(text) = std::fs::read_to_string(&primary).or_else(|_| std::fs::read_to_string(&legacy)) else {
-            return;
-        };
-        for line in text.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let Some((k, v)) = line.split_once('=') else {
-                continue;
-            };
-            let k = k.trim();
-            let v = v.trim();
-            match k {
-                "MIAMIVICE_MENU_DLSS" | "VICTORY_MENU_DLSS" => match v {
-                    "quality" => self.upscale_quality = UpscaleQuality::Quality,
-                    "balanced" => self.upscale_quality = UpscaleQuality::Balanced,
-                    "performance" => self.upscale_quality = UpscaleQuality::Performance,
-                    "dlaa" => self.upscale_quality = UpscaleQuality::DlaaNative,
-                    "off" => self.upscaler = UpscalerChoice::Native,
-                    _ => {}
-                },
-                "MIAMIVICE_MENU_FRAMEGEN" | "VICTORY_MENU_FRAMEGEN" => match v {
-                    "0" => self.frame_gen = FrameGenChoice::Off,
-                    "2" | "3" | "4" | "8" => {
-                        if self.frame_gen == FrameGenChoice::Off {
-                            self.frame_gen = FrameGenChoice::Auto;
-                        }
-                        if let Ok(m) = v.parse::<u32>() {
-                            self.frame_gen_multiplier = m;
-                        }
-                    }
-                    _ => {}
-                },
-                "MIAMIVICE_MENU_FG_TYPE" | "VICTORY_MENU_FG_TYPE" => match v {
-                    "dlss" => self.frame_gen = FrameGenChoice::DlssFg,
-                    "fsr" => self.frame_gen = FrameGenChoice::Fsr3,
-                    "mvfg" => self.frame_gen = FrameGenChoice::Mvfg,
-                    "xess" => self.frame_gen = FrameGenChoice::XessFg,
-                    _ => {}
-                },
-                "MIAMIVICE_MENU_FPS" | "VICTORY_MENU_FPS" => {
-                    if let Ok(n) = v.parse::<u32>() {
-                        self.frame_lock = if n >= 999 {
-                            FRAME_LOCK_UNLIMITED
-                        } else {
-                            n.min(FRAME_LOCK_MAX_CAP)
-                        };
-                    }
-                }
-                "MIAMIVICE_FULLSCREEN" | "VICTORY_FULLSCREEN" => {
-                    self.display_mode = if v == "1" {
-                        DisplayMode::Borderless
-                    } else {
-                        DisplayMode::Windowed
-                    };
-                }
-                _ => {}
-            }
-        }
-    }
-
-    pub fn save_all(&self, hw: &HardwareInfo) -> Result<(), String> {
+    pub fn save_all(&self) -> Result<(), String> {
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         std::fs::write(self.config_file_path(), &json).map_err(|e| e.to_string())?;
 
-        let cache_dir = self.effective_cache_dir(hw);
-        let toml_text = format!(
-            "[paths]\ngame_dir = '{}'\ncache_dir = '{}'\ndata_dir = '{}'\ntest_titles = []\n",
-            escape_toml_single(
-                Path::new(&self.game_exe)
-                    .parent()
-                    .unwrap_or(Path::new(&self.game_exe))
-                    .to_string_lossy()
-                    .as_ref()
-            ),
-            escape_toml_single(&cache_dir.to_string_lossy()),
-            escape_toml_single(&self.data_root),
-        );
-        let _ = std::fs::write(Path::new(&self.runtime_dir).join("miamivice.toml"), toml_text);
-
-        self.write_ingame_menu_seed(hw);
         let _ = self.write_controls_ini();
         self.sync_game_xml();
         Ok(())
-    }
-
-    fn write_ingame_menu_seed(&self, hw: &HardwareInfo) {
-        let (sl_ok, fsr_ok) = self.sdk_presence();
-        let fg = self.resolve_frame_gen(hw, sl_ok, fsr_ok);
-        let fg_val = if fg.active {
-            fg.effective_mult.to_string()
-        } else {
-            "0".into()
-        };
-        let fg_type = match self.frame_gen {
-            FrameGenChoice::DlssFg => "dlss",
-            FrameGenChoice::Fsr3 => "fsr",
-            FrameGenChoice::Mvfg => "mvfg",
-            FrameGenChoice::XessFg => "xess",
-            _ => fg.engine_arg,
-        };
-        let fps_val = if self.frame_lock > FRAME_LOCK_MAX_CAP {
-            "1000".to_owned()
-        } else if self.frame_lock == FRAME_LOCK_VSYNC {
-            "60".to_owned()
-        } else {
-            self.frame_lock.to_string()
-        };
-        let fs_val = if self.display_mode == DisplayMode::Borderless {
-            "1"
-        } else {
-            ""
-        };
-        let dlss_val = if self.upscaler == UpscalerChoice::Native {
-            "off"
-        } else {
-            self.upscale_quality.dlss_arg()
-        };
-        let pkg_ver = env!("CARGO_PKG_VERSION");
-        let seed = format!(
-            "# Synced between MiamiVice v{pkg_ver} Launcher and the in-game F1 menu.\r\n\
-             MIAMIVICE_MENU_DLSS={dlss_val}\r\n\
-             MIAMIVICE_MENU_FRAMEGEN={fg_val}\r\n\
-             MIAMIVICE_MENU_FG_TYPE={fg_type}\r\n\
-             MIAMIVICE_MENU_FPS={fps_val}\r\n\
-             MIAMIVICE_FULLSCREEN={fs_val}\r\n"
-        );
-        let _ = std::fs::write(self.menu_file_path(), seed);
     }
 
     /// Writes multi-context controls (`controls.ini`) including tap/hold and controller overrides.
@@ -2544,12 +2413,13 @@ impl LauncherConfig {
         p
     }
 
+    /// The game's own `storage/settings/settings.xml` (the title's graphics options).
+    pub fn game_settings_xml_path(&self) -> PathBuf {
+        Path::new(&self.data_root).join("7952987A").join("storage").join("settings").join("settings.xml")
+    }
+
     pub fn sync_game_xml(&self) {
-        let xml_path = Path::new(&self.data_root)
-            .join("7952987A")
-            .join("storage")
-            .join("settings")
-            .join("settings.xml");
+        let xml_path = self.game_settings_xml_path();
         let Ok(mut xml) = std::fs::read_to_string(&xml_path) else {
             return;
         };
@@ -2617,11 +2487,21 @@ impl LauncherConfig {
 
     /// Syncs quality, RT, and CPU draw sliders into `7952987A/settings.ini` while keeping user keys.
     pub fn sync_engine_settings_ini(&self) {
-        let dir = Path::new(&self.data_root).join("7952987A");
-        if std::fs::create_dir_all(&dir).is_err() {
+        let ini_path = self.engine_settings_ini_path();
+        if ini_path.parent().is_some_and(|d| std::fs::create_dir_all(d).is_err()) {
             return;
         }
-        let ini_path = dir.join("settings.ini");
+        let _ = std::fs::write(ini_path, self.engine_settings_ini_text());
+    }
+
+    /// The game's `settings.ini` the runtime reads (beside its storage folder); `menu_style.ini` sits beside it.
+    pub fn engine_settings_ini_path(&self) -> PathBuf {
+        Path::new(&self.data_root).join("7952987A").join("settings.ini")
+    }
+
+    /// The `7952987A/settings.ini` text a sync would write, built in memory from the file on disk.
+    pub fn engine_settings_ini_text(&self) -> String {
+        let ini_path = self.engine_settings_ini_path();
         let existing = std::fs::read_to_string(&ini_path).unwrap_or_default();
         let line_ending = if existing.contains("\r\n") { "\r\n" } else { "\n" };
         let had_bom = existing.starts_with('\u{FEFF}');
@@ -2702,6 +2582,10 @@ impl LauncherConfig {
         let warp_on = self.reflex_frame_warp == TriState::On;
         upsert_ini_key(&mut lines, "picture", "frame_warp", if warp_on { "on" } else { "off" });
         upsert_ini_key(&mut lines, "picture", "frame_warp_reach", frame_warp_reach_text(self.frame_warp_reach));
+        // The launcher's language drives the in-game menu at the next launch; `auto` leaves the OS choice.
+        let lang = self.launcher_language.trim();
+        let auto = lang.is_empty() || lang.eq_ignore_ascii_case("auto");
+        upsert_ini_key(&mut lines, "picture", "language", if auto { "default" } else { lang });
 
         let rt_qual = if self.ray_tracing { "default" } else { "low" };
         let rt_sw = if self.ray_tracing { "on" } else { "off" };
@@ -2798,7 +2682,7 @@ impl LauncherConfig {
         }
         out.push_str(&lines.join(line_ending));
         out.push_str(line_ending);
-        let _ = std::fs::write(&ini_path, out);
+        out
     }
 }
 
@@ -3309,10 +3193,6 @@ fn replace_nested_xml_dims(xml: &str, parent: &str, w: u32, h: u32) -> String {
     out.push_str(&block);
     out.push_str(&xml[end..]);
     out
-}
-
-fn escape_toml_single(s: &str) -> String {
-    s.replace('\'', "''")
 }
 
 fn replace_xml_val(xml: &str, tag: &str, new_val: &str) -> String {
@@ -4436,7 +4316,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("mivc-reach-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let ini_path = root.join("7952987A").join("settings.ini");
-        let cases = [(0u32, "1.9"), (10, "1.0"), (15, "1.5"), (19, "1.9"), (25, "2.5"), (30, "3.0"), (40, "4.0")];
+        let cases = [(0u32, "1.9"), (10, "1.0"), (15, "1.5"), (19, "1.9"), (20, "1.9"), (7, "1.0"), (25, "2.5"), (30, "3.0"), (40, "4.0")];
         for (tenths, text) in cases {
             let cfg = LauncherConfig {
                 data_root: root.to_string_lossy().into_owned(),
@@ -4444,6 +4324,7 @@ mod tests {
                 frame_warp_reach: tenths,
                 ..LauncherConfig::default()
             };
+            assert!(cfg.engine_settings_ini_text().contains(&format!("frame_warp_reach = {text}")), "{tenths}");
             cfg.sync_engine_settings_ini();
             let ini = std::fs::read_to_string(&ini_path).unwrap();
             assert!(ini.contains(&format!("frame_warp_reach = {text}")), "{tenths}: {ini}");
@@ -4470,6 +4351,100 @@ mod tests {
         assert_eq!(load(r#"{"config_revision": 5, "frame_warp_reach": 20}"#), 19);
         assert_eq!(load(r#"{"config_revision": 5, "frame_warp_reach": 7}"#), 10);
         assert_eq!(load(r#"{"config_revision": 5}"#), 0);
+    }
+
+    #[test]
+    fn frame_warp_reach_texts_are_the_runtime_choices() {
+        let src = include_str!("../../crates/mivc-game/src/settings.rs");
+        let block = &src[src.find("key: \"frame_warp_reach\"").expect("runtime frame_warp_reach setting")..];
+        let line = block.lines().find(|l| l.trim_start().starts_with("choices:")).unwrap();
+        let runtime: Vec<&str> = line.split("c(\"").skip(1).filter_map(|s| s.split('"').next()).collect();
+        let ours: Vec<&str> = FRAME_WARP_REACH_TENTHS.iter().map(|t| frame_warp_reach_text(*t)).collect();
+        assert_eq!(ours, runtime);
+        for (text, deg) in runtime.iter().zip(FRAME_WARP_REACH_TENTHS) {
+            assert_eq!(text.parse::<f32>().unwrap(), deg as f32 / 10.0, "{text}");
+        }
+    }
+
+    #[test]
+    fn launcher_language_goes_to_the_runtime_language_key() {
+        let src = include_str!("../../crates/mivc-game/src/settings.rs");
+        let block = &src[src.find("key: \"language\"").expect("runtime language setting")..];
+        let end = block.find("],").expect("mivc-game settings.rs language `choices: &[...],` block changed shape; update this test");
+        let runtime: Vec<&str> = block[..end].split("c(\"").skip(1).filter_map(|s| s.split('"').next()).collect();
+        let root = std::env::temp_dir().join(format!("mivc-lang-test-{}", std::process::id()));
+        for tag in crate::i18n::LANGUAGES.iter().map(|(t, _)| *t).filter(|t| *t != "auto") {
+            assert!(runtime.contains(&tag), "runtime has no {tag}");
+            let cfg = LauncherConfig { data_root: root.to_string_lossy().into_owned(), launcher_language: tag.into(), ..LauncherConfig::default() };
+            assert!(cfg.engine_settings_ini_text().contains(&format!("language = {tag}")), "{tag}");
+        }
+        let cfg = LauncherConfig { data_root: root.to_string_lossy().into_owned(), launcher_language: "auto".into(), ..LauncherConfig::default() };
+        assert!(cfg.engine_settings_ini_text().contains("language = default"));
+    }
+
+    #[test]
+    fn language_key_follows_the_last_launcher_choice_across_syncs() {
+        let root = std::env::temp_dir().join(format!("mivc-lang-sync-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let ini_path = root.join("7952987A").join("settings.ini");
+        for (lang, want) in [("fa", "fa"), ("auto", "default"), ("en", "en")] {
+            let cfg = LauncherConfig { data_root: root.to_string_lossy().into_owned(), launcher_language: lang.into(), ..LauncherConfig::default() };
+            cfg.sync_engine_settings_ini();
+            let ini = std::fs::read_to_string(&ini_path).unwrap();
+            let lines: Vec<&str> = ini.lines().filter(|l| l.trim_start().starts_with("language =")).collect();
+            assert_eq!(lines, [format!("language = {want}").as_str()], "{lang}: {ini}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn config_load_ignores_the_old_menu_text_files() {
+        let dir = std::env::temp_dir().join(format!("mivc-menu-txt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let txt = dir.join("miamivice-settings.txt");
+        std::fs::write(&txt, "MIAMIVICE_MENU_FPS=37\r\nMIAMIVICE_FULLSCREEN=1\r\n").unwrap();
+        let path = dir.join("miamivice_launcher.json");
+        let json = format!(
+            r#"{{"config_revision": {CURRENT_CONFIG_REVISION}, "frame_lock": 60, "runtime_dir": {:?}}}"#,
+            dir.to_string_lossy()
+        );
+        std::fs::write(&path, json).unwrap();
+        let cfg = LauncherConfig::load_from(&[path], &HardwareInfo::default(), false);
+        assert_eq!(cfg.frame_lock, 60);
+        assert_eq!(std::fs::read_to_string(&txt).unwrap(), "MIAMIVICE_MENU_FPS=37\r\nMIAMIVICE_FULLSCREEN=1\r\n");
+        assert!(!dir.join("victory-settings.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn engine_settings_ini_text_writes_nothing() {
+        let root = std::env::temp_dir().join(format!("mivc-ini-text-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cfg = LauncherConfig { data_root: root.to_string_lossy().into_owned(), ..LauncherConfig::default() };
+        assert!(cfg.engine_settings_ini_text().contains("[picture]"));
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn readonly_load_migrates_in_memory_and_leaves_the_file_alone() {
+        let dir = std::env::temp_dir().join(format!("mivc-readonly-load-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("miamivice_launcher.json");
+        let json = format!(
+            r#"{{"config_revision": 5, "texture_max_dim": 2048, "runtime_dir": {:?}}}"#,
+            dir.to_string_lossy()
+        );
+        std::fs::write(&path, &json).unwrap();
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let hw = HardwareInfo { vram_mb: 16_384, ..HardwareInfo::default() };
+        let cfg = LauncherConfig::load_from(&[path.clone()], &hw, false);
+        assert_eq!(cfg.config_revision, CURRENT_CONFIG_REVISION);
+        assert_eq!(cfg.texture_max_dim, 0);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), json);
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), mtime);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
