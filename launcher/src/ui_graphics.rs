@@ -700,6 +700,24 @@ fn draw_upscaling_tab(
                     .color(yellow),
             );
         }
+        // A multiplier past the screen's refresh is kept as asked; the note says what is shown.
+        let hz = crate::gpu::normalize_refresh_hz(hw.refresh_hz);
+        let title_fps = if (1..=crate::config::FRAME_LOCK_MAX_CAP).contains(&cfg.frame_lock) {
+            cfg.frame_lock.clamp(crate::config::FG_MIN_TITLE_FPS, hz)
+        } else {
+            crate::config::FG_MIN_TITLE_FPS
+        };
+        let mult = fg_resolved.effective_mult;
+        if title_fps * mult > hz {
+            ui.label(
+                RichText::new(format!(
+                    "{mult}x exceeds this screen's {hz} Hz: {}x shown per game frame at {title_fps} FPS, no visible gain.",
+                    (hz / title_fps).max(1)
+                ))
+                .size(11.0)
+                .color(pal.text_muted),
+            );
+        }
     }
 
     if let Some(ref warn_msg) = fg_resolved.conflict_warning {
@@ -1291,9 +1309,10 @@ fn draw_cpu_textures_tab(
     advanced_dropdown(ui, pal, cfg, focus_key, "world");
 
     console_section_label(ui, pal, "Textures & Sampling");
-    let tex_dims = [(0u32, "Native"), (4096, "Ultra 4K"), (2048, "High 2K"), (1024, "Med 1K")];
-    let tex_labels = ["Native", "Ultra 4K", "High 2K", "Med 1K"];
-    let mut t_idx = tex_dims.iter().position(|(d, _)| *d == cfg.texture_max_dim).unwrap_or(0);
+    // The runtime's three streaming levels (`config::texture_detail_levels`).
+    let tex_dims = [(0u32, "Full"), (2048, "1 Level Down"), (1024, "2 Levels Down")];
+    let tex_labels = tex_dims.map(|(_, l)| l);
+    let mut t_idx = usize::from(crate::config::texture_detail_levels(cfg.texture_max_dim));
     let (tex_chg, f_tex, tex_rev) = console_segmented_row(
         ui,
         pal,

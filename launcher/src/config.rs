@@ -10,7 +10,7 @@ use crate::gpu::{CpuTier, GpuTier, GpuVendor, HardwareInfo, StorageKind, VramTie
 pub const FRAME_LOCK_VSYNC: u32 = 0;
 pub const FRAME_LOCK_MAX_CAP: u32 = 240;
 pub const FRAME_LOCK_UNLIMITED: u32 = 241;
-pub const CURRENT_CONFIG_REVISION: u32 = 5;
+pub const CURRENT_CONFIG_REVISION: u32 = 6;
 
 fn default_pipeline_smooth() -> String {
     "auto".into()
@@ -47,6 +47,16 @@ fn default_frame_warp_reach() -> u32 {
 
 /// Frame Warp reach choices the runtime accepts, in tenths of a degree (0 = Auto, 1.9).
 pub const FRAME_WARP_REACH_TENTHS: [u32; 6] = [10, 15, 19, 25, 30, 40];
+
+/// Levels below the title's texture choice the runtime streams (`MIVC_TEXTURE_DETAIL`): 0, 1 or 2.
+/// The choice holds on every card; 4096 from older configs reads as one level down.
+pub fn texture_detail_levels(texture_max_dim: u32) -> u8 {
+    match texture_max_dim {
+        0 => 0,
+        1024 => 2,
+        _ => 1,
+    }
+}
 
 /// Snaps `tenths` to the nearest of [`FRAME_WARP_REACH_TENTHS`] (0 stays Auto).
 pub fn snap_frame_warp_reach(tenths: u32) -> u32 {
@@ -2089,7 +2099,11 @@ impl LauncherConfig {
                 break;
             }
         }
-        let mut migrated = loaded_from_disk && cfg.apply_migrations();
+        let mut migrated = false;
+        if loaded_from_disk {
+            migrated = cfg.migrate_texture_detail(hw.vram_mb);
+            migrated |= cfg.apply_migrations();
+        }
         if is_stale_dev_game_path(&cfg.game_exe) {
             cfg.game_exe.clear();
             if loaded_from_disk {
@@ -2149,6 +2163,18 @@ impl LauncherConfig {
             self.config_revision = CURRENT_CONFIG_REVISION;
             changed = true;
         }
+        changed
+    }
+
+    /// Before revision 6, 2048 and 4096 streamed full on >10.5 GB cards and one level down otherwise.
+    /// Runs before `apply_migrations` so a stored choice keeps the level it streamed.
+    pub fn migrate_texture_detail(&mut self, vram_mb: u64) -> bool {
+        if self.config_revision >= 6 || !matches!(self.texture_max_dim, 2048 | 4096) {
+            return false;
+        }
+        let old = if vram_mb > 10_500 { 0 } else { 2048 };
+        let changed = old != self.texture_max_dim;
+        self.texture_max_dim = old;
         changed
     }
 
@@ -4457,14 +4483,42 @@ mod tests {
         for (old, new) in [(0u32, 0u32), (1, 10), (2, 19), (3, 30), (4, 40), (7, 40)] {
             assert_eq!(load(&format!(r#"{{"config_revision": 4, "frame_warp_reach": {old}}}"#)), new, "rev 4: {old}");
         }
-        // Revision 5 keeps listed tenths across loads and snaps off-list ones to the nearest choice.
+        // Revision 5 on keeps listed tenths across loads and snaps off-list ones to the nearest choice.
         for t in FRAME_WARP_REACH_TENTHS {
-            let mut c: LauncherConfig = serde_json::from_str(&format!(r#"{{"config_revision": 5, "frame_warp_reach": {t}}}"#)).unwrap();
+            let mut c: LauncherConfig =
+                serde_json::from_str(&format!(r#"{{"config_revision": {CURRENT_CONFIG_REVISION}, "frame_warp_reach": {t}}}"#)).unwrap();
             assert!(!c.apply_migrations() && !c.apply_migrations(), "{t}");
             assert_eq!(c.frame_warp_reach, t);
         }
         assert_eq!(load(r#"{"config_revision": 5, "frame_warp_reach": 20}"#), 19);
         assert_eq!(load(r#"{"config_revision": 5, "frame_warp_reach": 7}"#), 10);
         assert_eq!(load(r#"{"config_revision": 5}"#), 0);
+    }
+
+    #[test]
+    fn texture_choice_keeps_its_streaming_level_on_upgrade() {
+        // Revision 5 streamed 2048/4096 full on >10.5 GB cards and one level down otherwise.
+        let load = |dim: u32, vram: u64| {
+            let mut c: LauncherConfig =
+                serde_json::from_str(&format!(r#"{{"config_revision": 5, "texture_max_dim": {dim}}}"#)).unwrap();
+            c.migrate_texture_detail(vram);
+            c.apply_migrations();
+            (c.texture_max_dim, c.config_revision)
+        };
+        for (dim, vram, want) in [
+            (4096u32, 16_376u64, 0u32),
+            (4096, 10_051, 2048),
+            (2048, 16_376, 0),
+            (2048, 10_051, 2048),
+            (0, 10_051, 0),
+            (1024, 16_376, 1024),
+        ] {
+            assert_eq!(load(dim, vram), (want, CURRENT_CONFIG_REVISION), "{dim} @ {vram}");
+        }
+        // From revision 6 the stored choice is kept on every card.
+        let mut c: LauncherConfig =
+            serde_json::from_str(&format!(r#"{{"config_revision": {CURRENT_CONFIG_REVISION}, "texture_max_dim": 2048}}"#)).unwrap();
+        assert!(!c.migrate_texture_detail(16_376) && !c.apply_migrations());
+        assert_eq!(c.texture_max_dim, 2048);
     }
 }

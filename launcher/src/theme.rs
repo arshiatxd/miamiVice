@@ -1303,9 +1303,11 @@ fn budget_color(ratio: f32) -> Color32 {
 
 /// Renders the RDR2/GTA V style Video Memory, CPU Load, and GPU Load budget meter card.
 pub fn console_budget_pane(ui: &mut Ui, pal: &Palette, cfg: &LauncherConfig, hw: &HardwareInfo) {
-    let (vram_used, vram_total, cpu_load, gpu_load, vram_col) = estimate_system_budgets(cfg, hw);
+    let e = crate::gpu::estimate_resources(cfg, hw);
+    let (vram_used, vram_total, cpu_load, gpu_load) = (e.vram_mb, e.vram_total_mb, e.cpu_load, e.gpu_load);
+    let vram_col = budget_color(e.vram_ratio());
     let vram_frac = (vram_used as f32 / vram_total.max(1) as f32).clamp(0.02, 1.0);
-    let ram_frac = crate::gpu::estimate_resources(cfg, hw).ram_load_ratio().clamp(0.02, 1.0);
+    let ram_frac = e.ram_load_ratio().clamp(0.02, 1.0);
     let ram_col = budget_color(ram_frac);
     let pane_w = ui.available_width().max(180.0);
 

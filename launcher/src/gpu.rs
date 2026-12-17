@@ -1487,7 +1487,7 @@ pub fn kept_mips_cap_mb(cfg: &crate::config::LauncherConfig, hw: &HardwareInfo) 
 }
 
 /// Predicts the game's footprint from the settings, per component.
-/// Constants are fit to measured runs (F:/ggs/capt/v119_bench, F:/ggs/capt/v120_bench/autoopt).
+/// Constants are fit to the v1.1.9 bench run (F:/ggs/capt/v119_bench); preset runs refit them.
 pub fn estimate_resources(cfg: &crate::config::LauncherConfig, hw: &HardwareInfo) -> ResourceEstimate {
     use crate::config::{FrameGenChoice, TriState, UpscaleQuality, UpscalerChoice};
     let series_x = cfg.effective_console_series_x();
@@ -1511,11 +1511,10 @@ pub fn estimate_resources(cfg: &crate::config::LauncherConfig, hw: &HardwareInfo
     let q = |v: u8, t: [f32; 4]| t[usize::from(v.min(3))];
 
     // Textures: what the detail level asks for, held to the streamed pool.
-    let tex_demand = match cfg.texture_max_dim {
-        1024 => 1_700.0,
+    let tex_demand = match crate::config::texture_detail_levels(cfg.texture_max_dim) {
         0 => 5_600.0,
-        _ if hw.vram_mb <= 10_500 => 3_400.0,
-        _ => 5_600.0,
+        1 => 3_400.0,
+        _ => 1_700.0,
     } * (0.45 + 0.55 * cfg.lod_scale.clamp(0.3, 1.5));
     let pool = stream_pool_mb(cfg.stream_budget_mb, hw.vram_mb, series_x) as f32;
     let world = cfg.lod_scale * 220.0
@@ -1699,6 +1698,20 @@ mod tests {
         ];
         for (name, f) in more_vram {
             assert!(with_cfg(f).vram_mb > e0.vram_mb, "{name}");
+        }
+        // Texture choices move the estimate exactly as far as they change what the runtime streams.
+        for vram in [10_051u64, 16_376] {
+            let h = HardwareInfo { vram_mb: vram, ..hw.clone() };
+            let tex = |dim: u32| {
+                let mut c = base.clone();
+                c.texture_max_dim = dim;
+                (crate::config::texture_detail_levels(dim), estimate_resources(&c, &h).vram_mb)
+            };
+            let mut seen: Vec<(u8, u64)> = [1024u32, 2048, 4096, 0].into_iter().map(tex).collect();
+            seen.sort();
+            for w in seen.windows(2) {
+                assert!(if w[0].0 == w[1].0 { w[0].1 == w[1].1 } else { w[0].1 > w[1].1 }, "{vram}: {seen:?}");
+            }
         }
         assert!(with_cfg(&|c: &mut LauncherConfig| c.postfx_depth_of_field = TriState::Off).vram_mb < e0.vram_mb);
         assert!(with_cfg(&|c: &mut LauncherConfig| c.stream_budget_mb = 1_600).vram_mb < e0.vram_mb);

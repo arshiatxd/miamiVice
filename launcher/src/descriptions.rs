@@ -436,19 +436,17 @@ pub fn describe_setting(
             preview_kind: "none",
         },
         "texture_max_dim" => SettingDoc {
-            title: "Texture Detail Cap".into(),
-            summary: "The largest texture size kept on the graphics card, so textures fit in its memory.".into(),
-            value_name: match cfg.texture_max_dim {
-                0 => "Native (Full)",
-                4096 => "Ultra (4096 px)",
-                2048 => "High (2048 px)",
-                _ => "Medium (1024 px)",
+            title: "Texture Detail".into(),
+            summary: "How many mip levels below the title's own textures the graphics card streams, so they fit in its memory.".into(),
+            value_name: match crate::config::texture_detail_levels(cfg.texture_max_dim) {
+                0 => "Full",
+                1 => "1 Level Down",
+                _ => "2 Levels Down",
             }.into(),
-            value_detail: match cfg.texture_max_dim {
-                0 => "Loads full uncompressed console mip chains — best on 12 GB+ VRAM GPUs.".into(),
-                4096 => "4K surface cap preventing occasional outlier VRAM spikes.".into(),
-                2048 => "High 2K cap ideal for 8-10 GB GPUs, preserving sharpness with safe VRAM headroom.".into(),
-                _ => "1K cap eliminating VRAM thrashing on entry GPUs or 8 GB configurations.".into(),
+            value_detail: match crate::config::texture_detail_levels(cfg.texture_max_dim) {
+                0 => "Streams the full mip chains — best on 12 GB+ VRAM GPUs.".into(),
+                1 => "Drops the top mip level — sharp with safe VRAM headroom on 8-10 GB GPUs.".into(),
+                _ => "Drops the top two mip levels — avoids VRAM thrashing on 8 GB or smaller GPUs.".into(),
             },
             warning: None,
             preview_kind: "none",
