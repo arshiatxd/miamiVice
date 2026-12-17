@@ -848,8 +848,6 @@ pub struct LauncherConfig {
     #[serde(default)]
     pub postfx_heat_haze: TriState,
     pub cpu_draw_boost: bool,
-    pub population_density: f32,
-    pub vehicle_density: f32,
     pub lod_scale: f32,
     pub draw_scale: f32,
     pub crowd_density: f32,
@@ -1114,8 +1112,6 @@ impl Default for LauncherConfig {
             postfx_dark_edges: TriState::Auto,
             postfx_heat_haze: TriState::Auto,
             cpu_draw_boost: false,
-            population_density: 1.0,
-            vehicle_density: 1.0,
             lod_scale: 1.0,
             draw_scale: 1.0,
             crowd_density: 1.0,
@@ -1595,8 +1591,6 @@ impl LauncherConfig {
                 self.draw_scale = 0.55;
                 self.crowd_density = 0.30;
                 self.traffic_density = 0.30;
-                self.population_density = 0.35;
-                self.vehicle_density = 0.35;
                 self.lod_scale = 0.50;
                 self.grass_lod = 0.25;
                 self.small_cull_threshold = 3.0;
@@ -1608,8 +1602,6 @@ impl LauncherConfig {
                 self.draw_scale = if slow_drive { 0.40 } else { 0.60 };
                 self.crowd_density = if slow_drive { 0.30 } else { 0.45 };
                 self.traffic_density = if slow_drive { 0.30 } else { 0.45 };
-                self.population_density = if slow_drive { 0.40 } else { 0.50 };
-                self.vehicle_density = if slow_drive { 0.40 } else { 0.50 };
                 self.lod_scale = if slow_drive { 0.40 } else { 0.60 };
                 self.grass_lod = if slow_drive { 0.25 } else { 0.35 };
                 self.small_cull_threshold = if slow_drive { 3.0 } else { 2.5 };
@@ -1621,8 +1613,6 @@ impl LauncherConfig {
                 self.draw_scale = if slow_drive { 0.45 } else { 0.70 };
                 self.crowd_density = if slow_drive { 0.35 } else { 0.55 };
                 self.traffic_density = if slow_drive { 0.35 } else { 0.55 };
-                self.population_density = if slow_drive { 0.45 } else { 0.60 };
-                self.vehicle_density = if slow_drive { 0.45 } else { 0.60 };
                 self.lod_scale = if slow_drive { 0.45 } else { 0.70 };
                 self.grass_lod = if slow_drive { 0.25 } else { 0.45 };
                 self.small_cull_threshold = if slow_drive { 3.0 } else { 2.0 };
@@ -1635,8 +1625,6 @@ impl LauncherConfig {
                 self.draw_scale = 0.95;
                 self.crowd_density = 0.85;
                 self.traffic_density = 0.85;
-                self.population_density = 0.90;
-                self.vehicle_density = 0.90;
                 self.lod_scale = 0.95;
                 self.grass_lod = 0.75;
                 self.small_cull_threshold = 1.15;
@@ -1646,8 +1634,6 @@ impl LauncherConfig {
                 self.draw_scale = 1.0;
                 self.crowd_density = 1.0;
                 self.traffic_density = 1.0;
-                self.population_density = 1.0;
-                self.vehicle_density = 1.0;
                 self.lod_scale = 1.0;
                 self.grass_lod = 0.90;
                 self.small_cull_threshold = 1.0;
@@ -1660,8 +1646,6 @@ impl LauncherConfig {
             self.draw_scale = self.draw_scale.min(if slow_5400 { 0.40 } else { 0.65 });
             self.crowd_density = self.crowd_density.min(if slow_5400 { 0.30 } else { 0.45 });
             self.traffic_density = self.traffic_density.min(if slow_5400 { 0.30 } else { 0.45 });
-            self.population_density = self.population_density.min(if slow_5400 { 0.40 } else { 0.55 });
-            self.vehicle_density = self.vehicle_density.min(if slow_5400 { 0.40 } else { 0.55 });
             self.lod_scale = self.lod_scale.min(if slow_5400 { 0.45 } else { 0.70 });
             self.grass_lod = self.grass_lod.min(if slow_5400 { 0.25 } else { 0.40 });
             self.small_cull_threshold = self.small_cull_threshold.max(if slow_5400 { 2.5 } else { 1.75 });
@@ -2592,9 +2576,6 @@ impl LauncherConfig {
         xml = replace_xml_val(&xml, "lodScale", &format!("{:.6}", self.lod_scale));
         xml = replace_xml_val(&xml, "grassLod", &format!("{:.6}", self.grass_lod));
         xml = replace_xml_val(&xml, "smallCullThreshold", &format!("{:.6}", self.small_cull_threshold));
-        xml = replace_xml_val(&xml, "cityDensity", &format!("{:.6}", self.population_density));
-        xml = replace_xml_val(&xml, "pedVarietyMultiplier", &format!("{:.6}", self.population_density));
-        xml = replace_xml_val(&xml, "vehicleVarietyMultiplier", &format!("{:.6}", self.vehicle_density));
         xml = replace_xml_val(&xml, "asyncComputeEnabled", if is_low { "false" } else { "true" });
         xml = replace_xml_val(&xml, "transferQueuesEnabled", if is_low { "false" } else { "true" });
         xml = replace_xml_val(&xml, "manualMipBias", &format!("{:.6}", self.mip_lod_bias));
@@ -2841,8 +2822,6 @@ pub struct PresetValues {
     pub water_quality: u8,
     pub motion_blur: bool,
     pub cpu_draw_boost: bool,
-    pub population_density: f32,
-    pub vehicle_density: f32,
     pub lod_scale: f32,
     pub grass_lod: f32,
     pub small_cull_threshold: f32,
@@ -2861,42 +2840,42 @@ pub const PRESETS: [PresetValues; 6] = [
         preset: HardwarePreset::XboxSeriesX, series_x: true, resolution: (1920, 1080), frame_lock: FRAME_LOCK_UNLIMITED,
         upscale_quality: UpscaleQuality::Quality, sharpening: 0.10, ray_tracing: true, rt_min_vram_mb: 0, ambient_specular: true,
         shadow_quality: 3, reflection_quality: 3, water_quality: 1, motion_blur: true, cpu_draw_boost: false,
-        population_density: 1.0, vehicle_density: 1.0, lod_scale: 1.0, grass_lod: 0.85, small_cull_threshold: 1.0,
+        lod_scale: 1.0, grass_lod: 0.85, small_cull_threshold: 1.0,
         texture_max_dim: 0, mip_lod_bias: -1.5, anisotropic: 16, dstorage_staging_mb: 512, pipeline_workers: [2, 2, 4, 6],
     },
     PresetValues {
         preset: HardwarePreset::XboxSeriesS, series_x: false, resolution: (1280, 720), frame_lock: 30,
         upscale_quality: UpscaleQuality::Balanced, sharpening: 0.10, ray_tracing: false, rt_min_vram_mb: 0, ambient_specular: true,
         shadow_quality: 2, reflection_quality: 2, water_quality: 1, motion_blur: true, cpu_draw_boost: false,
-        population_density: 0.75, vehicle_density: 0.75, lod_scale: 0.75, grass_lod: 0.55, small_cull_threshold: 1.25,
+        lod_scale: 0.75, grass_lod: 0.55, small_cull_threshold: 1.25,
         texture_max_dim: 2048, mip_lod_bias: -1.5, anisotropic: 8, dstorage_staging_mb: 128, pipeline_workers: [2, 4, 4, 4],
     },
     PresetValues {
         preset: HardwarePreset::LowMaxFps, series_x: false, resolution: (1280, 720), frame_lock: FRAME_LOCK_UNLIMITED,
         upscale_quality: UpscaleQuality::Performance, sharpening: 0.15, ray_tracing: false, rt_min_vram_mb: 0, ambient_specular: false,
         shadow_quality: 1, reflection_quality: 1, water_quality: 0, motion_blur: false, cpu_draw_boost: true,
-        population_density: 0.35, vehicle_density: 0.35, lod_scale: 0.45, grass_lod: 0.15, small_cull_threshold: 3.5,
+        lod_scale: 0.45, grass_lod: 0.15, small_cull_threshold: 3.5,
         texture_max_dim: 1024, mip_lod_bias: -1.0, anisotropic: 4, dstorage_staging_mb: 128, pipeline_workers: [2, 2, 2, 2],
     },
     PresetValues {
         preset: HardwarePreset::Medium, series_x: true, resolution: (1920, 1080), frame_lock: FRAME_LOCK_UNLIMITED,
         upscale_quality: UpscaleQuality::Balanced, sharpening: 0.10, ray_tracing: false, rt_min_vram_mb: 0, ambient_specular: true,
         shadow_quality: 2, reflection_quality: 2, water_quality: 1, motion_blur: true, cpu_draw_boost: false,
-        population_density: 0.75, vehicle_density: 0.75, lod_scale: 0.8, grass_lod: 0.55, small_cull_threshold: 1.25,
+        lod_scale: 0.8, grass_lod: 0.55, small_cull_threshold: 1.25,
         texture_max_dim: 2048, mip_lod_bias: -1.5, anisotropic: 8, dstorage_staging_mb: 256, pipeline_workers: [2, 4, 4, 4],
     },
     PresetValues {
         preset: HardwarePreset::High, series_x: true, resolution: (1920, 1080), frame_lock: FRAME_LOCK_UNLIMITED,
         upscale_quality: UpscaleQuality::Quality, sharpening: 0.10, ray_tracing: false, rt_min_vram_mb: 0, ambient_specular: true,
         shadow_quality: 3, reflection_quality: 3, water_quality: 1, motion_blur: true, cpu_draw_boost: false,
-        population_density: 0.9, vehicle_density: 0.9, lod_scale: 1.0, grass_lod: 0.75, small_cull_threshold: 1.0,
+        lod_scale: 1.0, grass_lod: 0.75, small_cull_threshold: 1.0,
         texture_max_dim: 0, mip_lod_bias: -1.5, anisotropic: 16, dstorage_staging_mb: 512, pipeline_workers: [2, 4, 4, 6],
     },
     PresetValues {
         preset: HardwarePreset::Ultra, series_x: true, resolution: (2560, 1440), frame_lock: FRAME_LOCK_UNLIMITED,
         upscale_quality: UpscaleQuality::Quality, sharpening: 0.10, ray_tracing: true, rt_min_vram_mb: 12_000, ambient_specular: true,
         shadow_quality: 3, reflection_quality: 3, water_quality: 2, motion_blur: true, cpu_draw_boost: false,
-        population_density: 1.0, vehicle_density: 1.0, lod_scale: 1.5, grass_lod: 1.0, small_cull_threshold: 0.75,
+        lod_scale: 1.5, grass_lod: 1.0, small_cull_threshold: 0.75,
         texture_max_dim: 0, mip_lod_bias: -1.5, anisotropic: 16, dstorage_staging_mb: 512, pipeline_workers: [2, 4, 6, 8],
     },
 ];
@@ -2966,8 +2945,6 @@ impl LauncherConfig {
         self.water_quality = v.water_quality;
         self.motion_blur = v.motion_blur;
         self.cpu_draw_boost = v.cpu_draw_boost;
-        self.population_density = v.population_density;
-        self.vehicle_density = v.vehicle_density;
         self.lod_scale = v.lod_scale;
         self.grass_lod = v.grass_lod;
         self.small_cull_threshold = v.small_cull_threshold;
@@ -3952,12 +3929,12 @@ mod tests {
         assert_eq!(cfg.dlssg_sm86_sr, "precision", "{msg}");
         assert!(msg.contains("60 Hz") && msg.contains("30 fps lock"), "{msg}");
         // The game is on an HDD: the slow-drive caps on people, cars and detail.
-        assert!(cfg.population_density <= 0.55 && cfg.vehicle_density <= 0.55, "{msg}");
+        assert!(cfg.crowd_density <= 0.45 && cfg.traffic_density <= 0.45, "{msg}");
         assert!(cfg.lod_scale <= 0.70 && cfg.grass_lod <= 0.40, "{msg}");
         assert!(msg.contains("game on an HDD"), "{msg}");
         let ssd = HardwareInfo { game_is_hdd: false, ..hw.clone() };
         let ssd_msg = cfg.apply_auto_optimize(&ssd, true, true);
-        assert!((cfg.population_density - 0.60).abs() < 1e-6 && (cfg.lod_scale - 0.70).abs() < 1e-6, "{ssd_msg}");
+        assert!((cfg.crowd_density - 0.55).abs() < 1e-6 && (cfg.lod_scale - 0.70).abs() < 1e-6, "{ssd_msg}");
         assert!((cfg.draw_scale - 0.70).abs() < 1e-6, "{ssd_msg}");
         assert!(!ssd_msg.contains("game on an HDD"), "{ssd_msg}");
 
@@ -4520,5 +4497,17 @@ mod tests {
             serde_json::from_str(&format!(r#"{{"config_revision": {CURRENT_CONFIG_REVISION}, "texture_max_dim": 2048}}"#)).unwrap();
         assert!(!c.migrate_texture_detail(16_376) && !c.apply_migrations());
         assert_eq!(c.texture_max_dim, 2048);
+    }
+
+    #[test]
+    fn removed_density_fields_load_and_leave_crowd_traffic_alone() {
+        let json = format!(
+            r#"{{"config_revision": {CURRENT_CONFIG_REVISION}, "population_density": 0.4, "vehicle_density": 0.5, "crowd_density": 0.35, "traffic_density": 0.6}}"#
+        );
+        let mut c: LauncherConfig = serde_json::from_str(&json).expect("removed fields are ignored on load");
+        assert!(!c.apply_migrations());
+        assert_eq!((c.crowd_density, c.traffic_density), (0.35, 0.6));
+        let saved = serde_json::to_string(&c).unwrap();
+        assert!(!saved.contains("population_density") && !saved.contains("vehicle_density"));
     }
 }

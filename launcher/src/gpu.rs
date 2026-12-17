@@ -1519,10 +1519,8 @@ pub fn estimate_resources(cfg: &crate::config::LauncherConfig, hw: &HardwareInfo
     let pool = stream_pool_mb(cfg.stream_budget_mb, hw.vram_mb, series_x) as f32;
     let world = cfg.lod_scale * 220.0
         + cfg.draw_scale * 110.0
-        + cfg.population_density * 90.0
-        + cfg.crowd_density * 60.0
-        + cfg.vehicle_density * 90.0
-        + cfg.traffic_density * 65.0
+        + cfg.crowd_density * 150.0
+        + cfg.traffic_density * 155.0
         + cfg.grass_lod * 110.0;
     let vram = if series_x { 1_150.0 } else { 850.0 }
         + render_mpx * 260.0
@@ -1553,7 +1551,7 @@ pub fn estimate_resources(cfg: &crate::config::LauncherConfig, hw: &HardwareInfo
         + if keep_pipelines { 900.0 } else { 350.0 }
         + cfg.pipeline_workers.max(2) as f32 * 120.0
         + pool * 0.15
-        + (cfg.population_density + cfg.vehicle_density) * 150.0
+        + (cfg.crowd_density + cfg.traffic_density) * 150.0
         + if cfg.ray_tracing { 400.0 } else { 0.0 }
         + if fg_on { 80.0 } else { 0.0 };
     let ram_floor_mb = if cfg.pipeline_ram_floor_mb > 0 {
@@ -1569,10 +1567,8 @@ pub fn estimate_resources(cfg: &crate::config::LauncherConfig, hw: &HardwareInfo
     let threads = (hw.effective_frame_threads() as f32).clamp(4.0, 24.0);
     let cull_relief = ((cfg.small_cull_threshold - 1.0) * 0.055).clamp(-0.04, 0.14);
     let cpu = (0.18
-        + cfg.population_density * 0.14
-        + cfg.crowd_density * 0.10
-        + cfg.vehicle_density * 0.14
-        + cfg.traffic_density * 0.10
+        + cfg.crowd_density * 0.24
+        + cfg.traffic_density * 0.24
         + cfg.lod_scale * 0.10
         + cfg.draw_scale * 0.10
         + cfg.grass_lod * 0.08
@@ -1656,8 +1652,6 @@ mod tests {
             draw_scale: 0.45,
             crowd_density: 0.35,
             traffic_density: 0.35,
-            population_density: 0.45,
-            vehicle_density: 0.45,
             grass_lod: 0.25,
             ..LauncherConfig::default()
         };

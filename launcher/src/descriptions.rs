@@ -323,34 +323,6 @@ pub fn describe_setting(
             warning: None,
             preview_kind: "none",
         },
-        "population_density" => SettingDoc {
-            title: "Population Density (CPU-Bound)".into(),
-            summary: "How many people walk the streets and beaches. Fewer is easier on the CPU.".into(),
-            value_name: format!("{:.2}x", cfg.population_density),
-            value_detail: if cfg.population_density <= 0.55 {
-                "Quiet street crowds saving substantial main-thread AI and draw-call CPU time.".into()
-            } else if cfg.population_density <= 0.90 {
-                "Moderate city crowds balancing authentic atmosphere with lower CPU spikes.".into()
-            } else {
-                "Full console-density crowds; demands strong single-thread CPU performance.".into()
-            },
-            warning: None,
-            preview_kind: "none",
-        },
-        "vehicle_density" => SettingDoc {
-            title: "Vehicle Traffic Density (CPU-Bound)".into(),
-            summary: "How many cars drive around. Fewer is easier on the CPU.".into(),
-            value_name: format!("{:.2}x", cfg.vehicle_density),
-            value_detail: if cfg.vehicle_density <= 0.55 {
-                "Light highway traffic reducing physics and draw-call overhead during driving.".into()
-            } else if cfg.vehicle_density <= 0.90 {
-                "Balanced urban traffic flow for mid-range 6-core processors.".into()
-            } else {
-                "Peak console traffic density across highways and downtown intersections.".into()
-            },
-            warning: None,
-            preview_kind: "none",
-        },
         "draw_scale" => SettingDoc {
             title: "World Draw Scale".into(),
             summary: "Direct draw-call / render range budget scaling across buildings, props, and street details.".into(),

@@ -1115,50 +1115,6 @@ fn draw_cpu_textures_tab(
 ) {
     console_section_label(ui, pal, "World & CPU-Bound Settings");
 
-    let pop_str = format!("{:.2}x", cfg.population_density);
-    let mod_pop = (cfg.population_density - saved_cfg.population_density).abs() > 0.001;
-    let (c_pop, f_pop, r_pop) = console_slider_row_ex(
-        ui,
-        pal,
-        focus_key == "population_density",
-        false,
-        "Population Density",
-        &mut cfg.population_density,
-        0.25..=1.25,
-        &pop_str,
-        mod_pop,
-    );
-    if f_pop {
-        *focus_key = "population_density".into();
-    }
-    if r_pop {
-        cfg.population_density = saved_cfg.population_density;
-    } else if c_pop {
-        cfg.preset = HardwarePreset::Custom;
-    }
-
-    let veh_str = format!("{:.2}x", cfg.vehicle_density);
-    let mod_veh = (cfg.vehicle_density - saved_cfg.vehicle_density).abs() > 0.001;
-    let (c_veh, f_veh, r_veh) = console_slider_row_ex(
-        ui,
-        pal,
-        focus_key == "vehicle_density",
-        false,
-        "Vehicle Density",
-        &mut cfg.vehicle_density,
-        0.25..=1.25,
-        &veh_str,
-        mod_veh,
-    );
-    if f_veh {
-        *focus_key = "vehicle_density".into();
-    }
-    if r_veh {
-        cfg.vehicle_density = saved_cfg.vehicle_density;
-    } else if c_veh {
-        cfg.preset = HardwarePreset::Custom;
-    }
-
     let draw_str = format!("{:.2}x", cfg.draw_scale);
     let mod_draw = (cfg.draw_scale - saved_cfg.draw_scale).abs() > 0.001;
     let (c_draw, f_draw, r_draw) = console_slider_row_ex(
