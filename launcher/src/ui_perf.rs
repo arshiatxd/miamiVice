@@ -161,6 +161,8 @@ pub fn draw_performance_panel(
         || cfg.texture_catchup != saved_cfg.texture_catchup
         || cfg.hdd_prefetch != saved_cfg.hdd_prefetch
         || cfg.pipeline_workers != saved_cfg.pipeline_workers
+        || cfg.keep_drawn_pipelines != saved_cfg.keep_drawn_pipelines
+        || cfg.pipeline_ram_floor_mb != saved_cfg.pipeline_ram_floor_mb
         || cfg.pipeline_smooth != saved_cfg.pipeline_smooth
         || cfg.vendor_cache_mode != saved_cfg.vendor_cache_mode
         || cfg.pipeline_binary_cache != saved_cfg.pipeline_binary_cache
@@ -1020,6 +1022,40 @@ fn draw_streaming_subtab(
             }
             if sm_chg {
                 cfg.pipeline_smooth = smooth_opts[sm_idx].0.to_owned();
+            }
+
+            // --- Pipeline RAM policy (customizable; Auto evicts on <=16 GB RAM) ---
+            let keep_labels = ["Auto", "Evict Unused", "Keep All"];
+            let mut kp_idx = match cfg.keep_drawn_pipelines {
+                crate::config::TriState::Auto => 0,
+                crate::config::TriState::Off => 1,
+                crate::config::TriState::On => 2,
+            };
+            let (kp_chg, f_kp, _) = console_segmented_row(
+                ui, pal, focus_key == "keep_pipelines", false, "Keep Drawn Pipelines", &keep_labels, &mut kp_idx, false,
+            );
+            if f_kp {
+                *focus_key = "keep_pipelines".into();
+            }
+            if kp_chg {
+                cfg.keep_drawn_pipelines = [
+                    crate::config::TriState::Auto,
+                    crate::config::TriState::Off,
+                    crate::config::TriState::On,
+                ][kp_idx];
+            }
+            let floors = [0u32, 512, 1024, 1536, 2048];
+            let floor_labels = ["Auto", "512 MB", "1024 MB", "1536 MB", "2048 MB"];
+            let mut fl_idx = floors.iter().position(|v| *v == cfg.pipeline_ram_floor_mb).unwrap_or(0);
+            let (fl_chg, f_fl, _) = console_select_row(
+                ui, pal, focus_key == "pipeline_ram_floor", false, "pipeline_ram_floor", "Pipeline RAM Floor",
+                &floor_labels, &mut fl_idx, false,
+            );
+            if f_fl {
+                *focus_key = "pipeline_ram_floor".into();
+            }
+            if fl_chg {
+                cfg.pipeline_ram_floor_mb = floors[fl_idx];
             }
 
             let routes = [VendorCacheMode::AutoDetect, VendorCacheMode::Nvidia, VendorCacheMode::Amd];

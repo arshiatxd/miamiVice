@@ -773,6 +773,18 @@ pub struct LauncherConfig {
     pub dlss_neural_rendering: bool,
     #[serde(default = "default_nr_scale")]
     pub dlss_neural_rendering_scale: u32,
+    /// Keep drawn graphics PSOs resident: Auto (evict on <=16 GB RAM), On (keep), Off (evict).
+    #[serde(default, deserialize_with = "deserialize_tristate_or_bool")]
+    pub keep_drawn_pipelines: TriState,
+    /// Free RAM floor in MB before PSOs are evicted (0 = Auto: 1024 on <=16 GB RAM).
+    #[serde(default)]
+    pub pipeline_ram_floor_mb: u32,
+    /// Update every installed SDK at launcher start when a newer verified build exists.
+    #[serde(default)]
+    pub sdk_auto_update: bool,
+    /// Per-SDK auto-update ids (`sdks::CATALOG` ids plus `dlss-int8` / `xess`).
+    #[serde(default)]
+    pub sdk_auto_update_ids: Vec<String>,
     pub frame_gen: FrameGenChoice,
     pub frame_gen_multiplier: u32,
     pub hudless_fg: bool,
@@ -1043,6 +1055,10 @@ impl Default for LauncherConfig {
             frame_warp_reach: 0,
             dlss_neural_rendering: false,
             dlss_neural_rendering_scale: 100,
+            keep_drawn_pipelines: TriState::Auto,
+            pipeline_ram_floor_mb: 0,
+            sdk_auto_update: false,
+            sdk_auto_update_ids: Vec::new(),
             frame_gen: FrameGenChoice::Auto,
             frame_gen_multiplier: 2,
             hudless_fg: true,
@@ -2635,6 +2651,23 @@ impl LauncherConfig {
         };
 
         upsert_ini_key(&mut lines, "picture", "motion_blur", if self.motion_blur { "on" } else { "off" });
+        // --- DLSS RR / Neural Rendering / Reflex 2 Frame Warp (runtime reads these from [picture]) ---
+        upsert_ini_key(&mut lines, "picture", "ray_reconstruction", if self.dlss_ray_reconstruction { "on" } else { "off" });
+        upsert_ini_key(&mut lines, "picture", "neural_rendering", if self.dlss_neural_rendering { "on" } else { "off" });
+        let nr_scale = match self.dlss_neural_rendering_scale {
+            0..=37 => "25%",
+            38..=62 => "50%",
+            63..=87 => "75%",
+            _ => "100%",
+        };
+        upsert_ini_key(&mut lines, "picture", "neural_rendering_scale", nr_scale);
+        let warp_on = self.reflex_frame_warp == TriState::On;
+        upsert_ini_key(&mut lines, "picture", "frame_warp", if warp_on { "on" } else { "off" });
+        let reach = match self.frame_warp_reach {
+            0 => "1.9".to_owned(),
+            d => format!("{:.1}", (d as f32).clamp(1.0, 4.0)),
+        };
+        upsert_ini_key(&mut lines, "picture", "frame_warp_reach", &reach);
 
         let rt_qual = if self.ray_tracing { "default" } else { "low" };
         let rt_sw = if self.ray_tracing { "on" } else { "off" };

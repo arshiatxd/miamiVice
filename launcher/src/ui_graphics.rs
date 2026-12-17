@@ -33,6 +33,11 @@ fn has_graphics_changes(cfg: &LauncherConfig, saved: &LauncherConfig) -> bool {
         || cfg.frame_gen_multiplier != saved.frame_gen_multiplier
         || cfg.hudless_fg != saved.hudless_fg
         || cfg.reflex_mode != saved.reflex_mode
+        || cfg.dlss_ray_reconstruction != saved.dlss_ray_reconstruction
+        || cfg.dlss_neural_rendering != saved.dlss_neural_rendering
+        || cfg.dlss_neural_rendering_scale != saved.dlss_neural_rendering_scale
+        || cfg.reflex_frame_warp != saved.reflex_frame_warp
+        || cfg.frame_warp_reach != saved.frame_warp_reach
         || cfg.amd_antilag2 != saved.amd_antilag2
         || cfg.amd_fsr_fg_proxy != saved.amd_fsr_fg_proxy
         || cfg.shadow_quality != saved.shadow_quality
@@ -785,6 +790,88 @@ fn draw_upscaling_tab(
     } else if r_chg {
         cfg.reflex_mode = reflex_vals[r_idx].to_owned();
         cfg.preset = HardwarePreset::Custom;
+    }
+
+    // --- DLSS Ray Reconstruction, DLSS 5 Neural Rendering, Reflex 2 Frame Warp ---
+    let nv = hw.vendor == GpuVendor::Nvidia;
+    let mod_rr = cfg.dlss_ray_reconstruction != saved_cfg.dlss_ray_reconstruction;
+    let (c_rr, f_rr, r_rr) = console_toggle_row_ex(
+        ui, pal, focus_key == "dlss_rr", !nv, "DLSS Ray Reconstruction",
+        &mut cfg.dlss_ray_reconstruction, mod_rr,
+    );
+    if f_rr {
+        *focus_key = "dlss_rr".into();
+    }
+    if r_rr {
+        cfg.dlss_ray_reconstruction = saved_cfg.dlss_ray_reconstruction;
+    } else if c_rr {
+        cfg.preset = HardwarePreset::Custom;
+    }
+    let mod_nr = cfg.dlss_neural_rendering != saved_cfg.dlss_neural_rendering;
+    let (c_nr, f_nr, r_nr) = console_toggle_row_ex(
+        ui, pal, focus_key == "dlss_nr", !nv, "DLSS 5 Neural Rendering",
+        &mut cfg.dlss_neural_rendering, mod_nr,
+    );
+    if f_nr {
+        *focus_key = "dlss_nr".into();
+    }
+    if r_nr {
+        cfg.dlss_neural_rendering = saved_cfg.dlss_neural_rendering;
+    } else if c_nr {
+        cfg.preset = HardwarePreset::Custom;
+    }
+    if cfg.dlss_neural_rendering {
+        let nr_vals = [100u32, 75, 50, 25];
+        let nr_labels = ["100%", "75%", "50%", "25%"];
+        let mut nr_idx = nr_vals.iter().position(|v| *v == cfg.dlss_neural_rendering_scale).unwrap_or(0);
+        let (n_chg, f_ns, n_rev) = console_segmented_row(
+            ui, pal, focus_key == "dlss_nr_scale", false, "Neural Rendering Scale",
+            &nr_labels, &mut nr_idx, cfg.dlss_neural_rendering_scale != saved_cfg.dlss_neural_rendering_scale,
+        );
+        if f_ns {
+            *focus_key = "dlss_nr_scale".into();
+        }
+        if n_rev {
+            cfg.dlss_neural_rendering_scale = saved_cfg.dlss_neural_rendering_scale;
+        } else if n_chg {
+            cfg.dlss_neural_rendering_scale = nr_vals[nr_idx];
+        }
+    }
+    let fw_labels = ["Auto", "Off", "On"];
+    let mut fw_idx = match cfg.reflex_frame_warp {
+        TriState::Auto => 0,
+        TriState::Off => 1,
+        TriState::On => 2,
+    };
+    let (fw_chg, f_fw, fw_rev) = console_segmented_row(
+        ui, pal, focus_key == "frame_warp", !nv, "NVIDIA Reflex 2 Frame Warp",
+        &fw_labels, &mut fw_idx, cfg.reflex_frame_warp != saved_cfg.reflex_frame_warp,
+    );
+    if f_fw {
+        *focus_key = "frame_warp".into();
+    }
+    if fw_rev {
+        cfg.reflex_frame_warp = saved_cfg.reflex_frame_warp;
+    } else if fw_chg {
+        cfg.reflex_frame_warp = [TriState::Auto, TriState::Off, TriState::On][fw_idx];
+        cfg.preset = HardwarePreset::Custom;
+    }
+    if cfg.reflex_frame_warp == TriState::On {
+        let reach_vals = [0u32, 1, 2, 3, 4];
+        let reach_labels = ["Auto", "1 deg", "2 deg", "3 deg", "4 deg"];
+        let mut r_i = reach_vals.iter().position(|v| *v == cfg.frame_warp_reach).unwrap_or(0);
+        let (r_chg2, f_rc, r_rev2) = console_select_row(
+            ui, pal, focus_key == "frame_warp_reach", false, "frame_warp_reach", "Frame Warp Reach",
+            &reach_labels, &mut r_i, cfg.frame_warp_reach != saved_cfg.frame_warp_reach,
+        );
+        if f_rc {
+            *focus_key = "frame_warp_reach".into();
+        }
+        if r_rev2 {
+            cfg.frame_warp_reach = saved_cfg.frame_warp_reach;
+        } else if r_chg2 {
+            cfg.frame_warp_reach = reach_vals[r_i];
+        }
     }
 
     advanced_dropdown(ui, pal, cfg, focus_key, "upscaling");
