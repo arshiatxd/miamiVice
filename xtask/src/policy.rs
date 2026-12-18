@@ -346,15 +346,23 @@ fn longest_hex_literal_run(content: &[u8]) -> usize {
 /// Longest comment block a change may add, not counting a leading credit.
 const MAX_COMMENT_LINES: usize = 2;
 
+/// The line `comments` always prints; the pre-commit hook fails without it (a stale xtask).
+pub fn comment_summary(long: usize) -> String {
+    match long {
+        0 => format!("comment length: no added block over {MAX_COMMENT_LINES} lines"),
+        n => format!("comment length: {n} added block(s) over {MAX_COMMENT_LINES} lines"),
+    }
+}
+
 /// Fails on comment blocks over MAX_COMMENT_LINES that the change adds; see `added_diff`.
 pub fn comments(root: &Path, staged: bool, range: Option<&str>) -> Result<()> {
     let long = long_comments(&added_diff(root, staged, range)?);
-    if long.is_empty() {
-        println!("comment length: no added block over {MAX_COMMENT_LINES} lines");
-        return Ok(());
-    }
     for c in &long {
         eprintln!("COMMENT: {c}");
+    }
+    println!("{}", comment_summary(long.len()));
+    if long.is_empty() {
+        return Ok(());
     }
     bail!(
         "{} added comment block(s) over {MAX_COMMENT_LINES} lines; trim them \
@@ -493,7 +501,18 @@ fn is_credit(line: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{check, long_comments};
+    use super::{check, comment_summary, long_comments};
+
+    #[test]
+    fn the_hook_requires_the_summary_line_that_policy_always_prints() {
+        let hook = include_str!("../../.githooks/pre-commit");
+        assert!(hook.contains("unset CARGO_TARGET_DIR"), "the hook must build its own xtask");
+        assert!(hook.contains("grep -q '^comment length: '"), "the hook must check the summary");
+        for n in [0, 1, 3] {
+            assert!(comment_summary(n).starts_with("comment length: "), "{n}");
+        }
+        assert_ne!(comment_summary(0), comment_summary(1));
+    }
 
     /// Enforces the asset policy wherever tests run, even in clones without the hook.
     /// Comment length depends on uncommitted work, so only `cargo xtask policy` checks it.

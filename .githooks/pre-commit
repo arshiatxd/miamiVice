@@ -1,4 +1,13 @@
 #!/bin/sh
 # Blocks a commit whose staged files fail the repository policy (assets, comment length).
+# xtask is always built in this repo's target/, so a caller's CARGO_TARGET_DIR can't supply a stale one.
+unset CARGO_TARGET_DIR
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
-exec cargo xtask policy --staged
+out=$(cargo xtask policy --staged 2>&1)
+status=$?
+printf '%s\n' "$out"
+[ "$status" -eq 0 ] || exit "$status"
+if ! printf '%s\n' "$out" | grep -q '^comment length: '; then
+    echo "pre-commit: policy printed no comment-length line (stale xtask?); run cargo clean -p xtask" >&2
+    exit 1
+fi
