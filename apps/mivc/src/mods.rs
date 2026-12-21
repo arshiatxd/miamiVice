@@ -284,6 +284,12 @@ pub fn load_dlssg_sm86() {
     match load_library(&proxy) {
         Ok(()) => {
             mivc_hle::mfg::set_sm86_loaded(true);
+            let backend = mivc_core::env("MIVC_FG_BACKEND").ok().unwrap_or_default();
+            let wants_direct = matches!(backend.trim().to_ascii_lowercase().as_str(), "ngx" | "direct");
+            if !wants_direct && mivc_hle::slfg::find_runtime().is_ok() {
+                mivc_hle::slfg::prefer();
+                tracing::info!("frame generation: Streamline backend picked for dlssg_sm86");
+            }
             tracing::info!(
                 path = %proxy.display(),
                 "mivc: dlssg_sm86 loaded on RTX 20/30: frame generation and the DLSS upscaler speed-up as its ini says (its log: dlssg_sm86\\logs)"

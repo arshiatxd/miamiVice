@@ -28,7 +28,7 @@ pub fn draw_game_panel(
 ) {
     rounded_card(ui, pal, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Game & Runtime Paths").size(14.5).strong().color(pal.pink));
+            ui.label(RichText::new(crate::i18n::translate_ui("Game & Runtime Paths")).size(14.5).strong().color(pal.pink));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add(save_apply_btn(pal)).clicked() {
                     *on_save_apply = true;
@@ -82,7 +82,7 @@ pub fn draw_game_panel(
                 if let Some((free, total)) = drive_space_gb(path) {
                     let col = if free < warn_gb { pal.coral } else { pal.text_muted };
                     ui.label(RichText::new(format!("{label}: {free:.1} GB free / {total:.0} GB")).size(11.5).color(col));
-                    ui.label(RichText::new("·").size(11.5).color(pal.border));
+                    ui.label(RichText::new(crate::i18n::translate_ui("·")).size(11.5).color(pal.border));
                 }
             };
             space_badge(ui, "Game Drive", &cfg.game_exe, 2.0);
@@ -101,7 +101,7 @@ pub fn draw_game_panel(
     ui.add_space(12.0);
     rounded_card(ui, pal, |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Hardware Preflight").size(14.5).strong().color(pal.pink));
+            ui.label(RichText::new(crate::i18n::translate_ui("Hardware Preflight")).size(14.5).strong().color(pal.pink));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add(primary_btn("Auto-Optimize", pal)).clicked() {
                     let (sl_ok, fsr_ok) = cfg.sdk_presence();
@@ -272,7 +272,7 @@ fn path_picker_row(
         }
         if ui
             .add_sized([open_w, 28.0], crate::theme::soft_btn("Open", pal))
-            .on_hover_text("Open folder in Explorer")
+            .on_hover_text(crate::i18n::translate_ui("Open folder in Explorer"))
             .clicked()
         {
             let p = PathBuf::from(value.as_str());

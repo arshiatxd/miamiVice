@@ -126,8 +126,8 @@ struct Change {
     /// Its buffers not yet landed and detiled.
     open: u32,
     issued: bool,
-    /// The new levels' pieces detiled from its buffers, (level, slice).
-    done: BTreeSet<(u32, u32)>,
+    /// One mask per slice, with a bit set for each detiled mip level.
+    done: PieceMasks,
     /// The name of its texture, if the handle's content has one.
     name: Option<Name>,
     /// Its texture was found in the store ([`Store::find`]): the change is one of its users and reads
@@ -188,9 +188,19 @@ struct Buffer {
 
 // --- Transient Memory Pool ---
 
-const MEMORY_POOL_MAX_BYTES: usize = 64 << 20;
 const MEMORY_POOL_MAX_BUF: usize = 16 << 20;
-const MEMORY_POOL_MAX_COUNT: usize = 24;
+
+fn memory_pool_limits() -> (usize, usize) {
+    static LIMITS: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+    *LIMITS.get_or_init(|| {
+        let large_ram = crate::host::total_ram_bytes().is_some_and(|b| b >= (14 << 30));
+        if large_ram {
+            (96 << 20, 36)
+        } else {
+            (64 << 20, 24)
+        }
+    })
+}
 
 #[derive(Default)]
 struct MemoryPool {
@@ -225,7 +235,8 @@ fn push_pooled_memory(mut buf: Vec<u8>) {
     }
     buf.clear();
     let mut pool = MEMORY_POOL.lock().unwrap_or_else(|e| e.into_inner());
-    if pool.bufs.len() < MEMORY_POOL_MAX_COUNT && pool.bytes + cap <= MEMORY_POOL_MAX_BYTES {
+    let (max_bytes, max_count) = memory_pool_limits();
+    if pool.bufs.len() < max_count && pool.bytes + cap <= max_bytes {
         pool.bytes += cap;
         pool.bufs.push(buf);
     }
@@ -483,7 +494,7 @@ fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
         hosted,
         open: 0,
         issued: false,
-        done: BTreeSet::new(),
+        done: PieceMasks::new(),
         name,
         found,
         found_hashes,
@@ -980,11 +991,73 @@ pub fn landed(into: Destination, ok: bool) {
             r.cpu_image = cpu_image_of(r, &shape);
         }
         let Some(c) = r.changes.iter_mut().find(|c| c.id == id) else { return };
-        c.done.extend(std::mem::take(&mut d.done));
+        mark_pieces(&mut c.done, std::mem::take(&mut d.done));
         c.hashes.extend(std::mem::take(&mut d.hashes).into_iter().map(|(piece, hash)| (piece, (hash, origin.0, origin.1))));
         c.open -= 1;
         advance(&mut m.store, handle, r);
     });
+}
+
+/// Inline mask of detiled mip levels (up to 4 slices inline; volumes use slice 0).
+enum PieceMasks {
+    Inline([u16; 4]),
+    Heap(Vec<u16>),
+}
+
+impl PieceMasks {
+    const fn new() -> Self {
+        Self::Inline([0; 4])
+    }
+
+    fn as_slice(&self) -> &[u16] {
+        match self {
+            Self::Inline(arr) => arr,
+            Self::Heap(vec) => vec,
+        }
+    }
+
+    fn set(&mut self, slice: usize, bit: u16) {
+        match self {
+            Self::Inline(arr) if slice < 4 => arr[slice] |= bit,
+            Self::Inline(arr) => {
+                let mut vec = Vec::with_capacity((slice + 1).max(8));
+                vec.extend_from_slice(arr);
+                vec.resize(slice + 1, 0);
+                vec[slice] |= bit;
+                *self = Self::Heap(vec);
+            }
+            Self::Heap(vec) => {
+                if slice >= vec.len() {
+                    vec.resize(slice + 1, 0);
+                }
+                vec[slice] |= bit;
+            }
+        }
+    }
+}
+
+fn mark_pieces(done: &mut PieceMasks, pieces: impl IntoIterator<Item = (u32, u32)>) {
+    for (level, slice) in pieces {
+        let Some(bit) = 1u16.checked_shl(level) else { continue };
+        done.set(slice as usize, bit);
+    }
+}
+
+fn level_mask((start, end): (u32, u32)) -> u16 {
+    let from = |level| u16::MAX.checked_shl(level).unwrap_or(0);
+    from(start) & !from(end)
+}
+
+fn missing_in_range(done: &PieceMasks, levels: (u32, u32), slices: u32) -> usize {
+    let mask = level_mask(levels);
+    let expected = levels.1.saturating_sub(levels.0) as usize * slices as usize;
+    let present: usize = done
+        .as_slice()
+        .iter()
+        .take(slices as usize)
+        .map(|bits| (bits & mask).count_ones() as usize)
+        .sum();
+    expected.saturating_sub(present)
 }
 
 /// `D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT`.
@@ -1083,6 +1156,44 @@ fn footprint(d: &D3D12_RESOURCE_DESC, sub: u32) -> Option<(D3D12_PLACED_SUBRESOU
 
 /// `layout` with the levels `pieces` names of slice `slice` placed where they lie in a buffer
 /// that holds the range's image from `offset`, `len` bytes: one slice...
+/// Detiles CPU-readable mip 0 once into tight rows and copies it into `upload`.
+fn cpu_mip0(
+    layout: &mivc_formats::texture::Layout,
+    tiled: &[u8],
+    part: &crate::texture::Part,
+    row_bytes: u64,
+    upload: &mut [std::mem::MaybeUninit<u8>],
+) -> Option<Vec<u8>> {
+    let m = layout.mips.first()?;
+    let f = part.footprint.Footprint;
+    let pitch = f.RowPitch as usize;
+    let row = m.width as usize * layout.desc.element_bytes as usize;
+    if layout.desc.dimension == mivc_formats::texture::Dimension::Tex3d
+        || layout.desc.samples != 1
+        || f.Depth != 1
+        || part.rows != m.height
+        || row_bytes != row as u64
+        || pitch < row
+    {
+        return None;
+    }
+    let rows = m.height as usize;
+    let span = (rows - 1).checked_mul(pitch)?.checked_add(row)?;
+    let dst = upload.get_mut(..span)?;
+    let len = row.checked_mul(rows)?;
+    let mut image = vec![0u8; len];
+    layout.detile(tiled, 0, part.slice, &mut image, row, len).ok()?;
+    if pitch == row {
+        // SAFETY: `image` is initialized; write straight into uninit upload memory.
+        unsafe { std::ptr::copy_nonoverlapping(image.as_ptr(), dst.as_mut_ptr().cast(), len) };
+    } else {
+        for (out, src) in dst.chunks_mut(pitch).zip(image.chunks_exact(row)) {
+            unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), out.as_mut_ptr().cast(), row) };
+        }
+    }
+    Some(image)
+}
+
 fn relocated(
     layout: &mivc_formats::texture::Layout,
     slice: u32,
@@ -1195,11 +1306,22 @@ fn detile(
         };
         let these: Vec<&(u32, u32, u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, u32, u64)> =
             parts.iter().filter(|p| p.1 == slice).collect();
-        let detile_parts: Vec<crate::texture::Part> = these
-            .iter()
-            .map(|&&(mip, _, _, footprint, rows, _)| crate::texture::Part { mip: mip - shift, slice: in_layout, footprint, rows })
-            .collect();
-        if !crate::texture::detile_into(r, bytes, data, &detile_parts) {
+        let mut cpu_image = None;
+        let mut detile_parts = Vec::with_capacity(these.len());
+        for &&(level, _, _, footprint, rows, row_bytes) in &these {
+            let part = crate::texture::Part { mip: level - shift, slice: in_layout, footprint, rows };
+            if cpu && level == 0 && shift == 0 {
+                let n = (rows.saturating_sub(1) as usize) * footprint.Footprint.RowPitch as usize + row_bytes as usize;
+                // SAFETY: `data` reserves this footprint's span without overlapping peers.
+                let upload = unsafe { std::slice::from_raw_parts_mut(data.add(footprint.Offset as usize).cast(), n) };
+                cpu_image = cpu_mip0(r, bytes, &part, row_bytes, upload);
+                if cpu_image.is_some() {
+                    continue;
+                }
+            }
+            detile_parts.push(part);
+        }
+        if !detile_parts.is_empty() && !crate::texture::detile_into(r, bytes, data, &detile_parts) {
             add(NOT_DETILED, 1);
             continue;
         }
@@ -1215,8 +1337,9 @@ fn detile(
             f.Offset += at;
             copies.push((sub, f));
         }
-        // The title's CPU reads level 0: a plain image of it, tight rows.
-        if cpu && these.iter().any(|p| p.0 == 0) {
+        if let Some(image) = cpu_image {
+            d.cpu.push((slice, image));
+        } else if cpu && these.iter().any(|p| p.0 == 0) {
             let m = &layout.mips[0];
             let row_bytes = m.width as usize * layout.desc.element_bytes as usize;
             let mut image = vec![0u8; row_bytes * m.height as usize];
@@ -1286,10 +1409,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
     }
     let layout = shape.layout();
     let slices = if layout.desc.dimension == mivc_formats::texture::Dimension::Tex3d { 1 } else { layout.slices };
-    let missing = (c.new.0..c.new.1.min(layout.desc.mips))
-        .flat_map(|level| (0..slices).map(move |slice| (level, slice)))
-        .filter(|p| !c.done.contains(p))
-        .count();
+    let missing = missing_in_range(&c.done, (c.new.0, c.new.1.min(layout.desc.mips)), slices);
     if missing > 0 {
         premise(PLACE, || {
             format!(
@@ -1554,10 +1674,18 @@ impl Store {
         }
     }
 
-    /// The least recently kept texture leaves the store (counted): its
-    /// bytes, none with nothing kept.
+    /// Drops the oldest kept texture; on seeking drives, evict finest mips before coarse fallbacks.
     fn drop_oldest(&mut self, frame: u64) -> Option<u64> {
-        let (_, name) = self.kept.pop_first()?;
+        let tick = if SLOW_DRIVE.load(Relaxed) {
+            self.kept
+                .iter()
+                .find(|(_, name)| name.first < 2)
+                .map(|(&t, _)| t)
+                .or_else(|| self.kept.first_key_value().map(|(&t, _)| t))?
+        } else {
+            *self.kept.first_key_value()?.0
+        };
+        let name = self.kept.remove(&tick)?;
         let s = self.by_name.remove(&name)?;
         self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
         self.going.push_back((crate::host::started(), frame, s.bytes));

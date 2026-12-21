@@ -425,7 +425,7 @@ fn run_install(
         let temp_zip = std::env::temp_dir().join("miamivice_setup_payload.zip");
         std::fs::write(&temp_zip, EMBEDDED_BUNDLE_ZIP)
             .map_err(|e| format!("Failed writing temp payload: {e}"))?;
-        // .NET's ZipFile, not Expand-Archive, which fails on some Windows languages (jaxe 44413bc).
+        // Use .NET ZipFile instead of Expand-Archive, which fails on some Windows locales.
         let ps_cmd = crate::unzip::powershell_command(&temp_zip, &install_dir);
         let mut cmd = Command::new("powershell.exe");
         cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_cmd]);

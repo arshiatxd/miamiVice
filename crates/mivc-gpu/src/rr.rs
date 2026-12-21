@@ -71,6 +71,10 @@ pub(crate) fn ready() -> bool {
     asked() && crate::dlss::rr_available() && !GIVEN_UP.load(Relaxed)
 }
 
+pub fn is_active() -> bool {
+    ready() && USED.load(Relaxed) > 0
+}
+
 pub fn status() -> String {
     if !crate::dlss::rr_available() {
         return "Unavailable (NGX SuperSamplingDenoising missing; check bin/dlss/nvngx_dlssd.dll).".to_owned();

@@ -995,7 +995,7 @@ pub fn apply_save_stats(
 
 // --- PS5 / Xbox / MiamiVice Save Conversion & Landmarks ---
 
-/// Curated Leonida coordinates from `NotHGM/save-garage` (`engine/teleportdata.py`).
+/// Curated Leonida teleport coordinates.
 pub const LEONIDA_SPOTS: [(&str, f64, f64, f64); 8] = [
     ("Vice City · Ocean View / Dirty Work", -172.684982, 1051.723267, 6.743542),
     ("Vice City · Downtown (End of the Road)", -1206.411621, -1910.605469, 3.866677),

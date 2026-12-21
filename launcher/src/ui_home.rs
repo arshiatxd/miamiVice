@@ -169,15 +169,15 @@ pub fn draw_home_panel(
                     *upd_notes_expanded = false;
                     spawn_update_download(Arc::clone(updater), release, cfg.runtime_dir.clone(), Some(ctx.clone()));
                 }
-                let notes_btn = egui::Button::new(RichText::new("GitHub").size(11.5).color(faded))
+                let notes_btn = egui::Button::new(RichText::new(crate::i18n::translate_ui("GitHub")).size(11.5).color(faded))
                     .fill(Color32::TRANSPARENT)
                     .stroke(Stroke::new(1.0_f32, btn_stroke))
                     .corner_radius(CornerRadius::same(5))
                     .min_size(Vec2::new(58.0, 23.0));
-                if b_ui.add(notes_btn).on_hover_text("Open full release page on GitHub").clicked() {
+                if b_ui.add(notes_btn).on_hover_text(crate::i18n::translate_ui("Open full release page on GitHub")).clicked() {
                     open_url(&release_url);
                 }
-                let later = egui::Button::new(RichText::new("Later").size(11.5).color(faded))
+                let later = egui::Button::new(RichText::new(crate::i18n::translate_ui("Later")).size(11.5).color(faded))
                     .fill(Color32::TRANSPARENT)
                     .stroke(Stroke::new(1.0_f32, btn_stroke))
                     .corner_radius(CornerRadius::same(5))
@@ -262,7 +262,7 @@ pub fn draw_home_panel(
                 if b_ui.add(apply_btn).clicked() && launch_apply_target(&apply_target, is_exe_script) {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                let later = egui::Button::new(RichText::new("Later").size(11.5).color(faded))
+                let later = egui::Button::new(RichText::new(crate::i18n::translate_ui("Later")).size(11.5).color(faded))
                     .fill(Color32::TRANSPARENT)
                     .stroke(Stroke::new(1.0_f32, btn_stroke))
                     .corner_radius(CornerRadius::same(5))
@@ -275,7 +275,7 @@ pub fn draw_home_panel(
             UpdateStatus::Failed(err) => {
                 let mut b_ui = ui.new_child(egui::UiBuilder::new().max_rect(banner_rect).layout(Layout::left_to_right(Align::Center)));
                 b_ui.label(RichText::new(sanitize_ui_text(&err)).size(12.0).color(faded));
-                let rel_btn = egui::Button::new(RichText::new("Releases").size(11.5).color(faded))
+                let rel_btn = egui::Button::new(RichText::new(crate::i18n::translate_ui("Releases")).size(11.5).color(faded))
                     .fill(Color32::TRANSPARENT)
                     .stroke(Stroke::new(1.0_f32, btn_stroke))
                     .corner_radius(CornerRadius::same(5))
@@ -283,7 +283,7 @@ pub fn draw_home_panel(
                 if b_ui.add(rel_btn).clicked() {
                     open_url(&format!("{GITHUB_REPO_URL}/releases/latest"));
                 }
-                let dismiss = egui::Button::new(RichText::new("Dismiss").size(11.5).color(faded))
+                let dismiss = egui::Button::new(RichText::new(crate::i18n::translate_ui("Dismiss")).size(11.5).color(faded))
                     .fill(Color32::TRANSPARENT)
                     .stroke(Stroke::new(1.0_f32, btn_stroke))
                     .corner_radius(CornerRadius::same(5))
@@ -442,7 +442,7 @@ pub fn draw_home_panel(
         9.2,
         if pal.dark { Color32::WHITE } else { pal.text },
     );
-    if gear_resp.on_hover_text("Quick Settings").clicked() {
+    if gear_resp.on_hover_text(crate::i18n::translate_ui("Quick Settings")).clicked() {
         *quick_popup_open = !*quick_popup_open;
     }
 
@@ -529,11 +529,14 @@ pub fn draw_home_panel(
 
     let play_clicked = play_resp.clicked();
     if can_stop_game {
-        play_resp.on_hover_text("Click to close the running game");
+        play_resp.on_hover_text(crate::i18n::translate_ui("Click to close the running game"));
     }
     if can_stop_game && play_clicked {
         stop_worker_process(worker, false);
         actions.toast = Some("Closing game...".into());
+    } else if busy && active_task == ActiveTask::InstallingSdk && play_clicked {
+        worker.lock().unwrap_or_else(|e| e.into_inner()).launch_after_compile = true;
+        actions.toast = Some("Play queued: the game starts when the SDK install finishes or is cancelled.".into());
     } else if !busy && play_clicked {
         if resume_pending {
             actions.resume_pending = true;
@@ -714,9 +717,9 @@ fn draw_quick_popup(
 
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(16.0)).layout(Layout::top_down(Align::LEFT)));
     child.horizontal(|ui| {
-        ui.label(RichText::new("Quick Settings").size(16.5).strong().color(pal.pink));
+        ui.label(RichText::new(crate::i18n::translate_ui("Quick Settings")).size(16.5).strong().color(pal.pink));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let x_btn = egui::Button::new(RichText::new("x").size(14.0).strong().color(pal.text))
+            let x_btn = egui::Button::new(RichText::new(crate::i18n::translate_ui("x")).size(14.0).strong().color(pal.text))
                 .fill(pal.coral.gamma_multiply(0.35))
                 .stroke(Stroke::new(1.0_f32, pal.border))
                 .min_size(Vec2::splat(26.0))
@@ -754,7 +757,7 @@ fn draw_quick_popup(
                 .spacing([12.0, 9.0])
                 .min_col_width(label_w)
                 .show(ui, |ui| {
-                    ui.label(RichText::new("Preset").color(pal.text_muted));
+                    ui.label(RichText::new(crate::i18n::translate_ui("Preset")).color(pal.text_muted));
                     let mut chosen = cfg.preset;
                     egui::ComboBox::from_id_salt("pop_preset").width(ctrl_w).selected_text(chosen.label()).show_ui(ui, |ui| {
                         for p in HardwarePreset::ALL {
@@ -766,7 +769,7 @@ fn draw_quick_popup(
                     }
                     ui.end_row();
 
-                    ui.label(RichText::new("Console Profile").color(pal.text_muted));
+                    ui.label(RichText::new(crate::i18n::translate_ui("Console Profile")).color(pal.text_muted));
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         let half_w = ((ctrl_w - 6.0) * 0.5).floor();
@@ -782,7 +785,7 @@ fn draw_quick_popup(
                     });
                     ui.end_row();
 
-                    ui.label(RichText::new("Display Mode").color(pal.text_muted));
+                    ui.label(RichText::new(crate::i18n::translate_ui("Display Mode")).color(pal.text_muted));
                     egui::ComboBox::from_id_salt("pop_disp")
                         .width(ctrl_w)
                         .selected_text(match cfg.display_mode {
@@ -790,12 +793,12 @@ fn draw_quick_popup(
                             DisplayMode::Windowed => "Windowed",
                         })
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut cfg.display_mode, DisplayMode::Borderless, "Borderless Fullscreen");
-                            ui.selectable_value(&mut cfg.display_mode, DisplayMode::Windowed, "Windowed");
+                            ui.selectable_value(&mut cfg.display_mode, DisplayMode::Borderless, crate::i18n::translate_ui("Borderless Fullscreen"));
+                            ui.selectable_value(&mut cfg.display_mode, DisplayMode::Windowed, crate::i18n::translate_ui("Windowed"));
                         });
                     ui.end_row();
 
-                    ui.label(RichText::new("Resolution").color(pal.text_muted));
+                    ui.label(RichText::new(crate::i18n::translate_ui("Resolution")).color(pal.text_muted));
                     egui::ComboBox::from_id_salt("pop_res").width(ctrl_w).selected_text(cfg.resolution.label()).show_ui(ui, |ui| {
                         for &(w, h) in &hw.available_resolutions {
                             let r = DisplayResolution::new(w, h);
@@ -806,7 +809,7 @@ fn draw_quick_popup(
                     });
                     ui.end_row();
 
-                    ui.label(RichText::new("Upscaler").color(pal.text_muted));
+                    ui.label(RichText::new(crate::i18n::translate_ui("Upscaler")).color(pal.text_muted));
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         let up_w = (ctrl_w * 0.52).floor();
@@ -835,7 +838,7 @@ fn draw_quick_popup(
                     });
                     ui.end_row();
 
-                    ui.label(RichText::new("Frame Generation").color(pal.text_muted));
+                    ui.label(RichText::new(crate::i18n::translate_ui("Frame Generation")).color(pal.text_muted));
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
                         let pill_w = 40.0_f32;
@@ -862,14 +865,14 @@ fn draw_quick_popup(
                     });
                     ui.end_row();
 
-                    ui.label(RichText::new("Ray Tracing").color(pal.text_muted));
+                    ui.label(RichText::new(crate::i18n::translate_ui("Ray Tracing")).color(pal.text_muted));
                     let rt_locked = !hw.dxr_supported;
                     if quick_toggle_switch(ui, pal, rt_locked, &mut cfg.ray_tracing) {
                         cfg.preset = HardwarePreset::Custom;
                     }
                     ui.end_row();
 
-                    ui.label(RichText::new("NVIDIA Reflex").color(pal.text_muted));
+                    ui.label(RichText::new(crate::i18n::translate_ui("NVIDIA Reflex")).color(pal.text_muted));
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
                         let seg_w = ((ctrl_w - 10.0) / 3.0).floor();
@@ -882,7 +885,7 @@ fn draw_quick_popup(
                     });
                     ui.end_row();
 
-                    ui.label(RichText::new("GPU Cache").color(pal.text_muted));
+                    ui.label(RichText::new(crate::i18n::translate_ui("GPU Cache")).color(pal.text_muted));
                     egui::ComboBox::from_id_salt("pop_cache").width(ctrl_w).selected_text(cfg.vendor_cache_mode.label()).show_ui(ui, |ui| {
                         for m in [VendorCacheMode::AutoDetect, VendorCacheMode::Nvidia, VendorCacheMode::Amd] {
                             ui.selectable_value(&mut cfg.vendor_cache_mode, m, m.label());
@@ -890,7 +893,7 @@ fn draw_quick_popup(
                     });
                     ui.end_row();
 
-                    ui.label(RichText::new("Frame Lock").color(pal.text_muted));
+                    ui.label(RichText::new(crate::i18n::translate_ui("Frame Lock")).color(pal.text_muted));
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         let slider_w = (ctrl_w - 76.0).max(120.0);
@@ -917,13 +920,13 @@ fn draw_quick_popup(
         if dirty {
             if ui
                 .add(soft_btn("↺ Revert", pal))
-                .on_hover_text("Discard unsaved Quick Settings changes.")
+                .on_hover_text(crate::i18n::translate_ui("Discard unsaved Quick Settings changes."))
                 .clicked()
             {
                 actions.revert_requested = true;
             }
         } else {
-            ui.label(RichText::new("All changes saved").size(11.5).color(pal.text_muted));
+            ui.label(RichText::new(crate::i18n::translate_ui("All changes saved")).size(11.5).color(pal.text_muted));
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui.add(save_apply_btn(pal)).clicked() {
@@ -1001,17 +1004,17 @@ fn draw_home_preflight_strip(
             .min_size(Vec2::new((max_w - 86.0).max(110.0), 22.0)),
     );
     if toggle_resp
-        .on_hover_text("Click to view preflight remediation hints")
+        .on_hover_text(crate::i18n::translate_ui("Click to view preflight remediation hints"))
         .clicked()
     {
         *expanded = !*expanded;
     }
     s_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        let hide_btn = egui::Button::new(RichText::new("x").size(11.0).color(faded))
+        let hide_btn = egui::Button::new(RichText::new(crate::i18n::translate_ui("x")).size(11.0).color(faded))
             .fill(Color32::TRANSPARENT)
             .stroke(Stroke::NONE)
             .min_size(Vec2::new(18.0, 20.0));
-        if ui.add(hide_btn).on_hover_text("Dismiss preflight notice").clicked() {
+        if ui.add(hide_btn).on_hover_text(crate::i18n::translate_ui("Dismiss preflight notice")).clicked() {
             *expanded = false;
             *dismissed = true;
         }
@@ -1050,7 +1053,7 @@ fn draw_home_preflight_strip(
                 .layout(Layout::top_down(Align::LEFT)),
         );
         d_ui.horizontal(|ui| {
-            ui.label(RichText::new("Client Preflight Checks").size(12.5).strong().color(pal.peach));
+            ui.label(RichText::new(crate::i18n::translate_ui("Client Preflight Checks")).size(12.5).strong().color(pal.peach));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.small_button("Close").clicked() {
                     *expanded = false;

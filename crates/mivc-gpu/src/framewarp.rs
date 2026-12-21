@@ -58,9 +58,6 @@ impl Mode {
 static MODE: AtomicU8 = AtomicU8::new(Mode::Off as u8);
 static ENV_INIT: OnceLock<CameraTuning> = OnceLock::new();
 
-// Adapted from tomk134/vodka-fw v0.7.0-fw4 (02792df) with the Build 21
-// defaults (0ede3b2), both GPL-3.0-or-later.
-
 // Prediction-only scales, 0 outside tests: orbiting uncovers unfillable strips beside near
 // objects, and a sideways stick's foretold pitch adds an empty band.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -1282,7 +1279,7 @@ fn to_f32_16(m: &[[f64; 4]; 4]) -> [f32; 16] {
 
 // --- 3. NVIDIA Reflex 2 (`nvngx_latewarp.dll`) Discovery & Direct NGX Backend ---
 
-/// Searches standard VODKA and NVIDIA NGX folders for `nvngx_latewarp.dll`.
+/// Searches standard MiamiVice and NVIDIA NGX folders for `nvngx_latewarp.dll`.
 pub fn latewarp_dll_path() -> Option<PathBuf> {
     static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
     FOUND

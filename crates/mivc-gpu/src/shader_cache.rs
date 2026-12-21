@@ -135,7 +135,7 @@ pub(crate) fn host_shader_quad_masked(container: &[u8]) -> Result<HostShader, St
     translation(container, "shader-quad-mask.dxil", translate)
 }
 
-// --- Offline pipelines (technique adapted from vodka, skuza-oss/vodka, GPL-3.0-or-later) ---
+// --- Offline pipelines ---
 /// The gameplay adapter as an offline pipeline host, so warmed driver caches match play.
 pub fn offline_host() -> Result<mivc_shader::emit::host::Host, String> {
     let host = crate::host::host().ok_or("no host device for offline pipelines")?;

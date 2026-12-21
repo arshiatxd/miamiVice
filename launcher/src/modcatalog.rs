@@ -37,17 +37,40 @@ pub const CATALOG: &[CatalogMod] = &[
     CatalogMod {
         id: "scripthook",
         name: "ScriptHook VI",
-        author: "modpapi",
+        author: "modpapi / jamubc",
         license: "GPL-3.0",
         version: "0.8.1",
-        page: "https://github.com/modpapi/scripthook-vi",
-        about: "Script hook and native SDK for .asi script mods, started by the runtime. Required for native 2-PC UDP Co-op (mivc_coop.asi). Its plugins go in scripthook\\shvi\\plugins.",
-        url: Some("https://github.com/modpapi/scripthook-vi/releases/download/v0.8.1/scripthook-vi-0.8.1-runner.zip"),
-        sha256: "c2517101ee034bdf8839f23b0d39285d47fbc84b1d3cf08f58463f67f26f2e02",
-        takes: &[("runner/shvi/", "scripthook/shvi/"), ("LICENSE.txt", "scripthook/LICENSE.txt")],
+        page: "https://github.com/jamubc/ScriptHookVI/releases",
+        about: "Script hook and native SDK for .asi script mods (required for mivc_coop.asi). The old v0.8.1 mirror is offline; download manually from the alternative page below, or use ViceHook for one-click script hook + .asi/Lua/Luau/JS support. Existing installs in scripthook\\shvi\\ keep working.",
+        url: None,
+        sha256: "",
+        takes: &[],
         keep: &[],
         switch: &["scripthook/shvi/ScriptHookVI.dll"],
         owns: &["scripthook"],
+        requires: None,
+    },
+    CatalogMod {
+        id: "vicehook",
+        name: "ViceHook",
+        author: "0x000NULL",
+        license: "MIT",
+        version: "0.28.1",
+        page: "https://github.com/0x000NULL/vicehook/releases",
+        about: "Active open-source script hook, .asi plugin loader, ViceMenu, and Lua/Luau/JS runtime (installed to mods\\). Note: Kerosene already bundles ViceHook.dll.",
+        url: Some("https://github.com/0x000NULL/vicehook/releases/download/v0.28.1/ViceHook-0.28.1-windows-x64.zip"),
+        sha256: "1f680106b9502a3d7cdaec89749875ab07e2cb22f9b08ca73a4272abf6870834",
+        takes: &[("bin/", "mods/")],
+        keep: &[],
+        switch: &["mods/ViceHook.dll"],
+        owns: &[
+            "mods/ViceHook.dll",
+            "mods/ViceJS.asi",
+            "mods/ViceLua.asi",
+            "mods/ViceLuau.asi",
+            "mods/ViceMenu.asi",
+            "mods/ViceModSdk.asi",
+        ],
         requires: None,
     },
     CatalogMod {
@@ -241,11 +264,17 @@ pub fn apply_kerosene_keys(runtime_dir: &str) -> std::io::Result<bool> {
 
 /// A file in `mods\` the catalog installs, kept out of the library list.
 pub fn owned_mod_file(name: &str) -> bool {
+    owned_in("mods", name)
+}
+
+/// Returns true if `folder/name` is owned and managed by a catalog package.
+pub fn owned_in(folder: &str, name: &str) -> bool {
+    let prefix = format!("{}/", folder.trim_end_matches('/'));
     CATALOG
         .iter()
-        .flat_map(|m| m.switch.iter())
-        .filter_map(|f| f.strip_prefix("mods/"))
-        .any(|f| f.eq_ignore_ascii_case(name))
+        .flat_map(|m| m.switch.iter().chain(m.owns.iter()))
+        .filter_map(|f| f.strip_prefix(&prefix))
+        .any(|f| !f.contains('/') && f.eq_ignore_ascii_case(name))
 }
 
 pub fn set_enabled(runtime_dir: &str, m: &CatalogMod, on: bool) -> Result<String, String> {
@@ -324,7 +353,7 @@ fn quiet(cmd: &mut Command) -> &mut Command {
 // --- ScriptHook VI Full Native Table Post-Install ---
 
 const SHVI_FULL_NATIVES_URL: &str =
-    "https://raw.githubusercontent.com/modpapi/scripthook-vi/main/nativedb/db/1794606036/native_table_full.json";
+    "https://github.com/arshiatxd/miamiVice/releases/download/deps-scripthook-0.8.1/native_table_full.json";
 
 /// Downloads the full 6,827-native table when the v0.8.1 runner zip only unpacked the minimal 43-native stub.
 fn upgrade_scripthook_natives(runtime_dir: &str) {
@@ -355,19 +384,13 @@ pub fn install(runtime_dir: &str, m: &CatalogMod) -> Result<String, String> {
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).map_err(|e| format!("Creating {}: {e}", tmp.display()))?;
     let zip = tmp.join("package.zip");
-    let ok = quiet(Command::new("curl.exe").args(["-sSL", "--proto", "=https", "--proto-redir", "=https", "--fail", "--max-time", "900", "-o"]).arg(&zip).arg(url))
-        .status()
-        .map_err(|e| format!("The download of {} did not start: {e}", m.name))?
-        .success();
+    let mut job = crate::download::Job::start(format!("{} {}", m.name, m.version));
     let result = (|| {
-        if !ok || !zip.is_file() {
-            return Err(format!("The download of {} failed: check the connection or GitHub.", m.name));
-        }
-        let got = crate::modmanifest::sha256_file(&zip).map_err(|e| format!("Reading the download: {e}"))?;
-        if !got.eq_ignore_ascii_case(m.sha256) {
-            return Err(format!("The download's SHA-256 ({got}) is not the one pinned for {} {} ({}); nothing was installed.", m.name, m.version, m.sha256));
-        }
+        job.fetch(url, &zip, 0)?;
+        job.verify(&zip, m.sha256)?;
+        job.stage(crate::download::Stage::Verify, "Defender");
         let scan = crate::modmanifest::defender_scan(&zip)?;
+        job.stage(crate::download::Stage::Extract, m.name);
         let root = Path::new(runtime_dir);
         for f in m.switch {
             let _ = std::fs::remove_file(disabled(&root.join(f)));
@@ -392,7 +415,7 @@ pub fn install(runtime_dir: &str, m: &CatalogMod) -> Result<String, String> {
         Ok(format!("{} {} installed. SHA-256 {}... {scan}.", m.name, m.version, &m.sha256[..12]))
     })();
     let _ = std::fs::remove_dir_all(&tmp);
-    result
+    job.finish(result)
 }
 
 #[cfg(test)]

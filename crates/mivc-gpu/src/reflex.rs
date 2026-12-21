@@ -92,6 +92,29 @@ pub fn set(mode: Mode) {
     WANTED.store(mode as u8, Relaxed);
 }
 
+/// Short live Reflex state for the corner performance HUD.
+pub(crate) fn hud_label() -> String {
+    let raw = WANTED.load(Relaxed);
+    let wanted = wanted_now();
+    if matches!(API.get(), Some(Err(_))) && raw != Mode::Off as u8 {
+        return "N/A".to_owned();
+    }
+    if wanted == Mode::Off as u8 && raw != Mode::Off as u8 {
+        return "Paused (FG)".to_owned();
+    }
+    let sl = crate::slfg::live();
+    let unlocker = crate::mfg::external_loaded() || crate::mfg::sm86_loaded();
+    match (wanted, sl) {
+        (0, _) => "Off".to_owned(),
+        (2, true) if unlocker => "Boost (SL·noslp)".to_owned(),
+        (2, true) => "Boost (SL)".to_owned(),
+        (2, false) => "Boost".to_owned(),
+        (_, true) if unlocker => "On (SL·noslp)".to_owned(),
+        (_, true) => "On (SL)".to_owned(),
+        _ => "On".to_owned(),
+    }
+}
+
 /// For the settings menu: how the mode stands now.
 pub fn status() -> String {
     let wanted = wanted_now();
@@ -347,9 +370,10 @@ fn parse_sleep_override(value: Option<&str>) -> Option<bool> {
 }
 
 fn should_sleep(override_val: Option<bool>, streamline: bool, external_fg_active: bool) -> bool {
+    let unlocker = crate::mfg::external_loaded() || crate::mfg::sm86_loaded();
     match override_val {
         Some(v) => v,
-        None => streamline || !external_fg_active,
+        None => (streamline && !unlocker) || (!streamline && !external_fg_active),
     }
 }
 

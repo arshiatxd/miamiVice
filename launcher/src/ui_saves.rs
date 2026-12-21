@@ -64,7 +64,7 @@ pub fn draw_saves_panel(
 
     rounded_card(ui, pal, |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Your Saves").size(14.5).strong().color(pal.pink));
+            ui.label(RichText::new(crate::i18n::translate_ui("Your Saves")).size(14.5).strong().color(pal.pink));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add(soft_btn("Open Saves Folder", pal)).clicked() {
                     let target = save_inv
@@ -108,7 +108,7 @@ pub fn draw_saves_panel(
 
         ui.add_space(6.0);
         if save_inv.slots.is_empty() {
-            ui.label(RichText::new("No story saves found yet. Play until the game saves once.").size(13.0).color(pal.text_muted));
+            ui.label(RichText::new(crate::i18n::translate_ui("No story saves found yet. Play until the game saves once.")).size(13.0).color(pal.text_muted));
         } else {
             egui::ScrollArea::vertical()
                 .id_salt("saves_slot_list")
@@ -270,13 +270,13 @@ pub fn draw_saves_panel(
                         .corner_radius(CornerRadius::same(7))
                         .inner_margin(Margin::same(12))
                         .show(&mut cols[0], |ui| {
-                            ui.label(RichText::new("Finances, Criminal Status & Love Meter").size(13.0).strong().color(pal.cyan));
+                            ui.label(RichText::new(crate::i18n::translate_ui("Finances, Criminal Status & Love Meter")).size(13.0).strong().color(pal.cyan));
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("Cash #1 ($)").color(pal.text_muted));
+                                ui.label(RichText::new(crate::i18n::translate_ui("Cash #1 ($)")).color(pal.text_muted));
                                 ui.add(egui::DragValue::new(&mut save_draft.account0_dollars).range(0.0..=999_999_999.0).speed(250.0).max_decimals(2).prefix("$"));
                                 ui.add_space(8.0);
-                                ui.label(RichText::new("Cash #2 ($)").color(pal.text_muted));
+                                ui.label(RichText::new(crate::i18n::translate_ui("Cash #2 ($)")).color(pal.text_muted));
                                 ui.add(egui::DragValue::new(&mut save_draft.account1_dollars).range(0.0..=999_999_999.0).speed(250.0).max_decimals(2).prefix("$"));
                             });
                             ui.add_space(6.0);
@@ -292,7 +292,7 @@ pub fn draw_saves_panel(
                             });
 
                             ui.add_space(10.0);
-                            ui.label(RichText::new("Criminal Status").size(12.0).strong().color(pal.text));
+                            ui.label(RichText::new(crate::i18n::translate_ui("Criminal Status")).size(12.0).strong().color(pal.text));
                             ui.add_space(4.0);
                             let crim_vals: [(&str, i64); 5] = [
                                 ("Professional", 0),
@@ -320,7 +320,7 @@ pub fn draw_saves_panel(
                             }
 
                             ui.add_space(10.0);
-                            ui.label(RichText::new("Love Meter").size(12.0).strong().color(pal.text));
+                            ui.label(RichText::new(crate::i18n::translate_ui("Love Meter")).size(12.0).strong().color(pal.text));
                             ui.add_space(4.0);
                             let rel_vals: [(&str, i64, &str); 4] = [
                                 (
@@ -378,29 +378,29 @@ pub fn draw_saves_panel(
                         .corner_radius(CornerRadius::same(7))
                         .inner_margin(Margin::same(12))
                         .show(&mut cols[1], |ui| {
-                            ui.label(RichText::new("Characters, World Clock & Outfits").size(13.0).strong().color(pal.peach));
+                            ui.label(RichText::new(crate::i18n::translate_ui("Characters, World Clock & Outfits")).size(13.0).strong().color(pal.peach));
                             ui.add_space(6.0);
                             egui::Grid::new("save_edit_right").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                                ui.label(RichText::new("Player Health").color(pal.text_muted));
+                                ui.label(RichText::new(crate::i18n::translate_ui("Player Health")).color(pal.text_muted));
                                 ui.add(egui::Slider::new(&mut save_draft.health, 1.0..=250.0).max_decimals(1));
                                 ui.end_row();
-                                ui.label(RichText::new("Lucia Meter").color(pal.text_muted));
+                                ui.label(RichText::new(crate::i18n::translate_ui("Lucia Meter")).color(pal.text_muted));
                                 ui.add(egui::Slider::new(&mut save_draft.lucia_meter, -100.0..=100.0).max_decimals(1));
                                 ui.end_row();
-                                ui.label(RichText::new("Jason Meter").color(pal.text_muted));
+                                ui.label(RichText::new(crate::i18n::translate_ui("Jason Meter")).color(pal.text_muted));
                                 ui.add(egui::Slider::new(&mut save_draft.jason_meter, -100.0..=100.0).max_decimals(1));
                                 ui.end_row();
-                                ui.label(RichText::new("Relationship value").color(pal.text_muted));
+                                ui.label(RichText::new(crate::i18n::translate_ui("Relationship value")).color(pal.text_muted));
                                 ui.add(egui::Slider::new(&mut save_draft.relationship_raw, -100..=100));
                                 ui.end_row();
-                                ui.label(RichText::new("In-Game Clock").color(pal.text_muted));
+                                ui.label(RichText::new(crate::i18n::translate_ui("In-Game Clock")).color(pal.text_muted));
                                 ui.horizontal(|ui| {
                                     ui.add(egui::DragValue::new(&mut save_draft.clock_hour).range(0..=23).suffix("h"));
                                     ui.add(egui::DragValue::new(&mut save_draft.clock_min).range(0..=59).suffix("m"));
                                     ui.add(egui::DragValue::new(&mut save_draft.clock_day).range(0..=9999).prefix("Day "));
                                 });
                                 ui.end_row();
-                                ui.label(RichText::new("Time Presets").color(pal.text_muted));
+                                ui.label(RichText::new(crate::i18n::translate_ui("Time Presets")).color(pal.text_muted));
                                 ui.horizontal_wrapped(|ui| {
                                     for (lbl, h, m) in [("Dawn", 6, 0), ("Noon", 12, 0), ("Sunset", 18, 30), ("Night", 0, 0)] {
                                         if ui.add(soft_btn(lbl, pal)).clicked() {
@@ -411,7 +411,7 @@ pub fn draw_saves_panel(
                                 });
                                 ui.end_row();
                                 if !save_draft.game_date.is_empty() {
-                                    ui.label(RichText::new("Game Date").color(pal.text_muted));
+                                    ui.label(RichText::new(crate::i18n::translate_ui("Game Date")).color(pal.text_muted));
                                     ui.label(RichText::new(&save_draft.game_date).color(pal.text));
                                     ui.end_row();
                                 }
@@ -421,7 +421,7 @@ pub fn draw_saves_panel(
                                 &mut save_draft.unlock_outfits,
                                 format!("Unlock Secret Outfits ({}/{} unlocked)", save_draft.outfits_unlocked, save_draft.outfits_total),
                             );
-                            ui.checkbox(&mut save_draft.max_lucia_jason_attrs, "Max Lucia & Jason Skills (99) + Special Meter");
+                            ui.checkbox(&mut save_draft.max_lucia_jason_attrs, crate::i18n::translate_ui("Max Lucia & Jason Skills (99) + Special Meter"));
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
                                 if ui.add(soft_btn("Unlock & Max All", pal)).clicked() {
@@ -447,7 +447,7 @@ pub fn draw_saves_panel(
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Backs this save up first, then writes your changes and updates its checks so the game accepts it.")
+                        RichText::new(crate::i18n::translate_ui("Backs this save up first, then writes your changes and updates its checks so the game accepts it."))
                             .size(11.5)
                             .color(pal.text_muted),
                     );
@@ -692,7 +692,7 @@ fn draw_glow_icon_row(
     picked
 }
 
-const SAVE_GARAGE_URL: &str = "https://github.com/NotHGM/save-garage";
+// --- Save Editor ---
 
 fn extras_frame(pal: &Palette) -> Frame {
     Frame::new()
@@ -757,7 +757,7 @@ fn draw_cross_platform_converter(
         );
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Target Slot:").size(12.0).color(pal.text_muted));
+            ui.label(RichText::new(crate::i18n::translate_ui("Target Slot:")).size(12.0).color(pal.text_muted));
             let label = if slots[target_idx] == "SARC0015" {
                 "SARC0015 (Autosave)".to_owned()
             } else {
@@ -815,21 +815,21 @@ fn draw_cross_platform_converter(
     });
 }
 
-/// Armour, ammo, consumables, world/teleport, map fog, garage & cheats from Save Garage research.
+/// Armour, ammo, consumables, world/teleport, map fog, garage & cheats.
 fn draw_save_extras(ui: &mut Ui, pal: &Palette, d: &mut SaveEditorDraft) {
     ui.add_space(10.0);
     extras_frame(pal).show(ui, |ui| {
-        ui.label(RichText::new("World Teleport, Leonida Map Reveal & Garage").size(13.0).strong().color(pal.pink));
+        ui.label(RichText::new(crate::i18n::translate_ui("World Teleport, Leonida Map Reveal & Garage")).size(13.0).strong().color(pal.pink));
         ui.add_space(6.0);
         ui.columns(2, |cols| {
             cols[0].vertical(|ui| {
-                ui.checkbox(&mut d.teleport_enabled, "Teleport Player Spawn & Ped Coordinates");
+                ui.checkbox(&mut d.teleport_enabled, crate::i18n::translate_ui("Teleport Player Spawn & Ped Coordinates"));
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("X").color(pal.text_muted));
+                    ui.label(RichText::new(crate::i18n::translate_ui("X")).color(pal.text_muted));
                     ui.add(egui::DragValue::new(&mut d.pos_x).range(-15000.0..=15000.0).speed(1.0).max_decimals(2));
-                    ui.label(RichText::new("Y").color(pal.text_muted));
+                    ui.label(RichText::new(crate::i18n::translate_ui("Y")).color(pal.text_muted));
                     ui.add(egui::DragValue::new(&mut d.pos_y).range(-15000.0..=15000.0).speed(1.0).max_decimals(2));
-                    ui.label(RichText::new("Z").color(pal.text_muted));
+                    ui.label(RichText::new(crate::i18n::translate_ui("Z")).color(pal.text_muted));
                     ui.add(egui::DragValue::new(&mut d.pos_z).range(-200.0..=2500.0).speed(0.5).max_decimals(2));
                 });
                 ui.add_space(4.0);
@@ -853,7 +853,7 @@ fn draw_save_extras(ui: &mut Ui, pal: &Palette, d: &mut SaveEditorDraft) {
                         .size(12.0)
                         .color(pal.text),
                 );
-                ui.checkbox(&mut d.reveal_map, "Reveal Full Leonida Map (Clear Fog of War)");
+                ui.checkbox(&mut d.reveal_map, crate::i18n::translate_ui("Reveal Full Leonida Map (Clear Fog of War)"));
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(format!("Garage & Parked Vehicles: {} container row(s)", d.vehicles_count))
@@ -863,7 +863,7 @@ fn draw_save_extras(ui: &mut Ui, pal: &Palette, d: &mut SaveEditorDraft) {
                 if d.tracker_removal_unlocked {
                     muted_note(ui, pal, "Mod Shop advanced tracker removal is already unlocked.");
                 } else {
-                    ui.checkbox(&mut d.unlock_tracker_removal, "Unlock Early Mod Shop Tracker Removal");
+                    ui.checkbox(&mut d.unlock_tracker_removal, crate::i18n::translate_ui("Unlock Early Mod Shop Tracker Removal"));
                 }
             });
         });
@@ -872,7 +872,7 @@ fn draw_save_extras(ui: &mut Ui, pal: &Palette, d: &mut SaveEditorDraft) {
     ui.add_space(10.0);
     ui.columns(2, |cols| {
         extras_frame(pal).show(&mut cols[0], |ui| {
-            ui.label(RichText::new("Armour, Ammo & Consumables").size(13.0).strong().color(pal.cyan));
+            ui.label(RichText::new(crate::i18n::translate_ui("Armour, Ammo & Consumables")).size(13.0).strong().color(pal.cyan));
             ui.add_space(6.0);
             if d.armour_max > 0.0 {
                 ui.label(
@@ -881,15 +881,15 @@ fn draw_save_extras(ui: &mut Ui, pal: &Palette, d: &mut SaveEditorDraft) {
                         .color(pal.text),
                 );
             }
-            ui.checkbox(&mut d.full_armour, "Fill armour on both characters' saved outfits");
+            ui.checkbox(&mut d.full_armour, crate::i18n::translate_ui("Fill armour on both characters' saved outfits"));
             ui.add_space(8.0);
-            ui.label(RichText::new("Ammo").size(12.0).strong().color(pal.text));
+            ui.label(RichText::new(crate::i18n::translate_ui("Ammo")).size(12.0).strong().color(pal.text));
             carried_list(ui, pal, "save_ammo_list", &d.ammo, "No ammo carried in this save.");
-            ui.checkbox(&mut d.refill_ammo, "Refill carried ammo to a full load");
+            ui.checkbox(&mut d.refill_ammo, crate::i18n::translate_ui("Refill carried ammo to a full load"));
             ui.add_space(8.0);
-            ui.label(RichText::new("Consumables").size(12.0).strong().color(pal.text));
+            ui.label(RichText::new(crate::i18n::translate_ui("Consumables")).size(12.0).strong().color(pal.text));
             carried_list(ui, pal, "save_consumable_list", &d.consumables, "No consumables carried in this save.");
-            ui.checkbox(&mut d.max_consumables, "Raise carried consumables to the most a character holds");
+            ui.checkbox(&mut d.max_consumables, crate::i18n::translate_ui("Raise carried consumables to the most a character holds"));
             ui.add_space(4.0);
             muted_note(
                 ui,
@@ -898,7 +898,7 @@ fn draw_save_extras(ui: &mut Ui, pal: &Palette, d: &mut SaveEditorDraft) {
             );
         });
         extras_frame(pal).show(&mut cols[1], |ui| {
-            ui.label(RichText::new("Cheats").size(13.0).strong().color(pal.peach));
+            ui.label(RichText::new(crate::i18n::translate_ui("Cheats")).size(13.0).strong().color(pal.peach));
             ui.add_space(6.0);
             let found = if d.stats_loaded && d.cheats_found < 62 {
                 format!(" ({} found in this save)", d.cheats_found)
@@ -906,11 +906,11 @@ fn draw_save_extras(ui: &mut Ui, pal: &Palette, d: &mut SaveEditorDraft) {
                 String::new()
             };
             ui.label(RichText::new(format!("{} of 62 unlocked{found}", d.cheats_unlocked)).size(12.0).color(pal.text));
-            ui.checkbox(&mut d.unlock_cheats, "Unlock all 62 cheats");
+            ui.checkbox(&mut d.unlock_cheats, crate::i18n::translate_ui("Unlock all 62 cheats"));
             if d.cheats_before_story_end {
                 muted_note(ui, pal, "Cheats can already be used before the story ends.");
             } else {
-                ui.checkbox(&mut d.cheats_early, "Allow cheats before the story ends");
+                ui.checkbox(&mut d.cheats_early, crate::i18n::translate_ui("Allow cheats before the story ends"));
             }
             ui.add_space(4.0);
             muted_note(
@@ -942,13 +942,9 @@ fn draw_save_extras(ui: &mut Ui, pal: &Palette, d: &mut SaveEditorDraft) {
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
         ui.label(
-            RichText::new("Time of day, health, armour, ammo, consumables and cheats follow Save Garage's save research. This is a modified version, not the official Save Garage.")
+            RichText::new(crate::i18n::translate_ui("Time of day, health, armour, ammo, consumables and cheats."))
                 .size(11.0)
                 .color(pal.text_muted),
-        );
-        ui.hyperlink_to(
-            RichText::new("Based on Save Garage by NotHGM (https://github.com/NotHGM/save-garage)").size(11.0),
-            SAVE_GARAGE_URL,
         );
     });
 }

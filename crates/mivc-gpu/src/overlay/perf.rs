@@ -51,10 +51,166 @@ impl Mode {
 pub struct HardwareSnapshot {
     pub vram_used_mb: u64,
     pub vram_budget_mb: u64,
+    pub ram_used_mb: u64,
     pub cpu_percent: f32,
     pub gpu_percent: f32,
     pub gpu_temp_c: Option<u32>,
     pub cpu_temp_c: Option<u32>,
+    pub fps: Option<f32>,
+    pub shown_fps: Option<f32>,
+}
+
+/// Active upscaler, DLSS FX (RR/NR), FG, and Reflex/FW summary for the F1/F10 menu and HUD.
+#[derive(Debug, Clone, Default)]
+pub struct PipelineSummary {
+    pub upscaler: String,
+    pub dlss_fx: String,
+    pub fg: String,
+    pub reflex_fw: String,
+}
+
+fn streamline_fg_tag(sm86: bool, ext: bool) -> &'static str {
+    if sm86 {
+        "SL·sm86"
+    } else if ext {
+        "SL·ext"
+    } else {
+        "SL"
+    }
+}
+
+fn active_fg_info(
+    xefg_status: Option<(String, u32)>,
+    xefg_presents: bool,
+    slfg_live: bool,
+    slfg_shown: u32,
+    slfg_tag: &str,
+    dlssfg_running: Option<crate::dlssfg::Generator>,
+    dlssfg_each: u32,
+    dlssfg_tag: &str,
+) -> (u32, Option<String>) {
+    if let Some((version, shown)) = xefg_status {
+        return (shown.saturating_sub(1), Some(format!("XeSS {version} {shown}x")));
+    }
+    if xefg_presents {
+        return (0, Some("XeSS (waiting)".to_owned()));
+    }
+    if slfg_live && slfg_shown > 1 {
+        let lbl = if slfg_tag.is_empty() {
+            format!("DLSS {slfg_shown}x")
+        } else {
+            format!("DLSS {slfg_shown}x {slfg_tag}")
+        };
+        return (slfg_shown - 1, Some(lbl));
+    }
+    if let Some(fg_gen) = dlssfg_running
+        && dlssfg_each > 0
+    {
+        let lbl = if dlssfg_tag.is_empty() {
+            format!("{} {}x", fg_gen.name(), dlssfg_each + 1)
+        } else {
+            format!("{} {}x {dlssfg_tag}", fg_gen.name(), dlssfg_each + 1)
+        };
+        return (dlssfg_each, Some(lbl));
+    }
+    (0, None)
+}
+
+fn current_active_fg() -> (u32, Option<String>, bool, bool) {
+    let slfg_live = crate::slfg::live();
+    let slfg_shown = crate::slfg::shown_per_frame();
+    let slfg_tag = streamline_fg_tag(crate::mfg::sm86_loaded(), crate::mfg::external_loaded());
+    let dlssfg_running = crate::dlssfg::running();
+    let dlssfg_each = crate::dlssfg::generated_each();
+    let dlssfg_tag = crate::dlssfg::backend_tag();
+    let (each, label) = active_fg_info(
+        crate::xefg::status(),
+        crate::xefg::presents(),
+        slfg_live,
+        slfg_shown,
+        slfg_tag,
+        dlssfg_running,
+        dlssfg_each,
+        dlssfg_tag,
+    );
+    let amd = crate::fsrfg::proxy() && dlssfg_running == Some(crate::dlssfg::Generator::Fsr);
+    (each, label, slfg_live, amd)
+}
+
+pub fn pipeline_summary() -> PipelineSummary {
+    let upscaler = crate::dlss::hud_line();
+    let rr_on = crate::rr::is_active();
+    let rr_asked = crate::rr::asked();
+    let nr_on = crate::dlss::nr::is_active();
+    let nr_asked = crate::dlss::nr::asked();
+    let rr_part = if rr_on {
+        "RR On"
+    } else if rr_asked {
+        "RR Wait"
+    } else {
+        "RR Off"
+    };
+    let nr_part = if nr_on || nr_asked {
+        let s_pct = (crate::dlss::nr::scale() * 100.0).round() as u32;
+        let i_pct = (crate::dlss::nr::intensity() * 100.0).round() as u32;
+        let st = if nr_on { "NR" } else { "NR Wait" };
+        format!("{st} {s_pct}%/{i_pct}%")
+    } else {
+        "NR Off".to_owned()
+    };
+    let dlss_fx = format!("{rr_part} · {nr_part}");
+
+    let (_, fg_opt, _, _) = current_active_fg();
+    let fg = fg_opt.unwrap_or_else(|| "Off".to_owned());
+
+    let rfx = crate::reflex::hud_label();
+    let fw_part = crate::framewarp::overlay_stats().map(|fw| {
+        use crate::framewarp::WarpState;
+        match fw.state {
+            WarpState::Active => format!("FW {:.1}ms {:.1}°", fw.age_ms, fw.warp_deg),
+            WarpState::Ready => "FW Ready".into(),
+            WarpState::MissingDll => "FW no DLL".into(),
+            WarpState::NgxFailed => "FW err".into(),
+            WarpState::BlockedByFg => "FW off (FG)".into(),
+            WarpState::FieldRefused => "FW refused".into(),
+            WarpState::Stretched => "FW stretched".into(),
+            WarpState::CalibratingMouse => "FW calib".into(),
+        }
+    });
+    let reflex_fw = match fw_part {
+        Some(fw) => format!("{rfx} · {fw}"),
+        None => rfx,
+    };
+    PipelineSummary { upscaler, dlss_fx, fg, reflex_fw }
+}
+
+fn shown_output_fps(
+    raw_fps: Option<f32>,
+    present_rate: Option<f64>,
+    each: u32,
+    slfg_live: bool,
+    fsr_proxy: bool,
+    xefg_mult: Option<u32>,
+) -> Option<f32> {
+    if let Some(mult) = xefg_mult.filter(|&m| m > 1) {
+        return raw_fps.map(|f| f * mult as f32);
+    }
+    if each == 0 {
+        return None;
+    }
+    let mult = f64::from(each + 1);
+    if slfg_live || fsr_proxy {
+        if let Some(f) = raw_fps {
+            return Some((f64::from(f) * mult) as f32);
+        }
+        return present_rate.map(|r| (r * mult) as f32);
+    }
+    match (present_rate, raw_fps) {
+        (Some(rate), Some(raw)) if rate > f64::from(raw) * 1.15 => Some(rate as f32),
+        (Some(rate), None) => Some(rate as f32),
+        (_, Some(raw)) => Some((f64::from(raw) * mult) as f32),
+        _ => None,
+    }
 }
 
 const UNREAD: u32 = u32::MAX;
@@ -122,8 +278,8 @@ pub fn estimated_corner_rect(output_w: u32, output_h: u32) -> Option<(u32, u32, 
     let inset = ((16.0 * (output_h as f32 / 1080.0)).round().clamp(8.0, 48.0)) as u32;
     let (base_w, base_h) = match m {
         Mode::Hidden => return None,
-        Mode::Compact => (296.0, 284.0),
-        Mode::Detailed => (324.0, 596.0),
+        Mode::Compact => (248.0, 266.0),
+        Mode::Detailed => (272.0, 510.0),
     };
     Some((inset, inset, (base_w * s).ceil() as u32, (base_h * s).ceil() as u32))
 }
@@ -142,6 +298,8 @@ pub(crate) fn presented() {
 /// memory a frame copied.
 static BUSY: AtomicU32 = AtomicU32::new(u32::MAX);
 static COPIED: AtomicU32 = AtomicU32::new(u32::MAX);
+static LAST_FPS: AtomicU32 = AtomicU32::new(u32::MAX);
+static LAST_SHOWN_FPS: AtomicU32 = AtomicU32::new(u32::MAX);
 
 /// The frame line's figures of the second just counted (`host`'s meter).
 pub(crate) fn second(busy_percent: f64, copied_mb: f64) {
@@ -541,16 +699,24 @@ pub fn hardware_snapshot() -> HardwareSnapshot {
     let cpu_percent = sample_cpu_percent();
     let gpu_temp_c = sample_gpu_temp();
     let cpu_temp_c = sample_cpu_temp();
+    let ram_used_mb = crate::host::private_resident() >> 20;
+    let raw_f = f32::from_bits(LAST_FPS.load(Ordering::Relaxed));
+    let shown_f = f32::from_bits(LAST_SHOWN_FPS.load(Ordering::Relaxed));
+    let fps = (!raw_f.is_nan() && raw_f > 0.0).then_some(raw_f);
+    let shown_fps = (!shown_f.is_nan() && shown_f > 0.0).then_some(shown_f);
     let (vram_used_mb, vram_budget_mb) = crate::host::host()
         .and_then(|h| h.video_memory_groups())
         .map_or((0, 0), |g| (g[0][1] >> 20, g[0][0] >> 20));
     HardwareSnapshot {
         vram_used_mb,
         vram_budget_mb,
+        ram_used_mb,
         cpu_percent,
         gpu_percent,
         gpu_temp_c,
         cpu_temp_c,
+        fps,
+        shown_fps,
     }
 }
 
@@ -632,8 +798,13 @@ pub(super) struct PerfSnapshot {
     ram_bytes: u64,
     shared_used_bytes: u64,
     shared_budget_bytes: u64,
+    upscaler_line: String,
+    dlss_fx_line: String,
+    dlss_fx_active: bool,
     fg_label: Option<String>,
     fw_label: Option<String>,
+    reflex_line: String,
+    fg_gen_fps: Option<f32>,
     pipelines_total: u64,
     shaders_making: u64,
     shaders_waiting: u64,
@@ -688,7 +859,7 @@ fn draw_value_with_unit(
     let vx = right_x - total;
     c.text(vx, mid_y, value, val_font, rgb);
     if !unit.is_empty() {
-        c.text(vx + vw + gap, mid_y - 4.5 * s, unit, unit_font, rgb);
+        c.text(vx + vw + gap, mid_y - 3.2 * s, unit, unit_font, rgb);
     }
 }
 
@@ -701,61 +872,65 @@ pub(super) fn paint_perf(snap: &PerfSnapshot, out_w: u32, out_h: u32) -> Option<
     let detailed = snap.mode == Mode::Detailed;
     let chinese = mivc_core::i18n::language().starts_with("zh");
 
-    let base_w: f32 = if detailed { 324.0 } else { 296.0 };
-    let pad_x = 15.0 * s;
-    let pad_top = 12.0 * s;
-    let pad_bot = 12.0 * s;
-    let row_h = 24.0 * s;
-    let shaders_extra = if snap.shaders_waiting > 0 { 22.0 * s } else { 0.0 };
-    let graph_hdr_h = 18.0 * s;
-    let graph_h = 38.0 * s;
+    let base_w: f32 = if detailed { 272.0 } else { 248.0 };
+    let pad_x = 10.0 * s;
+    let pad_top = 8.0 * s;
+    let pad_bot = 8.0 * s;
+    let row_h = 18.0 * s;
+    let shaders_extra = if snap.shaders_waiting > 0 { 16.0 * s } else { 0.0 };
+    let graph_hdr_h = 14.0 * s;
+    let graph_h = 26.0 * s;
+
+    let show_fx = detailed || snap.dlss_fx_active;
+    let show_fg = detailed || snap.fg_label.is_some();
+    let status_rows = 2 + usize::from(show_fx) + usize::from(show_fg);
+    let status_h = 4.0 * s + status_rows as f32 * (13.5 * s) + 3.0 * s;
 
     let mut detail_h = 0.0;
     if detailed {
-        detail_h += 14.0 * s; // divider
-        detail_h += 3.0 * (20.0 * s); // 1% low, 0.1% low, longest
-        detail_h += 24.0 * s; // VRAM pool bar + header
-        detail_h += snap.pools.len() as f32 * (23.0 * s);
+        detail_h += 10.0 * s;
+        detail_h += 3.0 * (15.5 * s);
+        detail_h += 23.0 * s;
+        detail_h += snap.pools.len() as f32 * (17.5 * s);
         if snap.smaller_pools > 0 {
-            detail_h += 20.0 * s;
+            detail_h += 15.5 * s;
         }
         if snap.shared_used_bytes >= (1 << 29) {
-            detail_h += 20.0 * s;
+            detail_h += 15.5 * s;
         }
         if snap.fg_label.is_some() {
-            detail_h += 20.0 * s;
+            detail_h += 15.5 * s;
         }
         if snap.fw_label.is_some() {
-            detail_h += 20.0 * s;
+            detail_h += 15.5 * s;
         }
         if pad_line(snap.pad_state).is_some() {
-            detail_h += 20.0 * s; // pad
+            detail_h += 15.5 * s;
         }
-        detail_h += 20.0 * s; // pipelines
+        detail_h += 15.5 * s;
     }
 
-    // 5 primary rows (GPU, CPU, VRAM, RAM, MIVC + subtitle)
     let names = usize::from(snap.gpu_name.is_some()) + usize::from(snap.cpu_name.is_some());
-    let compact_rows_h = 5.0 * row_h + 15.0 * s + names as f32 * 15.0 * s;
-    let card_w = (base_w * s).round().clamp(180.0, out_w as f32 - 32.0) as u32;
-    let total_h = (pad_top + compact_rows_h + shaders_extra + graph_hdr_h + graph_h + detail_h + pad_bot)
+    let compact_rows_h = 5.0 * row_h + 11.5 * s + names as f32 * 11.5 * s;
+    let card_w = (base_w * s).round().clamp(160.0, out_w as f32 - 24.0) as u32;
+    let total_h = (pad_top + compact_rows_h + status_h + shaders_extra + graph_hdr_h + graph_h + detail_h + pad_bot)
         .round()
-        .clamp(120.0, out_h as f32 - 32.0) as u32;
+        .clamp(100.0, out_h as f32 - 24.0) as u32;
     let cw = card_w as f32;
     let ch = total_h as f32;
 
     let mut c = Canvas::new(card_w, total_h, chinese)?;
-    let radius = 8.0 * s;
-    c.rounded_rect(0.0, 0.0, cw, ch, radius, palette::HUD_BG, 0.82);
+    let radius = 6.0 * s;
+    c.rounded_rect(0.0, 0.0, cw, ch, radius, palette::HUD_BG, 0.78);
     c.rounded_outline(0.5, 0.5, cw - 0.5, ch - 0.5, radius, (1.0 * s).max(1.0), palette::BORDER, 0.35);
 
-    let px = |v: f32| (v * s).round().clamp(9.0, 48.0) as u32;
-    let metric_font = (TITLE_FACE, px(21.0), 700);
-    let unit_font = (TITLE_FACE, px(11.0), 700);
-    let sub_font = (BODY_FACE, px(11.0), 400);
-    let small_font = (BODY_FACE, px(13.0), 600);
-    let detail_label = (BODY_FACE, px(13.0), 400);
-    let detail_val = (TITLE_FACE, px(13.5), 600);
+    let px = |v: f32| (v * s).round().clamp(8.0, 40.0) as u32;
+    let metric_font = (TITLE_FACE, px(15.5), 700);
+    let unit_font = (TITLE_FACE, px(9.5), 700);
+    let sub_font = (BODY_FACE, px(9.5), 400);
+    let small_font = (BODY_FACE, px(10.5), 600);
+    let detail_label = (BODY_FACE, px(10.5), 400);
+    let detail_val = (TITLE_FACE, px(11.0), 600);
 
     let x_left = pad_x;
     let col1_right = cw * 0.62;
@@ -774,8 +949,8 @@ pub(super) fn paint_perf(snap: &PerfSnapshot, out_w: u32, out_h: u32) -> Option<
         }
         if let Some(name) = &snap.gpu_name {
             let shown = fit(&mut c, name, sub_font, cw - 2.0 * pad_x);
-            c.text(x_left, mid + 17.5 * s, &shown, sub_font, palette::TEXT_MUTED);
-            y += row_h + 15.0 * s;
+            c.text(x_left, mid + 13.0 * s, &shown, sub_font, palette::TEXT_MUTED);
+            y += row_h + 11.5 * s;
         } else {
             y += row_h;
         }
@@ -792,8 +967,8 @@ pub(super) fn paint_perf(snap: &PerfSnapshot, out_w: u32, out_h: u32) -> Option<
         }
         if let Some(name) = &snap.cpu_name {
             let shown = fit(&mut c, name, sub_font, cw - 2.0 * pad_x);
-            c.text(x_left, mid + 17.5 * s, &shown, sub_font, palette::TEXT_MUTED);
-            y += row_h + 15.0 * s;
+            c.text(x_left, mid + 13.0 * s, &shown, sub_font, palette::TEXT_MUTED);
+            y += row_h + 11.5 * s;
         } else {
             y += row_h;
         }
@@ -804,7 +979,7 @@ pub(super) fn paint_perf(snap: &PerfSnapshot, out_w: u32, out_h: u32) -> Option<
         let mid = y + row_h * 0.5;
         c.text(x_left, mid, "VRAM", metric_font, palette::PURPLE);
         let vram_str = format!("{:.2}", gb_f64(snap.vram_used_bytes));
-        draw_value_with_unit(&mut c, col1_right + 18.0 * s, mid, &vram_str, "GB", metric_font, unit_font, palette::TEXT, s);
+        draw_value_with_unit(&mut c, col1_right + 14.0 * s, mid, &vram_str, "GB", metric_font, unit_font, palette::TEXT, s);
         y += row_h;
     }
 
@@ -813,36 +988,85 @@ pub(super) fn paint_perf(snap: &PerfSnapshot, out_w: u32, out_h: u32) -> Option<
         let mid = y + row_h * 0.5;
         c.text(x_left, mid, "RAM", metric_font, palette::PINK);
         let ram_str = format!("{:.2}", gb_f64(snap.ram_bytes));
-        draw_value_with_unit(&mut c, col1_right + 18.0 * s, mid, &ram_str, "GB", metric_font, unit_font, palette::TEXT, s);
+        draw_value_with_unit(&mut c, col1_right + 14.0 * s, mid, &ram_str, "GB", metric_font, unit_font, palette::TEXT, s);
         y += row_h;
     }
 
-    // 5. MIVC (API/Engine row + FPS + ms)
+    // 5. MIVC (API/Engine row + Real/Gen FPS + ms)
     {
         let mid = y + row_h * 0.5;
         c.text(x_left, mid, "MIVC", metric_font, palette::CORAL);
-        c.text(x_left, mid + 17.5 * s, "1.1.9", sub_font, palette::TEXT_MUTED);
-        let fps_str = match (snap.fps, snap.shown_fps) {
-            (Some(fps), Some(shown)) => format!("{fps:.0} ({shown:.0})"),
-            (Some(fps), None) => format!("{fps:.0}"),
+        c.text(x_left, mid + 13.0 * s, "1.2.0", sub_font, palette::TEXT_MUTED);
+        let fps_str = match (snap.fps, snap.shown_fps, snap.fg_gen_fps) {
+            (Some(fps), Some(_shown), Some(gen_fps)) if gen_fps >= 0.5 => {
+                format!("{fps:.0} (+{gen_fps:.0})")
+            }
+            (Some(fps), Some(shown), _) if (shown - fps).abs() >= 1.0 => {
+                format!("{fps:.0} ({shown:.0})")
+            }
+            (Some(fps), _, _) => format!("{fps:.0}"),
             _ => "--".to_owned(),
         };
-        draw_value_with_unit(&mut c, col1_right + 18.0 * s, mid, &fps_str, "FPS", metric_font, unit_font, palette::TEXT, s);
+        draw_value_with_unit(&mut c, col1_right + 22.0 * s, mid, &fps_str, "FPS", metric_font, unit_font, palette::TEXT, s);
         let ms_str = snap.frame_ms.map_or_else(|| "--".to_owned(), |ms| format!("{ms:.1}"));
         draw_value_with_unit(&mut c, col2_right, mid, &ms_str, "ms", metric_font, unit_font, palette::TEXT, s);
-        y += row_h + 15.0 * s;
+        y += row_h + 11.5 * s;
+    }
+
+    // 5b. Active pipeline settings rows (shown in both Compact and Detailed).
+    {
+        let pill_f = (BODY_FACE, px(9.8), 600);
+        let val_f = (TITLE_FACE, px(9.8), 600);
+        c.line((x_left, y + 1.0 * s), (col2_right, y + 1.0 * s), (1.0 * s).max(1.0), palette::BORDER, 0.35);
+        y += 4.0 * s;
+        let max_vw = (col2_right - x_left - 34.0 * s).max(60.0);
+
+        let mid = y + 6.5 * s;
+        c.text(x_left, mid, "UPS", pill_f, palette::CYAN);
+        let up_fit = fit(&mut c, &snap.upscaler_line, val_f, max_vw);
+        c.text_right(col2_right, mid, &up_fit, val_f, palette::TEXT);
+        y += 13.5 * s;
+
+        if show_fx {
+            let mid = y + 6.5 * s;
+            c.text(x_left, mid, "DLSS", pill_f, palette::PURPLE);
+            let fx_fit = fit(&mut c, &snap.dlss_fx_line, val_f, max_vw);
+            c.text_right(col2_right, mid, &fx_fit, val_f, if snap.dlss_fx_active { palette::TEXT } else { palette::TEXT_MUTED });
+            y += 13.5 * s;
+        }
+
+        if show_fg {
+            let mid = y + 6.5 * s;
+            c.text(x_left, mid, "FG", pill_f, palette::MANGO_GREEN);
+            let fg_text = match (&snap.fg_label, snap.fps, snap.shown_fps, snap.fg_gen_fps) {
+                (Some(lbl), Some(raw), Some(shown), Some(gen_fps)) if gen_fps >= 0.5 => {
+                    format!("{lbl} · {raw:.0}+{gen_fps:.0}={shown:.0}")
+                }
+                (Some(lbl), _, _, _) => lbl.clone(),
+                (None, _, _, _) => "Off".to_owned(),
+            };
+            let fg_fit = fit(&mut c, &fg_text, val_f, max_vw);
+            c.text_right(col2_right, mid, &fg_fit, val_f, if snap.fg_label.is_some() { palette::MANGO_GREEN } else { palette::TEXT_MUTED });
+            y += 13.5 * s;
+        }
+
+        let mid = y + 6.5 * s;
+        c.text(x_left, mid, "RFX", pill_f, palette::PEACH);
+        let rfx_fit = fit(&mut c, &snap.reflex_line, val_f, max_vw);
+        c.text_right(col2_right, mid, &rfx_fit, val_f, palette::TEXT);
+        y += 13.5 * s + 3.0 * s;
     }
 
     // Optional live shader compiling indicator (hidden at 0).
     if snap.shaders_waiting > 0 {
-        let mid = y + 9.0 * s;
+        let mid = y + 7.0 * s;
         let msg = if snap.shaders_making > 0 {
             mivc_core::i18n::format("overlay.shaders_compiling", &[&snap.shaders_making, &snap.shaders_waiting.saturating_sub(snap.shaders_making)])
         } else {
             mivc_core::i18n::format("overlay.shaders_queued", &[&snap.shaders_waiting])
         };
         c.text(x_left, mid, &msg, sub_font, palette::PEACH);
-        y += 22.0 * s;
+        y += 16.0 * s;
     }
 
     // 6. Frametime header + green line graph
@@ -850,7 +1074,7 @@ pub(super) fn paint_perf(snap: &PerfSnapshot, out_w: u32, out_h: u32) -> Option<
         let mid = y + graph_hdr_h * 0.5;
         c.text(x_left, mid, mivc_core::i18n::text("overlay.frametime"), small_font, palette::CORAL);
         let right_ms = snap.frame_ms.map_or_else(|| "-- ms".to_owned(), |ms| format!("{ms:.1} ms"));
-        c.text_right(col2_right, mid, &right_ms, (TITLE_FACE, px(13.5), 700), palette::TEXT);
+        c.text_right(col2_right, mid, &right_ms, (TITLE_FACE, px(11.0), 700), palette::TEXT);
         y += graph_hdr_h;
 
         let gx0 = x_left;
@@ -889,9 +1113,9 @@ pub(super) fn paint_perf(snap: &PerfSnapshot, out_w: u32, out_h: u32) -> Option<
 
     // 7. Detailed breakdown section
     if detailed {
-        y += 6.0 * s;
+        y += 4.0 * s;
         c.line((x_left, y), (col2_right, y), (1.0 * s).max(1.0), palette::BORDER, 0.45);
-        y += 8.0 * s;
+        y += 6.0 * s;
 
         let detail_rows = [
             (mivc_core::i18n::text("perf.1pct_low"), snap.low_1pct_ms.map_or_else(|| "-".into(), format_rate_and_ms), palette::CYAN),
@@ -899,15 +1123,14 @@ pub(super) fn paint_perf(snap: &PerfSnapshot, out_w: u32, out_h: u32) -> Option<
             (mivc_core::i18n::text("perf.longest"), snap.longest_ms.map_or_else(|| "-".into(), format_rate_and_ms), palette::TEXT_MUTED),
         ];
         for (lbl, val, tone) in detail_rows {
-            let mid = y + 10.0 * s;
+            let mid = y + 7.5 * s;
             c.text(x_left, mid, lbl, detail_label, palette::TEXT_MUTED);
             c.text_right(col2_right, mid, &val, detail_val, tone);
-            y += 20.0 * s;
+            y += 15.5 * s;
         }
 
-        // Stacked VRAM budget bar
         let vram_scale = snap.vram_budget_bytes.max(snap.vram_used_bytes).max(1);
-        let mid = y + 9.0 * s;
+        let mid = y + 7.0 * s;
         let vram_hdr = format!(
             "{:.1} / {:.1} / {:.1} GB",
             gb_f64(snap.vram_used_bytes),
@@ -922,10 +1145,10 @@ pub(super) fn paint_perf(snap: &PerfSnapshot, out_w: u32, out_h: u32) -> Option<
             detail_val,
             if snap.vram_used_bytes > snap.vram_budget_bytes { palette::PEACH } else { palette::TEXT },
         );
-        y += 18.0 * s;
+        y += 14.0 * s;
 
         let bar_w = (col2_right - x_left).max(20.0);
-        let bar_h = 4.0 * s;
+        let bar_h = 3.0 * s;
         c.rounded_rect(x_left, y, col2_right, y + bar_h, bar_h * 0.5, palette::BG_SIDEBAR, 0.9);
         let mut cursor_x = x_left;
         for pool in &snap.pools {
@@ -941,26 +1164,26 @@ pub(super) fn paint_perf(snap: &PerfSnapshot, out_w: u32, out_h: u32) -> Option<
                 c.rect(cursor_x, y, cursor_x + w_part, y + bar_h, (94, 98, 120), 0.9);
             }
         }
-        y += 8.0 * s;
+        y += 6.0 * s;
 
         for pool in &snap.pools {
-            let mid = y + 9.0 * s;
+            let mid = y + 7.0 * s;
             let rgb = (pool.colour[0], pool.colour[1], pool.colour[2]);
             let name = c.fitted(&pool.name, detail_label, bar_w * 0.62);
             c.text(x_left, mid, &name, detail_label, rgb);
             c.text_right(col2_right, mid, &format_size_short(pool.bytes), detail_val, palette::TEXT);
             let pw = ((pool.bytes as f64 / vram_scale as f64) as f32 * bar_w).clamp(2.0, bar_w);
-            c.rect(x_left, y + 18.0 * s, x_left + pw, y + 20.0 * s, rgb, 0.85);
-            y += 23.0 * s;
+            c.rect(x_left, y + 13.5 * s, x_left + pw, y + 15.5 * s, rgb, 0.85);
+            y += 17.5 * s;
         }
         if snap.smaller_pools > 0 {
-            let mid = y + 9.0 * s;
+            let mid = y + 7.0 * s;
             c.text(x_left, mid, mivc_core::i18n::text("perf.smaller_pools"), detail_label, palette::TEXT_MUTED);
             c.text_right(col2_right, mid, &format_size_short(snap.smaller_pools), detail_val, palette::TEXT_MUTED);
-            y += 20.0 * s;
+            y += 15.5 * s;
         }
         if snap.shared_used_bytes >= (1 << 29) {
-            let mid = y + 9.0 * s;
+            let mid = y + 7.0 * s;
             c.text(x_left, mid, mivc_core::i18n::text("perf.shared"), detail_label, palette::TEXT_MUTED);
             c.text_right(
                 col2_right,
@@ -969,23 +1192,22 @@ pub(super) fn paint_perf(snap: &PerfSnapshot, out_w: u32, out_h: u32) -> Option<
                 detail_val,
                 palette::TEXT,
             );
-            y += 20.0 * s;
+            y += 15.5 * s;
         }
         if let Some(fg) = &snap.fg_label {
-            let mid = y + 9.0 * s;
+            let mid = y + 7.0 * s;
             c.text(x_left, mid, "FG", detail_label, palette::MANGO_GREEN);
             c.text_right(col2_right, mid, fg, detail_val, palette::MANGO_GREEN);
-            y += 20.0 * s;
+            y += 15.5 * s;
         }
         if let Some(fw) = &snap.fw_label {
-            let mid = y + 9.0 * s;
+            let mid = y + 7.0 * s;
             c.text(x_left, mid, "Frame Warp", detail_label, palette::CYAN);
             c.text_right(col2_right, mid, fw, detail_val, palette::TEXT);
-            y += 20.0 * s;
+            y += 15.5 * s;
         }
-        // --- Pad row: kind, battery, power ---
         if let Some((text, tone)) = pad_line(snap.pad_state) {
-            let mid = y + 9.0 * s;
+            let mid = y + 7.0 * s;
             let rgb = match tone {
                 PadTone::Low => palette::PEACH,
                 PadTone::Powered => palette::MANGO_GREEN,
@@ -993,9 +1215,9 @@ pub(super) fn paint_perf(snap: &PerfSnapshot, out_w: u32, out_h: u32) -> Option<
             };
             c.text(x_left, mid, "PAD", detail_label, palette::TEXT_MUTED);
             c.text_right(col2_right, mid, &text, detail_val, rgb);
-            y += 20.0 * s;
+            y += 15.5 * s;
         }
-        let mid = y + 9.0 * s;
+        let mid = y + 7.0 * s;
         c.text(x_left, mid, mivc_core::i18n::text("perf.pipelines"), detail_label, palette::TEXT_MUTED);
         c.text_right(col2_right, mid, &snap.pipelines_total.to_string(), detail_val, palette::CYAN);
     }
@@ -1103,18 +1325,6 @@ mod sampler {
 
     impl Sampler {
         pub(super) fn build_snapshot(&self, mode: Mode) -> PerfSnapshot {
-            let each = crate::dlssfg::generated_each();
-            let shown_fps = match (self.presents.front(), self.presents.back()) {
-                (Some(&(t0, c0)), Some(&(t1, c1))) if each > 0 && t1 > t0 => {
-                    let rate = (c1 - c0) as f64 / t1.duration_since(t0).as_secs_f64();
-                    // Under AMD's swap chain only the title's own pictures
-                    // are presented by the layer; the swap chain shows the
-                    // generated ones besides (`crate::fsrfg::proxy`).
-                    let amd = crate::fsrfg::proxy() && crate::dlssfg::running() == Some(crate::dlssfg::Generator::Fsr);
-                    Some((if amd { rate * f64::from(each + 1) } else { rate }) as f32)
-                }
-                _ => None,
-            };
             let (mut n, mut sum) = (0u32, 0.0f32);
             for &ms in self.times.iter().rev() {
                 if sum >= RATE_OVER_MS {
@@ -1127,6 +1337,22 @@ mod sampler {
             } else {
                 (None, None)
             };
+
+            let (each, fg_label, slfg_live, amd) = current_active_fg();
+            let present_rate = match (self.presents.front(), self.presents.back()) {
+                (Some(&(t0, c0)), Some(&(t1, c1))) if t1 > t0 => {
+                    Some((c1 - c0) as f64 / t1.duration_since(t0).as_secs_f64())
+                }
+                _ => None,
+            };
+            let xefg_mult = crate::xefg::status().map(|(_, shown)| shown);
+            let shown_fps = shown_output_fps(fps, present_rate, each, slfg_live, amd, xefg_mult);
+            let fg_gen_fps = match (fps, shown_fps) {
+                (Some(raw), Some(shown)) if shown > raw + 0.5 => Some(shown - raw),
+                _ => None,
+            };
+            LAST_FPS.store(fps.unwrap_or(f32::NAN).to_bits(), Ordering::Relaxed);
+            LAST_SHOWN_FPS.store(shown_fps.unwrap_or(f32::NAN).to_bits(), Ordering::Relaxed);
 
             let mut slowest: Vec<f32> = self.minute.iter().copied().collect();
             slowest.sort_by(|a, b| b.total_cmp(a));
@@ -1183,13 +1409,8 @@ mod sampler {
             };
 
             let [made, loaded, making, waiting] = crate::pipeline::host_counts();
-            let fg_label = match crate::xefg::status() {
-                Some((version, shown)) => Some(format!("XeSS {version} {shown}x")),
-                None if crate::xefg::presents() => Some("XeSS (waiting)".to_owned()),
-                None => crate::dlssfg::running()
-                    .filter(|_| each > 0)
-                    .map(|fg_gen| format!("{} {}x", fg_gen.name(), each + 1)),
-            };
+            let summary = pipeline_summary();
+            let dlss_fx_active = crate::rr::is_active() || crate::rr::asked() || crate::dlss::nr::is_active() || crate::dlss::nr::asked();
             let fw_label = crate::framewarp::overlay_stats().map(|fw| {
                 use crate::framewarp::WarpState;
                 match fw.state {
@@ -1222,8 +1443,13 @@ mod sampler {
                 ram_bytes,
                 shared_used_bytes,
                 shared_budget_bytes,
+                upscaler_line: summary.upscaler,
+                dlss_fx_line: summary.dlss_fx,
+                dlss_fx_active,
                 fg_label,
                 fw_label,
+                reflex_line: summary.reflex_fw,
+                fg_gen_fps,
                 pipelines_total: made + loaded,
                 shaders_making: making,
                 shaders_waiting: waiting,
@@ -1346,8 +1572,13 @@ mod tests {
             ram_bytes: 7_730_000_000,
             shared_used_bytes: 900_000_000,
             shared_budget_bytes: 7_300_000_000,
-            fg_label: None,
-            fw_label: None,
+            upscaler_line: "DLSS Quality (0.67) · PK".into(),
+            dlss_fx_line: "RR On · NR 50%/100%".into(),
+            dlss_fx_active: true,
+            fg_label: Some("DLSS 4x SL·sm86".into()),
+            fw_label: Some("Reflex 2 (1.2ms 1.9°)".into()),
+            reflex_line: "On (SL·noslp) · FW 1.2ms 1.9°".into(),
+            fg_gen_fps: Some(168.0),
             pipelines_total: 3267,
             shaders_making: 0,
             shaders_waiting: 0,
@@ -1381,6 +1612,43 @@ mod tests {
         assert_eq!(pad_line(20 | 1 << 8 | 2 << 12), Some(("PS 20%".to_owned(), PadTone::Low)));
         assert_eq!(pad_line(255 | 4 << 8 | 3 << 12), Some(("PAD WIRED".to_owned(), PadTone::Powered)));
         assert_eq!(pad_line(75 | 1 << 8 | 1 << 12 | 1 << 16), Some(("XBOX ~75%".to_owned(), PadTone::Normal)));
+    }
+
+    #[test]
+    fn shown_output_fps_accounts_for_streamline_fsr_ngx_and_xefg() {
+        // FG off -> None.
+        assert_eq!(shown_output_fps(Some(30.0), Some(30.0), 0, true, false, None), None);
+        // Streamline 4x (each=3) multiplies raw FPS even when PRESENTS only counts title frames.
+        assert_eq!(shown_output_fps(Some(11.0), Some(11.0), 3, true, false, None), Some(44.0));
+        // FSR proxy 2x (each=1).
+        assert_eq!(shown_output_fps(Some(30.0), Some(30.0), 1, false, true, None), Some(60.0));
+        // NGX path with measured multi-present rate keeps measured rate.
+        assert_eq!(shown_output_fps(Some(30.0), Some(58.5), 1, false, false, None), Some(58.5));
+        // NGX path where presents haven't reflected generated frames yet falls back to multiplier.
+        assert_eq!(shown_output_fps(Some(30.0), Some(30.0), 2, false, false, None), Some(90.0));
+        // XeSS FG 2x.
+        assert_eq!(shown_output_fps(Some(25.0), None, 0, false, false, Some(2)), Some(50.0));
+    }
+
+    #[test]
+    fn active_fg_info_reports_streamline_when_dlssfg_running_is_none() {
+        let (each, lbl) = active_fg_info(None, false, true, 4, "SL·sm86", None, 0, "");
+        assert_eq!(each, 3);
+        assert_eq!(lbl.as_deref(), Some("DLSS 4x SL·sm86"));
+        assert_eq!(shown_output_fps(Some(11.0), Some(11.0), each, true, false, None), Some(44.0));
+
+        // When Streamline is live at 1x (inactive), fall back to Off.
+        assert_eq!(active_fg_info(None, false, true, 1, "SL·sm86", None, 0, ""), (0, None));
+        // XeSS FG wins when active.
+        assert_eq!(
+            active_fg_info(Some(("3.0".into(), 2)), true, true, 4, "SL·sm86", None, 0, ""),
+            (1, Some("XeSS 3.0 2x".to_owned()))
+        );
+        // NGX fallback works when Streamline is inactive.
+        assert_eq!(
+            active_fg_info(None, false, false, 1, "SL", Some(crate::dlssfg::Generator::Dlss), 1, "NGX"),
+            (1, Some("DLSS 2x NGX".to_owned()))
+        );
     }
 
     #[test]

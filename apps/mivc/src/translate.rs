@@ -817,94 +817,11 @@ fn tally_structured(program: &ir::Program, s: &structure::Structured, t: &mut Ta
     }
 }
 
-pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
-    let cfg = mivc_core::Config::load()?;
-    mivc_hle::modules::d3d12x::use_shader_cache(
-        cfg.cache_subdir("shaders")?,
-        cfg.cache_subdir("pipelines")?,
-    );
-    let paths = crate::default_paths(paths)?;
-    let threads =
-        jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
-    let started = std::time::Instant::now();
-    let seen = Mutex::new(HashSet::new());
-    let done = AtomicUsize::new(0);
-    let failed = Mutex::new(BTreeMap::<String, (usize, String)>::new());
-    for root in &paths {
-        for entry in walkdir::WalkDir::new(root)
-            .into_iter()
-            .filter_map(Result::ok)
-        {
-            if !entry.file_type().is_file()
-                || entry.metadata().map_or(0, |m| m.len()) > MAX_FILE
-            {
-                continue;
-            }
-            if entry
-                .path()
-                .extension()
-                .and_then(|s| s.to_str())
-                .is_some_and(|ext| {
-                    matches!(
-                        ext.to_ascii_lowercase().as_str(),
-                        "ttpf" | "xvd" | "png" | "jpg" | "bik" | "bnk" | "awc" | "xml" | "pri"
-                    )
-                })
-            {
-                continue;
-            }
-            let Ok(data) = std::fs::read(entry.path()) else {
-                continue;
-            };
-            let jobs = sources(&data);
-            let next = AtomicUsize::new(0);
-            std::thread::scope(|s| {
-                for _ in 0..threads.min(jobs.len()) {
-                    s.spawn(|| {
-                        while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                            let Some(bytes) = job.bytes() else { continue };
-                            let hash = blake3::hash(&bytes);
-                            if !lock(&seen).insert(hash) {
-                                continue;
-                            }
-                            match mivc_hle::modules::d3d12x::precompile(&bytes) {
-                                Ok(_) => {
-                                    let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-                                    if n == 250 || n.is_multiple_of(500) {
-                                        println!(
-                                            "{n} shaders in the cache, {:.0} s",
-                                            started.elapsed().as_secs_f64()
-                                        );
-                                        let _ = std::io::Write::flush(&mut std::io::stdout());
-                                    }
-                                }
-                                Err(why) => {
-                                    let mut failed = lock(&failed);
-                                    failed
-                                        .entry(why)
-                                        .or_insert_with(|| (0, hash.to_hex()[..16].to_owned()))
-                                        .0 += 1;
-                                }
-                            }
-                        }
-                    });
-                }
-            });
-        }
-    }
-    let failed = failed.into_inner().unwrap_or_else(|e| e.into_inner());
-    println!(
-        "{} shaders in the cache, {} do not translate, {:.0} s",
-        done.load(Ordering::Relaxed),
-        failed.values().map(|f| f.0).sum::<usize>(),
-        started.elapsed().as_secs_f64()
-    );
-    for (why, (n, hash)) in failed {
-        println!("  {n:>5}  {why}  (e.g. {hash})");
-    }
-    Ok(())
-}
-
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
+
+// --- Offline preparation (Compile All) ---
+mod discovery;
+mod prepare;
+pub use prepare::precompile;

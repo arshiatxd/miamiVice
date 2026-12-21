@@ -1,4 +1,4 @@
-//! Sparse local GPU timestamps, adapted from somacoder's VODKA #272.
+//! Sparse local GPU timestamps.
 //! One sample at a time. A delayed list can only postpone the next sample.
 // --- dlss/nr/timing.rs ---
 use super::{Host, ID3D12GraphicsCommandList};

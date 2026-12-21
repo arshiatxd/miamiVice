@@ -337,6 +337,10 @@ pub(crate) fn available_physical_ram() -> Option<u64> {
     host_memory_status().map(|(phys, ..)| phys)
 }
 
+pub(crate) fn total_ram_bytes() -> Option<u64> {
+    host_memory_status().map(|(_, _, total)| total)
+}
+
 pub(crate) fn ram_idle_ms(avail_phys: Option<u64>) -> u64 {
     const GIB: u64 = 1024 * 1024 * 1024;
     const NORMAL_MS: u64 = 10_000;
@@ -13144,6 +13148,11 @@ impl Host {
         // Streamline's frame generation (`crate::slfg`): the swap chain is
         // its own and generates at our present; MiamiVice's own stays out.
         let streamline = crate::slfg::live();
+        let sl_hudless = if streamline && over.is_empty() && own.0 == width && own.1 == height {
+            crate::hudless::presented(&shown.texture)
+        } else {
+            None
+        };
         let asked_fg = if streamline || crate::xefg::presents() || crate::fsrfg::proxy() {
             0
         } else {
@@ -13516,7 +13525,7 @@ impl Host {
                 let _zone = mivc_tracy::zone!("swap chain Present");
                 let called = std::time::Instant::now();
                 if streamline {
-                    crate::slfg::before_present(crate::reflex::presenting(), [width, height]);
+                    crate::slfg::before_present(crate::reflex::presenting(), [width, height], sl_hudless.as_ref());
                 }
                 crate::xefg::before_present();
                 presented(p.swap_chain.Present(0, present_flags()));

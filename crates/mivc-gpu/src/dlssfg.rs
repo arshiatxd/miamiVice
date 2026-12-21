@@ -211,6 +211,11 @@ pub fn status() -> String {
         said.push(' ');
         said.push_str(&mivc_core::i18n::format("status.fg_most", &[&(most + 1)]));
     }
+    if let Some((shown, hz)) = refresh_capped() {
+        said.push(' ');
+        let shown = format!("{shown:.1}");
+        said.push_str(&mivc_core::i18n::format("status.fg_refresh_cap", &[&(count + 1), &shown, &hz]));
+    }
     if generator == Generator::Dlss
         && let Some(note) = crate::mfg::status_note()
     {
@@ -248,6 +253,25 @@ static RUNNING: AtomicU32 = AtomicU32::new(0);
 /// The frames generated to each of the title's now (0: off).
 pub fn generated_each() -> u32 {
     GENERATED_EACH.load(Relaxed)
+}
+
+/// Active backend tag (`SL`, `SL sm86`, `NGX`, etc.) for the corner HUD.
+pub(crate) fn backend_tag() -> &'static str {
+    let sl = crate::slfg::live();
+    let sm86 = crate::mfg::sm86_loaded();
+    let ext = crate::mfg::external_loaded();
+    match running() {
+        Some(Generator::Dlss) if sl && sm86 => "SL·sm86",
+        Some(Generator::Dlss) if sl && ext => "SL·ext",
+        Some(Generator::Dlss) if sl => "SL",
+        Some(Generator::Dlss) if sm86 => "NGX·sm86",
+        Some(Generator::Dlss) if ext => "NGX·ext",
+        Some(Generator::Dlss) => "NGX",
+        Some(Generator::Fsr) => "FSR",
+        Some(Generator::Mvfg) => "MVFG",
+        Some(Generator::Ditto) => "Ditto",
+        None => "",
+    }
 }
 
 /// The generator that generates now.
@@ -687,6 +711,16 @@ static STEPPED_ASIDE: AtomicU64 = AtomicU64::new(0);
 static RESETS: AtomicU64 = AtomicU64::new(0);
 static LATE: AtomicU64 = AtomicU64::new(0);
 static DROPPED: AtomicU64 = AtomicU64::new(0);
+/// The display refresh (Hz, 0: not known) that shown pictures are held to.
+static REFRESH_HZ: AtomicU32 = AtomicU32::new(0);
+/// Pictures shown per title frame, smoothed, in tenths (0: none yet).
+static SHOWN_TENTHS: AtomicU32 = AtomicU32::new(0);
+
+/// While the display's refresh holds frame generation back: pictures shown per title frame, and the refresh.
+pub fn refresh_capped() -> Option<(f32, u32)> {
+    let (hz, tenths, each) = (REFRESH_HZ.load(Relaxed), SHOWN_TENTHS.load(Relaxed), generated_each());
+    (hz != 0 && each != 0 && tenths != 0 && tenths < (each + 1) * 10).then(|| (tenths as f32 / 10.0, hz))
+}
 static COPIED: AtomicU64 = AtomicU64::new(0);
 static UNSUBMITTED: AtomicU64 = AtomicU64::new(0);
 /// Since the start; by generator.
@@ -1297,6 +1331,10 @@ struct Presenting {
     last: Option<Instant>,
     gpu_interval: Duration,
     last_gpu_ready: Option<Instant>,
+    /// The display's refresh (Hz, 0: not known), the share of it not yet used, and pictures shown per frame.
+    refresh_hz: u32,
+    shown_credit: f64,
+    shown_avg: f64,
     earlier: Option<View>,
     anew: bool,
     step: Duration,
@@ -1666,6 +1704,9 @@ impl Presenting {
             last: None,
             gpu_interval: Duration::from_micros(33_333),
             last_gpu_ready: None,
+            refresh_hz: display_refresh_hz(swap_chain),
+            shown_credit: 0.0,
+            shown_avg: 0.0,
             earlier: None,
             anew: true,
             step: Duration::from_micros(33_333),
@@ -1956,8 +1997,6 @@ struct Evaluation<'a> {
     pictures: &'a Pictures,
     inputs: &'a Inputs,
     view: &'a View,
-    clip_to_earlier: [[f32; 4]; 4],
-    earlier_to_clip: [[f32; 4]; 4],
     reset: bool,
     count: u32,
     /// The colour without the interface (`crate::hudless`), read as
@@ -1965,6 +2004,7 @@ struct Evaluation<'a> {
     hudless: Option<&'a ID3D12Resource>,
     /// Frame Warp's rotation field, read as `DLSSG.BidirectionalDistortionField`.
     field: Option<&'a ID3D12Resource>,
+    frame_id: u32,
 }
 
 /// Evaluates NGX's generated frame `index` (from 1) on `list`; the result
@@ -1996,13 +2036,15 @@ fn evaluate(list: &ID3D12GraphicsCommandList, e: &Evaluation, index: u32) -> u32
     map.set_resource(c"DLSSG.OutputInterpolated", e.pictures.generated[index as usize - 1].as_raw());
     map.set_resource(c"DLSSG.OutputReal", std::ptr::null_mut());
     map.set_resource(c"DLSSG.OutputDisableInterpolation", std::ptr::null_mut());
+    map.set_u32(c"DLSSG.BackbufferFrameID", e.frame_id);
     map.set_u32(c"DLSSG.MultiFrameCount", e.count);
     map.set_u32(c"DLSSG.MultiFrameIndex", index);
     map.set_pointer(c"DLSSG.CameraViewToClip", to_clip.as_ptr().cast());
     map.set_pointer(c"DLSSG.ClipToCameraView", from_clip.as_ptr().cast());
     map.set_pointer(c"DLSSG.ClipToLensClip", identity.as_ptr().cast());
-    map.set_pointer(c"DLSSG.ClipToPrevClip", e.clip_to_earlier.as_ptr().cast());
-    map.set_pointer(c"DLSSG.PrevClipToClip", e.earlier_to_clip.as_ptr().cast());
+    // Leave camera motion to the title's vectors (matching Streamline constants).
+    map.set_pointer(c"DLSSG.ClipToPrevClip", identity.as_ptr().cast());
+    map.set_pointer(c"DLSSG.PrevClipToClip", identity.as_ptr().cast());
     // The upscaler's jitter is in render pixels; in clip space as the title
     // gives it to its shaders: twice it, with y down, over the size.
     map.set_f32(c"DLSSG.JitterOffsetX", 2.0 * inputs.jitter[0] / width);
@@ -2464,7 +2506,6 @@ pub(crate) fn present(
     }
     let proxy_rect_changed = amd_path && p.proxy_rect != Some(rect);
     let reset = p.anew || inputs.reset || p.earlier.is_none() || proxy_rect_changed || (amd_path && feature.is_none());
-    let earlier = p.earlier.unwrap_or(view);
     let mut made = None;
     let mut failure: Option<String> = None;
     let raw_swap_chain = p.swap_chain.as_raw();
@@ -2572,19 +2613,32 @@ pub(crate) fn present(
                 }
                 match &feature.of {
                     Of::Ngx(ngx) => {
+                        static FRAME_ID: AtomicU32 = AtomicU32::new(1);
+                        let frame_id = FRAME_ID.fetch_add(1, Relaxed);
                         let evaluation = Evaluation {
                             feature: ngx,
                             pictures: &pictures,
                             inputs: &inputs,
                             view: &view,
-                            clip_to_earlier: single(&view.clip_to_clip_of(&earlier)),
-                            earlier_to_clip: single(&earlier.clip_to_clip_of(&view)),
                             reset,
                             count: each,
                             hudless: hudless.as_ref(),
                             field: field.as_ref().filter(|_| field_recorded).map(|f| &f.texture),
+                            frame_id,
                         };
                         for index in 1..=each {
+                            if index > 1 {
+                                let uav = windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER {
+                                    Type: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER_TYPE_UAV,
+                                    Flags: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER_FLAG_NONE,
+                                    Anonymous: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER_0 {
+                                        UAV: std::mem::ManuallyDrop::new(windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_UAV_BARRIER {
+                                            pResource: std::mem::ManuallyDrop::new(None),
+                                        }),
+                                    },
+                                };
+                                list.ResourceBarrier(&[uav]);
+                            }
                             let result = evaluate(list, &evaluation, index);
                             if !succeeded(result) {
                                 failure = Some(evaluation_failure(result));
@@ -2889,15 +2943,76 @@ fn should_skip_generated_for_backpressure(last_present_us: u64, queued_frames: u
     should_skip_generated_for_backpressure_with(tearing, last_present_us, queued_frames)
 }
 
-/// Builds `Generated(1..each)` + `Kept` schedule spaced by `gpu_interval / (each + 1)`.
-fn build_frame_schedule(shown_at: Instant, gpu_interval: Duration, each: u32) -> VecDeque<(Instant, Shown)> {
+/// Builds the `shows` picked slots of `Generated(0..each)` + `Kept`, spaced by `gpu_interval / (each + 1)`.
+fn build_frame_schedule(shown_at: Instant, gpu_interval: Duration, each: u32, shows: u32) -> VecDeque<(Instant, Shown)> {
     let step = gpu_interval / (each.max(1) + 1);
-    let mut waiting = VecDeque::with_capacity(each as usize);
-    for k in 1..each {
-        waiting.push_back((shown_at + step * k, Shown::Generated(k as usize)));
+    picked_slots(each, shows)
+        .map(|j| (shown_at + step * j, if j == each { Shown::Kept } else { Shown::Generated(j as usize) }))
+        .collect()
+}
+
+/// The `shows` of a title frame's `each + 1` picture slots (slot `each` is `Kept`): spread evenly, `Kept` last.
+fn picked_slots(each: u32, shows: u32) -> impl Iterator<Item = u32> {
+    let (all, shows) = (each + 1, shows.clamp(1, each + 1));
+    (1..=shows).map(move |i| (i * all).div_ceil(shows) - 1)
+}
+
+/// Timing noise forgiven when a frame's fit to the refresh is near a whole number of pictures.
+const REFRESH_SLACK: f64 = 0.03;
+
+/// Pictures a frame shows when the display takes `fit` in its time: `fit` near a whole number shows it,
+/// otherwise `credit` carries the fraction on. Always 1 to `all`.
+fn refresh_share(credit: &mut f64, fit: f64, all: u32) -> u32 {
+    let near = fit.round();
+    if near >= 1.0 && (fit - near).abs() <= REFRESH_SLACK * near {
+        *credit = 0.0;
+        return (near as u32).clamp(1, all);
     }
-    waiting.push_back((shown_at + step * each, Shown::Kept));
-    waiting
+    *credit = (*credit + fit).min(f64::from(all));
+    let n = (*credit as u32).clamp(1, all);
+    *credit = (*credit - f64::from(n)).max(0.0);
+    n
+}
+
+impl Presenting {
+    /// Pictures this title frame shows: all `each + 1`, or as many as the display's refresh takes over `interval`.
+    fn fit_to_refresh(&mut self, interval: Duration, each: u32) -> u32 {
+        let all = each + 1;
+        let shows = match self.refresh_hz {
+            0 => all,
+            hz => refresh_share(&mut self.shown_credit, interval.as_secs_f64() * f64::from(hz), all),
+        };
+        let n = f64::from(shows);
+        self.shown_avg = if self.shown_avg == 0.0 { n } else { self.shown_avg + (n - self.shown_avg) * 0.1 };
+        SHOWN_TENTHS.store((self.shown_avg * 10.0).round() as u32, Relaxed);
+        shows
+    }
+}
+
+/// The current refresh of the monitor showing `swap_chain`'s window (0: not known).
+fn display_refresh_hz(swap_chain: &IDXGISwapChain3) -> u32 {
+    use windows::Win32::Graphics::Gdi::{
+        DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST,
+        MONITORINFOEXW, MonitorFromWindow,
+    };
+    // SAFETY: plain queries on the swap chain's window and its monitor, into local structs.
+    let found = unsafe {
+        (|| {
+            let hwnd = swap_chain.GetHwnd().ok()?;
+            let mut info = MONITORINFOEXW::default();
+            info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+            GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info.monitorInfo).as_bool().then_some(())?;
+            let mut mode = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
+            let name = windows::core::PCWSTR(info.szDevice.as_ptr());
+            EnumDisplaySettingsW(name, ENUM_CURRENT_SETTINGS, &mut mode).as_bool().then_some(mode.dmDisplayFrequency)
+        })()
+    };
+    // 0 and 1 stand for the hardware's default refresh, which is not known here.
+    let capped = mivc_core::env("MIVC_FG_REFRESH_CAP").is_ok_and(|v| v == "1");
+    let hz = found.filter(|&hz| capped && hz > 1).unwrap_or(0);
+    REFRESH_HZ.store(hz, Relaxed);
+    tracing::info!(refresh_hz = hz, "frame generation: shown pictures held to the display refresh");
+    hz
 }
 
 /// Clamps a measured title frame step before smoothing into `Presenting::gpu_interval`.
@@ -2981,10 +3096,19 @@ fn pacer() {
             let pictures = front.pictures.clone();
             let window = front.window;
             let each = front.each;
-            let schedule = build_frame_schedule(gpu_now, interval, each);
+            let shows = p.fit_to_refresh(interval, each);
+            let mut schedule = build_frame_schedule(gpu_now, interval, each, shows);
+            // Slot 0 goes out at once as before; a frame the refresh holds back may start later.
+            let now_first = schedule.front().is_some_and(|&(_, s)| s == Shown::Generated(0));
+            if now_first {
+                schedule.pop_front();
+            }
             if let Some(front_mut) = p.frames.front_mut() {
                 front_mut.started = true;
                 front_mut.waiting = schedule;
+            }
+            if !now_first {
+                continue;
             }
             PACER_SHOWING.store(true, Release);
             drop(presenting);
@@ -3299,8 +3423,8 @@ impl ForStreamline {
 #[cfg(test)]
 mod pacing_tests {
     use super::{
-        BACKPRESSURE_STALL_US, Duration, Instant, Shown, anchor_wait_cap, build_frame_schedule, clamp_step,
-        fence_reached, should_skip_generated_for_backpressure_with, smooth_gpu_interval,
+        BACKPRESSURE_STALL_US, Duration, Instant, Shown, VecDeque, anchor_wait_cap, build_frame_schedule, clamp_step,
+        fence_reached, picked_slots, refresh_share, should_skip_generated_for_backpressure_with, smooth_gpu_interval,
     };
 
     #[test]
@@ -3328,18 +3452,20 @@ mod pacing_tests {
             interval >= Duration::from_millis(19) && interval <= Duration::from_millis(21),
             "expected ~20 ms after convergence, got {interval:?}"
         );
-        let sched_2x = build_frame_schedule(t0, Duration::from_millis(20), 1);
-        assert_eq!(sched_2x.len(), 1);
-        assert!(sched_2x[0].1 == Shown::Kept);
-        assert_eq!(sched_2x[0].0.duration_since(t0), Duration::from_millis(10));
-        let sched_4x = build_frame_schedule(t0, Duration::from_millis(40), 3);
-        assert_eq!(sched_4x.len(), 3);
-        assert!(sched_4x[0].1 == Shown::Generated(1));
-        assert_eq!(sched_4x[0].0.duration_since(t0), Duration::from_millis(10));
-        assert!(sched_4x[1].1 == Shown::Generated(2));
-        assert_eq!(sched_4x[1].0.duration_since(t0), Duration::from_millis(20));
-        assert!(sched_4x[2].1 == Shown::Kept);
-        assert_eq!(sched_4x[2].0.duration_since(t0), Duration::from_millis(30));
+        let sched_2x = build_frame_schedule(t0, Duration::from_millis(20), 1, 2);
+        assert_eq!(sched_2x.len(), 2);
+        assert!(sched_2x[0] == (t0, Shown::Generated(0)));
+        assert!(sched_2x[1].1 == Shown::Kept);
+        assert_eq!(sched_2x[1].0.duration_since(t0), Duration::from_millis(10));
+        let sched_4x = build_frame_schedule(t0, Duration::from_millis(40), 3, 4);
+        assert_eq!(sched_4x.len(), 4);
+        assert!(sched_4x[0] == (t0, Shown::Generated(0)));
+        assert!(sched_4x[1].1 == Shown::Generated(1));
+        assert_eq!(sched_4x[1].0.duration_since(t0), Duration::from_millis(10));
+        assert!(sched_4x[2].1 == Shown::Generated(2));
+        assert_eq!(sched_4x[2].0.duration_since(t0), Duration::from_millis(20));
+        assert!(sched_4x[3].1 == Shown::Kept);
+        assert_eq!(sched_4x[3].0.duration_since(t0), Duration::from_millis(30));
     }
 
     #[test]
@@ -3399,5 +3525,33 @@ mod pacing_tests {
         assert!(should_skip_generated_for_backpressure_with(false, 22_000, 3));
         assert!(should_skip_generated_for_backpressure_with(false, BACKPRESSURE_STALL_US, 1));
         assert!(!should_skip_generated_for_backpressure_with(true, BACKPRESSURE_STALL_US, 3));
+    }
+
+    #[test]
+    fn refresh_cap_spreads_shown_pictures_and_always_keeps_the_title_frame() {
+        let t0 = Instant::now();
+        let at = |q: &VecDeque<(Instant, Shown)>| q.iter().map(|&(t, sh)| (t.duration_since(t0).as_millis(), sh)).collect::<Vec<_>>();
+        assert!(at(&build_frame_schedule(t0, Duration::from_millis(40), 3, 2)) == [(10, Shown::Generated(1)), (30, Shown::Kept)]);
+        assert!(at(&build_frame_schedule(t0, Duration::from_millis(40), 3, 1)) == [(30, Shown::Kept)]);
+        assert!(picked_slots(2, 2).eq([1, 2]));
+        assert!(picked_slots(7, 4).eq([1, 3, 5, 7]));
+        assert!(picked_slots(3, 9).eq([0, 1, 2, 3]));
+    }
+
+    #[test]
+    fn refresh_share_holds_the_shown_rate_to_the_display() {
+        let run = |fit: f64, all: u32, frames: usize| {
+            let mut credit = 0.0;
+            (0..frames).map(|_| refresh_share(&mut credit, fit, all)).collect::<Vec<u32>>()
+        };
+        // A 30 fps title on 60 Hz, timing noise either way: 2 every frame at 2x, 3x and 4x.
+        for fit in [2.0, 1.99, 2.01, 1.95] {
+            for all in [2, 3, 4] {
+                assert!(run(fit, all, 120).iter().all(|&n| n == 2), "fit {fit} all {all}");
+            }
+        }
+        assert!(run(4.8, 4, 60).iter().all(|&n| n == 4));
+        assert_eq!(run(1.5, 4, 100).iter().sum::<u32>(), 150);
+        assert!(run(0.4, 4, 10).iter().all(|&n| n == 1));
     }
 }

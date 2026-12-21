@@ -1,6 +1,6 @@
 use crate::config::{
     DisplayMode, FRAME_LOCK_VSYNC, FRAME_LOCK_MAX_CAP, FrameGenChoice, HardwarePreset,
-    LauncherConfig, UpscaleQuality, UpscalerChoice, VendorCacheMode, frame_lock_label,
+    LauncherConfig, TriState, UpscaleQuality, UpscalerChoice, VendorCacheMode, frame_lock_label,
 };
 use crate::gpu::HardwareInfo;
 
@@ -287,30 +287,6 @@ pub fn describe_setting(
             warning: None,
             preview_kind: "none",
         },
-        "ambient_light" => SettingDoc {
-            title: "Soft Ambient Indirect Lighting".into(),
-            summary: "Adds soft light from the sky to shaded places, so they are not too dark.".into(),
-            value_name: if cfg.ambient_light { "On" } else { "Off" }.into(),
-            value_detail: if cfg.ambient_light {
-                "Preserves atmospheric fill in shaded alleys and indoor interiors.".into()
-            } else {
-                "Uses raw base lighting values with darker unlit shadow areas.".into()
-            },
-            warning: None,
-            preview_kind: "none",
-        },
-        "ambient_specular" => SettingDoc {
-            title: "Surface Reflection Specular Polish".into(),
-            summary: "Shine on metal and wet surfaces from the light around them.".into(),
-            value_name: if cfg.ambient_specular { "On" } else { "Off" }.into(),
-            value_detail: if cfg.ambient_specular {
-                "Enhances vehicle paint clearcoat and architectural glass highlights.".into()
-            } else {
-                "Disables ambient specular lift for a flatter matte look.".into()
-            },
-            warning: None,
-            preview_kind: "none",
-        },
         "motion_blur" => SettingDoc {
             title: "Motion Blur".into(),
             summary: "Blurs high-speed vehicle movement and quick camera pans.".into(),
@@ -510,18 +486,6 @@ pub fn describe_setting(
             warning: None,
             preview_kind: "none",
         },
-        "early_depth" => SettingDoc {
-            title: "Early Depth-Stencil Optimization".into(),
-            summary: "Skips drawing what is hidden behind other objects. Saves graphics card time.".into(),
-            value_name: if cfg.early_depth { "On" } else { "Off" }.into(),
-            value_detail: if cfg.early_depth {
-                "Recommended ON — avoids redundant pixel shading over occluded world geometry.".into()
-            } else {
-                "Disables early depth optimization (debug use only).".into()
-            },
-            warning: None,
-            preview_kind: "workload",
-        },
         "dstorage_hdd" => SettingDoc {
             title: "Storage & DirectStorage Reader Mode".into(),
             summary: "Reads game files in an order that suits a hard disk (HDD) rather than an SSD. Turn it on when the game is on an HDD.".into(),
@@ -608,6 +572,104 @@ pub fn describe_setting(
             warning: Some("Unpacked data is larger than the archive data. Use a folder on an SSD; on the same HDD as the game it can load slower.".into()),
             preview_kind: "workload",
         },
+        "dlss_rr" => SettingDoc {
+            title: "DLSS Ray Reconstruction".into(),
+            summary: "Replaces hand-tuned ray-tracing denoisers with NVIDIA's AI denoiser for cleaner reflections and shadows.".into(),
+            value_name: if cfg.dlss_ray_reconstruction { "On" } else { "Off" }.into(),
+            value_detail: if cfg.dlss_ray_reconstruction {
+                "Recommended when Ray Tracing is ON and you have >=12 GB VRAM; adds extra GPU and ~200 MB VRAM cost.".into()
+            } else {
+                "Uses standard denoisers for lower GPU/VRAM load on <=10 GB cards or non-RT setups.".into()
+            },
+            warning: (cfg.dlss_ray_reconstruction && !cfg.ray_tracing)
+                .then(|| "Ray Tracing is Off, so Ray Reconstruction adds overhead without RT gains.".into()),
+            preview_kind: "display",
+        },
+        "dlss_nr" => SettingDoc {
+            title: "DLSS 5 Neural Rendering".into(),
+            summary: "Experimental post-process neural rendering model applied before frame generation (requires DLSS upscaler + dlss-nr files).".into(),
+            value_name: if cfg.dlss_neural_rendering { "On" } else { "Off" }.into(),
+            value_detail: if cfg.dlss_neural_rendering {
+                format!(
+                    "Running at {}% working scale and {}% intensity. Lower scale improves FPS sharply on RTX 3080 / 6C CPUs.",
+                    cfg.dlss_neural_rendering_scale, cfg.dlss_neural_rendering_intensity
+                )
+            } else {
+                "Off (default). Best for maximum raw FPS and clean 2x/3x/4x Frame Generation headroom.".into()
+            },
+            warning: (cfg.dlss_neural_rendering && hw.vram_mb <= 10_500)
+                .then(|| "Heavy on <=10 GB VRAM and 6-core CPUs: use 50% scale or leave Off for smooth base FPS.".into()),
+            preview_kind: "display",
+        },
+        "dlss_nr_scale" => SettingDoc {
+            title: "Neural Rendering Scale".into(),
+            summary: "Internal working resolution of the DLSS 5 Neural Rendering model (display resolution stays unchanged).".into(),
+            value_name: format!("{}%", cfg.dlss_neural_rendering_scale),
+            value_detail: match cfg.dlss_neural_rendering_scale {
+                25 => "Fastest working resolution with softest neural detail reconstruction.".into(),
+                50 => "Recommended sweet spot on RTX 3080 / mid-tier cards, cutting neural GPU cost by ~75% vs 100%.".into(),
+                75 => "Higher neural sharpness with moderate GPU cost.".into(),
+                _ => "Full 100% working resolution — highest neural fidelity and highest VRAM/GPU load.".into(),
+            },
+            warning: None,
+            preview_kind: "display",
+        },
+        "dlss_nr_intensity" => SettingDoc {
+            title: "Neural Rendering Intensity".into(),
+            summary: "Controls how strongly DLSS 5 Neural Rendering modifies the final picture (`DLSSNR.Intensity`).".into(),
+            value_name: format!("{}%", cfg.dlss_neural_rendering_intensity),
+            value_detail: format!("Applies neural rendering at {}% blend strength directly in real time.", cfg.dlss_neural_rendering_intensity),
+            warning: None,
+            preview_kind: "display",
+        },
+        "frame_warp" => SettingDoc {
+            title: "NVIDIA Reflex 2 Frame Warp".into(),
+            summary: "Reprojects the finished frame to the latest mouse/camera angle right before present to cut perceived latency.".into(),
+            value_name: match cfg.reflex_frame_warp {
+                TriState::On => "On",
+                TriState::Off => "Off",
+                TriState::Auto => "Auto",
+            }.into(),
+            value_detail: match cfg.reflex_frame_warp {
+                TriState::On => "Actively warps frames using depth and camera rotation (adds slight GPU/CPU cost).".into(),
+                TriState::Off => "Disabled for lowest overhead.".into(),
+                TriState::Auto => "Follows the runtime default and F1/F10 in-game menu.".into(),
+            },
+            warning: None,
+            preview_kind: "display",
+        },
+        "frame_warp_reach" => SettingDoc {
+            title: "Frame Warp Reach".into(),
+            summary: "Maximum camera rotation angle (degrees) Reflex 2 Frame Warp is allowed to reproject.".into(),
+            value_name: if cfg.frame_warp_reach == 0 {
+                "Auto".into()
+            } else {
+                format!("{:.1} deg", cfg.frame_warp_reach as f32 / 10.0)
+            },
+            value_detail: "Higher reach covers faster flicks but can expose small edge disocclusion margins.".into(),
+            warning: None,
+            preview_kind: "display",
+        },
+        "keep_drawn_pipelines" => SettingDoc {
+            title: "Keep Drawn Pipelines".into(),
+            summary: "Retains compiled D3D12 pipelines used during gameplay in RAM instead of evicting them (`MIVC_KEEP_DRAWN_PIPELINES`).".into(),
+            value_name: match cfg.keep_drawn_pipelines {
+                TriState::On => "On",
+                TriState::Off => "Off",
+                TriState::Auto => "Auto",
+            }.into(),
+            value_detail: "Eliminates repeat shader compile stutters when revisiting areas. Auto turns it off on <=16 GB RAM rigs to preserve headroom.".into(),
+            warning: None,
+            preview_kind: "workload",
+        },
+        "pipeline_ram_floor_mb" => SettingDoc {
+            title: "Pipeline RAM Floor".into(),
+            summary: "Minimum free system RAM (MB) kept before evicting unused pipelines (`MIVC_PIPELINE_RAM_FLOOR_MB`).".into(),
+            value_name: if cfg.pipeline_ram_floor_mb == 0 { "Auto".into() } else { format!("{} MB", cfg.pipeline_ram_floor_mb) },
+            value_detail: "Auto uses 1024 MB on <=16 GB RAM PCs to avoid paging freezes during open-world streaming.".into(),
+            warning: None,
+            preview_kind: "workload",
+        },
         "dlssg_sm86_sr" => SettingDoc {
             title: "RTX 20/30 DLSS Upscaler Speed-Up".into(),
             summary: "Runs the DLSS upscaler on RTX 20 and 30 cards with sdli1995's INT8 kernels instead of NVIDIA's FP16 ones. Performance is the faster tier, Precision the closer one to NVIDIA's picture. Used only when the upscaler is NVIDIA DLSS; the files come with Fetch dlssg_sm86 in Performance > Upscaler SDKs.".into(),
@@ -678,29 +740,6 @@ pub fn describe_setting(
                     "Keeps at most {} GB of decoded textures. Writes pause while the cache drive has under 6 GB free.",
                     cfg.texture_store_cap_gb
                 )
-            },
-            warning: None,
-            preview_kind: "workload",
-        },
-        "stage_budget" => SettingDoc {
-            title: "Per-Frame Texture Stage Budget".into(),
-            summary: "Time each frame may spend moving new textures to the card: more loads textures sooner, less keeps frames smoother.".into(),
-            value_name: format!("{} ms", cfg.texture_stage_ms),
-            value_detail: format!(
-                "Uploads up to {} ms of resident textures per tick before deferring the rest to avoid frame hitches.",
-                cfg.texture_stage_ms
-            ),
-            warning: None,
-            preview_kind: "workload",
-        },
-        "texture_catchup" => SettingDoc {
-            title: "Bounded Texture Catch-Up".into(),
-            summary: "Lets textures load in a short burst when a cutscene cuts to a new shot, so it shows fewer blurry textures.".into(),
-            value_name: if cfg.texture_catchup { "On" } else { "Off" }.into(),
-            value_detail: if cfg.texture_catchup {
-                "Clears blurry cutscene textures slightly faster at the cost of occasional micro-hitches.".into()
-            } else {
-                "Recommended OFF — prevents sudden 200ms frame freezes during world streaming.".into()
             },
             warning: None,
             preview_kind: "workload",

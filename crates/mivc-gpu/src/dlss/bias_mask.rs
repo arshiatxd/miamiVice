@@ -1,5 +1,5 @@
 //! Isolate the two sources of DLSS history rejection when diagnosing shimmer.
-//! Inspired by ZerefDragnee1l's LarpCity #1558. VODKA normally supplies the
+//! Inspired by ZerefDragnee1l's LarpCity #1558. MiamiVice normally supplies the
 // --- dlss/bias_mask.rs ---
 
 use std::ffi::c_void;

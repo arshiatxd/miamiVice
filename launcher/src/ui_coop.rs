@@ -228,29 +228,29 @@ pub fn draw_coop_card(
 
     rounded_card(ui, pal, |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Online Co-op (2-PC Direct UDP Sync)").size(14.5).strong().color(pal.pink));
+            ui.label(RichText::new(crate::i18n::translate_ui("Online Co-op (2-PC Direct UDP Sync)")).size(14.5).strong().color(pal.pink));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (badge, col) = match (shvi_ok, asi_ok) {
                     (true, true) => ("SHVI + mivc_coop.asi Ready", pal.cyan),
                     (true, false) => ("mivc_coop.asi missing", pal.peach),
                     (false, _) => ("Install ScriptHook VI v0.8.1 below", pal.peach),
                 };
-                ui.label(RichText::new(badge).size(11.5).strong().color(col));
+                ui.label(RichText::new(crate::i18n::translate_ui(badge)).size(11.5).strong().color(col));
             });
         });
         ui.label(
-            RichText::new("Each player runs GTA VI locally (~20 KB/s UDP, zero video streaming). Connect in Launcher or anytime in-game via the F1 menu -> Co-op tab.")
+            RichText::new(crate::i18n::translate_ui("Each player runs GTA VI locally (~20 KB/s UDP, zero video streaming). Connect in Launcher or anytime in-game via the F1 menu -> Co-op tab."))
                 .size(11.5)
                 .color(pal.text_muted),
         );
         ui.add_space(6.0);
 
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Co-op Mode:").size(12.0).color(pal.text));
+            ui.label(RichText::new(crate::i18n::translate_ui("Co-op Mode:")).size(12.0).color(pal.text));
             for (val, label) in [("off", "Off (Toggle In-Game)"), ("host", "Host Session"), ("join", "Join Friend")] {
                 let selected = cfg.coop_mode.eq_ignore_ascii_case(val);
                 let btn = egui::Button::new(
-                    RichText::new(label)
+                    RichText::new(crate::i18n::translate_ui(label))
                         .size(11.5)
                         .color(if selected { egui::Color32::WHITE } else { pal.text_muted }),
                 )
@@ -263,11 +263,11 @@ pub fn draw_coop_card(
 
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Player Name:").size(11.5).color(pal.text_muted));
+            ui.label(RichText::new(crate::i18n::translate_ui("Player Name:")).size(11.5).color(pal.text_muted));
             ui.add_sized([140.0, 22.0], egui::TextEdit::singleline(&mut cfg.coop_player_name));
 
             ui.add_space(8.0);
-            ui.label(RichText::new("UDP Port:").size(11.5).color(pal.text_muted));
+            ui.label(RichText::new(crate::i18n::translate_ui("UDP Port:")).size(11.5).color(pal.text_muted));
             let mut port_str = port.to_string();
             if ui.add_sized([68.0, 22.0], egui::TextEdit::singleline(&mut port_str)).changed()
                 && let Ok(p) = port_str.trim().parse::<u16>()
@@ -277,14 +277,14 @@ pub fn draw_coop_card(
             }
 
             ui.add_space(8.0);
-            ui.label(RichText::new("PIN (optional):").size(11.5).color(pal.text_muted));
+            ui.label(RichText::new(crate::i18n::translate_ui("PIN (optional):")).size(11.5).color(pal.text_muted));
             ui.add_sized([68.0, 22.0], egui::TextEdit::singleline(&mut cfg.coop_pin).hint_text("0 = open"));
         });
 
         ui.add_space(6.0);
         if cfg.coop_mode.eq_ignore_ascii_case("join") {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Friend Invite / IP:").size(11.5).color(pal.text_muted));
+                ui.label(RichText::new(crate::i18n::translate_ui("Friend Invite / IP:")).size(11.5).color(pal.text_muted));
                 ui.add_sized(
                     [260.0, 22.0],
                     egui::TextEdit::singleline(&mut cfg.coop_join_target).hint_text("MV-XXXXX-XXXXX-XXXXX or 100.x.y.z:27777"),
@@ -359,8 +359,8 @@ pub fn draw_coop_card(
 
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut cfg.coop_sync_world, "Sync Time & Weather from Host");
-            ui.checkbox(&mut cfg.coop_friendly_fire, "Friendly Fire");
+            ui.checkbox(&mut cfg.coop_sync_world, crate::i18n::translate_ui("Sync Time & Weather from Host"));
+            ui.checkbox(&mut cfg.coop_friendly_fire, crate::i18n::translate_ui("Friendly Fire"));
         });
     });
 }

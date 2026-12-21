@@ -51,8 +51,6 @@ pub fn draw_controls_panel(
         || cfg.keybinds != saved_cfg.keybinds
         || (cfg.mouse_sensitivity - saved_cfg.mouse_sensitivity).abs() > 0.001
         || cfg.invert_y != saved_cfg.invert_y
-        || cfg.gamepad_vibration != saved_cfg.gamepad_vibration
-        || (cfg.gamepad_deadzone - saved_cfg.gamepad_deadzone).abs() > 0.001
         || cfg.mod_prompts != saved_cfg.mod_prompts
         || cfg.ps_input_mode != saved_cfg.ps_input_mode
         || cfg.ds_triggers != saved_cfg.ds_triggers
@@ -82,7 +80,7 @@ pub fn draw_controls_panel(
                 if has_ctrl_changes
                     && ui
                         .add(soft_btn("↺ Revert", pal))
-                        .on_hover_text("Discard unsaved Controls & DualSense changes.")
+                        .on_hover_text(crate::i18n::translate_ui("Discard unsaved Controls & DualSense changes."))
                         .clicked()
                 {
                     *on_revert = true;
@@ -121,7 +119,7 @@ fn draw_kbm_table(
 ) {
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new("Multi-Context Keyboard & Mouse Keybinds (Press / Tap / Hold)")
+            RichText::new(crate::i18n::translate_ui("Multi-Context Keyboard & Mouse Keybinds (Press / Tap / Hold)"))
                 .size(14.0)
                 .strong()
                 .color(pal.pink),
@@ -166,10 +164,10 @@ fn draw_kbm_table(
 
     ui.horizontal(|ui| {
         ui.add_space(10.0);
-        ui.add_sized([172.0, 16.0], egui::Label::new(RichText::new("ACTION").size(10.5).strong().color(pal.text_muted)));
-        ui.add_sized([232.0, 16.0], egui::Label::new(RichText::new("PRIMARY INPUT · MODE").size(10.5).strong().color(pal.cyan)));
+        ui.add_sized([172.0, 16.0], egui::Label::new(RichText::new(crate::i18n::translate_ui("ACTION")).size(10.5).strong().color(pal.text_muted)));
+        ui.add_sized([232.0, 16.0], egui::Label::new(RichText::new(crate::i18n::translate_ui("PRIMARY INPUT · MODE")).size(10.5).strong().color(pal.cyan)));
         ui.add_space(10.0);
-        ui.label(RichText::new("SECONDARY INPUT · MODE").size(10.5).strong().color(pal.pink));
+        ui.label(RichText::new(crate::i18n::translate_ui("SECONDARY INPUT · MODE")).size(10.5).strong().color(pal.pink));
     });
     ui.add_space(2.0);
 
@@ -379,10 +377,10 @@ fn draw_sensitivity_and_hotkeys(
             ui.add_space(10.0);
         }
 
-        ui.label(RichText::new("Input Device & Sensitivity").size(14.0).strong().color(pal.pink));
+        ui.label(RichText::new(crate::i18n::translate_ui("Input Device & Sensitivity")).size(14.0).strong().color(pal.pink));
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Input Priority").color(pal.text_muted));
+            ui.label(RichText::new(crate::i18n::translate_ui("Input Priority")).color(pal.text_muted));
             egui::ComboBox::from_id_salt("ctrl_mode_v5")
                 .width(240.0)
                 .selected_text(cfg.controls_mode.label())
@@ -392,7 +390,7 @@ fn draw_sensitivity_and_hotkeys(
                     }
                 });
             ui.add_space(16.0);
-            ui.label(RichText::new("On-Screen Prompts").color(pal.text_muted));
+            ui.label(RichText::new(crate::i18n::translate_ui("On-Screen Prompts")).color(pal.text_muted));
             let prompt_opts = [
                 ("auto", "Auto (match device)"),
                 ("keys", "Keyboard Key Caps"),
@@ -415,7 +413,7 @@ fn draw_sensitivity_and_hotkeys(
                 });
         });
         if cfg.controls_mode == ControlsMode::KeyboardMouse {
-            ui.checkbox(&mut cfg.use_both_inputs, "Keep Controller active alongside Keyboard & Mouse");
+            ui.checkbox(&mut cfg.use_both_inputs, crate::i18n::translate_ui("Keep Controller active alongside Keyboard & Mouse"));
         }
         ui.add_space(6.0);
         let sens_disp = format!("{:.2}x", cfg.mouse_sensitivity);
@@ -434,33 +432,16 @@ fn draw_sensitivity_and_hotkeys(
         if sens_rev {
             cfg.mouse_sensitivity = saved_cfg.mouse_sensitivity;
         }
-        let dz_disp = format!("{:.2}", cfg.gamepad_deadzone);
-        let mod_dz = (cfg.gamepad_deadzone - saved_cfg.gamepad_deadzone).abs() > 0.001;
-        let (_, _, dz_rev) = console_slider_row_ex(
-            ui,
-            pal,
-            false,
-            false,
-            "Stick Deadzone",
-            &mut cfg.gamepad_deadzone,
-            0.02..=0.25,
-            &dz_disp,
-            mod_dz,
-        );
-        if dz_rev {
-            cfg.gamepad_deadzone = saved_cfg.gamepad_deadzone;
-        }
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut cfg.invert_y, "Invert Mouse Y-Axis");
-            ui.checkbox(&mut cfg.gamepad_vibration, "Gamepad Vibration");
-            ui.checkbox(&mut cfg.keybinds.scroll_weapons, "Scroll Wheel Cycles Weapons");
-            ui.checkbox(&mut cfg.keybinds.drive_ws_triggers, "W/S Drive Triggers");
-            ui.checkbox(&mut cfg.keybinds.vehicle_auto_center, "Vehicle Camera Auto-Center");
+            ui.checkbox(&mut cfg.invert_y, crate::i18n::translate_ui("Invert Mouse Y-Axis"));
+            ui.checkbox(&mut cfg.keybinds.scroll_weapons, crate::i18n::translate_ui("Scroll Wheel Cycles Weapons"));
+            ui.checkbox(&mut cfg.keybinds.drive_ws_triggers, crate::i18n::translate_ui("W/S Drive Triggers"));
+            ui.checkbox(&mut cfg.keybinds.vehicle_auto_center, crate::i18n::translate_ui("Vehicle Camera Auto-Center"));
         });
 
         ui.add_space(14.0);
-        ui.label(RichText::new("In-Game Overlays & Hotkeys").size(14.0).strong().color(pal.pink));
+        ui.label(RichText::new(crate::i18n::translate_ui("In-Game Overlays & Hotkeys")).size(14.0).strong().color(pal.pink));
         ui.add_space(6.0);
         for (key, desc) in [
             ("F1", "Open / Close MiamiVice In-Game Settings Overlay"),
@@ -555,7 +536,7 @@ fn draw_key_slot_with_mode(
         .stroke(Stroke::new(1.0_f32, if capturing { pal.cyan } else { pal.border.gamma_multiply(0.75) }))
         .min_size(Vec2::new(98.0, 23.0))
         .corner_radius(CornerRadius::same(5));
-    let resp = ui.add(btn).on_hover_text("Click to capture input · Right-click to clear");
+    let resp = ui.add(btn).on_hover_text(crate::i18n::translate_ui("Click to capture input · Right-click to clear"));
     if resp.clicked() {
         *capturing_bind = Some(slot_id.to_owned());
     }

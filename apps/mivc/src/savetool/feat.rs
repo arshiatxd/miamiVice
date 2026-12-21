@@ -1,4 +1,4 @@
-//! Save Editor edits ported from Save Garage.
+//! Save Editor edits.
 
 use std::collections::{HashMap, HashSet};
 
@@ -591,7 +591,7 @@ fn apply_cheats(doc: &mut JsavDoc, all: bool, early: bool) -> Result<Vec<String>
     Ok(log)
 }
 
-// --- Save Garage Ports: Teleport, Map Reveal, Vehicles, Tracker Unlock ---
+// --- Save Editor: Teleport, Map Reveal, Vehicles, Tracker Unlock ---
 
 /// Sets player spawn coordinates in both `PlayerPed` (`0xe528fe31`) and `ScriptInitialSpawn` (`0xec2a7ce9`).
 pub(super) fn set_teleport(doc: &mut JsavDoc, x: f64, y: f64, z: f64) -> Result<Option<String>> {

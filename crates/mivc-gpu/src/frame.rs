@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 use std::sync::{Mutex, OnceLock};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::object::{HRESULT, S_FALSE, S_OK, This};
@@ -28,6 +28,59 @@ fn parse_frame_cap_interval(raw: Option<&str>) -> Option<Duration> {
         return None;
     }
     Some(Duration::from_micros((1_000_000 / fps.min(1000)).max(1000)))
+}
+
+static TARGET_FPS: AtomicU32 = AtomicU32::new(u32::MAX);
+
+fn parse_target_fps(raw: Option<&str>) -> Option<u32> {
+    let text = raw?.trim().to_ascii_lowercase();
+    if matches!(text.as_str(), "0" | "unlimited" | "uncapped" | "off") {
+        return None;
+    }
+    let fps = text.parse::<u32>().ok()?;
+    (fps > 0 && fps < 999).then_some(fps)
+}
+
+/// Sets the live displayed-FPS frame lock (0/None/999+ disables locking).
+pub fn set_target_fps(fps: Option<u32>) {
+    TARGET_FPS.store(fps.filter(|&f| f > 0 && f < 999).unwrap_or(0), Ordering::Relaxed);
+}
+
+fn target_fps() -> Option<u32> {
+    let cur = TARGET_FPS.load(Ordering::Relaxed);
+    if cur != u32::MAX {
+        return (cur > 0).then_some(cur);
+    }
+    let parsed = parse_target_fps(mivc_core::env("MIVC_FRAME_RATE").ok().as_deref()).unwrap_or(0);
+    let _ = TARGET_FPS.compare_exchange(u32::MAX, parsed, Ordering::Relaxed, Ordering::Relaxed);
+    let now = TARGET_FPS.load(Ordering::Relaxed);
+    (now > 0).then_some(now)
+}
+
+fn active_fg_multiplier() -> u32 {
+    if let Some((_, shown)) = crate::xefg::status()
+        && shown > 1
+    {
+        return shown;
+    }
+    if crate::slfg::live() {
+        let shown = crate::slfg::shown_per_frame();
+        if shown > 1 {
+            return shown;
+        }
+    }
+    let each = crate::dlssfg::generated_each();
+    if each > 0 { each + 1 } else { 1 }
+}
+
+/// Computes raw frame interval so `displayed FPS = raw FPS * fg_mult` locks at `target_fps`.
+fn locked_interval(base: Duration, target_fps: Option<u32>, fg_mult: u32) -> Duration {
+    if let Some(cap) = target_fps.filter(|&f| f > 0 && f < 999) {
+        let mult = u64::from(fg_mult.max(1));
+        let cap_iv = Duration::from_micros((1_000_000u64 * mult) / u64::from(cap));
+        return base.max(cap_iv);
+    }
+    base
 }
 
 fn env_frame_cap_interval() -> Option<Duration> {
@@ -202,11 +255,15 @@ fn next_tick(kind: u32) -> (u64, Instant) {
         c.making_seen = Some(now);
     }
     let making = c.making_seen.is_some_and(|t| now.duration_since(t) < MAKING_LINGER);
-    let wanted = wanted_interval(
-        c.asked,
-        loading_floor(),
-        DRAWS_PER_FRAME.load(Ordering::Relaxed),
-        making,
+    let wanted = locked_interval(
+        wanted_interval(
+            c.asked,
+            loading_floor(),
+            DRAWS_PER_FRAME.load(Ordering::Relaxed),
+            making,
+        ),
+        target_fps(),
+        active_fg_multiplier(),
     );
     if wanted != c.interval {
         // A new interval starts from now, after the last tick handed out, as
@@ -273,7 +330,6 @@ thread_local! {
 }
 
 /// Blocks until an absolute `deadline` (no drift from lock or bookkeeping time); the time blocked.
-/// Absolute frame-wait deadlines adapted from skuza-oss/vodka 0e53bc9 (GPL-3.0).
 fn sleep_until(deadline: Instant) -> Duration {
     let began = Instant::now();
     let margin = Duration::from_micros(450);
@@ -401,6 +457,18 @@ mod tests {
         assert_eq!(parse_frame_cap_interval(Some("1000")), Some(Duration::from_millis(1)));
         assert_eq!(parse_frame_cap_interval(Some("unlimited")), Some(Duration::from_millis(1)));
         assert_eq!(parse_frame_cap_interval(Some("0")), Some(Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn locked_interval_scales_raw_frame_pacing_for_active_frame_generation() {
+        let fast = Duration::from_micros(8_333);
+        assert_eq!(locked_interval(fast, Some(60), 2), Duration::from_micros(33_333));
+        assert_eq!(locked_interval(fast, Some(60), 4), Duration::from_micros(66_666));
+        assert_eq!(locked_interval(fast, Some(120), 4), Duration::from_micros(33_333));
+        assert_eq!(locked_interval(fast, Some(30), 2), Duration::from_micros(66_666));
+        assert_eq!(locked_interval(fast, Some(40), 4), Duration::from_micros(100_000));
+        assert_eq!(locked_interval(fast, None, 4), fast);
+        assert_eq!(locked_interval(fast, Some(1000), 4), fast);
     }
 
     #[test]

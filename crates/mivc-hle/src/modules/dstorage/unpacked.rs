@@ -436,6 +436,19 @@ fn serve(map: &HashMap<String, Archive>, path: &str, offset: u64, src: u32) -> O
     Some(out)
 }
 
+/// Returns true if the unpacked folder holds the inflated bytes for this request.
+pub(crate) fn has(path: &str, offset: u64, src: u32) -> bool {
+    let Some(map) = UNPACKED.get() else {
+        return false;
+    };
+    let Some(a) = map.get(&norm(path)) else {
+        return false;
+    };
+    a.entries
+        .binary_search_by(|e| (e.offset, e.src).cmp(&(offset, src)))
+        .is_ok()
+}
+
 /// The inflated bytes of the zlib request at `offset` (`src` bytes) of
 /// `path`, if the unpacked folder holds them.
 pub(crate) fn read(path: &str, offset: u64, src: u32) -> Option<Vec<u8>> {

@@ -1104,8 +1104,11 @@ static STRIPE: [Stripe; STRIPES] = [const { Stripe(std::sync::atomic::AtomicU64:
 const STRIPE_DONE: u64 = 1 << 16;
 
 /// The stripe of the record at `handle`: by its 32-byte slot.
+#[inline(always)]
 fn stripe(handle: u64) -> &'static std::sync::atomic::AtomicU64 {
-    &STRIPE[(handle >> 5) as usize % STRIPES].0
+    const _: () = assert!(STRIPES.is_power_of_two());
+    let slot = (handle >> 5) as usize;
+    &STRIPE[(slot ^ (slot >> 12) ^ (slot >> 24)) & (STRIPES - 1)].0
 }
 
 /// A write of the record at a handle under way ([`writing`]).
@@ -1179,16 +1182,23 @@ pub(crate) fn read_record<const N: usize>(handle: u64) -> [u32; N] {
 fn read_words<const N: usize>(handle: u64) -> [u32; N] {
     #[cfg(target_arch = "x86_64")]
     if handle.is_multiple_of(16) {
-        let mut words = [0; N];
-        for (k, part) in words.chunks_mut(4).enumerate() {
-            // SAFETY: inside the slot (16 bytes at least, 32 for a view's
-            // whole record), aligned; volatile, so one load of the 16 bytes.
+        let mut words = std::mem::MaybeUninit::<[u32; N]>::uninit();
+        let out = words.as_mut_ptr().cast::<u32>();
+        let mut done = 0usize;
+        while done < N {
+            // SAFETY: inside the slot (16 bytes aligned); volatile keeps each 16-byte load atomic.
             let four: [u32; 4] = unsafe {
-                std::mem::transmute(((handle + 16 * k as u64) as *const core::arch::x86_64::__m128i).read_volatile())
+                std::mem::transmute(((handle + 4 * done as u64) as *const core::arch::x86_64::__m128i).read_volatile())
             };
-            part.copy_from_slice(&four[..part.len()]);
+            let take = (N - done).min(4);
+            // SAFETY: `done + take <= N` and `take <= 4`.
+            unsafe {
+                std::ptr::copy_nonoverlapping(four.as_ptr(), out.add(done), take);
+            }
+            done += take;
         }
-        return words;
+        // SAFETY: every element in `0..N` has been written.
+        return unsafe { words.assume_init() };
     }
     // SAFETY: the handle is a descriptor slot the title passes back.
     unsafe { (handle as *const [u32; N]).read_unaligned() }

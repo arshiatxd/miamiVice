@@ -207,18 +207,12 @@ impl Job {
         let size = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
         loop {
             if self.stopped() {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = std::fs::remove_file(dest);
+                abort(&mut child, dest);
                 return Err(CANCELLED.into());
             }
             match child.try_wait() {
                 Ok(Some(exit)) => {
-                    let got = size(dest);
-                    if !exit.success() || got == 0 {
-                        let _ = std::fs::remove_file(dest);
-                        return Err(curl_error(exit.code()));
-                    }
+                    let got = settle(dest, exit.success(), exit.code(), expected)?;
                     self.bytes(got, total.max(got));
                     return Ok(());
                 }
@@ -227,8 +221,7 @@ impl Job {
                     std::thread::sleep(POLL);
                 }
                 Err(e) => {
-                    let _ = child.kill();
-                    let _ = std::fs::remove_file(dest);
+                    abort(&mut child, dest);
                     return Err(format!("The download stopped: {e}"));
                 }
             }
@@ -295,7 +288,7 @@ pub fn worker_job(label: &str, worker: &Arc<Mutex<WorkerState>>) -> Job {
         })
 }
 
-/// Logs the outcome and frees the worker, whatever happened.
+/// Logs the outcome and frees the worker, whatever happened; a Play pressed meanwhile starts now.
 pub fn release_worker(worker: &Arc<Mutex<WorkerState>>, tag: &str, msg: &str) {
     let mut st = lock(worker);
     st.push_log(format!("[{tag}] {msg}"));
@@ -306,6 +299,32 @@ pub fn release_worker(worker: &Arc<Mutex<WorkerState>>, tag: &str, msg: &str) {
     st.active_task = ActiveTask::Idle;
     st.progress = 1.0;
     st.stats_dirty = true;
+    if st.launch_after_compile {
+        st.launch_after_compile = false;
+        st.launch_ready = true;
+    }
+}
+
+/// Kills curl, waits so Windows releases its handle, then deletes the partial file.
+fn abort(child: &mut std::process::Child, dest: &Path) {
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_file(dest);
+}
+
+/// Keeps a finished download only when curl succeeded and the size is right; else deletes it.
+fn settle(dest: &Path, success: bool, code: Option<i32>, expected: u64) -> Result<u64, String> {
+    let got = std::fs::metadata(dest).map_or(0, |m| m.len());
+    let err = if !success || got == 0 {
+        curl_error(code)
+    } else if expected > 0 && got != expected {
+        let (g, e) = (human_bytes(got), human_bytes(expected));
+        format!("The download has the wrong size ({g} instead of {e}); it was deleted and nothing was installed.")
+    } else {
+        return Ok(got);
+    };
+    let _ = std::fs::remove_file(dest);
+    Err(err)
 }
 
 fn curl_error(code: Option<i32>) -> String {
@@ -371,11 +390,17 @@ impl JobView {
     /// Stage, bytes, speed and ETA while running; the outcome once finished.
     pub fn line(&self) -> String {
         match &self.ended {
-            Some((_, Ok(_))) => "Done".into(),
-            Some((_, Err(e))) => e.clone(),
+            Some((_, Ok(_))) => crate::i18n::t("download.done"),
+            Some((_, Err(e))) => crate::i18n::translate_ui(e),
             None => {
                 let p = &self.progress;
-                let mut s = p.stage.label().to_owned();
+                let stage_key = match p.stage {
+                    Stage::Download => "download.stage.download",
+                    Stage::Verify => "download.stage.verify",
+                    Stage::Extract => "download.stage.extract",
+                    Stage::Install => "download.stage.install",
+                };
+                let mut s = crate::i18n::plain(stage_key, &[]);
                 if p.stage == Stage::Download {
                     s += &if p.total > 0 {
                         format!(" · {} / {}", human_bytes(p.done), human_bytes(p.total))
@@ -386,12 +411,12 @@ impl JobView {
                         s += &format!(" · {}/s", human_bytes(self.speed as u64));
                     }
                     if let Some(eta) = self.eta() {
-                        s += &format!(" · ETA {}", human_secs(eta));
+                        s += &format!(" · {} {}", crate::i18n::plain("download.eta", &[]), human_secs(eta));
                     }
                 } else if !p.detail.is_empty() {
                     s += &format!(" · {}", p.detail);
                 }
-                s
+                crate::i18n::shape(&s)
             }
         }
     }
@@ -528,8 +553,12 @@ pub fn draw_cards(ctx: &egui::Context, pal: &crate::theme::Palette, rtl: bool) {
                         ui.allocate_ui(egui::vec2(272.0, 18.0), |ui| {
                             ui.add(egui::Label::new(egui::RichText::new(&v.label).size(12.0).strong().color(pal.text)).truncate());
                         });
-                        let tip = if v.ended.is_none() { "Cancel" } else { "Dismiss" };
-                        if ui.small_button("✕").on_hover_text(tip).clicked() {
+                        let tip = if v.ended.is_none() {
+                            crate::i18n::t("download.cancel")
+                        } else {
+                            crate::i18n::t("download.dismiss")
+                        };
+                        if ui.small_button("X").on_hover_text(tip).clicked() {
                             if v.ended.is_none() { stop = Some(v.id) } else { close = Some(v.id) }
                         }
                     });
@@ -647,6 +676,55 @@ mod tests {
         assert!(bad.is_err_and(|e| e.contains("mismatch")));
         assert!(!f.exists());
         let _ = job.finish(Ok(String::new()));
+    }
+
+    #[test]
+    fn an_abort_deletes_a_partial_file_the_writer_still_holds_open() {
+        let dest = std::env::temp_dir().join(format!("mivc-dl-abort-{}", std::process::id()));
+        let _ = std::fs::remove_file(&dest);
+        let ps = format!(
+            "$f = [IO.File]::Open('{}', 'Create', 'Write', 'None'); $f.Write([byte[]](1..64), 0, 64); $f.Flush(); Start-Sleep 30",
+            dest.display()
+        );
+        let mut child = Command::new("powershell")
+            .args(["-NoProfile", "-Command", &ps])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
+        let t = Instant::now();
+        while std::fs::metadata(&dest).map_or(true, |m| m.len() == 0) && t.elapsed() < Duration::from_secs(15) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(dest.exists(), "the writer never created the file");
+        assert!(std::fs::remove_file(&dest).is_err(), "the writer should still hold the file open");
+        abort(&mut child, &dest);
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn a_short_or_failed_body_is_deleted_and_a_complete_one_kept() {
+        let f = std::env::temp_dir().join(format!("mivc-dl-settle-{}", std::process::id()));
+        std::fs::write(&f, b"partial").unwrap();
+        assert!(settle(&f, true, Some(0), 1 << 20).is_err_and(|e| e.contains("wrong size")));
+        assert!(!f.exists());
+        std::fs::write(&f, b"partial").unwrap();
+        assert!(settle(&f, false, Some(56), 0).is_err_and(|e| e.contains("dropped")));
+        assert!(!f.exists());
+        std::fs::write(&f, b"partial").unwrap();
+        assert_eq!(settle(&f, true, Some(0), 7), Ok(7));
+        assert_eq!(settle(&f, true, Some(0), 0), Ok(7));
+        let _ = std::fs::remove_file(&f);
+    }
+
+    #[test]
+    fn play_pressed_during_an_install_launches_once_it_is_released() {
+        let w = Arc::new(Mutex::new(WorkerState::default()));
+        assert!(claim_worker(&w, "x"));
+        assert!(!claim_worker(&w, "y"));
+        lock(&w).launch_after_compile = true;
+        release_worker(&w, "sdk", "done");
+        let st = lock(&w);
+        assert!(!st.busy && st.launch_ready && !st.launch_after_compile);
     }
 
     #[test]

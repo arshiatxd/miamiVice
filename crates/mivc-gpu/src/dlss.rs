@@ -186,6 +186,59 @@ pub fn status() -> String {
     said.join(" ")
 }
 
+/// Short upscaler + mode + preset summary for the corner performance HUD.
+pub(crate) fn hud_line() -> String {
+    let taken = TAKEN.load(Relaxed);
+    let packed = if taken == NOT_TAKEN { asked_for() } else { taken };
+    let up = upscaler_of(packed);
+    let scale = f32::from_bits(packed as u32);
+    let mode = if scale >= 0.99 {
+        if up == DLSS { "DLAA" } else { "Native" }
+    } else if scale >= 0.72 {
+        "Ultra Q"
+    } else if scale >= 0.62 {
+        "Quality"
+    } else if scale >= 0.54 {
+        "Balanced"
+    } else if scale >= 0.42 {
+        "Perf"
+    } else {
+        "Ultra P"
+    };
+    let quality = if scale >= 0.99 {
+        5
+    } else if scale >= 0.72 {
+        4
+    } else if scale >= 0.62 {
+        2
+    } else if scale >= 0.54 {
+        1
+    } else if scale >= 0.42 {
+        0
+    } else {
+        3
+    };
+    match up {
+        DLSS => {
+            let p = preset_for(quality, preset());
+            format!("DLSS {mode} ({scale:.2}) · P{}", preset_name(p).chars().next().unwrap_or('K'))
+        }
+        FSR => match crate::fsr::version(crate::ffx::Library::Amd) {
+            Some(v) => format!("FSR {v} {mode} ({scale:.2})"),
+            None => format!("FSR {mode} ({scale:.2})"),
+        },
+        DITTO => match crate::fsr::version(crate::ffx::Library::Ditto) {
+            Some(v) => format!("DittoSR {v} {mode} ({scale:.2})"),
+            None => format!("DittoSR {mode} ({scale:.2})"),
+        },
+        XESS => match crate::xess::version() {
+            Some(v) => format!("XeSS {v} {mode} ({scale:.2})"),
+            None => format!("XeSS {mode} ({scale:.2})"),
+        },
+        _ => "Title native".to_owned(),
+    }
+}
+
 /// What the title is answered with: at its first question what is asked,
 /// from then on what its last frame reset took ([`resetting`]).
 fn taken() -> u64 {

@@ -43,6 +43,7 @@ const GIVE_UP_AFTER: u32 = 8;
 // 0 = off, 1 = awaiting the runtime check, >1 = one activation (a late probe can't undo F10).
 const PENDING: u64 = 1;
 static ASKED_SCALE: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
+static ASKED_INTENSITY: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 static NEEDS_CLEANUP: AtomicBool = AtomicBool::new(false);
 static GIVEN_UP: OnceLock<String> = OnceLock::new();
@@ -101,6 +102,20 @@ fn nearest_scale(v: f32) -> f32 {
         }
     }
     best
+}
+
+/// Strength of the model's change to the picture, 0.25 to 1.0.
+pub fn ask_intensity(v: Option<f64>) {
+    let v = v.filter(|v| v.is_finite()).map_or(1.0, |v| (v as f32).clamp(0.25, 1.0));
+    ASKED_INTENSITY.store(v.to_bits(), Relaxed);
+}
+
+pub fn intensity() -> f32 {
+    f32::from_bits(ASKED_INTENSITY.load(Relaxed))
+}
+
+pub fn is_active() -> bool {
+    asked() && f32::from_bits(ACTIVE_SCALE.load(Relaxed)) > 0.0
 }
 
 pub fn scale() -> f32 {
@@ -212,7 +227,7 @@ pub fn status() -> String {
     if applied == 0.0 {
         return "Waiting for depth and motion vectors from DLSS, FSR or XeSS.".into();
     }
-    let mut text = format!("Active at {}.", scale_name(applied));
+    let mut text = format!("Active at {} ({:.0}% intensity).", scale_name(applied), intensity() * 100.0);
     let requested = scale();
     if requested != applied {
         text.push_str(&format!(" Pending {}.", scale_name(requested)));
@@ -1111,7 +1126,10 @@ fn evaluate(
             Err(why) => return give_up(why),
         }
     }
-    let tuning = Tuning::DEFAULT;
+    let tuning = Tuning {
+        intensity: intensity(),
+        ..Tuning::DEFAULT
+    };
     let work = work_size(size, applied);
     let made = Made {
         size,

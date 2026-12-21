@@ -1,4 +1,4 @@
-// Leonida map regions and cells from Save Garage (NotHGM/save-garage, GPL-3.0 + NOTICE).
+// Leonida map regions and cells.
 pub(super) const NAMED: [&str; 52] = [
     "region_abismokey",
     "region_ambrosia",

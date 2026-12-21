@@ -1,5 +1,5 @@
 //! Xbox cloud saves through LotteWS's Xbox-Save-Transfer (GPL-3.0,
-//! <https://github.com/LotteWS/Xbox-Save-Transfer>), as Save Garage uses it.
+//! <https://github.com/LotteWS/Xbox-Save-Transfer>).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

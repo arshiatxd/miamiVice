@@ -42,12 +42,12 @@ const RECORD_HEAD: usize = 4 + 4 + KEY;
 const QUEUE_BYTES: u64 = 256 << 20;
 const DEFAULT_CAP_GB: u64 = 256;
 const DEFAULT_HDD_STORE_CAP_MB: u64 = 2560;
-const DEFAULT_HDD_SMALL_CACHE_MB: u64 = 2560;
+const DEFAULT_HDD_SMALL_CACHE_MB: u64 = 4096;
 const MIN_FREE_BYTES: u64 = 6 << 30;
 const FREE_CHECK_INTERVAL_BYTES: u64 = 8 << 20;
-const HDD_SMALL_SOURCE_MAX: u32 = 512 << 10;
-const HDD_SMALL_DEST_MAX: u32 = 1 << 20;
-const HDD_ZLIB_DEST_MAX: u32 = 4 << 20;
+const HDD_SMALL_SOURCE_MAX: u32 = 2 << 20;
+const HDD_SMALL_DEST_MAX: u32 = 4 << 20;
+const HDD_ZLIB_DEST_MAX: u32 = 8 << 20;
 /// Largest thread-local read/write scratch buffer retained between requests.
 const SCRATCH_RETAIN_CAP: usize = 8 << 20;
 /// Payloads up to this size are merged with their record header into one write.
@@ -1027,6 +1027,16 @@ impl Drop for Kept {
 }
 
 impl Wanted<'_> {
+    /// Returns true if this request's key is already indexed in the ready store.
+    pub(crate) fn has(&self) -> bool {
+        if STATE.load(Acquire) != READY {
+            return false;
+        }
+        STORE
+            .get()
+            .is_some_and(|s| s.index.read().unwrap_or_else(|e| e.into_inner()).contains_key(&self.key))
+    }
+
     /// The stored result, checked, if there is one.
     pub(crate) fn get(&self) -> Option<Stored> {
         if STATE.load(Acquire) != READY {
@@ -1324,7 +1334,8 @@ mod tests {
         assert_eq!(request_is_wanted(&req(BCPACK, HDD_SMALL_SOURCE_MAX, HDD_SMALL_DEST_MAX), true, 2048 << 20), Some(true));
         assert_eq!(request_is_wanted(&req(ZLIB | BCPACK, HDD_SMALL_SOURCE_MAX, HDD_SMALL_DEST_MAX), true, 2048 << 20), Some(true));
         assert_eq!(request_is_wanted(&req(ZLIB | BCPACK, HDD_SMALL_SOURCE_MAX, HDD_ZLIB_DEST_MAX), true, 2048 << 20), None);
-        assert_eq!(request_is_wanted(&req(BCPACK, 2 << 20, 4 << 20), true, 2048 << 20), None);
+        assert_eq!(request_is_wanted(&req(BCPACK, 2 << 20, 4 << 20), true, 2048 << 20), Some(true));
+        assert_eq!(request_is_wanted(&req(BCPACK, 4 << 20, 8 << 20), true, 2048 << 20), None);
         assert_eq!(request_is_wanted(&req(0, HDD_SMALL_SOURCE_MAX + 1, HDD_SMALL_DEST_MAX), true, 2048 << 20), None);
         assert_eq!(request_is_wanted(&req(ZLIB, HDD_SMALL_SOURCE_MAX + 1, HDD_ZLIB_DEST_MAX), true, 2048 << 20), None);
         assert_eq!(request_is_wanted(&req(0, HDD_SMALL_SOURCE_MAX, HDD_SMALL_DEST_MAX + 1), true, 2048 << 20), None);

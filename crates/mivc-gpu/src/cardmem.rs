@@ -72,7 +72,14 @@ pub(crate) struct Figures {
 
 impl Figures {
     pub(crate) fn target(&self) -> u64 {
-        self.budget.saturating_sub((self.budget / 16).max(MARGIN_LEAST))
+        let margin = if self.budget >= (16 << 30) {
+            (self.budget / 16).max(MARGIN_LARGE)
+        } else if self.budget >= (9 << 30) {
+            (self.budget / 14).max(MARGIN_MID)
+        } else {
+            (self.budget / 16).max(MARGIN_LEAST)
+        };
+        self.budget.saturating_sub(margin)
     }
 
     pub(crate) fn reserve(&self) -> u64 {
@@ -104,7 +111,9 @@ impl Figures {
     }
 }
 
-const MARGIN_LEAST: u64 = 256 << 20;
+const MARGIN_LEAST: u64 = 512 << 20;
+const MARGIN_MID: u64 = 640 << 20;
+const MARGIN_LARGE: u64 = 768 << 20;
 const RESERVE_LEAST: u64 = 256 << 20;
 const RESERVE_MOST: u64 = 1 << 30;
 const HELD: Duration = Duration::from_millis(50);

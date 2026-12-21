@@ -41,6 +41,8 @@ pub enum Target {
     NeuralRendering,
     /// DLSS 5 Neural Rendering working resolution scale (`mivc_gpu::dlss::nr`).
     NeuralRenderingScale,
+    /// DLSS 5 Neural Rendering strength (`mivc_gpu::dlss::nr`).
+    NeuralRenderingIntensity,
     /// Live exposure brightness offset in EV (`mivc_gpu::planes`): -2.0 to +2.0.
     Exposure,
     HudPlacement,
@@ -88,6 +90,7 @@ impl Target {
             Target::RayReconstruction => Some("off"),
             Target::NeuralRendering => Some("off"),
             Target::NeuralRenderingScale => Some("100%"),
+            Target::NeuralRenderingIntensity => Some("100%"),
             Target::Exposure => Some("0.0 EV"),
             Target::HudPlacement => Some("centered"),
             Target::HudScale => Some("100%"),
@@ -118,6 +121,7 @@ impl Target {
             | Target::RayReconstruction
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
+            | Target::NeuralRenderingIntensity
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
@@ -425,6 +429,16 @@ pub const SETTINGS: &[Setting] = &[
         label: "Neural Rendering resolution",
         about: "Working resolution of the DLSS 5 Neural Rendering model (display resolution stays unchanged).",
         target: Target::NeuralRenderingScale,
+        choices: &[c("100%", 1.0), c("75%", 0.75), c("50%", 0.5), c("25%", 0.25)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "neural_rendering_intensity",
+        page: Page::Picture,
+        label: "Neural Rendering intensity",
+        about: "How strongly the DLSS 5 Neural Rendering model changes the picture.",
+        target: Target::NeuralRenderingIntensity,
         choices: &[c("100%", 1.0), c("75%", 0.75), c("50%", 0.5), c("25%", 0.25)],
         when: When::Now,
         env: None,

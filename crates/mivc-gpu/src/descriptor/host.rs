@@ -155,30 +155,29 @@ pub(crate) static OBJECT_TEXTURE_SLOTS: std::sync::atomic::AtomicU64 = std::sync
 /// them that held a buffer view, since the last frame-rate line.
 pub(crate) static FREED_SLOTS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
-/// Bytes per element of a buffer view, as the console's descriptor holds them for indexed reads
-/// (structured: the stride; raw: 1, the index is the byte; typed: the format's); `None` if
-fn view_stride(view: &View) -> Option<u32> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BufferLayout {
+    stride: u32,
+    kind: u32,
+}
+
+/// Decodes a buffer view's element stride and integer kind tags in one pass.
+fn buffer_layout(view: &View) -> Option<BufferLayout> {
+    use mivc_shader::emit::{VIEW_INTEGER, VIEW_SIGNED};
     let (stride, raw, format) = view_elements(view)?;
-    Some(if stride > 0 {
+    let kind = match (stride, raw, format) {
+        (0, false, 3 | 7 | 12 | 17 | 25 | 30 | 36 | 42 | 50 | 57 | 62) => VIEW_INTEGER,
+        (0, false, 4 | 8 | 14 | 18 | 32 | 38 | 43 | 52 | 59 | 64) => VIEW_INTEGER | VIEW_SIGNED,
+        _ => 0,
+    };
+    let stride = if stride > 0 {
         stride
     } else if raw {
         1
     } else {
         crate::resource::element(format).map_or(0, |(bytes, _)| bytes as u32)
-    })
-}
-
-/// What else the table of strides says of a typed buffer view of an integer format
-/// (`mivc_shader::emit::VIEW_INTEGER`, `VIEW_SIGNED`), OR'ed into the stride; 0 for any other view.
-fn view_kind(view: &View) -> u32 {
-    use mivc_shader::emit::{VIEW_INTEGER, VIEW_SIGNED};
-    match view_elements(view) {
-        // R32G32B32A32, R32G32B32, R16G16B16A16, R32G32, R10G10B10A2,
-        // R8G8B8A8, R16G16, R32, R8G8, R16, R8: UINT, then SINT.
-        Some((0, false, 3 | 7 | 12 | 17 | 25 | 30 | 36 | 42 | 50 | 57 | 62)) => VIEW_INTEGER,
-        Some((0, false, 4 | 8 | 14 | 18 | 32 | 38 | 43 | 52 | 59 | 64)) => VIEW_INTEGER | VIEW_SIGNED,
-        _ => 0,
-    }
+    };
+    Some(BufferLayout { stride, kind })
 }
 
 /// A buffer view's structure stride, whether it is raw, and its format;
@@ -1189,10 +1188,9 @@ impl HostHeap {
             _ => {}
         }
         let opt = crate::perf_flags::opt_view_mirror();
-        let stride = view.and_then(view_stride);
-        // The stride, and in the bits above `VIEW_STRIDE_BITS` whether the view is a typed one of an integer
-        // format (its d16 accesses move bits); readers of the stride mask them off.
-        let kind = view.map_or(0, view_kind);
+        let layout = view.and_then(buffer_layout);
+        let stride = layout.map(|v| v.stride);
+        let kind = layout.map_or(0, |v| v.kind);
         let stride_val = stride.unwrap_or(0) | kind;
         if let Some((_, _, data)) = &self.strides
             && index < mivc_shader::emit::SLOT_STRIDES_COUNT
@@ -3695,19 +3693,21 @@ mod tests {
         // Format, dimension (buffer), first element, count, stride, counter, flags.
         let uav = |format, stride, flags| View::Unordered(0, 0, Some([format, 1, 0, 0, 64, stride, 0, 0, flags, 0]));
         let srv = |format| View::Shader(0, Some([format, 1, 0x1688, 0, 0, 0, 64, 0, 0, 0]));
-        assert_eq!(view_kind(&uav(12, 0, 0)), VIEW_INTEGER, "R16G16B16A16_UINT");
-        assert_eq!(view_kind(&uav(57, 0, 0)), VIEW_INTEGER, "R16_UINT");
-        assert_eq!(view_kind(&uav(59, 0, 0)), VIEW_INTEGER | VIEW_SIGNED, "R16_SINT");
-        assert_eq!(view_kind(&uav(10, 0, 0)), 0, "R16G16B16A16_FLOAT");
-        assert_eq!(view_kind(&uav(58, 0, 0)), 0, "R16_SNORM");
-        assert_eq!(view_kind(&uav(39, 0, 1)), 0, "raw");
-        assert_eq!(view_kind(&uav(0, 16, 0)), 0, "structured");
-        assert_eq!(view_kind(&View::Constant(0, 256)), 0, "constant");
-        assert_eq!(view_stride(&uav(12, 0, 0)), Some(8));
-        assert_eq!(view_kind(&srv(12)), VIEW_INTEGER, "an SRV of R16G16B16A16_UINT");
-        assert_eq!(view_stride(&srv(12)), Some(8));
+        let kind_of = |v: &View| buffer_layout(v).map_or(0, |l| l.kind);
+        let stride_of = |v: &View| buffer_layout(v).map(|l| l.stride);
+        assert_eq!(kind_of(&uav(12, 0, 0)), VIEW_INTEGER, "R16G16B16A16_UINT");
+        assert_eq!(kind_of(&uav(57, 0, 0)), VIEW_INTEGER, "R16_UINT");
+        assert_eq!(kind_of(&uav(59, 0, 0)), VIEW_INTEGER | VIEW_SIGNED, "R16_SINT");
+        assert_eq!(kind_of(&uav(10, 0, 0)), 0, "R16G16B16A16_FLOAT");
+        assert_eq!(kind_of(&uav(58, 0, 0)), 0, "R16_SNORM");
+        assert_eq!(kind_of(&uav(39, 0, 1)), 0, "raw");
+        assert_eq!(kind_of(&uav(0, 16, 0)), 0, "structured");
+        assert_eq!(kind_of(&View::Constant(0, 256)), 0, "constant");
+        assert_eq!(stride_of(&uav(12, 0, 0)), Some(8));
+        assert_eq!(kind_of(&srv(12)), VIEW_INTEGER, "an SRV of R16G16B16A16_UINT");
+        assert_eq!(stride_of(&srv(12)), Some(8));
         // What a shader reads of the stride.
-        let word = view_stride(&uav(59, 0, 0)).unwrap_or(0) | view_kind(&uav(59, 0, 0));
+        let word = stride_of(&uav(59, 0, 0)).unwrap_or(0) | kind_of(&uav(59, 0, 0));
         assert_eq!(word & VIEW_STRIDE_BITS, 2, "R16_SINT's stride under the marks");
         assert_eq!(VIEW_STRIDE_BITS & (VIEW_INTEGER | VIEW_SIGNED), 0);
     }
@@ -3827,7 +3827,7 @@ mod tests {
                 Some(Signed) => VIEW_INTEGER | VIEW_SIGNED,
                 _ => 0,
             };
-            assert_eq!(view_kind(&unordered(f, 1)), marks, "format {f}");
+            assert_eq!(buffer_layout(&unordered(f, 1)).map_or(0, |l| l.kind), marks, "format {f}");
         }
     }
 

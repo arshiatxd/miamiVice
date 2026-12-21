@@ -392,7 +392,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         },
         // One of the option's own values, by its text.
         Target::HudPlacement | Target::HudScale | Target::Reflex => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
-        Target::FrameWarp | Target::NeuralRendering | Target::NeuralRenderingScale => None,
+        Target::FrameWarp | Target::NeuralRendering | Target::NeuralRenderingScale | Target::NeuralRenderingIntensity => None,
         Target::FrameWarpReach => mivc_gpu::framewarp::parse_reach_env(&text).map(f64::from),
         Target::RayReconstruction => match text.trim().to_ascii_lowercase().as_str() {
             "0" | "off" | "false" | "no" => Some(0.0),
@@ -484,6 +484,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::RayReconstruction => mivc_gpu::rr::ask(value.map(|v| v != 0.0)),
         Target::NeuralRendering => mivc_gpu::dlss::nr::ask(value.map(|v| v != 0.0)),
         Target::NeuralRenderingScale => mivc_gpu::dlss::nr::ask_scale(value),
+        Target::NeuralRenderingIntensity => mivc_gpu::dlss::nr::ask_intensity(value),
         Target::Exposure => mivc_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
         Target::HudPlacement => mivc_gpu::hud_layout::ask_placement(value.unwrap_or(0.0)),
         Target::HudScale => mivc_gpu::hud_layout::ask_scale(value.unwrap_or(1.0)),
@@ -493,16 +494,32 @@ fn ours(target: Target, value: Option<f64>) {
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
         Target::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
         Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
-        Target::Language => {
-            const LANG_TAGS: [&str; 9] =
-                ["en", "de", "fr", "pl", "tr", "zh-CN", "zh-TW", "es", "pt-BR"];
-            let tag = match value {
-                Some(v) if v >= 0.0 => LANG_TAGS.get(v as usize).copied(),
-                _ => None,
-            };
-            mivc_core::i18n::set_language(tag);
-        }
+        Target::Language => mivc_core::i18n::set_language(language_choice_tag(value)),
         Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => {}
+    }
+}
+
+/// The tag of the language row's choice `value`, read from the row itself (`None`: auto, the OS language).
+fn language_choice_tag(value: Option<f64>) -> Option<&'static str> {
+    let v = value.filter(|v| *v >= 0.0)?;
+    let row = SETTINGS.iter().find(|s| s.target == Target::Language)?;
+    row.choices.iter().find(|c| c.value == v).map(|c| c.text)
+}
+
+#[cfg(test)]
+mod language_choice_tests {
+    use mivc_game::settings::{SETTINGS, Target};
+
+    #[test]
+    fn every_language_choice_resolves_to_its_own_catalog_tag() {
+        let row = SETTINGS.iter().find(|s| s.target == Target::Language).unwrap();
+        assert_eq!(row.choices.len(), mivc_core::i18n::languages().count());
+        for c in row.choices {
+            assert_eq!(super::language_choice_tag(Some(c.value)), Some(c.text));
+            assert_eq!(mivc_core::i18n::language_tag(c.text), Some(c.text), "{} has no catalog", c.text);
+        }
+        assert_eq!(super::language_choice_tag(Some(-1.0)), None);
+        assert_eq!(super::language_choice_tag(None), None);
     }
 }
 
@@ -543,7 +560,7 @@ fn ours_status(target: Target) -> String {
         Target::Upscaler | Target::UpscalerScale => mivc_gpu::dlss::status(),
         Target::Sharpening => mivc_gpu::sharpen::status(),
         Target::RayReconstruction => mivc_gpu::rr::status(),
-        Target::NeuralRendering | Target::NeuralRenderingScale => mivc_gpu::dlss::nr::status(),
+        Target::NeuralRendering | Target::NeuralRenderingScale | Target::NeuralRenderingIntensity => mivc_gpu::dlss::nr::status(),
         Target::Exposure => mivc_gpu::planes::exposure_status(),
         Target::HudPlacement | Target::HudScale => String::new(),
         Target::FrameGenerator => mivc_gpu::dlssfg::status(),
@@ -990,6 +1007,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::RayReconstruction
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
+            | Target::NeuralRenderingIntensity
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
@@ -1041,6 +1059,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::RayReconstruction
             | Target::NeuralRendering
             | Target::NeuralRenderingScale
+            | Target::NeuralRenderingIntensity
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
@@ -1157,6 +1176,10 @@ pub unsafe fn applying(block: *mut u8) {
                         o.number(v),
                         o.number(was)
                     ));
+                }
+                if o.def.key == "frame_rate" {
+                    let cap = o.written().map(|val| val.round() as u32).filter(|&f| f > 0 && f < 999);
+                    mivc_gpu::frame::set_target_fps(cap);
                 }
                 if o.def.env == Some("MIVC_FRAME_RATE") && o.env.is_some() && was != v {
                     mivc_core::safe_println!(

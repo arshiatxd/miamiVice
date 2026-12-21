@@ -828,7 +828,7 @@ static PRESENTS: AtomicU64 = AtomicU64::new(0);
 
 /// Before the present of frame `frame` (its Reflex number) of a picture of
 /// `size` (the back buffer's): the frame's constants and tags, and frame
-pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
+pub(crate) fn before_present(frame: u64, size: [u32; 2], hudless: Option<&ID3D12Resource>) {
     if !live() {
         return;
     }
@@ -864,12 +864,14 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
         }
         let mut depth = abi::Resource::texture(f.depth.as_raw(), INPUT_STATE);
         let mut vectors = abi::Resource::texture(f.vectors.as_raw(), INPUT_STATE);
-        let tags = [
-            abi::ResourceTag::new(&mut depth, abi::BUFFER_DEPTH, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.render)),
-            abi::ResourceTag::new(&mut vectors, abi::BUFFER_MOTION_VECTORS, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.vectors_size)),
-        ];
-        // SAFETY: tags of live textures of ours in their state of rest;
-        // the lists that wrote them were submitted before this present.
+        let mut hud_res = hudless.map(|h| abi::Resource::texture(h.as_raw(), D3D12_RESOURCE_STATE_COPY_DEST.0 as u32));
+        let mut tags = Vec::with_capacity(3);
+        tags.push(abi::ResourceTag::new(&mut depth, abi::BUFFER_DEPTH, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.render)));
+        tags.push(abi::ResourceTag::new(&mut vectors, abi::BUFFER_MOTION_VECTORS, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(f.vectors_size)));
+        if let Some(hr) = hud_res.as_mut() {
+            tags.push(abi::ResourceTag::new(hr, abi::BUFFER_HUDLESS_COLOR, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
+        }
+        // SAFETY: tags of live textures of ours kept until a later present.
         let code = unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
         if code != 0 {
             once!(warn, "Streamline: slSetTagForFrame: {} ({code})", abi::result_name(code));
@@ -880,6 +882,7 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
             render = ?f.render,
             motion_vectors = ?f.vectors_size,
             back_buffer = ?size,
+            hudless = hudless.is_some(),
             near = constants.camera_near,
             far = constants.camera_far,
             fov = constants.camera_fov,
@@ -892,14 +895,14 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
     });
     if !tagged && state.on {
         // A menu, load or rejected input invalidates the previous tags.
-        let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS]
+        let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS, abi::BUFFER_HUDLESS_COLOR]
             .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
         // SAFETY: null tags.
         unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
     }
     if tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
     if let Some(f) = inputs {
-        state.kept.push(f.keep);
+        state.kept.push(Box::new((f.keep, hudless.cloned())));
         if state.kept.len() > 4 {
             state.kept.remove(0);
         }
@@ -969,9 +972,7 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
                 tracing::info!(most = state.most, "Streamline: DLSS Frame Generation: Ada MFG gate unlocked after provider load");
             }
         }
-        if !on {
-            FG_PER.store(1, Relaxed);
-        }
+        FG_PER.store(if on { generated + 1 } else { 1 }, Relaxed);
         return;
     }
     if on && generated > 1 {
@@ -998,6 +999,7 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
                 state.generated = fallback;
                 state.most = state.most.min(fallback);
                 state.stepped_down = true;
+                FG_PER.store(fallback + 1, Relaxed);
                 return;
             }
         }
@@ -1024,7 +1026,7 @@ pub(crate) fn after_present() {
     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
     // SAFETY: a structure to fill, no options.
     let code = unsafe { get_state(&viewport, &mut state, std::ptr::null()) };
-    if code != 0 {
+    if code != abi::RESULT_OK && code != abi::RESULT_WARN_OUT_OF_VRAM {
         return;
     }
     FG_PER.store(state.num_frames_actually_presented.max(1), Relaxed);

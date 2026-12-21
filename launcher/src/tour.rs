@@ -1,7 +1,11 @@
+use std::fmt::Display;
+
 use egui::{
-    Align, Color32, CornerRadius, Frame, Layout, Margin, Pos2, Rect, RichText, Shape, Stroke,
+    Align, Color32, CornerRadius, FontId, Frame, Layout, Margin, Pos2, Rect, RichText, Shape, Stroke,
     Vec2,
 };
+
+use crate::i18n::{plain, rtl_active, shape, t, wrapped};
 
 // --- Spotlight Anchor Tracking ---
 /// Stores screen rectangles of real interactive controls targeted by the walkthrough tour.
@@ -21,33 +25,24 @@ pub enum TourAction {
 }
 
 // --- Tour Step Descriptor ---
+/// Locale keys of one step; `args` are the keys of the button labels named in its body.
 struct TourStepSpec {
     tab_idx: usize,
     title: &'static str,
     body: &'static str,
+    args: &'static [&'static str],
 }
 
 const TOUR_STEPS: [TourStepSpec; 4] = [
-    TourStepSpec {
-        tab_idx: 3,
-        title: "Step 1 of 4 · Locate Your Game Folder",
-        body: "Click Select Game Folder (Auto-Detect) to locate game_scarlett_master.exe. Cache & Save folders automatically route to your fastest SSD unless changed.",
-    },
-    TourStepSpec {
-        tab_idx: 1,
-        title: "Step 2 of 4 · Smart Auto-Optimize & Display",
-        body: "Click Auto-Optimize here to configure resolution, DLSS / FSR, Frame Generation (2x-8x), lighting, and CPU-bound crowds for your exact PC hardware.",
-    },
+    TourStepSpec { tab_idx: 3, title: "tour.folder.title", body: "tour.folder.body", args: &["game.pick_folder"] },
+    TourStepSpec { tab_idx: 1, title: "tour.optimize.title", body: "tour.optimize.body", args: &["btn.auto_optimize"] },
     TourStepSpec {
         tab_idx: 2,
-        title: "Step 3 of 4 · Compile Shaders Before Playing",
-        body: "Run Compile Shaders Only (or Compile All + Warm) before launching. Use the circular Pause or Cancel icons anytime; progress stays saved.",
+        title: "tour.compile.title",
+        body: "tour.compile.body",
+        args: &["perf.compile_only", "perf.compile_all"],
     },
-    TourStepSpec {
-        tab_idx: 0,
-        title: "Step 4 of 4 · Play & In-Game Overlays",
-        body: "Press Play when ready! In-game shortcuts: F1 opens Settings and F3 toggles the Performance HUD.",
-    },
+    TourStepSpec { tab_idx: 0, title: "tour.play.title", body: "tour.play.body", args: &["btn.play"] },
 ];
 
 // --- Interactive Spotlight Overlay ---
@@ -114,6 +109,15 @@ pub fn draw_interactive_tour(
             ui.painter().add(Shape::convex_polygon(arrow_pts, bubble_col, Stroke::NONE));
         });
 
+    let rtl = rtl_active();
+    let step_txt = plain("tour.step", &[&(idx + 1), &TOUR_STEPS.len()]);
+    let title = shape(&format!("{step_txt} · {}", plain(spec.title, &[])));
+    let labels: Vec<String> = spec.args.iter().map(|k| plain(k, &[])).collect();
+    let label_args: Vec<&dyn Display> = labels.iter().map(|l| l as &dyn Display).collect();
+    let body_text = plain(spec.body, &label_args);
+    // RTL rows mirror: close button and actions on the left, text on the right.
+    let side = if rtl { Layout::left_to_right(Align::Center) } else { Layout::right_to_left(Align::Center) };
+
     egui::Area::new(egui::Id::new("tour_bubble_card"))
         .order(egui::Order::Tooltip)
         .fixed_pos(tip_pos)
@@ -130,31 +134,46 @@ pub fn draw_interactive_tour(
                     color: Color32::from_rgba_unmultiplied(8, 2, 18, 145),
                 })
                 .show(ui, |ui| {
-                    ui.set_min_width(tip_w - 32.0);
-                    ui.set_max_width(tip_w - 32.0);
+                    let inner_w = tip_w - 32.0;
+                    ui.set_min_width(inner_w);
+                    ui.set_max_width(inner_w);
+                    let title_lbl = RichText::new(&title).size(12.5).strong().color(Color32::from_rgb(245, 224, 255));
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(spec.title).size(12.5).strong().color(Color32::from_rgb(245, 224, 255)));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if !rtl {
+                            ui.label(title_lbl.clone());
+                        }
+                        ui.with_layout(side, |ui| {
                             let x_btn = egui::Button::new(RichText::new("X").size(11.0).strong().color(Color32::WHITE))
                                 .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 36))
                                 .corner_radius(CornerRadius::same(4))
                                 .min_size(Vec2::splat(20.0));
-                            if ui.add(x_btn).clicked() {
+                            if ui.add(x_btn).on_hover_text(t("tour.close")).clicked() {
                                 action = TourAction::Close { persist_dont_show: *dont_show };
+                            }
+                            if rtl {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(title_lbl.clone()));
                             }
                         });
                     });
                     ui.add_space(6.0);
-                    ui.label(RichText::new(spec.body).size(13.0).color(Color32::WHITE));
+                    let body_font = FontId::proportional(13.0);
+                    let body = wrapped(&body_text, inner_w, |s| {
+                        ui.fonts(|f| f.layout_no_wrap(s.to_owned(), body_font.clone(), Color32::WHITE).size().x)
+                    });
+                    ui.with_layout(Layout::top_down(if rtl { Align::Max } else { Align::Min }), |ui| {
+                        for line in body.split('\n') {
+                            ui.label(RichText::new(line).font(body_font.clone()).color(Color32::WHITE));
+                        }
+                    });
                     ui.add_space(10.0);
 
                     ui.horizontal(|ui| {
-                        let mut chk = *dont_show;
-                        if ui.checkbox(&mut chk, RichText::new("Don't show again").size(11.5).color(Color32::from_rgb(242, 232, 255))).changed() {
-                            *dont_show = chk;
+                        let dont_lbl = RichText::new(t("tour.dont_show")).size(11.5).color(Color32::from_rgb(242, 232, 255));
+                        if !rtl {
+                            ui.checkbox(dont_show, dont_lbl.clone());
                         }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let next_lbl = if idx + 1 < TOUR_STEPS.len() { "NEXT" } else { "FINISH" };
+                        ui.with_layout(side, |ui| {
+                            let next_lbl = t(if idx + 1 < TOUR_STEPS.len() { "tour.next" } else { "tour.finish" });
                             let next_btn = egui::Button::new(
                                 RichText::new(next_lbl).size(11.5).strong().color(Color32::from_rgb(56, 18, 108)),
                             )
@@ -170,7 +189,7 @@ pub fn draw_interactive_tour(
                             }
                             if idx > 0 {
                                 let back_btn = egui::Button::new(
-                                    RichText::new("BACK").size(11.5).strong().color(Color32::WHITE),
+                                    RichText::new(t("tour.back")).size(11.5).strong().color(Color32::WHITE),
                                 )
                                 .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 38))
                                 .corner_radius(CornerRadius::same(5))
@@ -178,6 +197,11 @@ pub fn draw_interactive_tour(
                                 if ui.add(back_btn).clicked() {
                                     *step = idx - 1;
                                 }
+                            }
+                            if rtl {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.checkbox(dont_show, dont_lbl.clone());
+                                });
                             }
                         });
                     });

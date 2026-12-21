@@ -27,14 +27,15 @@ MiamiVice is a Windows / DirectX 12 compatibility runtime (`MiamiViceRuntime.exe
 ## Features
 
 **Graphics & Upscaling**
-- Upscaling: NVIDIA DLSS (`310.9.16`), AMD FidelityFX FSR (`2.4.0` — FSR 4 on supported AMD GPUs, else FSR 3.1), Intel XeSS (`3.0.2`), or Title Native. Experimental/optional DLLs (**DLSS 5 Neural Rendering**, **DLSS Ray Reconstruction**, **Reflex 2 Frame Warp**) are isolated to Optional SDKs (`dlss-nr\`, `dlss-nr-compat\`) so they do not alter active DLSS paths unless explicitly staged.
-- Frame generation: NVIDIA DLSS FG (RTX 40/50, and RTX 20/30 via [dlssg_sm86](https://github.com/sdli1995/dlssg_for_sm86) & [MFG-Unlocker](https://github.com/dashdogy/MFG-Unlocker)), AMD FSR 3 FG, Intel XeSS FG (`2x`–`4x`), and MiamiVice MVFG (`2x`–`8x`). Auto-Optimize caps Frame Generation at `2x` on `<=6C/12T` CPUs or mechanical HDDs to eliminate FG ghosting, and HUD elements stay out of generated frames.
+- Upscaling: NVIDIA DLSS (`310.9.16`), AMD FidelityFX FSR (`2.4.0` — FSR 4 on supported AMD GPUs, else FSR 3.1), Intel XeSS (`3.0.2`), or Title Native. Experimental/optional DLLs (**DLSS 5 Neural Rendering** with editable scale & intensity, **DLSS Ray Reconstruction**, **Reflex 2 Frame Warp** + reach) are isolated to Optional SDKs (`dlss-nr\`, `dlss-nr-compat\`) and wired end-to-end when enabled.
+- Frame generation: NVIDIA DLSS FG (RTX 40/50, and RTX 20/30 via [dlssg_sm86](https://github.com/sdli1995/dlssg_for_sm86) & [MFG-Unlocker](https://github.com/dashdogy/MFG-Unlocker)), AMD FSR 3 FG, Intel XeSS FG (`2x`–`4x`), and MiamiVice MVFG (`2x`–`8x`). **FG-aware frame lock** scales raw frame pacing by the active FG multiplier so displayed FPS locks cleanly at your target (`raw × fg_mult = cap`), and 3x/4x Streamline FG HUD telemetry reports live real + generated frames.
 - Low latency & post-processing: NVIDIA Reflex (`Off | On | On + Boost`), AMD Anti-Lag 2, HDR, and wired `[Auto | Off | On]` switches for **Depth of field** (`MIVC_DEPTH_OF_FIELD`, shader stand-in bypass) and **Aim and speed vignette** (`MIVC_AIM_VIGNETTE`, in-memory PE patch) without invalidating compiled shader caches.
-- Auto-Optimize: reads your discrete GPU, VRAM, hybrid P/E-core CPU, RAM, refresh rate, and drive tier to tune resolution, upscaler, frame generation pacing, shadows, world density, HDD/SSD streaming, `3600` MB budget / `256` MB kept mips on 8–10 GB + `<=16 GB` RAM systems, and resets stale `untested.*` `settings.ini` overrides automatically.
+- Auto-Optimize & separate SSD/HDD profiles: classifies your drive (`StorageClass::{Ssd, Hdd}` / `StorageBase`) so SSD users get a fast parallel SSD profile (`FILE_FLAG_RANDOM_ACCESS`, dynamic staging floors, HOL bypass) while HDD users get a tuned streaming pipeline (`disk_concurrency=3` on 7200 RPM, `overlapped_qd=8`, `2 MiB` merge window, `150 ms` audio quiet window, enlarged small-asset cache up to `4096 MB`, and `512 MB` kept mips on `>=9.5 GB` VRAM). Also tunes tier-scaled VRAM headroom (`8.4 / 9.1 GB` target on 10 GB GPUs), customizable `keep_drawn_pipelines` / `pipeline_ram_floor_mb`, and resets stale `untested.*` `settings.ini` overrides automatically.
 
 **Performance, Streaming & SDKs**
 - Built-in shader translator with separate NVIDIA and AMD caches, live background shader/PSO counters, floating bottom-corner mini progress overlay, pipeline warm-up before play, and Pause / Resume / Cancel for every job.
-- Pinned **Upscaler SDKs** manager with SHA-256 verification, non-blocking cached inspection, `···` per-SDK actions, and automatic **SDK Update Notifier** badge and banner.
+- Pinned **Upscaler SDKs** manager with SHA-256 verification, multi-select batch Install / Delete, realtime download progress events, optional auto-update, non-blocking cached inspection, `···` per-SDK actions, and automatic **SDK Update Notifier** badge and banner.
+- Compact in-game overlays: **F3 Performance Overlay** (`248×266` compact / `272×510` detailed) shows live real + generated FPS, active DLSS preset/RR/NR, FG engine/mult/backend (e.g. `DLSS 4x SL·sm86`), and Reflex/Frame Warp status; **F1/F10 Settings Menu** (`1160×690`, 80% transparent default) adds live-apply hints, VRAM/RAM/CPU/GPU impact badges, and launcher→in-game language sync.
 - HDD sequential streaming mode: sweeps reads in disk order during loading, isolates audio and cutscene/Bink reads ahead of world textures with sequential read-ahead, and supports optional HDD layout & **Pipelines On SSD**.
 - Client-preflight advisor: dismissible (`F9`) in-game banner and launcher Home strip warn with exact fixes for small page files, missing upscaler/FG DLLs, NVIDIA shader heap below 2048 MiB, outdated GPU drivers, cache on HDD, or stray proxy DLLs.
 
@@ -42,18 +43,18 @@ MiamiVice is a Windows / DirectX 12 compatibility runtime (`MiamiViceRuntime.exe
 - **Steam-style Play / Running / Close Game button:** shows **Running** while the game is active and smoothly turns into a dark-red **Close Game** stop button on hover.
 - **Launcher Window Behavior:** unified control in **Others** (`Keep Open` / `Minimize on Launch` / `Minimize to Tray`) with smooth hide/restore animations (`Open MiamiVice` / `Exit Launcher` tray menu).
 - **PlayStation DualSense / DualShock 4 Customization:** a topbar PlayStation controller shortcut and dedicated customization card appear automatically when a PS4/PS5 controller is connected, featuring a Drift-Lift-inspired HSV RGB LED color wheel, preset swatches, Light Sensitivity/Brightness slider, Adaptive Triggers + Trigger Strength (`Strong (PS5) | Medium | Weak | Off`), PlayStation Input (`Auto | Native HID | SDL3`), and wired USB Haptics (`MIVC_DS_HAPTICS_USB`).
-- **Localization (`* work in progress`):** 11-language framework (English, German, Spanish, French, Polish, Portuguese (Brazil), Turkish, Simplified Chinese, Traditional Chinese, **Persian (`fa`)**, and **Arabic (`ar`)**) with RTL mirroring and contextual glyph shaping.
+- **Localization:** Full 11-language launcher localization (English, German, Spanish, French, Polish, Portuguese (Brazil), Turkish, Simplified Chinese, Traditional Chinese, **Persian (`fa`)**, and **Arabic (`ar`)**) with RTL mirroring, contextual glyph shaping, and automatic launcher → in-game F1/F10/HUD language sync.
 - **Controls & Remapping:** DualSense, DualShock 4, Xbox Series, Xbox 360, and RDR2 + GTA V hybrid PC keyboard & mouse defaults with tap/hold triggers, dual binds, and matching on-screen prompt overlays.
 - **Native 2-PC UDP Co-op:** built-in LAN/direct-UDP free-roam sync (`mivc_coop.asi` via ScriptHook VI `v0.8.1`) accessible from the in-game **F1 Settings → Co-op** tab and Mod Manager.
-- **Save Manager:** Save Garage editor, bidirectional **PS5 ↔ Xbox Series ↔ MiamiVice (v2)** save converter, one-click backups/restore, and experimental Xbox cloud saves.
-- **Mod Manager:** install, toggle, update, and remove mods & script hooks; supports browsing and drag-and-drop for `.zip`, `.dll`, and `.asi` packages with SHA-256 checks, Windows Defender scanning, and clean multi-file uninstall.
+- **Save Manager:** Save editor, bidirectional **PS5 ↔ Xbox Series ↔ MiamiVice (v2)** save converter, one-click backups/restore, and experimental Xbox cloud saves.
+- **Mod Manager:** install, toggle, update, and remove mods & script hooks; supports browsing and drag-and-drop for `.zip` (including multi-folder `plugins/` + `scripts/` packages), `.dll`, and `.asi` packages with SHA-256 checks, Windows Defender scanning, and clean multi-file uninstall.
 - Panel and global **Revert** buttons (sidebar/theme chrome never marks saved settings dirty), segmented switches, bright-contrast ComboBoxes, dark and light themes, guided tour, updater, and uninstaller.
 
 ---
 
 ## Quick Start
 
-1. Download `MiamiVice-Setup-v1.1.9.exe` or `MiamiVice-v1.1.9-win64.zip` from [Releases](https://github.com/arshiatxd/miamiVice/releases) and install it, preferably on an SSD.
+1. Download `MiamiVice-Setup-v1.2.0.exe` or `MiamiVice-v1.2.0-win64.zip` from [Releases](https://github.com/arshiatxd/miamiVice/releases) and install it, preferably on an SSD.
 2. Start `MiamiVice.exe`. A short tour shows where everything is.
 3. Click **Play** and pick the folder with `game_scarlett_master.exe`. Cache and save folders default to your fastest SSD unless you choose others.
 4. *(Optional)* In **Performance > Upscaler SDKs**, install Core SDKs (NVIDIA DLSS, NVIDIA Streamline, Universal MFG-Unlocker) or Optional SDKs (DLSS Ray Reconstruction, Reflex 2 Frame Warp, DLSS 5, DLSS INT8, AMD FidelityFX, Intel XeSS, SDL3).
@@ -99,7 +100,8 @@ The Mod Manager's **Script Hooks & Mods** card installs these from their officia
 
 | Mod | What it is | Needs | Key | License |
 | :--- | :--- | :--- | :--- | :--- |
-| [ScriptHook VI](https://github.com/modpapi/scripthook-vi) by modpapi | Script hook and native SDK (`v0.8.1`) for `.asi` script mods, with a sample trainer | - | F4 | GPL-3.0 |
+| [ScriptHook VI](https://github.com/jamubc/ScriptHookVI/releases) by modpapi / jamubc | Script hook and native SDK for `.asi` script mods (manual alternative release page; required for `mivc_coop.asi`) | - | F4 | GPL-3.0 |
+| [ViceHook](https://github.com/0x000NULL/vicehook) by 0x000NULL | Active script hook, `.asi` loader, ViceMenu, and Lua/Luau/JS runtime (`v0.28.1`) | - | - | MIT |
 | [Kerosene](https://github.com/ACDevkit/Kerosene) by ACDevkit | Story-mode mod menu and trainer (includes ViceHook) | - | F2 | MIT |
 | [VISE](https://github.com/letilav0/VISE) by letilav0 | Script extender for C++ and Luau plugins, with menu and KB/M plugin | - | F4 | MIT |
 | [Modmee Character Editor](https://github.com/Modmee/modmee-character-editor) by Modmee | Character editor: body, hair, clothes, and full looks | VISE | F5 | GPL-3.0 |
@@ -136,17 +138,17 @@ Windows 10/11 64-bit and a DirectX 12 graphics card are needed on every tier. Th
 
 ## Release Notes
 
-Patch notes for each version are on the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (latest: [v1.1.9 release notes](docs/release-notes/v1.1.9.md), archive in [docs/release-notes](docs/release-notes)).
+Patch notes for each version are on the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (latest: [v1.2.0 release notes](docs/release-notes/v1.2.0.md), archive in [docs/release-notes](docs/release-notes)).
 
 ### Verified Hardware Benchmark (Ryzen 5 3600X 6C/12T · 16 GB RAM · RTX 3080 10 GB · 7200 RPM HDD)
 
-| Mode (Scale / Scene) | Loading Screen (Launch → World) | HUD FPS (Real / Shown · Ratio) | Prepare / Frametime | VRAM / RAM | Visual / Stability Checks |
+| Mode (Scale / Scene) | Boot → Settled World | HUD FPS (Real / Shown · Ratio) | Frametime (avg) | VRAM / RAM | Visual / Stability Checks |
 |---|---|---|---|---|---|
-| **v1.1.9 Auto-Optimize** (`1080p` DLSS Quality `0.67` · `2x` DLSS FG · `30` cap · RT Off · Active traversal + Pause/Map) | `116.9 s` *(full boot + menus → world; `212–269 s` pre-v1.1.1)* | `17.2` avg (`12.8–29.7`) / `26–30 FPS` (`2x` capped) | `8.6 ms` avg / `60.3 ms` avg (`33.0 ms` in Pause/Map) | `5.27–5.32 GB` (`8.5 GB` cap) / `6.17–6.62 GB` | Zero FG ghosting, crisp textured roads/NPCs, instant Pause & Map open/close (`30 FPS`), `0` dropped draws after warm-up, `0` warnings/errors |
-| `1440p` DLSS Quality (`0.67`, Daylight · `4x` DLSS FG) | `~62–65 s` *(story load on warm HDD)* | `17 (66) FPS` (`3.88x`) | `7.3–8.1 ms` / `51.6–54.3 ms` `draw_desc` | `7.36 GB` | Zero stalls (`PipelineWait=0`), clean shadows |
-| `1440p` DLSS Balanced (`0.58`, Daylight · `4x` DLSS FG) | `~62–65 s` *(story load on warm HDD)* | `15 (53) FPS` (`3.53x`) | `8.0–9.5 ms` / `55.4–57.5 ms` `draw_desc` | `6.84 GB` | Smooth 4x cadence, zero banding |
-| `1440p` DLSS Performance (`0.50`, Daylight · `4x` DLSS FG) | `~63.4 s` *(story load on warm HDD)* | `17 (66) FPS` (`3.88x`) | `7.3–8.5 ms` / `52.4–54.8 ms` `draw_desc` | `7.02 GB` | Crisp edges, `0` errors / `0` spilling |
-| `1440p` DLSS Quality (`0.67`, Night `23:15` + RT ON · `4x` DLSS FG) | `~62–65 s` *(story load on warm HDD)* | `17 (65)` / `17 (64) FPS` (`3.76–3.82x`) | `7.8–8.4 ms` / `59.7–61.3 ms` `draw_desc` | `7.01 GB` | Zero Night `20s` stalls, zero RT shadow flicker |
+| **v1.2.0 baseline (`run3`, 4x FG, `en`, earlier baseline)** | `259.2 s` | `10.48` avg (`10.5–11.7` steady) | `101.5 ms` | `5.37–5.39 GB` / `6.61–6.90 GB` | `max_drop=13`, HUD missed Streamline FG |
+| **v1.2.0 Optimized Streaming (`run4`, 4x FG, `en`)** | `149.5 s` | `12.47` avg (`94` windows) · `14 (+43)=58` HUD | `82.2 ms` | `4.81 GB` (`8.4/9.1` target) / `6.23 GB` | `max_drop=0`, live `DLSS 4x SL·sm86`, zero 8×8 artifacts |
+| **v1.2.0 Persian + 3x FG (`run5`, 3x FG, `fa`)** | `117.4 s` | `14.89` avg (`16.5–17.1` peak) · `16 (+32)=48` HUD | `76.4 ms` | `4.39–4.58 GB` / `5.60–5.79 GB` | Full Persian HUD synced, `7` slow audio warnings |
+| **v1.2.0 Compact + FG Lock (`run6`, 4x FG, `FrameLock=40`, `en`)** | `179.5 s` | `10.0` locked (`10+30=40` HUD) · `13.1–13.3` FG off | `100.0 ms` locked / `75.2 ms` FG off | `4.47 GB` (`8.4/9.1` target) / `6.04 GB` | Compact F3 HUD verified, FG-aware cap exact, `kept_mips=512`, `7` slow audio warnings |
+| **v1.1.9 Auto-Optimize** (`1080p` DLSS Quality `0.67` · `2x` DLSS FG · `30` cap · RT Off) | `116.9 s` | `17.2` avg (`12.8–29.7`) / `26–30 FPS` (`2x` capped) | `60.3 ms` avg (`33.0 ms` Pause/Map) | `5.27–5.32 GB` / `6.17–6.62 GB` | Zero FG ghosting, `0` dropped draws after warm-up |
 
 ---
 
@@ -171,7 +173,7 @@ MiamiVice builds on the work of these projects and their authors:
 - The Anti-Lag 2 integration came to larp-amd via RedHex; the DSP gain switch is an idea from the Gimzzy build.
 
 **Mods and Saves**
-- [modpapi/scripthook-vi](https://github.com/modpapi/scripthook-vi), [ACDevkit/Kerosene](https://github.com/ACDevkit/Kerosene), [letilav0/VISE](https://github.com/letilav0/VISE), [Modmee/modmee-character-editor](https://github.com/Modmee/modmee-character-editor), and SCRAT for No Top Gradient. Mods keep their authors' credits and license files in their install folders.
+- [jamubc/ScriptHookVI](https://github.com/jamubc/ScriptHookVI), [0x000NULL/vicehook](https://github.com/0x000NULL/vicehook), [ACDevkit/Kerosene](https://github.com/ACDevkit/Kerosene), [letilav0/VISE](https://github.com/letilav0/VISE), [Modmee/modmee-character-editor](https://github.com/Modmee/modmee-character-editor), and SCRAT for No Top Gradient. Mods keep their authors' credits and license files in their install folders.
 - [LotteWS/Xbox-Save-Transfer](https://github.com/LotteWS/Xbox-Save-Transfer) (GPL-3.0): Xbox cloud saves.
 
 ---

@@ -36,6 +36,7 @@ fn has_graphics_changes(cfg: &LauncherConfig, saved: &LauncherConfig) -> bool {
         || cfg.dlss_ray_reconstruction != saved.dlss_ray_reconstruction
         || cfg.dlss_neural_rendering != saved.dlss_neural_rendering
         || cfg.dlss_neural_rendering_scale != saved.dlss_neural_rendering_scale
+        || cfg.dlss_neural_rendering_intensity != saved.dlss_neural_rendering_intensity
         || cfg.reflex_frame_warp != saved.reflex_frame_warp
         || cfg.frame_warp_reach != saved.frame_warp_reach
         || cfg.amd_antilag2 != saved.amd_antilag2
@@ -45,15 +46,12 @@ fn has_graphics_changes(cfg: &LauncherConfig, saved: &LauncherConfig) -> bool {
         || cfg.water_quality != saved.water_quality
         || cfg.ray_tracing != saved.ray_tracing
         || cfg.shader_replace_enabled != saved.shader_replace_enabled
-        || cfg.ambient_light != saved.ambient_light
-        || cfg.ambient_specular != saved.ambient_specular
         || cfg.motion_blur != saved.motion_blur
         || cfg.postfx_depth_of_field != saved.postfx_depth_of_field
         || cfg.postfx_aim_vignette != saved.postfx_aim_vignette
         || cfg.texture_max_dim != saved.texture_max_dim
         || cfg.anisotropic != saved.anisotropic
         || (cfg.mip_lod_bias - saved.mip_lod_bias).abs() > 0.001
-        || cfg.early_depth != saved.early_depth
         || cfg.cpu_draw_boost != saved.cpu_draw_boost
         || (cfg.lod_scale - saved.lod_scale).abs() > 0.001
         || (cfg.draw_scale - saved.draw_scale).abs() > 0.001
@@ -94,7 +92,7 @@ pub fn draw_graphics_panel(
             if dirty_any
                 && ui
                     .add(soft_btn("↺ Revert", pal))
-                    .on_hover_text("Discard unsaved Graphics & Display changes and restore saved values.")
+                    .on_hover_text(crate::i18n::translate_ui("Discard unsaved Graphics & Display changes and restore saved values."))
                     .clicked()
             {
                 *on_revert = true;
@@ -201,14 +199,14 @@ fn advanced_dropdown(
     ui.indent(state_id, |ui| {
         if options.is_empty() {
             ui.label(
-                RichText::new("The list appears after the game has started once with this data folder.")
+                RichText::new(crate::i18n::translate_ui("The list appears after the game has started once with this data folder."))
                     .size(11.5)
                     .color(pal.text_muted),
             );
             return;
         }
         ui.label(
-            RichText::new("Preset: the value the preset writes. default: the game's own.")
+            RichText::new(crate::i18n::translate_ui("Preset: the value the preset writes. default: the game's own."))
                 .size(11.0)
                 .color(pal.text_muted),
         );
@@ -217,7 +215,7 @@ fn advanced_dropdown(
             if o.section != "picture" && !untested_shown {
                 untested_shown = true;
                 ui.add_space(4.0);
-                ui.label(RichText::new("Untested (effect on PC not confirmed)").size(11.0).color(pal.peach));
+                ui.label(RichText::new(crate::i18n::translate_ui("Untested (effect on PC not confirmed)")).size(11.0).color(pal.peach));
             }
             advanced_option_row(ui, pal, cfg, focus_key, o);
         }
@@ -686,7 +684,7 @@ fn draw_upscaling_tab(
         if hw.vram_mb <= 7_000 && fg_resolved.effective_mult > 2 {
             let yellow = Color32::from_rgb(255, 212, 72);
             ui.label(
-                RichText::new("6 GB VRAM warning: 3x/4x Frame Gen adds ~620+ MB VRAM and can trigger a 5-FPS WDDM spill; use 2x or Off.")
+                RichText::new(crate::i18n::translate_ui("6 GB VRAM warning: 3x/4x Frame Gen adds ~620+ MB VRAM and can trigger a 5-FPS WDDM spill; use 2x or Off."))
                     .size(11.0)
                     .color(yellow),
             );
@@ -695,7 +693,7 @@ fn draw_upscaling_tab(
         {
             let yellow = Color32::from_rgb(255, 212, 72);
             ui.label(
-                RichText::new("3x/4x Frame Gen needs >=30 raw FPS to avoid heavy temporal ghosting; 2x is recommended on <=6C CPUs / <=10 GB cards.")
+                RichText::new(crate::i18n::translate_ui("3x/4x Frame Gen needs >=30 raw FPS to avoid heavy temporal ghosting; 2x is recommended on <=6C CPUs / <=10 GB cards."))
                     .size(11.0)
                     .color(yellow),
             );
@@ -854,6 +852,19 @@ fn draw_upscaling_tab(
         } else if n_chg {
             cfg.dlss_neural_rendering_scale = nr_vals[nr_idx];
         }
+        let mut ni_idx = nr_vals.iter().position(|v| *v == cfg.dlss_neural_rendering_intensity).unwrap_or(0);
+        let (i_chg, f_ni, i_rev) = console_segmented_row(
+            ui, pal, focus_key == "dlss_nr_intensity", false, "Neural Rendering Intensity",
+            &nr_labels, &mut ni_idx, cfg.dlss_neural_rendering_intensity != saved_cfg.dlss_neural_rendering_intensity,
+        );
+        if f_ni {
+            *focus_key = "dlss_nr_intensity".into();
+        }
+        if i_rev {
+            cfg.dlss_neural_rendering_intensity = saved_cfg.dlss_neural_rendering_intensity;
+        } else if i_chg {
+            cfg.dlss_neural_rendering_intensity = nr_vals[ni_idx];
+        }
     }
     let fw_labels = ["Auto", "Off", "On"];
     let mut fw_idx = match cfg.reflex_frame_warp {
@@ -992,7 +1003,7 @@ fn draw_lighting_tab(
     }
     if rt_locked {
         ui.label(
-            RichText::new("Locked off on <=8 GB VRAM / <=8 GB RAM or non-DXR GPUs to prevent RT VRAM spills.")
+            RichText::new(crate::i18n::translate_ui("Locked off on <=8 GB VRAM / <=8 GB RAM or non-DXR GPUs to prevent RT VRAM spills."))
                 .size(11.0)
                 .color(pal.peach),
         );
@@ -1014,44 +1025,6 @@ fn draw_lighting_tab(
     if r_sr {
         cfg.shader_replace_enabled = saved_cfg.shader_replace_enabled;
     } else if c_sr {
-        cfg.preset = HardwarePreset::Custom;
-    }
-
-    let mod_al = cfg.ambient_light != saved_cfg.ambient_light;
-    let (c_al, f_al, r_al) = console_toggle_row_ex(
-        ui,
-        pal,
-        focus_key == "ambient_light",
-        false,
-        "Ambient Indirect Light",
-        &mut cfg.ambient_light,
-        mod_al,
-    );
-    if f_al {
-        *focus_key = "ambient_light".into();
-    }
-    if r_al {
-        cfg.ambient_light = saved_cfg.ambient_light;
-    } else if c_al {
-        cfg.preset = HardwarePreset::Custom;
-    }
-
-    let mod_as = cfg.ambient_specular != saved_cfg.ambient_specular;
-    let (c_as, f_as, r_as) = console_toggle_row_ex(
-        ui,
-        pal,
-        focus_key == "ambient_specular",
-        false,
-        "Surface Specular Polish",
-        &mut cfg.ambient_specular,
-        mod_as,
-    );
-    if f_as {
-        *focus_key = "ambient_specular".into();
-    }
-    if r_as {
-        cfg.ambient_specular = saved_cfg.ambient_specular;
-    } else if c_as {
         cfg.preset = HardwarePreset::Custom;
     }
 
@@ -1105,7 +1078,7 @@ fn draw_lighting_tab(
     advanced_dropdown(ui, pal, cfg, focus_key, "lighting");
 }
 
-/// Renders CPU-bound population/traffic sliders, LODs, culling, texture detail, and filtering.
+/// Renders CPU-bound crowd/traffic sliders, LODs, culling, texture detail, and filtering.
 fn draw_cpu_textures_tab(
     ui: &mut Ui,
     pal: &Palette,
@@ -1345,25 +1318,6 @@ fn draw_cpu_textures_tab(
         cfg.mip_lod_bias = saved_cfg.mip_lod_bias;
     } else if mip_chg {
         cfg.mip_lod_bias = mip_vals[mip_idx].0;
-        cfg.preset = HardwarePreset::Custom;
-    }
-
-    let mod_ed = cfg.early_depth != saved_cfg.early_depth;
-    let (c_ed, f_ed, r_ed) = console_toggle_row_ex(
-        ui,
-        pal,
-        focus_key == "early_depth",
-        false,
-        "Early Depth-Stencil",
-        &mut cfg.early_depth,
-        mod_ed,
-    );
-    if f_ed {
-        *focus_key = "early_depth".into();
-    }
-    if r_ed {
-        cfg.early_depth = saved_cfg.early_depth;
-    } else if c_ed {
         cfg.preset = HardwarePreset::Custom;
     }
     advanced_dropdown(ui, pal, cfg, focus_key, "textures");

@@ -3,7 +3,6 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use serde::Deserialize;
 
@@ -485,85 +484,33 @@ pub fn spawn_update_download(
         let _ = std::fs::create_dir_all(&cache_dir);
         let dest = cache_dir.join(&asset_name);
 
-        let mut child = match Command::new("curl.exe")
-            .args([
-                "-sSL",
-                "--proto",
-                "=https",
-                "--proto-redir",
-                "=https",
-                "--fail",
-                "--max-time",
-                "300",
-                "-H",
-                &format!("User-Agent: MiamiVice-Launcher/{CURRENT_VERSION}"),
-                "-o",
-                &dest.to_string_lossy(),
-                &url,
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            Ok(c) => c,
-            Err(e) => {
-                let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-                st.status = UpdateStatus::Failed(format!("Download failed: {e}"));
-                drop(st);
-                wake(&ctx);
-                return;
+        let label = format!("MiamiVice v{}", release.version);
+        let (st_m, ctx_m, ver_m) = (Arc::clone(&state), ctx.clone(), release.version.clone());
+        let mut job = crate::download::Job::start(&label).with_mirror(move |p| {
+            let mut st = st_m.lock().unwrap_or_else(|e| e.into_inner());
+            st.status = UpdateStatus::Downloading {
+                version: ver_m.clone(),
+                progress: p.fraction().clamp(0.03, 0.96),
+                status: if p.stage == crate::download::Stage::Download && p.total > 0 {
+                    format!("Downloading v{} ({} / {})...", ver_m, crate::download::human_bytes(p.done), crate::download::human_bytes(p.total))
+                } else {
+                    format!("{} v{}...", p.stage.label(), ver_m)
+                },
+            };
+            drop(st);
+            if let Some(c) = &ctx_m {
+                c.request_repaint();
             }
-        };
-
-        let expected = release.asset_size.max(1);
-        let mut fake_p = 0.05_f32;
-        loop {
-            match child.try_wait() {
-                Ok(Some(exit)) => {
-                    if !exit.success() || !dest.is_file() {
-                        let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-                        st.status = UpdateStatus::Failed(
-                            "Download failed - check connection or GitHub release.".into(),
-                        );
-                        drop(st);
-                        wake(&ctx);
-                        return;
-                    }
-                    break;
-                }
-                Ok(None) => {
-                    let got = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
-                    let pct = if release.asset_size > 0 {
-                        (got as f32 / expected as f32).clamp(0.03, 0.96)
-                    } else {
-                        fake_p = (fake_p + 0.02).min(0.92);
-                        fake_p
-                    };
-                    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-                    st.status = UpdateStatus::Downloading {
-                        version: release.version.clone(),
-                        progress: pct,
-                        status: format!(
-                            "Downloading v{} ({:.1} MB)...",
-                            release.version,
-                            got as f64 / (1024.0 * 1024.0)
-                        ),
-                    };
-                    drop(st);
-                    wake(&ctx);
-                    std::thread::sleep(Duration::from_millis(120));
-                }
-                Err(e) => {
-                    let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-                    st.status = UpdateStatus::Failed(format!("Download monitor error: {e}"));
-                    drop(st);
-                    wake(&ctx);
-                    return;
-                }
-            }
+        });
+        if let Err(err) = job.fetch(&url, &dest, release.asset_size) {
+            let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            st.status = UpdateStatus::Failed(err.clone());
+            drop(st);
+            let _ = job.finish(Err(err));
+            wake(&ctx);
+            return;
         }
+        job.stage(crate::download::Stage::Verify, "SHA-256");
 
         if let Err(why) = verify_download(&dest, release.sha256.as_deref()) {
             let _ = std::fs::remove_file(&dest);
@@ -571,11 +518,13 @@ pub fn spawn_update_download(
                 open_url(&release.html_url);
             }
             let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-            st.status = UpdateStatus::Failed(why);
+            st.status = UpdateStatus::Failed(why.clone());
             drop(st);
+            let _ = job.finish(Err(why));
             wake(&ctx);
             return;
         }
+        let _ = job.finish(Ok(format!("{label} ready to apply.")));
         let lower = asset_name.to_ascii_lowercase();
         let current_exe_opt = std::env::current_exe().ok();
         let install_dir = resolve_install_dir(current_exe_opt.as_deref(), &runtime_dir);
@@ -613,7 +562,7 @@ pub fn spawn_update_download(
             // What an earlier update left there would be copied over the install too.
             let _ = std::fs::remove_dir_all(&extract_dir);
             let _ = std::fs::create_dir_all(&extract_dir);
-            // .NET's ZipFile, not Expand-Archive, which fails on some Windows languages (jaxe 44413bc).
+            // Use .NET ZipFile instead of Expand-Archive, which fails on some Windows locales.
             let ps = crate::unzip::powershell_command(&dest, &extract_dir);
             let unpacked = Command::new("powershell")
                 .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])

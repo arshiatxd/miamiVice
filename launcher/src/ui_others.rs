@@ -50,7 +50,7 @@ pub fn draw_others_panel(
                 if has_other_changes
                     && ui
                         .add(soft_btn(&tr(&cfg.launcher_language, "btn.revert"), pal))
-                        .on_hover_text("Discard unsaved Others & Language changes.")
+                        .on_hover_text(crate::i18n::translate_ui("Discard unsaved Others & Language changes."))
                         .clicked()
                 {
                     *on_revert = true;
@@ -58,20 +58,12 @@ pub fn draw_others_panel(
             });
         });
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(tr(&cfg.launcher_language, "others.language").to_ascii_uppercase())
-                    .size(12.0)
-                    .strong()
-                    .color(if pal.dark { pal.peach } else { pal.magenta }),
-            );
-            ui.label(
-                RichText::new("* work in progress (not completed)")
-                    .size(11.0)
-                    .italics()
-                    .color(pal.text_muted),
-            );
-        });
+        ui.label(
+            RichText::new(tr(&cfg.launcher_language, "others.language").to_ascii_uppercase())
+                .size(12.0)
+                .strong()
+                .color(if pal.dark { pal.peach } else { pal.magenta }),
+        );
         ui.add_space(4.0);
         let lang_labels: Vec<String> = LANGUAGES.iter().map(|(_, l)| shape_display(l)).collect();
         let lang_refs: Vec<&str> = lang_labels.iter().map(String::as_str).collect();
@@ -142,7 +134,7 @@ pub fn draw_others_panel(
             },
         );
         ui.add_space(4.0);
-        ui.checkbox(&mut cfg.preload_before_launch, "Verify shaders automatically before launch");
+        ui.checkbox(&mut cfg.preload_before_launch, crate::i18n::translate_ui("Verify shaders automatically before launch"));
 
         ui.add_space(8.0);
         let shortcut_res = worker.lock().unwrap_or_else(|e| e.into_inner()).shortcut_result.clone();
@@ -246,7 +238,7 @@ pub fn draw_others_panel(
                 *toast_out = Some("Reset launcher settings to defaults (paths preserved).".into());
             }
             if let Some(Ok(_)) = &shortcut_res {
-                ui.label(RichText::new("Shortcut saved on Desktop").size(12.0).color(pal.cyan));
+                ui.label(RichText::new(crate::i18n::translate_ui("Shortcut saved on Desktop")).size(12.0).color(pal.cyan));
             } else if let Some(Err(err)) = &shortcut_res {
                 ui.label(RichText::new(format!("Shortcut error: {err}")).size(11.5).color(pal.coral));
             }
@@ -255,7 +247,7 @@ pub fn draw_others_panel(
         match upd_status {
             UpdateStatus::Checking => {
                 ui.add_space(6.0);
-                ui.label(RichText::new("Checking GitHub for updates...").size(12.0).color(pal.text_muted));
+                ui.label(RichText::new(crate::i18n::translate_ui("Checking GitHub for updates...")).size(12.0).color(pal.text_muted));
             }
             UpdateStatus::UpToDate => {
                 ui.add_space(6.0);
@@ -304,10 +296,9 @@ pub fn draw_others_panel(
         helper_text(ui, pal, "Developer crash breadcrumbs and GPU timing counters (keep off for max FPS).");
         if *diag_expanded {
             ui.add_space(4.0);
-            ui.checkbox(&mut cfg.use_diag_build, "Use diagnostics build (MiamiViceRuntime-diag.exe / target/diag/MiamiViceRuntime.exe)");
-            ui.checkbox(&mut cfg.dred, "Enable D3D12 DRED breadcrumbs");
-            ui.checkbox(&mut cfg.gpu_timing, "Enable GPU pass timing counters");
-            ui.checkbox(&mut cfg.timer_log, "Log frame pacing telemetry");
+            ui.checkbox(&mut cfg.use_diag_build, crate::i18n::translate_ui("Use diagnostics build (MiamiViceRuntime-diag.exe / target/diag/MiamiViceRuntime.exe)"));
+            ui.checkbox(&mut cfg.dred, crate::i18n::translate_ui("Enable D3D12 DRED breadcrumbs"));
+            ui.checkbox(&mut cfg.gpu_timing, crate::i18n::translate_ui("Enable GPU pass timing counters"));
         }
     });
 

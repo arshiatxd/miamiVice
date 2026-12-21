@@ -279,6 +279,7 @@ pub fn logs_dir() -> PathBuf {
 #[derive(Debug, Clone)]
 pub struct ExternalMod {
     pub display_name: String,
+    pub folder: String,
     pub path: PathBuf,
     pub enabled: bool,
 }
@@ -288,38 +289,51 @@ pub fn mods_dir(runtime_dir: &str) -> PathBuf {
 }
 
 pub fn scan_external_mods(runtime_dir: &str) -> Vec<ExternalMod> {
-    let dir = mods_dir(runtime_dir);
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Vec::new();
-    };
+    let rt = Path::new(runtime_dir);
+    let roots = [
+        ("mods", rt.join("mods")),
+        ("plugins", rt.join("plugins")),
+        ("scripthook/shvi/plugins", rt.join("scripthook").join("shvi").join("plugins")),
+    ];
     let mut out = Vec::new();
-    for e in entries.flatten() {
-        let p = e.path();
-        if !p.is_file() {
+    for (folder, dir) in roots {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
-        }
-        let name = e.file_name().to_string_lossy().into_owned();
-        let lower = name.to_ascii_lowercase();
-        if lower.ends_with(".dll") || lower.ends_with(".asi") {
-            out.push(ExternalMod {
-                display_name: name,
-                path: p,
-                enabled: true,
-            });
-        } else if let Some(stem) = lower
-            .strip_suffix(".disabled")
-            .filter(|s| s.ends_with(".dll") || s.ends_with(".asi"))
-        {
-            let _ = stem;
-            let orig_name = name[..name.len() - ".disabled".len()].to_owned();
-            out.push(ExternalMod {
-                display_name: orig_name,
-                path: p,
-                enabled: false,
-            });
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if !p.is_file() {
+                continue;
+            }
+            let name = e.file_name().to_string_lossy().into_owned();
+            let lower = name.to_ascii_lowercase();
+            if lower.ends_with(".dll") || lower.ends_with(".asi") {
+                out.push(ExternalMod {
+                    display_name: name,
+                    folder: folder.to_owned(),
+                    path: p,
+                    enabled: true,
+                });
+            } else if let Some(stem) = lower
+                .strip_suffix(".disabled")
+                .filter(|s| s.ends_with(".dll") || s.ends_with(".asi"))
+            {
+                let _ = stem;
+                let orig_name = name[..name.len() - ".disabled".len()].to_owned();
+                out.push(ExternalMod {
+                    display_name: orig_name,
+                    folder: folder.to_owned(),
+                    path: p,
+                    enabled: false,
+                });
+            }
         }
     }
-    out.sort_by(|a, b| a.display_name.to_ascii_lowercase().cmp(&b.display_name.to_ascii_lowercase()));
+    out.sort_by(|a, b| {
+        a.folder
+            .cmp(&b.folder)
+            .then_with(|| a.display_name.to_ascii_lowercase().cmp(&b.display_name.to_ascii_lowercase()))
+    });
     out
 }
 
@@ -563,6 +577,19 @@ pub fn build_launch_env(
         (hw.logical_cpus / 2).clamp(4, 8)
     };
     env.insert("MIVC_DSTORAGE_WORKERS".into(), ds_workers.to_string());
+    let storage_base = crate::config::StorageBase::from_kinds(
+        if cfg.dstorage_hdd_io {
+            crate::gpu::StorageKind::Hdd7200
+        } else {
+            crate::gpu::StorageKind::NvmeSsd
+        },
+        if cfg.ssd_shaders_enabled || !cfg.dstorage_hdd_io {
+            crate::gpu::StorageKind::NvmeSsd
+        } else {
+            crate::gpu::StorageKind::Hdd7200
+        },
+    );
+    env.insert("MIVC_STORAGE_CLASS".into(), storage_base.runtime_class().into());
     env.insert("MIVC_DSTORAGE_HDD_MODE".into(), hdd_flag.into());
     env.insert("MIVC_DSTORAGE_HDD_ELEVATOR".into(), hdd_flag.into());
     if cfg.dstorage_hdd_io {
@@ -763,7 +790,15 @@ pub fn build_launch_env(
         let mult_s = format!("{}x", resolved_fg.effective_mult);
         env.insert("MIVC_FRAME_GENERATION".into(), mult_s);
         env.insert("MIVC_FRAME_GENERATOR".into(), resolved_fg.engine_arg.into());
-        env.insert("MIVC_FG_BACKEND".into(), resolved_fg.engine_arg.into());
+        let sl_runtime_ok = ["sl.interposer.dll", "sl.common.dll", "sl.dlss_g.dll", "sl.reflex.dll", "sl.pcl.dll"]
+            .iter()
+            .all(|f| sl_dir.join(f).is_file());
+        let backend = if resolved_fg.engine_arg == "dlss" && sl_runtime_ok {
+            "streamline"
+        } else {
+            resolved_fg.engine_arg
+        };
+        env.insert("MIVC_FG_BACKEND".into(), backend.into());
         env.insert(
             "MIVC_FG_HUDLESS".into(),
             if cfg.hudless_fg { "1" } else { "0" }.into(),
@@ -989,7 +1024,8 @@ pub fn spawn_preload(
         let mut cmd = Command::new(&exe);
         cmd.current_dir(&work_dir)
             .arg("shaders")
-            .args(shader_scan_targets(&game_dir))
+            // Compile All reads the whole game folder; the scan index skips unchanged files.
+            .arg(&game_dir)
             .arg("--jobs")
             .arg(&shader_jobs)
             .envs(&env)
@@ -1156,7 +1192,7 @@ fn spawn_compile_shaders_inner(
         let mut cmd = Command::new(&exe);
         cmd.current_dir(&work_dir)
             .arg("shaders")
-            .args(shader_scan_targets(&game_dir))
+            .arg(&game_dir)
             .arg("--jobs")
             .arg(&jobs)
             .envs(&env)
@@ -1351,8 +1387,7 @@ pub fn spawn_warm_psos_only(
     });
 }
 
-/// The diagnostics zip's files that exist, as (source, zip name): launcher config, settings.ini,
-/// menu_style.ini, settings.xml, crashes.log and the 2 newest `miamivice-<secs>.log` runtime logs.
+/// Bundles latest runtime logs, launcher config, `settings.xml`, `crashes.log`, and hardware preflight summary into a `.zip`.
 fn diagnostics_files(cfg: &LauncherConfig, logs: &Path) -> Vec<(PathBuf, String)> {
     let ini = cfg.engine_settings_ini_path();
     let mut files = vec![
@@ -1361,6 +1396,16 @@ fn diagnostics_files(cfg: &LauncherConfig, logs: &Path) -> Vec<(PathBuf, String)
         (ini.with_file_name("menu_style.ini"), "menu_style.ini".to_owned()),
         (cfg.game_settings_xml_path(), "settings.xml".to_owned()),
         (ini.with_file_name("crashes.log"), "crashes.log".to_owned()),
+        (Path::new(&cfg.data_root).join("stalls.log"), "stalls.log".to_owned()),
+        (
+            Path::new(&cfg.runtime_dir)
+                .join("mfg")
+                .join("dlssg_sm86")
+                .join("dlssg_sm86")
+                .join("logs")
+                .join("dlssg_sm86.log"),
+            "dlssg_sm86.log".to_owned(),
+        ),
     ];
     let mut recent: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(logs)
         .into_iter()
@@ -1379,7 +1424,6 @@ fn diagnostics_files(cfg: &LauncherConfig, logs: &Path) -> Vec<(PathBuf, String)
     files
 }
 
-/// Bundles latest runtime logs, launcher config, `settings.xml`, `crashes.log`, and hardware preflight summary into a `.zip`.
 pub fn spawn_export_diagnostics(
     cfg: LauncherConfig,
     hw: HardwareInfo,
@@ -2142,33 +2186,6 @@ pub fn spawn_zlib_unpack(
     });
 }
 
-pub fn spawn_sdk_fetch(runtime_dir: String, is_nvidia: bool, worker: Arc<Mutex<WorkerState>>) {
-    {
-        let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
-        if st.busy {
-            return;
-        }
-        st.busy = true;
-        st.active_task = ActiveTask::InstallingSdk;
-        st.progress = 0.3;
-        st.status = if is_nvidia {
-            "Fetching NVIDIA Streamline DLSS SDK..."
-        } else {
-            "Fetching AMD FidelityFX FSR 3 SDK..."
-        }
-        .into();
-    }
-    std::thread::spawn(move || {
-        let _ = run_sdk_script(&runtime_dir, is_nvidia, &worker, (0.3, 0.98));
-        let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
-        st.busy = false;
-        st.paused = false;
-        st.active_task = ActiveTask::Idle;
-        st.progress = 1.0;
-        st.status = "SDK check finished.".into();
-    });
-}
-
 fn format_eta(cur: f32, total: f32, tail: &str) -> String {
     let secs = tail
         .trim()
@@ -2782,6 +2799,10 @@ mod tests {
         for f in ["settings.ini", "menu_style.ini", "crashes.log"] {
             std::fs::write(data.join(f), "x").unwrap();
         }
+        std::fs::write(root.join("stalls.log"), "x").unwrap();
+        let sm86_logs = root.join("mfg").join("dlssg_sm86").join("dlssg_sm86").join("logs");
+        std::fs::create_dir_all(&sm86_logs).unwrap();
+        std::fs::write(sm86_logs.join("dlssg_sm86.log"), "x").unwrap();
         std::fs::write(data.join("storage").join("settings").join("settings.xml"), "x").unwrap();
         std::fs::write(root.join("miamivice_launcher.json"), "{}").unwrap();
         std::fs::write(logs.join("unrelated.log"), "x").unwrap();
@@ -2799,7 +2820,17 @@ mod tests {
         let names: Vec<String> = diagnostics_files(&cfg, &logs).into_iter().map(|(_, n)| n).collect();
         assert_eq!(
             names,
-            ["miamivice_launcher.json", "settings.ini", "menu_style.ini", "settings.xml", "crashes.log", "miamivice-3.log", "miamivice-2.log"]
+            [
+                "miamivice_launcher.json",
+                "settings.ini",
+                "menu_style.ini",
+                "settings.xml",
+                "crashes.log",
+                "stalls.log",
+                "dlssg_sm86.log",
+                "miamivice-3.log",
+                "miamivice-2.log"
+            ]
         );
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -3035,8 +3066,9 @@ mod tests {
         let _ = cfg_3600x.apply_auto_optimize(&hw_3600x, true, false);
         let env_3600x = build_launch_env(&cfg_3600x, &hw_3600x, Some(GpuVendor::Nvidia));
         assert_eq!(env_3600x.get("MIVC_SUBRENDER_WORKERS").map(String::as_str), Some("6"));
+        assert_eq!(env_3600x.get("MIVC_STORAGE_CLASS").map(String::as_str), Some("hdd"));
         assert_eq!(env_3600x.get("MIVC_DSTORAGE_HDD_MODE").map(String::as_str), Some("1"));
-        assert_eq!(env_3600x.get("MIVC_DSTORAGE_WORKERS").map(String::as_str), Some("3"));
+        assert_eq!(env_3600x.get("MIVC_DSTORAGE_WORKERS").map(String::as_str), Some("4"));
         assert_eq!(env_3600x.get("MIVC_PIPELINE_WORKERS").map(String::as_str), Some("3"));
         assert_eq!(env_3600x.get("MIVC_PIPELINE_SMOOTH").map(String::as_str), Some("1"));
         assert_eq!(env_3600x.get("MIVC_PIPELINE_WAIT_MS").map(String::as_str), Some("8"));

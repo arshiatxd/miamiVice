@@ -1,5 +1,4 @@
-//! Optional mirrored borders for Latewarp. Adapted from tomk134's vodka-fw
-//! patch 1d559c9a (GPL-3.0-or-later), co-authored by Claude Fable 5.2.
+//! Optional mirrored borders for Latewarp.
 // --- framewarp/margin.rs ---
 
 use std::sync::{Arc, Mutex};

@@ -161,19 +161,19 @@ pub fn rounded_card(ui: &mut Ui, pal: &Palette, body: impl FnOnce(&mut Ui)) {
 
 /// Draws a bold pink section title inside a panel.
 pub fn section_header(ui: &mut Ui, pal: &Palette, title: &str) {
-    ui.label(RichText::new(title).size(14.5).strong().color(pal.pink));
+    ui.label(RichText::new(crate::i18n::translate_ui(title)).size(14.5).strong().color(pal.pink));
     ui.add_space(6.0);
 }
 
 /// Draws muted helper copy underneath a header or control.
 pub fn helper_text(ui: &mut Ui, pal: &Palette, text: &str) {
-    ui.label(RichText::new(text).size(12.0).color(pal.text_muted));
+    ui.label(RichText::new(crate::i18n::translate_ui(text)).size(12.0).color(pal.text_muted));
     ui.add_space(4.0);
 }
 
 /// Returns a secondary themed action button.
-pub fn soft_btn<'a>(label: &'a str, pal: &Palette) -> egui::Button<'a> {
-    egui::Button::new(RichText::new(label).size(12.5).color(pal.text))
+pub fn soft_btn<'a>(label: &'a str, pal: &Palette) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(crate::i18n::translate_ui(label)).size(12.5).color(pal.text))
         .fill(pal.card_alt)
         .stroke(Stroke::new(1.0_f32, pal.border.gamma_multiply(0.75)))
         .min_size(Vec2::new(88.0, 28.0))
@@ -181,8 +181,8 @@ pub fn soft_btn<'a>(label: &'a str, pal: &Palette) -> egui::Button<'a> {
 }
 
 /// Returns a primary magenta-cyan action button.
-pub fn primary_btn<'a>(label: &'a str, pal: &Palette) -> egui::Button<'a> {
-    egui::Button::new(RichText::new(label).size(12.5).strong().color(Color32::WHITE))
+pub fn primary_btn<'a>(label: &'a str, pal: &Palette) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(crate::i18n::translate_ui(label)).size(12.5).strong().color(Color32::WHITE))
         .fill(pal.magenta)
         .stroke(Stroke::new(1.0_f32, pal.cyan))
         .min_size(Vec2::new(112.0, 28.0))
@@ -191,7 +191,7 @@ pub fn primary_btn<'a>(label: &'a str, pal: &Palette) -> egui::Button<'a> {
 
 /// Returns a warm coral Save & Apply action button.
 pub fn save_apply_btn(pal: &Palette) -> egui::Button<'static> {
-    egui::Button::new(RichText::new("Save & Apply").size(12.5).strong().color(Color32::WHITE))
+    egui::Button::new(RichText::new(crate::i18n::translate_ui("Save & Apply")).size(12.5).strong().color(Color32::WHITE))
         .fill(pal.coral)
         .stroke(Stroke::new(1.0_f32, pal.peach))
         .min_size(Vec2::new(114.0, 28.0))
@@ -214,9 +214,9 @@ pub fn stat_tile(
         .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(RichText::new(label).size(11.0).color(pal.text_muted));
+            ui.label(RichText::new(crate::i18n::translate_ui(label)).size(11.0).color(pal.text_muted));
             ui.label(RichText::new(value).size(15.0).strong().color(accent));
-            ui.label(RichText::new(sub).size(10.5).color(pal.text_muted.gamma_multiply(0.85)));
+            ui.label(RichText::new(crate::i18n::translate_ui(sub)).size(10.5).color(pal.text_muted.gamma_multiply(0.85)));
         });
 }
 
@@ -233,9 +233,9 @@ pub fn preflight_pill(ui: &mut Ui, pal: &Palette, label: &str, detail: &str, ok:
             ui.horizontal(|ui| {
                 let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
                 ui.painter().circle_filled(dot_r.center(), 3.6, dot_col);
-                ui.label(RichText::new(label).size(11.5).strong().color(pal.text));
+                ui.label(RichText::new(crate::i18n::translate_ui(label)).size(11.5).strong().color(pal.text));
             });
-            ui.label(RichText::new(detail).size(11.0).color(pal.text_muted));
+            ui.label(RichText::new(crate::i18n::translate_ui(detail)).size(11.0).color(pal.text_muted));
         });
 }
 
@@ -318,7 +318,7 @@ pub fn console_subtabs(ui: &mut Ui, pal: &Palette, tabs: &[&str], active: &mut u
             } else {
                 Stroke::new(1.0_f32, pal.border.gamma_multiply(0.42))
             };
-            let btn = egui::Button::new(RichText::new(*title).size(11.5).strong().color(fg))
+            let btn = egui::Button::new(RichText::new(crate::i18n::translate_ui(title)).size(11.5).strong().color(fg))
                 .fill(fill)
                 .stroke(rim)
                 .corner_radius(CornerRadius::same(3))
@@ -343,7 +343,7 @@ pub fn console_subtabs_with_actions(
     let tabs_w: f32 = tabs
         .iter()
         .map(|t| {
-            let tw = ui.fonts(|f| f.layout_no_wrap((*t).to_owned(), tab_font.clone(), pal.text).size().x);
+            let tw = ui.fonts(|f| f.layout_no_wrap(crate::i18n::translate_ui(t), tab_font.clone(), pal.text).size().x);
             (tw + 24.0).max(82.0)
         })
         .sum::<f32>()
@@ -370,8 +370,10 @@ pub fn console_subtabs_with_actions(
 /// Draws an uppercase console section heading inside a settings column.
 pub fn console_section_label(ui: &mut Ui, pal: &Palette, title: &str) {
     ui.add_space(10.0);
+    let shown = crate::i18n::translate_ui(title);
+    let shown = if crate::i18n::rtl_active() { shown } else { shown.to_uppercase() };
     ui.label(
-        RichText::new(title.to_ascii_uppercase())
+        RichText::new(shown)
             .size(12.0)
             .strong()
             .color(if pal.dark { pal.peach } else { pal.magenta }),
@@ -450,7 +452,7 @@ pub fn console_stepper_row(
     ui.painter().text(
         Pos2::new(rect.left() + 10.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
-        label,
+        crate::i18n::translate_ui(label),
         FontId::proportional(13.0),
         draw_lbl,
     );
@@ -522,7 +524,7 @@ pub fn console_dropdown_row(
     ui.painter().text(
         Pos2::new(rect.left() + 10.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
-        label,
+        crate::i18n::translate_ui(label),
         FontId::proportional(13.0),
         lbl_col,
     );
@@ -537,7 +539,7 @@ pub fn console_dropdown_row(
     ui.painter().text(
         Pos2::new(rect.right() - 32.0, rect.center().y),
         egui::Align2::RIGHT_CENTER,
-        note,
+        crate::i18n::translate_ui(note),
         FontId::proportional(12.0),
         val_col,
     );
@@ -597,15 +599,17 @@ pub fn console_segmented_row(
     let revert_clicked = false;
 
     // Measure label & per-option text so pills never clip or collide even with longer labels ("On + Boost", "On-Screen Button Prompts").
+    let disp_label = crate::i18n::translate_ui(label);
+    let disp_opts: Vec<String> = options.iter().map(|o| crate::i18n::translate_ui(o)).collect();
     let lbl_font = FontId::proportional(13.0);
-    let raw_lbl_w = if label.is_empty() {
+    let raw_lbl_w = if disp_label.is_empty() {
         0.0
     } else {
-        ui.fonts(|f| f.layout_no_wrap(label.to_owned(), lbl_font.clone(), draw_lbl).size().x)
+        ui.fonts(|f| f.layout_no_wrap(disp_label.clone(), lbl_font.clone(), draw_lbl).size().x)
     };
-    let n = options.len().max(1);
+    let n = disp_opts.len().max(1);
     let gap = 3.0_f32;
-    let min_lbl_gap = if label.is_empty() { 0.0 } else { 14.0 };
+    let min_lbl_gap = if disp_label.is_empty() { 0.0 } else { 14.0 };
     let avail_after_lbl = (rect.width() - 20.0 - rev_space - raw_lbl_w - min_lbl_gap).max(120.0);
     let max_ctrl_w = avail_after_lbl.max(rect.width() * 0.56).min((rect.width() - 20.0 - rev_space).max(120.0));
 
@@ -614,10 +618,10 @@ pub fn console_segmented_row(
     let mut widths: Vec<f32> = Vec::with_capacity(n);
     for (fsize, pad_x) in candidates {
         let font = FontId::proportional(fsize);
-        let cur_w: Vec<f32> = options
+        let cur_w: Vec<f32> = disp_opts
             .iter()
             .map(|opt| {
-                let tw = ui.fonts(|f| f.layout_no_wrap((*opt).to_owned(), font.clone(), val_col).size().x);
+                let tw = ui.fonts(|f| f.layout_no_wrap(opt.clone(), font.clone(), val_col).size().x);
                 (tw + pad_x).max(34.0)
             })
             .collect();
@@ -644,7 +648,7 @@ pub fn console_segmented_row(
         Pos2::new(group_right, rect.center().y + 12.0),
     );
 
-    if !label.is_empty() {
+    if !disp_label.is_empty() {
         let max_lbl_space = (group_rect.left() - (rect.left() + 10.0) - 10.0).max(40.0);
         let actual_lbl_font = if raw_lbl_w > max_lbl_space {
             let shrunk = (13.0 * (max_lbl_space / raw_lbl_w.max(1.0))).clamp(10.5, 13.0);
@@ -655,7 +659,7 @@ pub fn console_segmented_row(
         ui.painter().text(
             Pos2::new(rect.left() + 10.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
-            label,
+            &disp_label,
             actual_lbl_font,
             draw_lbl,
         );
@@ -674,7 +678,7 @@ pub fn console_segmented_row(
     let mut changed = false;
     let mut any_hovered = false;
     let mut cur_x = group_rect.left();
-    for (idx, opt) in options.iter().enumerate() {
+    for (idx, opt) in disp_opts.iter().enumerate() {
         let sw = widths[idx];
         let seg_r = Rect::from_min_max(
             Pos2::new(cur_x, group_rect.top() + 1.0),
@@ -710,7 +714,7 @@ pub fn console_segmented_row(
         ui.painter().text(
             seg_r.center(),
             egui::Align2::CENTER_CENTER,
-            *opt,
+            opt,
             chosen_font.clone(),
             txt_col,
         );
@@ -745,7 +749,7 @@ pub fn console_select_row(
     ui.painter().text(
         Pos2::new(rect.left() + 10.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
-        label,
+        crate::i18n::translate_ui(label),
         FontId::proportional(13.0),
         draw_lbl,
     );
@@ -758,7 +762,7 @@ pub fn console_select_row(
         Pos2::new(rect.right() - 10.0 - rev_space - box_w, rect.center().y - 12.0),
         Pos2::new(rect.right() - 10.0 - rev_space, rect.center().y + 12.0),
     );
-    let current = options.get(*active_idx).copied().unwrap_or("-");
+    let current = options.get(*active_idx).copied().map(crate::i18n::translate_ui).unwrap_or_else(|| "-".into());
     let mut changed = false;
     let mut focused = row_resp.hovered() || row_resp.clicked();
     let combo_txt = if locked {
@@ -814,7 +818,7 @@ pub fn console_toggle_row_ex(
     ui.painter().text(
         Pos2::new(rect.left() + 10.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
-        label,
+        crate::i18n::translate_ui(label),
         FontId::proportional(13.0),
         draw_lbl,
     );
@@ -831,7 +835,11 @@ pub fn console_toggle_row_ex(
         changed = true;
     }
 
-    let state_txt = if *value { "On" } else { "Off" };
+    let state_txt = if *value {
+        crate::i18n::translate_ui("On")
+    } else {
+        crate::i18n::translate_ui("Off")
+    };
     ui.painter().text(
         Pos2::new(pill_rect.left() - 10.0, rect.center().y),
         egui::Align2::RIGHT_CENTER,
@@ -881,7 +889,7 @@ pub fn console_slider_row_ex(
     ui.painter().text(
         Pos2::new(rect.left() + 10.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
-        label,
+        crate::i18n::translate_ui(label),
         FontId::proportional(13.0),
         draw_lbl,
     );
@@ -1228,7 +1236,10 @@ pub fn console_detail_pane(
             ui.set_max_width(inner_w);
             ui.add(
                 egui::Label::new(
-                    RichText::new(doc.title.to_ascii_uppercase())
+                    RichText::new({
+                        let t = crate::i18n::translate_ui(&doc.title);
+                        if crate::i18n::rtl_active() { t } else { t.to_uppercase() }
+                    })
                         .size(14.5)
                         .strong()
                         .color(pal.text),
@@ -1255,13 +1266,20 @@ pub fn console_detail_pane(
                 paint_setting_preview(ui.painter(), pal, prev_r, doc, cfg, hw);
                 ui.add_space(10.0);
             }
-            ui.add(egui::Label::new(RichText::new(&doc.summary).size(12.0).color(pal.text_muted)).wrap());
+            let sum_text = crate::i18n::translate_ui_wrapped(&doc.summary, inner_w, |s| {
+                ui.fonts(|f| f.layout_no_wrap(s.to_owned(), FontId::proportional(12.0), pal.text_muted).size().x)
+            });
+            ui.add(egui::Label::new(RichText::new(sum_text).size(12.0).color(pal.text_muted)).wrap());
             ui.add_space(8.0);
 
             let detail_col = if pal.dark { Color32::WHITE } else { pal.text };
+            let val_name = crate::i18n::translate_ui(&doc.value_name);
+            let val_detail = crate::i18n::translate_ui_wrapped(&doc.value_detail, inner_w, |s| {
+                ui.fonts(|f| f.layout_no_wrap(s.to_owned(), FontId::proportional(12.0), detail_col).size().x)
+            });
             ui.add(
                 egui::Label::new(
-                    RichText::new(format!("{}: {}", doc.value_name, doc.value_detail))
+                    RichText::new(format!("{}: {}", val_name, val_detail))
                         .size(12.0)
                         .strong()
                         .color(detail_col),
@@ -1272,13 +1290,16 @@ pub fn console_detail_pane(
             if let Some(ref warn) = doc.warning {
                 ui.add_space(8.0);
                 let yellow = Color32::from_rgb(255, 212, 72);
+                let warn_text = crate::i18n::translate_ui_wrapped(warn, (inner_w - 16.0).max(120.0), |s| {
+                    ui.fonts(|f| f.layout_no_wrap(s.to_owned(), FontId::proportional(11.5), yellow).size().x)
+                });
                 Frame::new()
                     .fill(yellow.gamma_multiply(0.14))
                     .stroke(Stroke::new(1.0_f32, yellow.gamma_multiply(0.65)))
                     .corner_radius(CornerRadius::same(5))
                     .inner_margin(Margin::same(8))
                     .show(ui, |ui| {
-                        ui.add(egui::Label::new(RichText::new(warn).size(11.5).strong().color(yellow)).wrap());
+                        ui.add(egui::Label::new(RichText::new(warn_text).size(11.5).strong().color(yellow)).wrap());
                     });
             }
         });
@@ -1323,7 +1344,7 @@ pub fn console_budget_pane(ui: &mut Ui, pal: &Palette, cfg: &LauncherConfig, hw:
 
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("VIDEO MEMORY")
+                    RichText::new(crate::i18n::translate_ui("VIDEO MEMORY"))
                         .size(10.5)
                         .strong()
                         .color(pal.text_muted),
@@ -1354,12 +1375,12 @@ pub fn console_budget_pane(ui: &mut Ui, pal: &Palette, cfg: &LauncherConfig, hw:
 
             ui.add_space(8.0);
             for (lbl, pct, col) in [
-                ("CPU LOAD", cpu_load, pal.pink),
-                ("GPU LOAD", gpu_load, pal.cyan),
+                ("CPU LOAD", cpu_load, if cpu_load > 0.85 { Color32::from_rgb(245, 72, 82) } else if cpu_load > 0.72 { Color32::from_rgb(245, 202, 56) } else { pal.pink }),
+                ("GPU LOAD", gpu_load, if gpu_load > 0.88 { Color32::from_rgb(245, 72, 82) } else if gpu_load > 0.75 { Color32::from_rgb(245, 202, 56) } else { pal.cyan }),
                 ("SYSTEM RAM", ram_frac, ram_col),
             ] {
                 ui.horizontal(|ui| {
-                    ui.add_sized([74.0, 16.0], egui::Label::new(RichText::new(lbl).size(10.5).strong().color(pal.text_muted)));
+                    ui.add_sized([74.0, 16.0], egui::Label::new(RichText::new(crate::i18n::translate_ui(lbl)).size(10.5).strong().color(pal.text_muted)));
                     let bar_w = (inner_w - 118.0).max(60.0);
                     let (br, _) = ui.allocate_exact_size(Vec2::new(bar_w, 7.0), Sense::hover());
                     ui.painter().rect_filled(br, CornerRadius::same(3), track_bg);

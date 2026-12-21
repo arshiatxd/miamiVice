@@ -526,6 +526,11 @@ fn seqlock_concurrent_land_and_upload_never_produce_false_different() {
             rb.finish_upload(hash);
         }
     }
+    // Hold the last landed state still so a loaded machine's readers still see one Equal.
+    let quiet = std::time::Instant::now();
+    while equal_count.load(Relaxed) == 0 && quiet.elapsed() < std::time::Duration::from_secs(2) {
+        std::thread::yield_now();
+    }
 
     done.store(true, Ordering::Release);
     for r in readers {

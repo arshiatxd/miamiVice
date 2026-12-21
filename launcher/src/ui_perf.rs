@@ -7,6 +7,7 @@ use egui::{
     TextureHandle, Ui, Vec2,
 };
 
+use crate::i18n::tr;
 use crate::config::{LauncherConfig, VendorCacheMode};
 use crate::descriptions::describe_setting;
 use crate::gpu::{
@@ -22,7 +23,7 @@ use crate::runner::{
 use crate::sdks::{
     CATALOG as SDK_CATALOG, SdkInspection, SdkSection, SdkStatus, SdkUpdateState, inspect_all_cached,
     invalidate_inspection_cache, remove_sdk, spawn_install_core_sdks, spawn_install_sdk,
-    spawn_sdk_update_check,
+    spawn_sdk_online_check, spawn_sdk_update_check,
 };
 use crate::theme::{
     Palette, console_section_label, console_segmented_row, console_select_row,
@@ -157,8 +158,6 @@ pub fn draw_performance_panel(
         .len();
     let has_perf_changes = cfg.dstorage_hdd_io != saved_cfg.dstorage_hdd_io
         || cfg.dstorage_staging_mb != saved_cfg.dstorage_staging_mb
-        || cfg.texture_stage_ms != saved_cfg.texture_stage_ms
-        || cfg.texture_catchup != saved_cfg.texture_catchup
         || cfg.hdd_prefetch != saved_cfg.hdd_prefetch
         || cfg.pipeline_workers != saved_cfg.pipeline_workers
         || cfg.keep_drawn_pipelines != saved_cfg.keep_drawn_pipelines
@@ -166,7 +165,6 @@ pub fn draw_performance_panel(
         || cfg.pipeline_smooth != saved_cfg.pipeline_smooth
         || cfg.vendor_cache_mode != saved_cfg.vendor_cache_mode
         || cfg.pipeline_binary_cache != saved_cfg.pipeline_binary_cache
-        || cfg.disk_texture_store != saved_cfg.disk_texture_store
         || cfg.preload_before_launch != saved_cfg.preload_before_launch
         || cfg.skip_startup_pipeline_hold != saved_cfg.skip_startup_pipeline_hold
         || cfg.stream_budget_mb != saved_cfg.stream_budget_mb
@@ -175,7 +173,9 @@ pub fn draw_performance_panel(
         || cfg.hdd_layout_enabled != saved_cfg.hdd_layout_enabled
         || cfg.zlib_unpack_enabled != saved_cfg.zlib_unpack_enabled
         || cfg.ssd_shaders_enabled != saved_cfg.ssd_shaders_enabled
-        || cfg.pipelines_on_ssd != saved_cfg.pipelines_on_ssd;
+        || cfg.pipelines_on_ssd != saved_cfg.pipelines_on_ssd
+        || cfg.sdk_auto_update != saved_cfg.sdk_auto_update
+        || cfg.sdk_auto_update_ids != saved_cfg.sdk_auto_update_ids;
 
     rounded_card(ui, pal, |ui| {
         let sdk_tab_label = if sdk_update_count > 0 {
@@ -204,7 +204,7 @@ pub fn draw_performance_panel(
                 if has_perf_changes
                     && ui
                         .add(soft_btn("↺ Revert", pal))
-                        .on_hover_text("Discard unsaved Performance & Streaming changes and restore saved values.")
+                        .on_hover_text(crate::i18n::translate_ui("Discard unsaved Performance & Streaming changes and restore saved values."))
                         .clicked()
                 {
                     *on_revert = true;
@@ -212,7 +212,7 @@ pub fn draw_performance_panel(
                 if is_streaming
                     && ui
                         .add(primary_btn("Auto-Optimize", pal))
-                        .on_hover_text("Tunes DirectStorage HDD/NVMe I/O, staging memory, texture budget, and PSO workers for your active Game and Cache folders.")
+                        .on_hover_text(crate::i18n::translate_ui("Tunes DirectStorage HDD/NVMe I/O, staging memory, texture budget, and PSO workers for your active Game and Cache folders."))
                         .clicked()
                 {
                     hw.refresh_drive(&cfg.game_exe);
@@ -273,7 +273,7 @@ fn draw_compiler_subtab(
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Project Folder:").size(12.0).color(pal.text_muted));
+                ui.label(RichText::new(crate::i18n::translate_ui("Project Folder:")).size(12.0).color(pal.text_muted));
                 ui.label(RichText::new(active_target.display().to_string()).size(11.5).strong().color(pal.text));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if !cfg.compiler_target_dir.is_empty() && ui.add(soft_btn("Use Active", pal)).clicked() {
@@ -287,7 +287,7 @@ fn draw_compiler_subtab(
                 });
             });
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Compiler Engine:").size(12.0).color(pal.text_muted));
+                ui.label(RichText::new(crate::i18n::translate_ui("Compiler Engine:")).size(12.0).color(pal.text_muted));
                 let comp_label = if cfg.compiler_exe_override.trim().is_empty() {
                     format!("MiamiVice Built-In ({})", active_compiler.file_name().unwrap_or_default().to_string_lossy())
                 } else {
@@ -356,28 +356,28 @@ fn draw_compiler_subtab(
         let full_btn = primary_btn(&full_lbl, pal).min_size(Vec2::new(190.0, 30.0));
         let full_resp = ui
             .add_enabled(!busy, full_btn)
-            .on_hover_text("Fetches missing Upscaler SDKs (DLSS / FSR), translates all shaders, and briefly opens the game in preload mode to load/warm GPU PSOs (auto-closes when done).");
+            .on_hover_text(crate::i18n::translate_ui("Fetches missing Upscaler SDKs (DLSS / FSR), translates all shaders, and briefly opens the game in preload mode to load/warm GPU PSOs (auto-closes when done)."));
         anchors.perf_compile_btn = Some(full_resp.rect);
         if full_resp.clicked() {
             *on_start_task = Some(("preload", active_vendor));
         }
         if ui
             .add_enabled(!busy, soft_btn("Compile Shaders Only", pal))
-            .on_hover_text("Offline-only DXIL shader translation (never opens the game).")
+            .on_hover_text(crate::i18n::translate_ui("Offline-only DXIL shader translation (never opens the game)."))
             .clicked()
         {
             *on_start_task = Some(("compile_only", active_vendor));
         }
         if ui
             .add_enabled(!busy, soft_btn("Warm Active PSOs", pal))
-            .on_hover_text("Briefly opens the game in preload mode to warm active D3D12 PSO pipelines (auto-closes when done).")
+            .on_hover_text(crate::i18n::translate_ui("Briefly opens the game in preload mode to warm active D3D12 PSO pipelines (auto-closes when done)."))
             .clicked()
         {
             *on_start_task = Some(("warm_active", active_vendor));
         }
         if ui
             .add_enabled(!busy, soft_btn("Warm All PSOs", pal))
-            .on_hover_text("Briefly opens the game in preload mode to warm all recorded D3D12 PSO pipelines (auto-closes when done).")
+            .on_hover_text(crate::i18n::translate_ui("Briefly opens the game in preload mode to warm all recorded D3D12 PSO pipelines (auto-closes when done)."))
             .clicked()
         {
             *on_start_task = Some(("warm_all", active_vendor));
@@ -385,7 +385,7 @@ fn draw_compiler_subtab(
     });
     ui.add_space(4.0);
     ui.label(
-        RichText::new("Note: PSO preloading/warming opens the game briefly to compile pipelines, then closes automatically.")
+        RichText::new(crate::i18n::translate_ui("Note: PSO preloading/warming opens the game briefly to compile pipelines, then closes automatically."))
             .size(11.0)
             .color(pal.peach),
     );
@@ -465,7 +465,7 @@ fn draw_compiler_subtab(
     let (drives, _) = cached_drive_scan(&cfg.cache_root);
     let cache_letter = cfg.cache_root.trim().chars().next().map(|c| c.to_ascii_uppercase());
     if drives.is_empty() {
-        ui.label(RichText::new("No fixed drives found.").size(11.5).color(pal.text_muted));
+        ui.label(RichText::new(crate::i18n::translate_ui("No fixed drives found.")).size(11.5).color(pal.text_muted));
     }
     for d in &drives {
         let current = cache_letter == Some(d.letter);
@@ -493,7 +493,7 @@ fn draw_compiler_subtab(
         ui.label(RichText::new(txt).size(11.5).color(col));
     }
     ui.label(
-        RichText::new("An SSD with the most free space suits the cache. The texture store stops writing on a drive with under 6 GB free.")
+        RichText::new(crate::i18n::translate_ui("An SSD with the most free space suits the cache. The texture store stops writing on a drive with under 6 GB free."))
             .size(11.0)
             .color(pal.text_muted),
     );
@@ -618,7 +618,7 @@ fn draw_streaming_subtab(
     if !focus_key.starts_with("dstorage")
         && !matches!(
             focus_key.as_str(),
-            "staging_mb" | "stage_budget" | "texture_catchup" | "hdd_prefetch" | "dstorage_workers" | "store_cap" | "hdd_layout" | "stream_budget" | "kept_mips" | "thin_threads" | "pipeline_workers" | "pipeline_smooth" | "opt_record_priority" | "opus_async" | "lasting_live_wait_ms" | "vendor_cache" | "binary_cache" | "preload_launch" | "skip_pipeline_hold" | "zlib_unpack" | "ssd_shaders" | "ssd_pipelines"
+            "staging_mb" | "hdd_prefetch" | "dstorage_workers" | "store_cap" | "hdd_layout" | "stream_budget" | "kept_mips" | "thin_threads" | "pipeline_workers" | "pipeline_smooth" | "opt_record_priority" | "opus_async" | "lasting_live_wait_ms" | "vendor_cache" | "binary_cache" | "preload_launch" | "skip_pipeline_hold" | "zlib_unpack" | "ssd_shaders" | "ssd_pipelines"
         )
     {
         *focus_key = "dstorage_hdd".into();
@@ -635,15 +635,15 @@ fn draw_streaming_subtab(
         .inner_margin(Margin::symmetric(10, 7))
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Storage:").size(11.5).color(pal.text_muted));
+                ui.label(RichText::new(crate::i18n::translate_ui("Storage:")).size(11.5).color(pal.text_muted));
                 ui.label(RichText::new(format!("Game {game_drv}")).size(11.5).strong().color(pal.cyan));
-                ui.label(RichText::new("·").color(pal.text_muted));
+                ui.label(RichText::new(crate::i18n::translate_ui("·")).color(pal.text_muted));
                 ui.label(RichText::new(format!("Cache {cache_drv}")).size(11.5).strong().color(pal.peach));
-                ui.label(RichText::new("·").color(pal.text_muted));
+                ui.label(RichText::new(crate::i18n::translate_ui("·")).color(pal.text_muted));
                 ui.label(RichText::new(format!("Data {data_drv}")).size(11.5).strong().color(pal.text));
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Profile:").size(11.5).color(pal.text_muted));
+                ui.label(RichText::new(crate::i18n::translate_ui("Profile:")).size(11.5).color(pal.text_muted));
                 ui.label(
                     RichText::new(format!(
                         "{} · {} RAM · {:.1} GB VRAM ({form_tag})",
@@ -656,7 +656,7 @@ fn draw_streaming_subtab(
                     .color(pal.text),
                 );
                 if hw.cpu_topology.is_hybrid {
-                    ui.label(RichText::new("·").color(pal.text_muted));
+                    ui.label(RichText::new(crate::i18n::translate_ui("·")).color(pal.text_muted));
                     ui.label(
                         RichText::new(format!(
                             "Hybrid P/E: title on {}P-threads, workers on all {}T",
@@ -669,7 +669,7 @@ fn draw_streaming_subtab(
             });
             if hw.vram_mb <= 7_000 {
                 ui.label(
-                    RichText::new("6 GB VRAM limit: keep Stream Budget <= 1800 MB, Kept Mips <= 128 MB, RT Off, and FG <= 2x to avoid WDDM 5-FPS spills.")
+                    RichText::new(crate::i18n::translate_ui("6 GB VRAM limit: keep Stream Budget <= 1800 MB, Kept Mips <= 128 MB, RT Off, and FG <= 2x to avoid WDDM 5-FPS spills."))
                         .size(11.0)
                         .color(pal.peach),
                 );
@@ -722,39 +722,6 @@ fn draw_streaming_subtab(
             }
             if s_chg {
                 cfg.dstorage_staging_mb = stages[s_idx];
-            }
-
-            let budgets = [12u32, 16, 32, 48, 64, 96, 128];
-            let budget_labels = ["12 ms", "16 ms", "32 ms", "48 ms", "64 ms", "96 ms", "128 ms"];
-            let mut b_idx = budgets.iter().position(|b| *b == cfg.texture_stage_ms).unwrap_or(0);
-            let (b_chg, f_b, _) = console_select_row(
-                ui,
-                pal,
-                focus_key == "stage_budget",
-                false,
-                "stage_budget",
-                "Texture Stage Budget",
-                &budget_labels,
-                &mut b_idx,
-                false,
-            );
-            if f_b {
-                *focus_key = "stage_budget".into();
-            }
-            if b_chg {
-                cfg.texture_stage_ms = budgets[b_idx];
-            }
-
-            let (_, f_tc) = console_toggle_row(
-                ui,
-                pal,
-                focus_key == "texture_catchup",
-                false,
-                "Bounded Texture Catch-Up",
-                &mut cfg.texture_catchup,
-            );
-            if f_tc {
-                *focus_key = "texture_catchup".into();
             }
 
             let (_, f_pf) = console_toggle_row(
@@ -910,7 +877,7 @@ fn draw_streaming_subtab(
             }
             if hw.vram_mb <= 7_000 && cfg.stream_budget_mb > 2000 {
                 ui.label(
-                    RichText::new("Above 1800 MB on 6 GB VRAM risks WDDM shared-memory spilling (5-FPS cliff).")
+                    RichText::new(crate::i18n::translate_ui("Above 1800 MB on 6 GB VRAM risks WDDM shared-memory spilling (5-FPS cliff)."))
                         .size(11.0)
                         .color(pal.pink),
                 );
@@ -955,7 +922,7 @@ fn draw_streaming_subtab(
             );
             if pagefile_small {
                 ui.label(
-                    RichText::new("Commit/page file tight: set Windows page file to System managed or >=16 GB on an SSD.")
+                    RichText::new(crate::i18n::translate_ui("Commit/page file tight: set Windows page file to System managed or >=16 GB on an SSD."))
                         .size(11.5)
                         .color(pal.pink),
                 );
@@ -1335,7 +1302,7 @@ fn draw_unpack_popup(
         )
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Zlib Unpack").size(17.5).strong().color(pal.cyan));
+                ui.label(RichText::new(crate::i18n::translate_ui("Zlib Unpack")).size(17.5).strong().color(pal.cyan));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.add(soft_btn("Close", pal)).clicked() {
                         close = true;
@@ -1351,7 +1318,7 @@ fn draw_unpack_popup(
             );
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Folder:").size(12.0).color(pal.text_muted));
+                ui.label(RichText::new(crate::i18n::translate_ui("Folder:")).size(12.0).color(pal.text_muted));
                 let dir = cfg.zlib_unpack_dir.trim();
                 ui.label(
                     RichText::new(if dir.is_empty() { "Not chosen" } else { dir })
@@ -1386,7 +1353,7 @@ fn draw_unpack_popup(
                 .show(ui, |ui| {
                     if state.list.is_empty() {
                         ui.label(
-                            RichText::new("No .rpf archives found next to the game executable.")
+                            RichText::new(crate::i18n::translate_ui("No .rpf archives found next to the game executable."))
                                 .size(12.0)
                                 .color(pal.text_muted),
                         );
@@ -1432,7 +1399,7 @@ fn draw_unpack_popup(
             );
             ui.checkbox(
                 &mut state.copy_shaders,
-                RichText::new("Also copy shaders.rpf to the cache folder (SSD) for shader streaming")
+                RichText::new(crate::i18n::translate_ui("Also copy shaders.rpf to the cache folder (SSD) for shader streaming"))
                     .size(12.0)
                     .color(pal.text),
             );
@@ -1481,7 +1448,7 @@ fn draw_unpack_popup(
 fn draw_sdk_subtab(
     ui: &mut Ui,
     pal: &Palette,
-    cfg: &LauncherConfig,
+    cfg: &mut LauncherConfig,
     hw: &HardwareInfo,
     worker: &Arc<Mutex<WorkerState>>,
     sdk_updates: &Arc<Mutex<SdkUpdateState>>,
@@ -1499,7 +1466,7 @@ fn draw_sdk_subtab(
     ui.horizontal_wrapped(|ui| {
         if ui
             .add_enabled(!busy, primary_btn("Install All Core SDKs", pal))
-            .on_hover_text("Downloads and SHA-256 verifies NVIDIA DLSS, Streamline, and Universal MFG-Unlocker.")
+            .on_hover_text(crate::i18n::translate_ui("Downloads and SHA-256 verifies NVIDIA DLSS, Streamline, and Universal MFG-Unlocker."))
             .clicked()
         {
             spawn_install_core_sdks(cfg.runtime_dir.clone(), Arc::clone(worker));
@@ -1508,8 +1475,11 @@ fn draw_sdk_subtab(
             .add_enabled(!upd_snapshot.checking, soft_btn(if upd_snapshot.checking { "Checking SDKs..." } else { "Check SDK Updates" }, pal))
             .clicked()
         {
-            spawn_sdk_update_check(cfg.runtime_dir.clone(), Arc::clone(sdk_updates));
+            spawn_sdk_online_check(cfg.runtime_dir.clone(), Arc::clone(sdk_updates));
         }
+        ui.checkbox(&mut cfg.sdk_auto_update, tr(&cfg.launcher_language, "sdk.auto_update_all")).on_hover_text(
+            crate::i18n::translate_ui("Installs the launcher's newest hash-verified build of each ticked SDK, never while the game runs. GitHub is asked at most once a day."),
+        );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui.add(soft_btn("Open Cache Root", pal)).clicked() {
                 open_folder(Path::new(&cfg.cache_root));
@@ -1519,6 +1489,50 @@ fn draw_sdk_subtab(
             }
         });
     });
+
+    static SELECTED_SDKS: std::sync::OnceLock<Mutex<std::collections::BTreeSet<String>>> = std::sync::OnceLock::new();
+    let sel_lock = SELECTED_SDKS.get_or_init(|| Mutex::new(std::collections::BTreeSet::new()));
+    let selected_count = sel_lock.lock().unwrap_or_else(|e| e.into_inner()).len();
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        if ui.add(soft_btn("Select All", pal)).clicked() {
+            let mut s = sel_lock.lock().unwrap_or_else(|e| e.into_inner());
+            s.extend(SDK_CATALOG.iter().map(|sp| sp.id.to_owned()));
+        }
+        if ui.add(soft_btn("Select Installed", pal)).clicked() {
+            let mut s = sel_lock.lock().unwrap_or_else(|e| e.into_inner());
+            s.clear();
+            s.extend(SDK_CATALOG.iter().filter(|sp| inspections.get(sp.id).is_some_and(|i| i.status != SdkStatus::NotInstalled)).map(|sp| sp.id.to_owned()));
+        }
+    });
+    if selected_count > 0 {
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("{selected_count} selected:")).size(12.0).color(pal.cyan));
+            if ui.add_enabled(!busy, primary_btn("Install Selected", pal)).clicked() {
+                let picked: Vec<&'static str> = {
+                    let s = sel_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    SDK_CATALOG.iter().filter(|sp| s.contains(sp.id)).map(|sp| sp.id).collect()
+                };
+                crate::sdks::spawn_install_sdks(picked, cfg.runtime_dir.clone(), Arc::clone(worker));
+            }
+            if ui.add_enabled(!busy, soft_btn("Delete Selected", pal)).clicked() {
+                let picked: Vec<String> = sel_lock.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect();
+                let mut removed = 0usize;
+                for id in &picked {
+                    if remove_sdk(id, &cfg.runtime_dir).is_ok() {
+                        removed += 1;
+                    }
+                }
+                sel_lock.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                invalidate_inspection_cache();
+                *toast_out = Some(format!("Removed {removed} SDK(s)"));
+            }
+            if ui.add(soft_btn("Clear", pal)).clicked() {
+                sel_lock.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            }
+        });
+    }
 
     if !upd_snapshot.notices.is_empty() {
         ui.add_space(8.0);
@@ -1570,6 +1584,15 @@ fn draw_sdk_subtab(
             .inner_margin(Margin::symmetric(12, 9))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    let mut is_sel = sel_lock.lock().unwrap_or_else(|e| e.into_inner()).contains(spec.id);
+                    if ui.checkbox(&mut is_sel, "").on_hover_text(crate::i18n::translate_ui("Select for batch install or delete")).changed() {
+                        let mut s = sel_lock.lock().unwrap_or_else(|e| e.into_inner());
+                        if is_sel {
+                            s.insert(spec.id.to_owned());
+                        } else {
+                            s.remove(spec.id);
+                        }
+                    }
                     // Left title + description + missing file line.
                     ui.vertical(|ui| {
                         ui.set_max_width((ui.available_width() - 250.0).max(200.0));
@@ -1602,18 +1625,23 @@ fn draw_sdk_subtab(
                                     .color(pal.peach),
                             );
                         } else if let Some(upd) = has_remote_upd {
-                            ui.label(
-                                RichText::new(format!("GitHub latest: {} (pinned {})", upd.latest_ver, spec.version))
-                                    .size(10.5)
-                                    .color(pal.peach),
-                            );
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(format!("GitHub latest: {} (pinned {})", upd.latest_ver, spec.version))
+                                        .size(10.5)
+                                        .color(pal.peach),
+                                );
+                                if !upd.can_auto_update && !upd.release_url.is_empty() {
+                                    ui.hyperlink_to(RichText::new(crate::i18n::translate_ui("Release notes")).size(10.5), &upd.release_url);
+                                }
+                            });
                         }
                     });
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.menu_button("···", |ui| {
                             ui.set_min_width(180.0);
-                            if ui.button("Open SDK Folder").clicked() {
+                            if ui.button(crate::i18n::translate_ui("Open SDK Folder")).clicked() {
                                 let _ = std::fs::create_dir_all(&insp.folder);
                                 open_folder(&insp.folder);
                                 ui.close_menu();
@@ -1653,6 +1681,20 @@ fn draw_sdk_subtab(
                         }
 
                         ui.label(RichText::new(status_label.0).size(11.5).strong().color(status_label.1));
+                        if insp.installed_bytes > 0 {
+                            let size = crate::download::human_bytes(insp.installed_bytes);
+                            ui.label(RichText::new(size).size(10.5).color(pal.text_muted));
+                        }
+                        if insp.status != SdkStatus::NotInstalled && !matches!(spec.id, "dlss-int8" | "xess") {
+                            let mut on = cfg.sdk_auto_update_ids.iter().any(|i| i == spec.id);
+                            let tip = "Keep this SDK on the launcher's newest hash-verified build (needs the switch above).";
+                            if ui.checkbox(&mut on, tr(&cfg.launcher_language, "sdk.auto_update")).on_hover_text(tip).changed() {
+                                cfg.sdk_auto_update_ids.retain(|i| i != spec.id);
+                                if on {
+                                    cfg.sdk_auto_update_ids.push(spec.id.to_owned());
+                                }
+                            }
+                        }
                     });
                 });
             });
@@ -1710,7 +1752,7 @@ fn vendor_box(
                 let pre = primary_btn("Preload Cache", pal).stroke(Stroke::new(1.0_f32, accent));
                 if ui
                     .add_enabled(!busy, pre)
-                    .on_hover_text("Translates shaders and preloads D3D12 PSOs (on host GPU, briefly opens the game and auto-closes).")
+                    .on_hover_text(crate::i18n::translate_ui("Translates shaders and preloads D3D12 PSOs (on host GPU, briefly opens the game and auto-closes)."))
                     .clicked()
                 {
                     on_preload();

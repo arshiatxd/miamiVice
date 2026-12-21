@@ -1506,7 +1506,12 @@ pub fn estimate_resources(cfg: &crate::config::LauncherConfig, hw: &HardwareInfo
     let rr = upscaled && cfg.dlss_ray_reconstruction;
     let nr = upscaled && cfg.dlss_neural_rendering;
     let nr_scale = cfg.dlss_neural_rendering_scale.clamp(25, 100) as f32 / 100.0;
+    let nr_intensity = cfg.dlss_neural_rendering_intensity.clamp(25, 100) as f32 / 100.0;
     let warp = cfg.reflex_frame_warp == TriState::On;
+    let warp_reach = if cfg.frame_warp_reach == 0 { 1.5_f32 } else { (cfg.frame_warp_reach as f32 / 10.0).clamp(1.0, 4.0) };
+    let sm86_fg = fg_on && cfg.dlssg_sm86_enabled && hw.is_rtx_20_30();
+    let sm86_sr = upscaled && cfg.dlssg_sm86_sr != "off" && hw.is_rtx_20_30() && cfg.upscaler == UpscalerChoice::NvidiaDlss;
+    let sm86_sr_speedup = if !sm86_sr { 1.0 } else if cfg.dlssg_sm86_sr == "perf" { 0.86 } else { 0.92 };
     let dof = cfg.postfx_depth_of_field != TriState::Off;
     let q = |v: u8, t: [f32; 4]| t[usize::from(v.min(3))];
 
@@ -1527,9 +1532,10 @@ pub fn estimate_resources(cfg: &crate::config::LauncherConfig, hw: &HardwareInfo
         + out_mpx * 120.0
         + if upscaled { out_mpx * 60.0 } else { 0.0 }
         + if fg_on { out_mpx * (170.0 + 75.0 * (fg_mult - 2) as f32) } else { 0.0 }
+        + if sm86_fg { 45.0 * (fg_mult - 1) as f32 } else { 0.0 }
         + if rr { 150.0 + out_mpx * 90.0 } else { 0.0 }
-        + if nr { 300.0 + out_mpx * nr_scale * 200.0 } else { 0.0 }
-        + if warp { 60.0 + out_mpx * 40.0 } else { 0.0 }
+        + if nr { 300.0 + out_mpx * nr_scale * (160.0 + 40.0 * nr_intensity) } else { 0.0 }
+        + if warp { 60.0 + out_mpx * (28.0 + 8.0 * warp_reach) } else { 0.0 }
         + if dof { render_mpx * 16.0 } else { 0.0 }
         + q(cfg.shadow_quality, [120.0, 260.0, 480.0, 800.0])
         + q(cfg.reflection_quality, [60.0, 150.0, 300.0, 520.0])
@@ -1550,10 +1556,12 @@ pub fn estimate_resources(cfg: &crate::config::LauncherConfig, hw: &HardwareInfo
         + 250.0
         + if keep_pipelines { 900.0 } else { 350.0 }
         + cfg.pipeline_workers.max(2) as f32 * 120.0
+        + cfg.dstorage_workers.clamp(0, 8) as f32 * 24.0
         + pool * 0.15
         + (cfg.crowd_density + cfg.traffic_density) * 150.0
         + if cfg.ray_tracing { 400.0 } else { 0.0 }
-        + if fg_on { 80.0 } else { 0.0 };
+        + if fg_on { 80.0 } else { 0.0 }
+        + if nr { 140.0 } else { 0.0 };
     let ram_floor_mb = if cfg.pipeline_ram_floor_mb > 0 {
         u64::from(cfg.pipeline_ram_floor_mb.min(8_192))
     } else if hw.is_16gb_or_less() {
@@ -1565,18 +1573,21 @@ pub fn estimate_resources(cfg: &crate::config::LauncherConfig, hw: &HardwareInfo
     let vram_total_mb = hw.vram_mb.max(2_048);
     let vram_ratio = vram / vram_total_mb as f32;
     let threads = (hw.effective_frame_threads() as f32).clamp(4.0, 24.0);
+    let thin_extra = if cfg.thin_threads >= 6 { 0.025 * (cfg.thin_threads.min(8) - 5) as f32 } else { 0.0 };
     let cull_relief = ((cfg.small_cull_threshold - 1.0) * 0.055).clamp(-0.04, 0.14);
-    let cpu = (0.18
-        + cfg.crowd_density * 0.24
-        + cfg.traffic_density * 0.24
-        + cfg.lod_scale * 0.10
-        + cfg.draw_scale * 0.10
-        + cfg.grass_lod * 0.08
+    let cpu = (0.15
+        + cfg.crowd_density * 0.22
+        + cfg.traffic_density * 0.22
+        + cfg.lod_scale * 0.095
+        + cfg.draw_scale * 0.095
+        + cfg.grass_lod * 0.075
         + f32::from(cfg.shadow_quality) * 0.03
         + if cfg.ray_tracing { 0.12 } else { 0.0 }
-        + if fg_on { 0.02 * (fg_mult - 1) as f32 } else { 0.0 }
-        + if warp { 0.03 } else { 0.0 }
-        + if cfg.dstorage_hdd_io { 0.03 } else { 0.0 }
+        + if fg_on { 0.018 * (fg_mult - 1) as f32 } else { 0.0 }
+        + if nr { 0.03 } else { 0.0 }
+        + if warp { 0.03 + 0.005 * warp_reach } else { 0.0 }
+        + if cfg.dstorage_hdd_io { 0.025 } else { 0.0 }
+        + thin_extra
         - cull_relief)
         * if cfg.cpu_draw_boost { 0.78 } else { 1.0 }
         * (12.0 / threads).clamp(0.55, 1.35)
@@ -1586,18 +1597,17 @@ pub fn estimate_resources(cfg: &crate::config::LauncherConfig, hw: &HardwareInfo
         GpuTier::Mid => 1.0,
         GpuTier::High => 0.72,
     };
-    let gpu = (0.16
-        + (render_mpx / 2.0736).clamp(0.18, 3.6) * 0.26
+    let gpu = (0.15
+        + (render_mpx / 2.0736).clamp(0.18, 3.6) * 0.26 * sm86_sr_speedup
         + f32::from(cfg.shadow_quality) * 0.055
         + f32::from(cfg.reflection_quality) * 0.06
         + if cfg.water_quality > 0 { 0.05 } else { 0.0 }
         + if cfg.ray_tracing { 0.24 } else { 0.0 }
-        + if cfg.ambient_specular { 0.03 } else { 0.0 }
         + if cfg.anisotropic >= 8 { 0.02 } else { 0.0 }
-        + if fg_on { 0.06 + 0.03 * (fg_mult - 2) as f32 } else { 0.0 }
+        + if fg_on { 0.06 + 0.03 * (fg_mult - 2) as f32 + if sm86_fg { 0.02 } else { 0.0 } } else { 0.0 }
         + if rr { 0.08 } else { 0.0 }
-        + if nr { 0.25 * nr_scale * nr_scale } else { 0.0 }
-        + if warp { 0.04 } else { 0.0 }
+        + if nr { 0.25 * nr_scale * nr_scale * (0.65 + 0.35 * nr_intensity) } else { 0.0 }
+        + if warp { 0.035 + 0.006 * warp_reach } else { 0.0 }
         + if dof { 0.02 } else { 0.0 })
         * gpu_power
         + (vram_ratio - 0.75).max(0.0) * 0.75;
@@ -1617,7 +1627,8 @@ pub fn estimate_resources(cfg: &crate::config::LauncherConfig, hw: &HardwareInfo
 mod tests {
     use super::*;
 
-    /// The v1.1.9 bench run (F:/ggs/capt/v119_bench): RTX 3080 10 GB, 16 GB, HDD, 1080p DLSS Quality 2x FG.
+    /// The v1.1.9 run (v119_bench/miamivice-1797339230.log): its 12 env values, the 48-option ini line,
+    /// and the runtime's own lines for workers (83), RAM floor (84), keep-drawn (82) and kept mips (195).
     fn v119_profile() -> (crate::config::LauncherConfig, HardwareInfo) {
         use crate::config::{DisplayResolution, FrameGenChoice, HardwarePreset, LauncherConfig, TriState, UpscaleQuality, UpscalerChoice};
         let hw = HardwareInfo {
@@ -1644,6 +1655,9 @@ mod tests {
             hdd_cache_mb: 1536,
             dstorage_staging_mb: 192,
             pipeline_workers: 3,
+            pipeline_ram_floor_mb: 1_024,
+            keep_drawn_pipelines: TriState::On,
+            small_cull_threshold: 2.0,
             shadow_quality: 1,
             reflection_quality: 2,
             water_quality: 1,
@@ -1709,15 +1723,16 @@ mod tests {
         }
         assert!(with_cfg(&|c: &mut LauncherConfig| c.postfx_depth_of_field = TriState::Off).vram_mb < e0.vram_mb);
         assert!(with_cfg(&|c: &mut LauncherConfig| c.stream_budget_mb = 1_600).vram_mb < e0.vram_mb);
-        let more_ram: [(&str, &dyn Fn(&mut LauncherConfig)); 4] = [
+        let more_ram: [(&str, &dyn Fn(&mut LauncherConfig)); 3] = [
             ("hdd cache", &|c: &mut LauncherConfig| c.hdd_cache_mb = 2_560),
-            ("keep pipelines", &|c: &mut LauncherConfig| c.keep_drawn_pipelines = TriState::On),
             ("stream budget", &|c: &mut LauncherConfig| c.stream_budget_mb = 6_000),
             ("staging", &|c: &mut LauncherConfig| c.dstorage_staging_mb = 512),
         ];
         for (name, f) in more_ram {
             assert!(with_cfg(f).ram_mb > e0.ram_mb, "{name}");
         }
+        // v1.1.9 kept drawn pipelines resident (log line 82), so turning it off is the saving.
+        assert!(with_cfg(&|c: &mut LauncherConfig| c.keep_drawn_pipelines = TriState::Off).ram_mb < e0.ram_mb);
         assert!(with_cfg(&|c: &mut LauncherConfig| c.pipeline_ram_floor_mb = 2_048).ram_load_ratio() > e0.ram_load_ratio());
     }
 

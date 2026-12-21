@@ -18,9 +18,12 @@ use mivc_gpu::mips::{Destination, MipPriority};
 mod destinations;
 pub mod layout;
 mod prefetch;
+pub mod storage_class;
 pub mod unpacked;
 mod stats;
 mod store;
+
+use storage_class::{StorageClass, StorageProfile, effective_class, parse_storage_class};
 
 use stats::{Phase, Served, Stamp};
 
@@ -114,15 +117,15 @@ const FILE_FLAG_SEQUENTIAL_SCAN: u32 = 0x0800_0000;
 const FILE_FLAG_RANDOM_ACCESS: u32 = 0x1000_0000;
 const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
 const HDD_MERGE_MAX_SPAN: u64 = 8 << 20;
-const HDD_PLAY_MERGE_MAX_SPAN: u64 = 1 << 20;
-const HDD_AUDIO_ACTIVE_MERGE_SPAN: u64 = 512 << 10;
+const HDD_PLAY_MERGE_MAX_SPAN: u64 = 2 << 20;
+const HDD_AUDIO_ACTIVE_MERGE_SPAN: u64 = 1 << 20;
 const HDD_CUTSCENE_MERGE_MAX_SPAN: u64 = 4 << 20;
 const HDD_STAGING: u64 = 64 << 20;
 const SEQ_MAX_REQ: usize = 1 << 20;
 const SEQ_WINDOW_BYTES: usize = 2 << 20;
-const SEQ_PLAY_WINDOW_BYTES: usize = 1 << 20;
+const SEQ_PLAY_WINDOW_BYTES: usize = 2 << 20;
 const SEQ_CUTSCENE_WINDOW_BYTES: usize = 4 << 20;
-const SEQ_FORWARD_GAP: u64 = 64 << 10;
+const SEQ_FORWARD_GAP: u64 = 128 << 10;
 
 static ROTATIONAL_VOLUME_SEEN: AtomicBool = AtomicBool::new(false);
 
@@ -205,8 +208,28 @@ pub(crate) fn enter_play_phase() {
     }
 }
 
+fn storage_class_override() -> Option<StorageClass> {
+    static CLS: OnceLock<Option<StorageClass>> = OnceLock::new();
+    *CLS.get_or_init(|| {
+        parse_storage_class(mivc_core::env("MIVC_STORAGE_CLASS").ok().as_deref())
+    })
+}
+
+pub(crate) fn storage_class() -> StorageClass {
+    effective_class(
+        storage_class_override(),
+        hdd_override(),
+        ROTATIONAL_VOLUME_SEEN.load(Ordering::Relaxed),
+    )
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_ssd() -> bool {
+    storage_class() == StorageClass::Ssd
+}
+
 pub(crate) fn hdd_mode() -> bool {
-    hdd_override().unwrap_or_else(|| ROTATIONAL_VOLUME_SEEN.load(Ordering::Relaxed))
+    storage_class() == StorageClass::Hdd
 }
 
 /// Whether `path` names one of the title's real-time audio archives (`audio*.rpf` or `*.awc`).
@@ -502,7 +525,7 @@ fn hdd_concurrency() -> usize {
             .filter_map(|k| std::env::var(k).ok())
             .find_map(|s| s.trim().parse::<usize>().ok())
             .map(|n| n.clamp(1, 8))
-            .unwrap_or(2)
+            .unwrap_or(3)
     })
 }
 
@@ -541,7 +564,7 @@ fn hdd_overlapped_qd() -> usize {
             .filter_map(|k| std::env::var(k).ok())
             .find_map(|s| s.trim().parse::<usize>().ok())
             .map(|n| n.clamp(0, 63))
-            .unwrap_or(6)
+            .unwrap_or(8)
     })
 }
 
@@ -710,13 +733,9 @@ static AUDIO_LAST_END: AtomicU64 = AtomicU64::new(0);
 static CUTSCENE_READS: AtomicUsize = AtomicUsize::new(0);
 static CUTSCENE_LAST_END: AtomicU64 = AtomicU64::new(0);
 
-/// How long after an audio read other reads stay held back.
-const AUDIO_QUIET_MS: u64 = 600;
-/// How long after a cutscene/movie read background texture reads yield so
-/// sequential cutscene streaming keeps contiguous disk access.
-const CUTSCENE_QUIET_MS: u64 = 500;
-/// HDD reads other than audio allowed at once while sound or cutscenes stream.
-const OTHER_READS_DURING_AUDIO: usize = 1;
+const AUDIO_QUIET_MS: u64 = 150;
+const CUTSCENE_QUIET_MS: u64 = 200;
+const OTHER_READS_DURING_AUDIO: usize = 2;
 /// An audio read that took this long is logged (at each power of two).
 const SLOW_AUDIO_READ_MS: u64 = 30;
 
@@ -836,8 +855,10 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
         } else {
             hdd_open_flags()
         }
+    } else if storage_class() == StorageClass::Ssd && !plain_audio && hdd_open_flags() == 0 {
+        FILE_FLAG_RANDOM_ACCESS
     } else {
-        0
+        hdd_open_flags()
     };
     // Goes through `files`, so paths on our virtual drives work too.
     let handle = super::files::CreateFileW(
@@ -868,12 +889,6 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
         // texture batches, while skipping overlapped NCQ batching for audio.
         None
     } else {
-        if (rotational || hdd_mode()) && !audio && !cutscene {
-            lower_io_priority(&file);
-            if let Some(ov) = overlapped.as_ref() {
-                lower_io_priority(ov);
-            }
-        }
         overlapped
     };
     let skip_store = hdd_plain_audio || ((rotational || hdd_mode()) && is_movie_archive(&name));
@@ -1390,6 +1405,8 @@ struct QueuedRead {
     rotational: bool,
     /// From an audio archive on an HDD: highest priority.
     audio: bool,
+    /// Served from SSD cache (`store` or `unpacked`); bypasses HDD seek throttling.
+    cache_hit: bool,
     /// Precomputed HDD tier for this read.
     tier: HddTier,
 }
@@ -1429,6 +1446,7 @@ struct Job {
     queued: Stamp,
     tier: HddTier,
     rotational: bool,
+    cache_hit: bool,
 }
 
 // SAFETY: as for `Lane`.
@@ -1450,20 +1468,27 @@ fn total_ram_gib() -> Option<u64> {
     None
 }
 
-/// Physical-RAM worker tiers matching `mivc_gpu::pipeline::make::memory_cap`.
-fn memory_cap(ram_gib: Option<u64>) -> usize {
-    match ram_gib {
-        Some(gb) if gb <= 16 => 4,
-        Some(gb) if gb <= 24 => 6,
-        Some(gb) if gb <= 32 => 12,
-        Some(gb) if gb <= 64 => 16,
-        Some(_) => 24,
-        None => 8,
+fn dstorage_workers_for(ram_gib: Option<u64>, parallelism: usize) -> usize {
+    StorageProfile::for_ssd(ram_gib, parallelism).streaming_workers
+}
+
+fn active_storage_profile(ram_gib: Option<u64>, parallelism: usize) -> StorageProfile {
+    match storage_class() {
+        StorageClass::Ssd => StorageProfile::for_ssd(ram_gib, parallelism),
+        StorageClass::Hdd => StorageProfile::for_hdd(ram_gib, parallelism, false, Some(hdd_concurrency())),
     }
 }
 
-fn dstorage_workers_for(ram_gib: Option<u64>, parallelism: usize) -> usize {
-    parallelism.max(1).min(memory_cap(ram_gib))
+fn request_is_cache_hit(request: &Request) -> bool {
+    if request.options & (MEMORY_SOURCE | PAGE_DESTINATION) != 0 || request.source.is_null() {
+        return false;
+    }
+    // SAFETY: file object created by us; the title keeps it alive while queued.
+    let file = unsafe { &*request.source.cast::<Instance<File>>() };
+    if request.options & ZLIB != 0 && unpacked::has(&file.state.host_path, request.offset, request.source_size) {
+        return true;
+    }
+    store::wanted(request, file.state.id.as_ref()).is_some_and(|w| w.has())
 }
 
 static SCHEDULER: OnceLock<Option<Scheduler>> = OnceLock::new();
@@ -1487,7 +1512,8 @@ fn scheduler() -> Option<&'static Scheduler> {
                     next_id: 0,
                     next_seq: 0,
                     staged: 0,
-                    staging: staging_override().unwrap_or(STAGING),
+                    staging: staging_override()
+                        .unwrap_or_else(|| active_storage_profile(total_ram_gib(), 4).staging_floor_bytes.max(STAGING)),
                     starved: false,
                     blocked: None,
                     clock: [0; PRIORITY_CLASSES],
@@ -1504,7 +1530,8 @@ fn scheduler() -> Option<&'static Scheduler> {
         .as_ref()?;
     STARTED.call_once(|| {
         let parallelism = std::thread::available_parallelism().map_or(4, |n| n.get());
-        let default_workers = dstorage_workers_for(total_ram_gib(), parallelism);
+        let profile = active_storage_profile(total_ram_gib(), parallelism);
+        let default_workers = profile.streaming_workers;
         let workers = mivc_core::env("MIVC_DSTORAGE_WORKERS")
             .or_else(|_| std::env::var("DARNER_DSTORAGE_WORKERS"))
             .ok()
@@ -1520,7 +1547,17 @@ fn scheduler() -> Option<&'static Scheduler> {
             })
             .count();
         scheduler.lock().worker_count = started;
-        tracing::debug!(workers = started, "dstorage: workers");
+        tracing::info!(
+            storage_class = profile.class.as_str(),
+            workers = started,
+            burst = profile.burst_workers,
+            disk_concurrency = profile.disk_concurrency,
+            staging_mb = profile.staging_floor_bytes >> 20,
+            play_merge_kb = profile.play_merge_max_span >> 10,
+            seq_window_kb = profile.seq_play_window_bytes >> 10,
+            seq_gap_kb = profile.seq_forward_gap >> 10,
+            "dstorage: storage profile active"
+        );
         mivc_gpu::on_stall(stall_lines);
         #[cfg(feature = "diagnostics")]
         mivc_gpu::on_report(stats::report);
@@ -1710,7 +1747,7 @@ fn read_is_ready(
     if r.merged.as_ref().is_some_and(|m| m.is_reading()) {
         return false;
     }
-    if r.rotational && r.tier < HddTier::Cutscene && rot_normal_running >= rot_normal_limit {
+    if r.rotational && !r.cache_hit && r.tier < HddTier::Cutscene && rot_normal_running >= rot_normal_limit {
         return false;
     }
     true
@@ -1721,9 +1758,9 @@ fn rot_normal_worker_limit(worker_count: usize, sound_or_cutscene: bool) -> usiz
         return usize::MAX;
     }
     if sound_or_cutscene {
-        1
+        hdd_concurrency().min(2).max(1)
     } else {
-        (worker_count - 1).min(hdd_concurrency().max(2))
+        (worker_count - 1).min(hdd_concurrency().max(3))
     }
 }
 
@@ -1808,9 +1845,7 @@ fn hdd_merge_span_for(tier: HddTier) -> u64 {
             }
         }
         HddTier::MipBulk | HddTier::Background => {
-            if active_stream {
-                0
-            } else if world_entered() {
+            if active_stream || world_entered() {
                 HDD_AUDIO_ACTIVE_MERGE_SPAN
             } else {
                 HDD_MERGE_MAX_SPAN
@@ -1979,10 +2014,13 @@ fn sort_ssd_priority_batches(lane: &mut Lane) {
 
 impl Lanes {
     fn effective_staging_limit(&self, rotational: bool) -> u64 {
-        if rotational && staging_override().is_none() {
+        if staging_override().is_some() || self.staging < STAGING {
+            return self.staging;
+        }
+        if rotational {
             self.staging.max(HDD_STAGING)
         } else {
-            self.staging
+            self.staging.max(storage_class::ssd_staging_floor(total_ram_gib()))
         }
     }
 
@@ -2088,10 +2126,11 @@ impl Lanes {
             into,
             merged,
             rotational,
+            cache_hit,
             tier,
             ..
         } = lane.reads.pop_front()?;
-        if rotational && tier < HddTier::Cutscene {
+        if rotational && !cache_hit && tier < HddTier::Cutscene {
             self.rot_normal_running += 1;
         }
         let staging = staging_bytes(&request);
@@ -2112,6 +2151,7 @@ impl Lanes {
             queued,
             tier,
             rotational,
+            cache_hit,
         })
     }
 
@@ -2121,7 +2161,7 @@ impl Lanes {
 
     fn finish(&mut self, job: &Job, result: Result<(), HRESULT>) {
         self.staged -= job.staging;
-        if job.rotational && job.tier < HddTier::Cutscene {
+        if job.rotational && !job.cache_hit && job.tier < HddTier::Cutscene {
             self.rot_normal_running = self.rot_normal_running.saturating_sub(1);
         }
         if let Some(lane) = self.lanes.get_mut(&job.lane) {
@@ -2165,12 +2205,13 @@ impl Lanes {
                     let rotational = request_is_rotational(&request) && !hdd_play_phase();
                     let audio = rotational && request_is_audio(&request);
                     let cutscene = rotational && request_is_cutscene(&request);
+                    let cache_hit = rotational && request_is_cache_hit(&request);
                     let mip_priority = match &into {
                         Some(Destination::Buffer(hold)) => Some(hold.priority()),
                         _ => None,
                     };
                     let tier = hdd_tier_for_mip(audio, cutscene, class, mip_priority);
-                    saw_rotational |= rotational;
+                    saw_rotational |= rotational && !cache_hit;
                     lane.reads.push_back(QueuedRead {
                         seq,
                         request,
@@ -2179,6 +2220,7 @@ impl Lanes {
                         merged,
                         rotational,
                         audio,
+                        cache_hit,
                         tier,
                     });
                 }
@@ -2599,6 +2641,18 @@ fn execute_inner(
                 })
             })?;
             return Ok(Served::Stored);
+        }
+        if options & MEMORY_SOURCE == 0 && wanted.is_none() && matches!(into, Some(Destination::Buffer(_))) {
+            return stats::timed(Phase::Write, || {
+                into_destination(request, into, size, |out| {
+                    if !out.is_empty() {
+                        read_into(request, out, merged, tier)?;
+                    }
+                    Ok(size)
+                })
+            })
+            .map(|()| Served::Plain)
+            .map_err(|hr| fail(hr, "reading the plain source"));
         }
         let bytes = if options & MEMORY_SOURCE == 0 {
             let mut data = vec![0; size];
@@ -3736,6 +3790,7 @@ mod queue_tests {
             merged: None,
             rotational,
             audio: false,
+            cache_hit: false,
             tier,
         }
     }
@@ -3967,7 +4022,7 @@ mod queue_tests {
         assert_eq!(permit_limit(4, false, false), 4);
         assert_eq!(permit_limit(4, true, false), 5);
         assert_eq!(permit_limit(4, true, true), 5);
-        assert_eq!(permit_limit(4, false, true), 1);
+        assert_eq!(permit_limit(4, false, true), OTHER_READS_DURING_AUDIO);
         assert_eq!(permit_limit(1, false, true), 1);
     }
 
@@ -3975,13 +4030,13 @@ mod queue_tests {
     fn other_reads_hold_back_while_sound_streams() {
         assert!(!audio_window_open(0, 0, 10));
         assert!(audio_window_open(1, 0, 10));
-        // Ended at 1000 ms: still open 200 ms later, closed after the quiet time.
-        assert!(audio_window_open(0, 1001, 1200));
+        // Ended at 1000 ms: still open before quiet time elapses, closed after.
+        assert!(audio_window_open(0, 1001, 1000 + AUDIO_QUIET_MS - 1));
         assert!(!audio_window_open(0, 1001, 1000 + AUDIO_QUIET_MS));
         assert!(ncq_may_issue(NCQ_NORMAL, 13, 16, false));
         assert!(!ncq_may_issue(NCQ_NORMAL, 14, 16, false));
-        assert!(ncq_may_issue(NCQ_NORMAL, 0, 16, true));
-        assert!(!ncq_may_issue(NCQ_NORMAL, 1, 16, true));
+        assert!(ncq_may_issue(NCQ_NORMAL, OTHER_READS_DURING_AUDIO - 1, 16, true));
+        assert!(!ncq_may_issue(NCQ_NORMAL, OTHER_READS_DURING_AUDIO, 16, true));
         assert!(ncq_may_issue(NCQ_AUDIO, 15, 16, true));
         assert!(ncq_may_issue(NCQ_URGENT, 15, 16, true));
     }
@@ -4684,6 +4739,7 @@ mod hdd_cutscene_tests {
             merged: None,
             rotational: true,
             audio: false,
+            cache_hit: false,
             tier: HddTier::Mip,
         });
         assert!(!lane_has_urgent_hdd_read(&mip_lane));
@@ -4697,6 +4753,7 @@ mod hdd_cutscene_tests {
             merged: None,
             rotational: true,
             audio: false,
+            cache_hit: false,
             tier: HddTier::Cutscene,
         });
         assert!(lane_has_urgent_hdd_read(&cutscene_lane));
@@ -4707,7 +4764,7 @@ mod hdd_cutscene_tests {
         let clock = [0u64; PRIORITY_CLASSES];
         let mut streak = 0;
         assert_eq!(pick_lane_id_with_limits(&lanes, &clock, &mut streak, 1, 1), Some(2));
-        assert_eq!(rot_normal_worker_limit(4, true), 1);
+        assert_eq!(rot_normal_worker_limit(4, true), hdd_concurrency().min(2).max(1));
         assert_eq!(rot_normal_worker_limit(2, true), usize::MAX);
     }
 
@@ -4725,8 +4782,8 @@ mod hdd_cutscene_tests {
         assert_eq!(permit_limit_for(4, HddTier::Mip, false, true), OTHER_READS_DURING_AUDIO);
         assert_eq!(permit_limit_for(4, HddTier::Background, false, true), OTHER_READS_DURING_AUDIO);
 
-        assert!(ncq_may_issue_for(NCQ_NORMAL, 0, 6, false, true));
-        assert!(!ncq_may_issue_for(NCQ_NORMAL, 1, 6, false, true));
+        assert!(ncq_may_issue_for(NCQ_NORMAL, OTHER_READS_DURING_AUDIO - 1, 6, false, true));
+        assert!(!ncq_may_issue_for(NCQ_NORMAL, OTHER_READS_DURING_AUDIO, 6, false, true));
         assert!(ncq_may_issue_for(NCQ_URGENT, 5, 6, false, true));
         assert!(ncq_may_issue_for(NCQ_AUDIO, 5, 6, true, true));
 
@@ -4808,6 +4865,7 @@ mod hdd_cutscene_tests {
             merged: Some(Arc::clone(&shared)),
             rotational: true,
             audio: false,
+            cache_hit: false,
             tier: HddTier::Normal,
         });
         assert!(read_is_ready(&lane, 0, usize::MAX));
@@ -4887,6 +4945,7 @@ mod ncq_sweep_tests {
             merged: None,
             rotational: false,
             audio: false,
+            cache_hit: false,
             tier,
         };
         lane.reads.push_back(make_read(1, 1000, 0, HddTier::MipBulk));

@@ -16,6 +16,7 @@ pub const CATEGORIES: [&str; 10] = [
 #[serde(default)]
 pub struct LibraryEntry {
     pub file: String,
+    pub target: String,
     pub category: String,
     pub version: String,
     pub source_url: String,
@@ -118,25 +119,69 @@ fn install_with(
     Ok(format!("{name} installed in {cat}. SHA-256 {}... {scanned}.", &sha[..12]))
 }
 
+fn target_dir(runtime_dir: &str, target: &str) -> PathBuf {
+    let rt = Path::new(runtime_dir);
+    match target {
+        "plugins" => rt.join("plugins"),
+        "scripthook/shvi/plugins" => rt.join("scripthook").join("shvi").join("plugins"),
+        "root" => rt.to_path_buf(),
+        _ => mods_dir(runtime_dir),
+    }
+}
+
+fn remove_empty_parents(path: &Path, stop: &Path) {
+    let mut cur = path.parent();
+    while let Some(dir) = cur {
+        if dir == stop || !dir.starts_with(stop) {
+            break;
+        }
+        if std::fs::read_dir(dir).is_ok_and(|mut it| it.next().is_none()) {
+            let _ = std::fs::remove_dir(dir);
+            cur = dir.parent();
+        } else {
+            break;
+        }
+    }
+}
+
 pub fn uninstall(runtime_dir: &str, file: &str) -> Result<String, String> {
     if !is_mod_file(file) {
         return Err(format!("{file} is not a mod file name."));
     }
-    let dir = mods_dir(runtime_dir);
-    for p in [dir.join(file), dir.join(format!("{file}.disabled"))] {
-        if p.exists() {
-            std::fs::remove_file(&p).map_err(|e| format!("Removing {} (close the game first): {e}", p.display()))?;
+    let rt = Path::new(runtime_dir);
+    let mut lib = load(runtime_dir);
+    let entry_target = lib
+        .mods
+        .iter()
+        .find(|e| e.file.eq_ignore_ascii_case(file))
+        .map(|e| e.target.clone())
+        .unwrap_or_default();
+
+    let search_dirs: Vec<PathBuf> = if entry_target.is_empty() || entry_target == "root" {
+        vec![
+            mods_dir(runtime_dir),
+            rt.join("plugins"),
+            rt.join("scripthook").join("shvi").join("plugins"),
+        ]
+    } else {
+        vec![target_dir(runtime_dir, &entry_target)]
+    };
+    for dir in search_dirs {
+        for p in [dir.join(file), dir.join(format!("{file}.disabled"))] {
+            if p.exists() {
+                std::fs::remove_file(&p)
+                    .map_err(|e| format!("Removing {} (close the game first): {e}", p.display()))?;
+            }
         }
     }
-    let mut lib = load(runtime_dir);
-    let rt = Path::new(runtime_dir);
     if let Some(e) = lib.mods.iter_mut().find(|e| e.file.eq_ignore_ascii_case(file)) {
         for rel in e.extra_files.drain(..) {
             let clean = rel.replace('/', "\\");
             if !clean.contains("..") && !Path::new(&clean).is_absolute() {
                 let p = rt.join(clean);
                 if p.is_file() {
-                    let _ = std::fs::remove_file(p);
+                    let _ = std::fs::remove_file(&p);
+                    remove_empty_parents(&p, rt);
                 }
             }
         }
@@ -213,15 +258,44 @@ pub fn normalize_zip_entries(raw: &[String]) -> Result<(Vec<(String, String)>, S
         .and_then(|(_, rel)| Path::new(rel).file_name().map(|n| n.to_string_lossy().into_owned()))
         .unwrap_or_default();
     let lower_all: Vec<String> = pairs.iter().map(|(_, r)| r.to_ascii_lowercase()).collect();
-    let target = if lower_all.iter().any(|r| r.contains("scripthook") || r.contains("shvi")) {
+    let has_runtime_roots = lower_all.iter().any(|r| r.starts_with("plugins/"))
+        && lower_all.iter().any(|r| r.starts_with("scripts/"));
+    let has_mods_root = lower_all.iter().any(|r| r.starts_with("mods/"));
+    let has_shvi = lower_all.iter().any(|r| r.contains("scripthook") || r.contains("shvi"));
+    let target = if has_runtime_roots || (has_mods_root && lower_all.iter().any(|r| r.starts_with("scripts/") || r.starts_with("plugins/"))) {
+        "root"
+    } else if has_shvi {
         "scripthook/shvi/plugins"
-    } else if has_asi && !lower_all.iter().any(|r| r.starts_with("mods/")) {
+    } else if has_asi && !has_mods_root {
         "plugins"
     } else {
         "mods"
     };
 
     Ok((pairs, primary, target.to_owned(), blocked))
+}
+
+fn destination_for(rt: &Path, target: &str, rel_stripped: &str, primary: &str) -> PathBuf {
+    if target == "root" {
+        return rt.join(rel_stripped.replace('/', "\\"));
+    }
+    let dest_base = match target {
+        "plugins" => rt.join("plugins"),
+        "scripthook/shvi/plugins" => rt.join("scripthook").join("shvi").join("plugins"),
+        _ => rt.join("mods"),
+    };
+    let file_name = Path::new(rel_stripped).file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if rel_stripped.eq_ignore_ascii_case(primary) || (is_mod_file(file_name) && !rel_stripped.contains('/')) {
+        dest_base.join(file_name)
+    } else if target == "plugins" && rel_stripped.to_ascii_lowercase().starts_with("scripts/") {
+        rt.join(rel_stripped.replace('/', "\\"))
+    } else {
+        let trimmed = rel_stripped
+            .strip_prefix("mods/")
+            .or_else(|| rel_stripped.strip_prefix("plugins/"))
+            .unwrap_or(rel_stripped);
+        dest_base.join(trimmed.replace('/', "\\"))
+    }
 }
 
 fn list_zip_entries_blocking(zip_path: &Path) -> Result<Vec<String>, String> {
@@ -255,8 +329,12 @@ pub fn inspect_zip(zip_path: &Path) -> Result<ZipModPreview, String> {
     let (pairs, primary, target, blocked) = normalize_zip_entries(&raw)?;
     let rel_files: Vec<String> = pairs.into_iter().map(|(_, r)| r).collect();
     let mut warnings = Vec::new();
+    let has_luau = rel_files.iter().any(|f| f.to_ascii_lowercase().ends_with(".luau"));
+    if target == "root" && has_luau {
+        warnings.push("Multi-folder VISE mod detected (plugins/ + scripts/): files will extract directly into the runtime root. Install VISE above if not installed.".to_owned());
+    }
     if rel_files.len() > 24 {
-        warnings.push(format!("{} files in archive; companion files will also be tracked for uninstall.", rel_files.len()));
+        warnings.push(format!("{} files in archive; companion files are tracked in library.json for clean uninstall.", rel_files.len()));
     }
     Ok(ZipModPreview {
         zip_path: zip_path.to_path_buf(),
@@ -275,100 +353,103 @@ pub fn install_zip(
     category: &str,
     target_override: Option<&str>,
 ) -> Result<String, String> {
-    let raw = list_zip_entries_blocking(zip_path)?;
-    let (pairs, primary, auto_target, _) = normalize_zip_entries(&raw)?;
-    let target = target_override.unwrap_or(&auto_target);
-    let tmp = std::env::temp_dir().join(format!("MiamiViceZipMod_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).map_err(|e| format!("Staging zip: {e}"))?;
-
+    let mod_name = zip_path.file_name().and_then(|n| n.to_str()).unwrap_or("mod.zip").to_owned();
+    let mut job = crate::download::Job::start(mod_name.clone());
     let result = (|| {
-        let cmd_str = crate::unzip::powershell_command(zip_path, &tmp);
-        let mut cmd = Command::new("powershell");
-        cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &cmd_str]);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
-        }
-        let status = cmd.status().map_err(|e| format!("Extracting zip: {e}"))?;
-        if !status.success() {
-            return Err("Failed to extract .zip archive.".to_owned());
-        }
+        job.stage(crate::download::Stage::Extract, "Inspecting archive");
+        let raw = list_zip_entries_blocking(zip_path)?;
+        let (pairs, primary, auto_target, _) = normalize_zip_entries(&raw)?;
+        let target = target_override.unwrap_or(&auto_target);
+        let tmp = std::env::temp_dir().join(format!("MiamiViceZipMod_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).map_err(|e| format!("Staging zip: {e}"))?;
 
-        // Security scan all extracted binaries before moving into runtime dir.
-        let mut last_scan = "Windows Defender: skipped".to_owned();
-        for (orig_rel, _) in &pairs {
-            let staged = tmp.join(orig_rel.replace('/', "\\"));
-            let low = orig_rel.to_ascii_lowercase();
-            if (low.ends_with(".dll") || low.ends_with(".asi")) && staged.is_file() {
-                last_scan = defender_scan(&staged)?;
+        let inner = (|| {
+            job.stage(crate::download::Stage::Extract, format!("Extracting {} files", pairs.len()));
+            let cmd_str = crate::unzip::powershell_command(zip_path, &tmp);
+            let mut cmd = Command::new("powershell");
+            cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &cmd_str]);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000);
             }
-        }
+            let status = cmd.status().map_err(|e| format!("Extracting zip: {e}"))?;
+            if !status.success() {
+                return Err("Failed to extract .zip archive.".to_owned());
+            }
 
-        let rt = Path::new(runtime_dir);
-        let dest_base = match target {
-            "plugins" => rt.join("plugins"),
-            "scripthook/shvi/plugins" => rt.join("scripthook").join("shvi").join("plugins"),
-            _ => mods_dir(runtime_dir),
-        };
-        std::fs::create_dir_all(&dest_base).map_err(|e| format!("Creating {}: {e}", dest_base.display()))?;
-
-        let mut recorded_extras = Vec::new();
-        let mut primary_sha = String::new();
-        for (orig_rel, rel_stripped) in &pairs {
-            let src_file = tmp.join(orig_rel.replace('/', "\\"));
-            if !src_file.is_file() {
-                continue;
-            }
-            let dest_file = if rel_stripped.eq_ignore_ascii_case(&primary) || is_mod_file(Path::new(rel_stripped).file_name().and_then(|n| n.to_str()).unwrap_or("")) && !rel_stripped.contains('/') {
-                dest_base.join(Path::new(rel_stripped).file_name().unwrap_or_default())
-            } else {
-                let trimmed = rel_stripped
-                    .strip_prefix("mods/")
-                    .or_else(|| rel_stripped.strip_prefix("plugins/"))
-                    .unwrap_or(rel_stripped);
-                dest_base.join(trimmed.replace('/', "\\"))
-            };
-            if let Some(p) = dest_file.parent() {
-                let _ = std::fs::create_dir_all(p);
-            }
-            std::fs::copy(&src_file, &dest_file).map_err(|e| format!("Installing {}: {e}", dest_file.display()))?;
-            if dest_file.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&primary)) {
-                primary_sha = sha256_file(&dest_file).unwrap_or_default();
-            } else if let Ok(rel_rt) = dest_file.strip_prefix(rt) {
-                recorded_extras.push(rel_rt.to_string_lossy().replace('\\', "/"));
-            }
-        }
-
-        if target == "mods" && is_mod_file(&primary) {
-            let category = if CATEGORIES[1..].contains(&category) { category } else { "Miscellaneous" };
-            let mut lib = load(runtime_dir);
-            let pos = lib.mods.iter().position(|e| e.file.eq_ignore_ascii_case(&primary));
-            let entry = match pos {
-                Some(i) => &mut lib.mods[i],
-                None => {
-                    lib.mods.push(LibraryEntry { file: primary.clone(), category: category.into(), ..Default::default() });
-                    lib.mods.last_mut().expect("just pushed")
+            job.stage(crate::download::Stage::Verify, "Windows Defender");
+            let mut last_scan = "Windows Defender: skipped".to_owned();
+            for (orig_rel, _) in &pairs {
+                let staged = tmp.join(orig_rel.replace('/', "\\"));
+                let low = orig_rel.to_ascii_lowercase();
+                if (low.ends_with(".dll") || low.ends_with(".asi")) && staged.is_file() {
+                    last_scan = defender_scan(&staged)?;
                 }
-            };
-            entry.sha256 = primary_sha;
-            entry.scan = last_scan.clone();
-            entry.installed = true;
-            entry.extra_files = recorded_extras.clone();
-            save(runtime_dir, &lib)?;
-        }
+            }
 
-        Ok(format!(
-            "{} installed from .zip into {target} ({} file{}, {last_scan}).",
-            primary,
-            pairs.len(),
-            if pairs.len() == 1 { "" } else { "s" }
-        ))
+            job.stage(crate::download::Stage::Extract, format!("Installing {} files", pairs.len()));
+            let rt = Path::new(runtime_dir);
+            let mut recorded_extras = Vec::new();
+            let mut primary_sha = String::new();
+            let mut primary_folder = target.to_owned();
+            for (orig_rel, rel_stripped) in &pairs {
+                let src_file = tmp.join(orig_rel.replace('/', "\\"));
+                if !src_file.is_file() {
+                    continue;
+                }
+                let dest_file = destination_for(rt, target, rel_stripped, &primary);
+                if let Some(p) = dest_file.parent() {
+                    std::fs::create_dir_all(p).map_err(|e| format!("Creating {}: {e}", p.display()))?;
+                }
+                std::fs::copy(&src_file, &dest_file).map_err(|e| format!("Installing {}: {e}", dest_file.display()))?;
+                let is_primary = dest_file
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&primary));
+                if is_primary {
+                    primary_sha = sha256_file(&dest_file).unwrap_or_default();
+                    if let Ok(rel_dir) = dest_file.parent().unwrap_or(rt).strip_prefix(rt) {
+                        let norm = rel_dir.to_string_lossy().replace('\\', "/");
+                        if !norm.is_empty() {
+                            primary_folder = norm;
+                        }
+                    }
+                } else if let Ok(rel_rt) = dest_file.strip_prefix(rt) {
+                    recorded_extras.push(rel_rt.to_string_lossy().replace('\\', "/"));
+                }
+            }
+
+            if is_mod_file(&primary) {
+                let category = if CATEGORIES[1..].contains(&category) { category } else { "Miscellaneous" };
+                let mut lib = load(runtime_dir);
+                let pos = lib.mods.iter().position(|e| e.file.eq_ignore_ascii_case(&primary));
+                let entry = match pos {
+                    Some(i) => &mut lib.mods[i],
+                    None => {
+                        lib.mods.push(LibraryEntry { file: primary.clone(), category: category.into(), ..Default::default() });
+                        lib.mods.last_mut().expect("just pushed")
+                    }
+                };
+                entry.target = primary_folder.clone();
+                entry.sha256 = primary_sha;
+                entry.scan = last_scan.clone();
+                entry.installed = true;
+                entry.extra_files = recorded_extras;
+                save(runtime_dir, &lib)?;
+            }
+
+            Ok(format!(
+                "{} installed from .zip into {primary_folder}\\ ({} file{}, {last_scan}).",
+                primary,
+                pairs.len(),
+                if pairs.len() == 1 { "" } else { "s" }
+            ))
+        })();
+        let _ = std::fs::remove_dir_all(&tmp);
+        inner
     })();
-
-    let _ = std::fs::remove_dir_all(&tmp);
-    result
+    job.finish(result)
 }
 
 /// `owner/repo` from `owner/repo` or a github.com address; nothing else.
@@ -462,6 +543,37 @@ mod tests {
         assert!(install_with(&rt, &src, "Tools", &threat).is_err());
         assert!(!Path::new(&rt).join("mods/Speedo.asi").exists());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn zip_normalization_handles_multi_root_vi_emotes_layout() {
+        let entries = vec![
+            "plugins/vi-emotes-pose.asi".to_owned(),
+            "plugins/vi-emotes-pose.ini".to_owned(),
+            "scripts/lib/vi_emotes_list.luau".to_owned(),
+            "scripts/vi_emotes.luau".to_owned(),
+            "scripts/vi_emotes/poses/6foot7foot.vian".to_owned(),
+        ];
+        let (pairs, primary, target, _) = normalize_zip_entries(&entries).unwrap();
+        assert_eq!(primary, "vi-emotes-pose.asi");
+        assert_eq!(target, "root");
+        let rt = Path::new(r"F:\MiamiVice");
+        assert_eq!(
+            destination_for(rt, &target, &pairs[0].1, &primary),
+            rt.join(r"plugins\vi-emotes-pose.asi")
+        );
+        assert_eq!(
+            destination_for(rt, &target, &pairs[2].1, &primary),
+            rt.join(r"scripts\lib\vi_emotes_list.luau")
+        );
+        assert_eq!(
+            destination_for(rt, &target, &pairs[3].1, &primary),
+            rt.join(r"scripts\vi_emotes.luau")
+        );
+        assert_eq!(
+            destination_for(rt, &target, &pairs[4].1, &primary),
+            rt.join(r"scripts\vi_emotes\poses\6foot7foot.vian")
+        );
     }
 
     #[test]

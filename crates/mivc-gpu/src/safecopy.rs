@@ -34,13 +34,117 @@ std::arch::global_asm!(
 );
 
 #[cfg(target_arch = "x86_64")]
+std::arch::global_asm!(
+    ".section .text,\"xr\"",
+    ".p2align 4",
+    ".globl mivc_read_in_place_avx2",
+    ".def mivc_read_in_place_avx2; .scl 2; .type 32; .endef",
+    ".seh_proc mivc_read_in_place_avx2",
+    "mivc_read_in_place_avx2:",
+    ".seh_endprologue",
+    ".globl mivc_read_in_place_avx2_at",
+    "mivc_read_in_place_avx2_at:",
+    "cmp r8, 256",
+    "jb 3f",
+    "2:",
+    "cmp r8, 512",
+    "jb 8f",
+    "prefetcht0 [rdx + 256]",
+    "prefetcht0 [rdx + 384]",
+    "8:",
+    "vmovdqu ymm0, [rdx]",
+    "vmovdqu ymm1, [rdx + 32]",
+    "vmovdqu ymm2, [rdx + 64]",
+    "vmovdqu ymm3, [rdx + 96]",
+    "vmovdqu [rcx], ymm0",
+    "vmovdqu [rcx + 32], ymm1",
+    "vmovdqu [rcx + 64], ymm2",
+    "vmovdqu [rcx + 96], ymm3",
+    "vmovdqu ymm0, [rdx + 128]",
+    "vmovdqu ymm1, [rdx + 160]",
+    "vmovdqu ymm2, [rdx + 192]",
+    "vmovdqu ymm3, [rdx + 224]",
+    "vmovdqu [rcx + 128], ymm0",
+    "vmovdqu [rcx + 160], ymm1",
+    "vmovdqu [rcx + 192], ymm2",
+    "vmovdqu [rcx + 224], ymm3",
+    "add rdx, 256",
+    "add rcx, 256",
+    "sub r8, 256",
+    "cmp r8, 256",
+    "jae 2b",
+    "test r8, r8",
+    "jz 6f",
+    "3:",
+    "test r8b, 128",
+    "jz 4f",
+    "vmovdqu ymm0, [rdx]",
+    "vmovdqu ymm1, [rdx + 32]",
+    "vmovdqu ymm2, [rdx + 64]",
+    "vmovdqu ymm3, [rdx + 96]",
+    "vmovdqu [rcx], ymm0",
+    "vmovdqu [rcx + 32], ymm1",
+    "vmovdqu [rcx + 64], ymm2",
+    "vmovdqu [rcx + 96], ymm3",
+    "add rdx, 128",
+    "add rcx, 128",
+    "4:",
+    "test r8b, 64",
+    "jz 5f",
+    "vmovdqu ymm0, [rdx]",
+    "vmovdqu ymm1, [rdx + 32]",
+    "vmovdqu [rcx], ymm0",
+    "vmovdqu [rcx + 32], ymm1",
+    "add rdx, 64",
+    "add rcx, 64",
+    "5:",
+    "test r8b, 32",
+    "jz 7f",
+    "vmovdqu ymm0, [rdx]",
+    "vmovdqu [rcx], ymm0",
+    "add rdx, 32",
+    "add rcx, 32",
+    "7:",
+    "and r8, 31",
+    "jz 6f",
+    "vmovdqu ymm0, [rdx + r8 - 32]",
+    "vmovdqu [rcx + r8 - 32], ymm0",
+    "6:",
+    "vzeroupper",
+    ".globl mivc_read_in_place_avx2_end",
+    "mivc_read_in_place_avx2_end:",
+    "xor eax, eax",
+    "ret",
+    ".globl mivc_read_in_place_avx2_fault",
+    "mivc_read_in_place_avx2_fault:",
+    "vzeroupper",
+    "mov eax, 1",
+    "ret",
+    ".seh_endproc",
+);
+
+#[cfg(target_arch = "x86_64")]
 unsafe extern "C" {
-    /// Copies `len` bytes from `src` to `dst`; 0 if done, 1 if a page
-    /// faulted (part of `dst` may be written).
+    /// Copies `len` bytes from `src` to `dst`; 0 if done, 1 if a page faulted.
     fn mivc_read_in_place(dst: *mut u8, src: *const u8, len: usize) -> u32;
-    /// The copy instruction, and where a fault in it goes on.
+    fn mivc_read_in_place_avx2(dst: *mut u8, src: *const u8, len: usize) -> u32;
     static mivc_read_in_place_at: u8;
     static mivc_read_in_place_fault: u8;
+    static mivc_read_in_place_avx2_at: u8;
+    static mivc_read_in_place_avx2_end: u8;
+    static mivc_read_in_place_avx2_fault: u8;
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+unsafe fn read_fast(dst: *mut u8, src: *const u8, len: usize) -> u32 {
+    static HAS_AVX2: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let avx2 = *HAS_AVX2.get_or_init(|| std::arch::is_x86_feature_detected!("avx2"));
+    if avx2 && len >= 64 {
+        unsafe { mivc_read_in_place_avx2(dst, src, len) }
+    } else {
+        unsafe { mivc_read_in_place(dst, src, len) }
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -59,13 +163,18 @@ fn install() {
                 return EXCEPTION_CONTINUE_SEARCH;
             }
             let context = &mut *(*info).ContextRecord;
-            if context.Rip as usize != std::ptr::addr_of!(mivc_read_in_place_at) as usize {
-                return EXCEPTION_CONTINUE_SEARCH;
+            let rip = context.Rip as usize;
+            if rip == std::ptr::addr_of!(mivc_read_in_place_at) as usize {
+                context.Rip = std::ptr::addr_of!(mivc_read_in_place_fault) as u64;
+                return EXCEPTION_CONTINUE_EXECUTION;
             }
-            // Not expected (the source is known readable, the destination
-            // is ours): the kernel reads the range, as it would have.
-            context.Rip = std::ptr::addr_of!(mivc_read_in_place_fault) as u64;
-            EXCEPTION_CONTINUE_EXECUTION
+            let avx2_start = std::ptr::addr_of!(mivc_read_in_place_avx2_at) as usize;
+            let avx2_end = std::ptr::addr_of!(mivc_read_in_place_avx2_end) as usize;
+            if rip >= avx2_start && rip < avx2_end {
+                context.Rip = std::ptr::addr_of!(mivc_read_in_place_avx2_fault) as u64;
+                return EXCEPTION_CONTINUE_EXECUTION;
+            }
+            EXCEPTION_CONTINUE_SEARCH
         }
     }
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -226,7 +335,7 @@ pub(crate) fn copy_known(src: *const u8, dst: *mut u8, len: usize) -> bool {
         install();
         // SAFETY: `dst` is the caller's mapped writable memory of `len`
         // bytes; a fault reading the source goes to the failure return.
-        unsafe { mivc_read_in_place(dst, src, len) == 0 }
+        unsafe { read_fast(dst, src, len) == 0 }
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
@@ -249,7 +358,7 @@ pub(crate) fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
             // bytes; the source is committed readable memory of the
             // title's for the run (a fault goes to the failure return).
             let done = crate::vmcalls::timed(
-                || unsafe { mivc_read_in_place(dst, src, len) } == 0,
+                || unsafe { read_fast(dst, src, len) } == 0,
                 |_| crate::vmcalls::Vm::ReadInPlace,
             );
             step_read(if done { how::HEAPS } else { how::FAULTED });
@@ -279,7 +388,7 @@ pub(crate) fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
         };
         // SAFETY: `dst` is the caller's mapped writable memory of `len`
         let done = crate::vmcalls::timed(
-            || unsafe { mivc_read_in_place(dst, src, len) } == 0,
+            || unsafe { read_fast(dst, src, len) } == 0,
             |_| crate::vmcalls::Vm::ReadInPlace,
         );
         step_read(if done { taken } else { how::FAULTED });

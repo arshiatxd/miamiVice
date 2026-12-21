@@ -257,13 +257,13 @@ impl MiamiViceApp {
                     if let Ok(mut st) = updater.lock() {
                         st.dismissed = false;
                         st.status = crate::updater::UpdateStatus::Available(crate::updater::UpdateRelease {
-                            version: "1.1.9".into(),
+                            version: "1.2.0".into(),
                             html_url: "https://github.com/arshiatxd/miamiVice/releases/latest".into(),
-                            download_url: Some("https://github.com/arshiatxd/miamiVice/releases/download/v1.1.9/MiamiVice-Setup-v1.1.9.exe".into()),
-                            asset_name: Some("MiamiVice-Setup-v1.1.9.exe".into()),
+                            download_url: Some("https://github.com/arshiatxd/miamiVice/releases/download/v1.2.0/MiamiVice-Setup-v1.2.0.exe".into()),
+                            asset_name: Some("MiamiVice-Setup-v1.2.0.exe".into()),
                             asset_size: 29_900_000,
                             sha256: None,
-                            notes: "What's New in v1.1.9\n\n- Fixed v1.1.8 gameplay regressions (settings.ini stale key reset, DLSS NR folder isolation, <=16 GB pipeline RAM protection, 2x FG anti-ghosting pacing)\n- Wired Depth of Field toggle (CS_SkipComposite stand-in) and DualSense USB haptics toggle into runtime\n- Overhauled Auto-Optimize across Graphics & Performance for all hardware tiers\n- Removed per-row inline undo buttons, excluded sidebar/theme UI chrome from Save All dirty state, unified tray/minimize control, and added WIP notice to Language".into(),
+                            notes: "What's New in v1.2.0\n\n- Wired DLSS Ray Reconstruction, DLSS 5 Neural Rendering (signed NGX + openNR), and NVIDIA Reflex 2 Frame Warp end-to-end\n- Added customizable Keep Drawn Pipelines & Pipeline RAM Floor controls in Performance\n- Added multi-select batch Install / Delete for SDKs and realtime download progress updates\n- Overhauled VRAM/CPU/GPU usage estimators for RR, NR, Frame Warp, and pipeline RAM policies".into(),
                         });
                     }
                 }
@@ -309,7 +309,7 @@ impl MiamiViceApp {
                     cfg.dark_mode = true;
                     tab = Tab::Graphics;
                     gfx_subtab = 2;
-                    gfx_focus_key = "ambient_light".into();
+                    gfx_focus_key = "shader_replace".into();
                 }
                 "graphics_lighting" => {
                     cfg.dark_mode = true;
@@ -724,7 +724,7 @@ impl MiamiViceApp {
                 self.saved_cfg = self.cfg.clone();
                 self.saved_snapshot = dirty_snapshot(&self.cfg);
                 self.dirty = false;
-                self.set_toast("Saved & applied all settings.");
+                self.set_toast(crate::i18n::translate_ui("Saved & applied all settings."));
             }
             Err(e) => self.set_toast(format!("Save error: {e}")),
         }
@@ -746,7 +746,7 @@ impl MiamiViceApp {
         self.hw.refresh_drive(&self.cfg.game_exe);
         self.saved_snapshot = dirty_snapshot(&self.saved_cfg);
         self.dirty = false;
-        self.set_toast("Reverted unsaved changes.");
+        self.set_toast(crate::i18n::translate_ui("Reverted unsaved changes."));
     }
 
     /// Polls shader/PSO cache folders asynchronously every 1.5s for live counter updates.
@@ -1387,11 +1387,14 @@ impl eframe::App for MiamiViceApp {
             }
             self.last_pad_poll = Instant::now();
         }
-        if let Some(until) = self.toast_until
-            && Instant::now() > until
-        {
-            self.status_toast.clear();
-            self.toast_until = None;
+        if let Some(until) = self.toast_until {
+            let now = Instant::now();
+            if now >= until {
+                self.status_toast.clear();
+                self.toast_until = None;
+            } else {
+                ctx.request_repaint_after(until.saturating_duration_since(now));
+            }
         }
 
         if crate::tray::take_exit_requested() {
@@ -1454,6 +1457,7 @@ impl eframe::App for MiamiViceApp {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
 
+        crate::i18n::set_language(&self.cfg.launcher_language);
         let rtl = is_rtl(&self.cfg.launcher_language);
         let show_ps = self.show_ps_controls();
         handle_borderless_resize(ctx);
@@ -1530,8 +1534,15 @@ impl eframe::App for MiamiViceApp {
                             ui.label(RichText::new(header_title).size(22.0).strong().color(pal.text));
                         }
                         let sub = self.tab.subtitle();
-                        if !sub.is_empty() && !rtl {
-                            ui.label(RichText::new(sub).size(12.5).color(pal.text_muted));
+                        if !sub.is_empty() {
+                            let tr_sub = crate::i18n::translate_ui(sub);
+                            if rtl {
+                                ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+                                    ui.label(RichText::new(tr_sub).size(12.5).color(pal.text_muted));
+                                });
+                            } else {
+                                ui.label(RichText::new(tr_sub).size(12.5).color(pal.text_muted));
+                            }
                         }
                         ui.add_space(12.0);
                         let mut scroll = ScrollArea::vertical().id_salt("main_scroll");
@@ -1709,6 +1720,7 @@ impl eframe::App for MiamiViceApp {
 
         self.draw_mini_progress_overlay(ctx, &pal, rtl);
         crate::download::draw_cards(ctx, &pal, rtl);
+        crate::sdks::tick_auto_update(&self.cfg, &self.worker, &self.sdk_updates);
 
         if self.tab != Tab::Home && !self.status_toast.is_empty() {
             let sr = ctx.screen_rect();
@@ -1725,7 +1737,13 @@ impl eframe::App for MiamiViceApp {
                         .inner_margin(Margin::symmetric(14, 8))
                         .show(ui, |ui| {
                             ui.set_max_width((sr.width() - 80.0).max(200.0));
-                            ui.label(RichText::new(&self.status_toast).size(12.5).color(if pal.dark { pal.peach } else { pal.text }));
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&self.status_toast).size(12.5).color(if pal.dark { pal.peach } else { pal.text }));
+                                if ui.small_button("X").on_hover_text(tr(&self.cfg.launcher_language, "download.dismiss")).clicked() {
+                                    self.status_toast.clear();
+                                    self.toast_until = None;
+                                }
+                            });
                         });
                 });
         }

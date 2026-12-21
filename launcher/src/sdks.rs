@@ -4,9 +4,11 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::config::LauncherConfig;
+use crate::download::{Job, Stage};
 use crate::modmanifest::sha256_file;
 use crate::runner::{ActiveTask, WorkerState};
 
@@ -52,7 +54,6 @@ pub struct SdkSpec {
 
 #[derive(Clone, Debug)]
 pub struct SdkInspection {
-    pub id: &'static str,
     pub status: SdkStatus,
     pub missing: Vec<String>,
     pub mismatched: Vec<String>,
@@ -443,7 +444,6 @@ fn inspect_all_fast(runtime_dir: &str) -> BTreeMap<&'static str, SdkInspection> 
                 _ => spec.files.iter().all(|f| folder.join(f.target_name).is_file()),
             };
             let insp = SdkInspection {
-                id: spec.id,
                 status: if exists { SdkStatus::Verified } else { SdkStatus::NotInstalled },
                 missing: if exists { Vec::new() } else { spec.files.iter().map(|f| f.target_name.to_owned()).collect() },
                 mismatched: Vec::new(),
@@ -510,7 +510,6 @@ pub fn inspect_one(spec: &SdkSpec, runtime_dir: &str) -> SdkInspection {
             }
         }
         return SdkInspection {
-            id: spec.id,
             status: if missing.is_empty() { SdkStatus::Verified } else { SdkStatus::NotInstalled },
             missing,
             mismatched: Vec::new(),
@@ -531,7 +530,6 @@ pub fn inspect_one(spec: &SdkSpec, runtime_dir: &str) -> SdkInspection {
             }
         }
         return SdkInspection {
-            id: spec.id,
             status: if missing.is_empty() { SdkStatus::Verified } else { SdkStatus::NotInstalled },
             missing,
             mismatched: Vec::new(),
@@ -585,7 +583,6 @@ pub fn inspect_one(spec: &SdkSpec, runtime_dir: &str) -> SdkInspection {
     };
 
     SdkInspection {
-        id: spec.id,
         status,
         missing,
         mismatched,
@@ -616,98 +613,104 @@ pub fn remove_sdk(id: &str, runtime_dir: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn download_file(url: &str, dest: &Path, label: &str) -> Result<(), String> {
-    let ok = quiet(
-        Command::new("curl.exe")
-            .args(["-sSL", "--proto", "=https", "--proto-redir", "=https", "--fail", "--max-time", "1800", "-o"])
-            .arg(dest)
-            .arg(url),
-    )
-    .status()
-    .map_err(|e| format!("Downloading {label} did not start: {e}"))?
-    .success();
-    if !ok || !dest.is_file() {
-        return Err(format!("Downloading {label} failed: check your connection or GitHub."));
-    }
-    Ok(())
-}
-
-fn install_blocking(spec: &SdkSpec, runtime_dir: &str) -> Result<String, String> {
-    let dest = sdk_folder(spec, runtime_dir);
-    std::fs::create_dir_all(&dest).map_err(|e| format!("Creating {}: {e}", dest.display()))?;
-
+/// Fetches, checks and stages `spec` in a temp folder, then swaps it in; a failure keeps the old files.
+fn install_blocking(spec: &SdkSpec, runtime_dir: &str, job: &mut Job) -> Result<String, String> {
     let tmp = std::env::temp_dir().join(format!("MiamiViceSdk_{}", spec.id));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).map_err(|e| format!("Creating {}: {e}", tmp.display()))?;
-
-    let result = (|| {
-        if let (Some(url), Some(expected_zip_sha)) = (spec.archive_url, spec.archive_sha256) {
-            let zip_path = tmp.join("sdk.zip");
-            download_file(url, &zip_path, spec.name)?;
-            let got_zip = sha256_file(&zip_path).map_err(|e| format!("Reading archive: {e}"))?;
-            if !got_zip.eq_ignore_ascii_case(expected_zip_sha) {
-                return Err(format!(
-                    "{} archive SHA-256 mismatch (got {got_zip}, expected {expected_zip_sha}); aborted.",
-                    spec.name
-                ));
-            }
-            let q = |p: &Path| p.display().to_string().replace('\'', "''");
-            let pairs = spec
-                .files
-                .iter()
-                .map(|f| format!("'{}|{}'", f.archive_entry, f.target_name))
-                .collect::<Vec<_>>()
-                .join(",");
-            let ps = format!(
-                "Add-Type -AssemblyName System.IO.Compression.FileSystem; \
-                 $z = [IO.Compression.ZipFile]::OpenRead('{}'); \
-                 try {{ foreach ($p in @({pairs})) {{ \
-                 $n, $f = $p -split '\\|', 2; \
-                 $e = $z.GetEntry($n); if (-not $e) {{ exit 5 }}; \
-                 $out = Join-Path '{}' $f; \
-                 [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($out)); \
-                 [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $out, $true) }} }} \
-                 finally {{ $z.Dispose() }}; exit 0",
-                q(&zip_path),
-                q(&dest)
-            );
-            let status = quiet(Command::new("powershell").args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps]))
-                .status()
-                .map_err(|e| format!("Extracting {}: {e}", spec.name))?;
-            if status.code() == Some(5) {
-                return Err(format!("{} archive did not contain expected files.", spec.name));
-            }
-            if !status.success() {
-                return Err(format!("Extracting {} failed (close the game first).", spec.name));
-            }
-            for f in spec.files {
-                let path = dest.join(f.target_name);
-                let got = sha256_file(&path).map_err(|e| format!("Reading {}: {e}", f.target_name))?;
-                if !got.eq_ignore_ascii_case(f.sha256) {
-                    return Err(format!(
-                        "{} ({}) SHA-256 mismatch after extract.",
-                        spec.name, f.target_name
-                    ));
-                }
-            }
-        } else {
-            for f in spec.files {
-                let url = f.url.ok_or_else(|| format!("Missing download URL for {}", f.target_name))?;
-                let staged = tmp.join(f.target_name);
-                download_file(url, &staged, f.target_name)?;
-                let got = sha256_file(&staged).map_err(|e| format!("Reading {}: {e}", f.target_name))?;
-                if !got.eq_ignore_ascii_case(f.sha256) {
-                    return Err(format!("{} SHA-256 mismatch (got {got}); nothing installed.", f.target_name));
-                }
-                let final_path = dest.join(f.target_name);
-                std::fs::copy(&staged, &final_path).map_err(|e| format!("Installing {}: {e}", final_path.display()))?;
-            }
-        }
-        Ok(format!("{} {} installed & verified.", spec.name, spec.version))
-    })();
-
+    let result = stage_and_swap(spec, &sdk_folder(spec, runtime_dir), &tmp, job);
     let _ = std::fs::remove_dir_all(&tmp);
     result
+}
+
+fn stage_and_swap(spec: &SdkSpec, dest: &Path, tmp: &Path, job: &mut Job) -> Result<String, String> {
+    let stage = tmp.join("stage");
+    std::fs::create_dir_all(&stage).map_err(|e| format!("Creating {}: {e}", stage.display()))?;
+    if let (Some(url), Some(zip_sha)) = (spec.archive_url, spec.archive_sha256) {
+        let zip = tmp.join("sdk.zip");
+        job.fetch(url, &zip, 0)?;
+        job.verify(&zip, zip_sha)?;
+        job.check()?;
+        job.stage(Stage::Extract, format!("{} files", spec.files.len()));
+        extract(spec, &zip, &stage)?;
+    } else {
+        for f in spec.files {
+            let url = f.url.ok_or_else(|| format!("Missing download URL for {}", f.target_name))?;
+            let staged = stage.join(f.target_name);
+            if let Some(dir) = staged.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| format!("Creating {}: {e}", dir.display()))?;
+            }
+            job.fetch(url, &staged, 0)?;
+        }
+        job.stage(Stage::Verify, "SHA-256");
+    }
+    for f in spec.files {
+        let staged = stage.join(f.target_name);
+        let got = sha256_file(&staged).map_err(|e| format!("Reading {}: {e}", f.target_name))?;
+        if !got.eq_ignore_ascii_case(f.sha256) {
+            return Err(format!("{} ({}) SHA-256 mismatch (got {got}); nothing was changed.", spec.name, f.target_name));
+        }
+    }
+    job.check()?;
+    job.stage(Stage::Install, format!("{} files", spec.files.len()));
+    let names: Vec<&str> = spec.files.iter().map(|f| f.target_name).collect();
+    swap_in(&stage, dest, &names)?;
+    Ok(format!("{} {} installed & verified.", spec.name, spec.version))
+}
+
+fn extract(spec: &SdkSpec, zip: &Path, stage: &Path) -> Result<(), String> {
+    let q = |p: &Path| p.display().to_string().replace('\'', "''");
+    let pairs = spec
+        .files
+        .iter()
+        .map(|f| format!("'{}|{}'", f.archive_entry, f.target_name))
+        .collect::<Vec<_>>()
+        .join(",");
+    let ps = format!(
+        "Add-Type -AssemblyName System.IO.Compression.FileSystem; \
+         $z = [IO.Compression.ZipFile]::OpenRead('{}'); \
+         try {{ foreach ($p in @({pairs})) {{ \
+         $n, $f = $p -split '\\|', 2; \
+         $e = $z.GetEntry($n); if (-not $e) {{ exit 5 }}; \
+         $out = Join-Path '{}' $f; \
+         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($out)); \
+         [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $out, $true) }} }} \
+         finally {{ $z.Dispose() }}; exit 0",
+        q(zip),
+        q(stage)
+    );
+    let status = quiet(Command::new("powershell").args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps]))
+        .status()
+        .map_err(|e| format!("Extracting {}: {e}", spec.name))?;
+    match status.code() {
+        Some(0) => Ok(()),
+        Some(5) => Err(format!("{} archive did not contain expected files; nothing was changed.", spec.name)),
+        _ => Err(format!("Extracting {} failed; nothing was changed.", spec.name)),
+    }
+}
+
+/// Copies every staged file beside its target, then renames them over; a failed copy changes nothing.
+fn swap_in(stage: &Path, dest: &Path, names: &[&str]) -> Result<(), String> {
+    let new = |n: &str| dest.join(format!("{n}.mivc-new"));
+    let drop_new = || names.iter().for_each(|n| drop(std::fs::remove_file(new(n))));
+    for n in names {
+        let to = new(n);
+        let copied = to
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|_| std::fs::copy(stage.join(n), &to));
+        if let Err(e) = copied {
+            drop_new();
+            return Err(format!("Staging {n}: {e}; nothing was changed."));
+        }
+    }
+    for n in names {
+        if let Err(e) = std::fs::rename(new(n), dest.join(n)) {
+            drop_new();
+            return Err(format!("Replacing {n} failed (close the game first): {e}"));
+        }
+    }
+    Ok(())
 }
 
 /// Downloads, verifies SHA-256 checksums, and installs a single catalog SDK.
@@ -723,86 +726,71 @@ pub fn spawn_install_sdk(id: &'static str, runtime_dir: String, worker: Arc<Mute
     let Some(spec) = find_spec(id) else {
         return;
     };
-    {
-        let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
-        if st.busy {
-            return;
-        }
-        st.busy = true;
-        st.active_task = ActiveTask::InstallingSdk;
-        st.progress = 0.08;
-        st.status = format!("Downloading {} {}...", spec.name, spec.version);
+    let label = format!("{} {}", spec.name, spec.version);
+    if !crate::download::claim_worker(&worker, &label) {
+        return;
     }
     std::thread::spawn(move || {
-        let msg = match install_blocking(spec, &runtime_dir) {
+        let mut job = crate::download::worker_job(&label, &worker);
+        let r = install_blocking(spec, &runtime_dir, &mut job);
+        let msg = match job.finish(r) {
             Ok(m) | Err(m) => m,
         };
         invalidate_inspection_cache();
-        let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
-        st.push_log(format!("[sdk] {msg}"));
-        st.toast_pending = Some(msg.clone());
-        st.status = msg;
-        st.busy = false;
-        st.paused = false;
-        st.active_task = ActiveTask::Idle;
-        st.progress = 1.0;
-        st.stats_dirty = true;
+        worker.lock().unwrap_or_else(|e| e.into_inner()).toast_pending = Some(msg.clone());
+        crate::download::release_worker(&worker, "sdk", &msg);
     });
 }
 
-/// Installs or refreshes all Core SDKs in sequence on a background thread.
+/// Installs or refreshes all Core SDKs in sequence, one job card each; a cancel stops the rest.
 pub fn spawn_install_core_sdks(runtime_dir: String, worker: Arc<Mutex<WorkerState>>) {
-    {
-        let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
-        if st.busy {
-            return;
-        }
-        st.busy = true;
-        st.active_task = ActiveTask::InstallingSdk;
-        st.progress = 0.05;
-        st.status = "Installing Core SDKs...".to_owned();
+    let ids: Vec<&'static str> = CATALOG
+        .iter()
+        .filter(|s| s.section == SdkSection::Core)
+        .map(|s| s.id)
+        .collect();
+    spawn_install_sdks(ids, runtime_dir, worker);
+}
+
+/// Installs or refreshes the selected SDKs in sequence, one job card each; a cancel stops the rest.
+pub fn spawn_install_sdks(ids: Vec<&'static str>, runtime_dir: String, worker: Arc<Mutex<WorkerState>>) {
+    if ids.is_empty() || !crate::download::claim_worker(&worker, "Selected SDKs") {
+        return;
     }
     std::thread::spawn(move || {
-        let cores: Vec<&'static SdkSpec> = CATALOG.iter().filter(|s| s.section == SdkSection::Core).collect();
-        let total = cores.len().max(1) as f32;
+        let specs: Vec<&'static SdkSpec> = CATALOG.iter().filter(|s| ids.contains(&s.id)).collect();
         let mut ok_count = 0usize;
         let mut errs = Vec::new();
-        for (idx, spec) in cores.iter().enumerate() {
-            let insp = inspect_one(spec, &runtime_dir);
-            if insp.status == SdkStatus::Verified {
+        for spec in &specs {
+            if inspect_one(spec, &runtime_dir).status == SdkStatus::Verified {
                 ok_count += 1;
                 continue;
             }
-            {
-                let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
-                st.progress = ((idx as f32) / total).clamp(0.05, 0.95);
-                st.status = format!("Downloading {} {}...", spec.name, spec.version);
-            }
-            match install_blocking(spec, &runtime_dir) {
+            let mut job = crate::download::worker_job(&format!("{} {}", spec.name, spec.version), &worker);
+            let r = install_blocking(spec, &runtime_dir, &mut job);
+            let stop = job.stopped();
+            match job.finish(r) {
                 Ok(m) => {
                     ok_count += 1;
                     worker.lock().unwrap_or_else(|e| e.into_inner()).push_log(format!("[sdk] {m}"));
                 }
                 Err(e) => {
-                    errs.push(e.clone());
                     worker.lock().unwrap_or_else(|e| e.into_inner()).push_log(format!("[sdk] {e}"));
+                    errs.push(e);
+                    if stop {
+                        break;
+                    }
                 }
             }
         }
         let summary = if errs.is_empty() {
             format!("All {ok_count} Core SDKs verified.")
         } else {
-            format!("{ok_count}/{} Core SDKs ready · {}", cores.len(), errs[0])
+            format!("{ok_count}/{} SDKs ready · {}", specs.len(), errs[0])
         };
         invalidate_inspection_cache();
-        let mut st = worker.lock().unwrap_or_else(|e| e.into_inner());
-        st.toast_pending = Some(summary.clone());
-        st.status = summary;
-        st.busy = false;
-        st.paused = false;
-        st.active_task = ActiveTask::Idle;
-        st.progress = 1.0;
-        st.stats_dirty = true;
+        worker.lock().unwrap_or_else(|e| e.into_inner()).toast_pending = Some(summary.clone());
+        crate::download::release_worker(&worker, "sdk", &summary);
     });
 }
 
@@ -815,7 +803,7 @@ fn fetch_latest_tag(repo: &str) -> Option<(String, String)> {
                 "--max-time",
                 "6",
                 "-H",
-                "User-Agent: MiamiViceLauncher/1.1.8",
+                concat!("User-Agent: MiamiViceLauncher/", env!("CARGO_PKG_VERSION")),
                 "-H",
                 "Accept: application/vnd.github+json",
             ])
@@ -840,62 +828,170 @@ fn normalize_tag(t: &str) -> &str {
     t.trim().trim_start_matches(['v', 'V'])
 }
 
-/// Checks installed SDK hashes against pinned versions and queries GitHub latest releases.
+const ONLINE_EVERY_SECS: u64 = 24 * 3600;
+static ONLINE_KICKED: AtomicBool = AtomicBool::new(false);
+static RECHECK: AtomicBool = AtomicBool::new(false);
+static AUTO_TRIED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn stamp_path(runtime_dir: &str) -> PathBuf {
+    Path::new(runtime_dir).join("miamivice_sdk_check.stamp")
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// The GitHub query is due once a day; a missing, unreadable or future stamp counts as due.
+fn online_due(stamp: Option<&str>, now: u64) -> bool {
+    match stamp.and_then(|s| s.trim().parse::<u64>().ok()) {
+        Some(t) if t <= now => now - t >= ONLINE_EVERY_SECS,
+        _ => true,
+    }
+}
+
+/// Re-checks installed SDK hashes against the pinned builds; no network.
 pub fn spawn_sdk_update_check(runtime_dir: String, state: Arc<Mutex<SdkUpdateState>>) {
+    let _ = spawn_check(runtime_dir, state, false);
+}
+
+/// The same plus GitHub's latest release tags (the Check SDK Updates button).
+pub fn spawn_sdk_online_check(runtime_dir: String, state: Arc<Mutex<SdkUpdateState>>) {
+    let _ = spawn_check(runtime_dir, state, true);
+}
+
+fn spawn_check(runtime_dir: String, state: Arc<Mutex<SdkUpdateState>>, online: bool) -> bool {
     {
         let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
         if st.checking {
-            return;
+            return false;
         }
         st.checking = true;
         st.error = None;
     }
     std::thread::spawn(move || {
-        let mut notices = Vec::new();
         let inspections = inspect_all(&runtime_dir);
-        let mut checked_repos: BTreeMap<&'static str, Option<(String, String)>> = BTreeMap::new();
-
-        for spec in &CATALOG {
-            let Some(insp) = inspections.get(spec.id) else { continue };
-            if insp.status == SdkStatus::NotInstalled {
-                continue;
-            }
-            if insp.status == SdkStatus::UpdateAvailable {
-                notices.push(SdkUpdateNotice {
-                    id: spec.id.to_owned(),
-                    name: spec.name.to_owned(),
-                    installed_ver: "Local mismatch".to_owned(),
-                    latest_ver: spec.version.to_owned(),
-                    can_auto_update: true,
-                    release_url: format!("https://github.com/{}/releases", spec.repo),
-                });
-                continue;
-            }
-            if spec.release_tag.is_empty() {
-                continue;
-            }
-            let latest = checked_repos
-                .entry(spec.repo)
-                .or_insert_with(|| fetch_latest_tag(spec.repo));
-            if let Some((tag, url)) = latest
-                && !normalize_tag(tag).eq_ignore_ascii_case(normalize_tag(spec.release_tag))
-            {
-                notices.push(SdkUpdateNotice {
-                    id: spec.id.to_owned(),
-                    name: spec.name.to_owned(),
-                    installed_ver: spec.version.to_owned(),
-                    latest_ver: tag.clone(),
-                    can_auto_update: false,
-                    release_url: url.clone(),
-                });
-            }
-        }
-
+        let local = local_notices(&inspections);
+        let remote = online.then(|| {
+            let r = remote_notices(&inspections);
+            let _ = std::fs::write(stamp_path(&runtime_dir), now_secs().to_string());
+            r
+        });
         let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-        st.notices = notices;
+        st.notices = merge_notices(local, remote, &st.notices);
         st.checked_once = true;
         st.checking = false;
     });
+    true
+}
+
+/// Installed files that differ from the pinned, hash-verified build; only these may auto-update.
+fn local_notices(inspections: &BTreeMap<&'static str, SdkInspection>) -> Vec<SdkUpdateNotice> {
+    CATALOG
+        .iter()
+        .filter(|s| inspections.get(s.id).is_some_and(|i| i.status == SdkStatus::UpdateAvailable))
+        .map(|spec| SdkUpdateNotice {
+            id: spec.id.to_owned(),
+            name: spec.name.to_owned(),
+            installed_ver: "Local mismatch".to_owned(),
+            latest_ver: spec.version.to_owned(),
+            can_auto_update: true,
+            release_url: format!("https://github.com/{}/releases", spec.repo),
+        })
+        .collect()
+}
+
+/// Newer GitHub tags than the pinned one; never auto-installed, since no verified hash exists.
+fn remote_notices(inspections: &BTreeMap<&'static str, SdkInspection>) -> Vec<SdkUpdateNotice> {
+    let mut checked: BTreeMap<&'static str, Option<(String, String)>> = BTreeMap::new();
+    let mut out = Vec::new();
+    for spec in &CATALOG {
+        let verified = inspections.get(spec.id).is_some_and(|i| i.status == SdkStatus::Verified);
+        if !verified || spec.release_tag.is_empty() {
+            continue;
+        }
+        let latest = checked.entry(spec.repo).or_insert_with(|| fetch_latest_tag(spec.repo));
+        if let Some((tag, url)) = latest
+            && !normalize_tag(tag).eq_ignore_ascii_case(normalize_tag(spec.release_tag))
+        {
+            out.push(SdkUpdateNotice {
+                id: spec.id.to_owned(),
+                name: spec.name.to_owned(),
+                installed_ver: spec.version.to_owned(),
+                latest_ver: tag.clone(),
+                can_auto_update: false,
+                release_url: url.clone(),
+            });
+        }
+    }
+    out
+}
+
+/// A local-only check keeps the last GitHub notices; a local mismatch replaces a remote one.
+fn merge_notices(
+    local: Vec<SdkUpdateNotice>,
+    remote: Option<Vec<SdkUpdateNotice>>,
+    previous: &[SdkUpdateNotice],
+) -> Vec<SdkUpdateNotice> {
+    let mut kept = remote.unwrap_or_else(|| previous.iter().filter(|n| !n.can_auto_update).cloned().collect());
+    kept.retain(|n| !local.iter().any(|l| l.id == n.id));
+    let mut out = local;
+    out.extend(kept);
+    out
+}
+
+fn may_auto_update(master: bool, busy: bool, task: ActiveTask) -> bool {
+    master && !busy && task != ActiveTask::GameRunning
+}
+
+/// The next opted-in, hash-pinned update not yet tried this session.
+fn pick_auto_update(notices: &[SdkUpdateNotice], opted: &[String], tried: &[String]) -> Option<&'static str> {
+    notices
+        .iter()
+        .filter(|n| n.can_auto_update && opted.contains(&n.id) && !tried.contains(&n.id))
+        .find_map(|n| find_spec(&n.id))
+        .map(|s| s.id)
+}
+
+/// Every frame: asks GitHub at most once a day, then installs opted-in verified updates one at a time.
+pub fn tick_auto_update(cfg: &LauncherConfig, worker: &Arc<Mutex<WorkerState>>, state: &Arc<Mutex<SdkUpdateState>>) {
+    static PREVIEW: OnceLock<bool> = OnceLock::new();
+    if *PREVIEW.get_or_init(|| std::env::var_os("MIVC_PREVIEW_STATE").is_some()) {
+        return;
+    }
+    let (busy, task) = {
+        let st = worker.lock().unwrap_or_else(|e| e.into_inner());
+        (st.busy || st.launch_ready || st.launch_after_compile, st.active_task)
+    };
+    if !may_auto_update(cfg.sdk_auto_update, busy, task) {
+        return;
+    }
+    if !ONLINE_KICKED.load(Ordering::Acquire) {
+        let stamp = std::fs::read_to_string(stamp_path(&cfg.runtime_dir)).ok();
+        if !online_due(stamp.as_deref(), now_secs()) || spawn_check(cfg.runtime_dir.clone(), Arc::clone(state), true) {
+            ONLINE_KICKED.store(true, Ordering::Release);
+        }
+        return;
+    }
+    if RECHECK.load(Ordering::Acquire) {
+        if spawn_check(cfg.runtime_dir.clone(), Arc::clone(state), false) {
+            RECHECK.store(false, Ordering::Release);
+        }
+        return;
+    }
+    let notices = {
+        let st = state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.checking || !st.checked_once {
+            return;
+        }
+        st.notices.clone()
+    };
+    let mut tried = AUTO_TRIED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(id) = pick_auto_update(&notices, &cfg.sdk_auto_update_ids, &tried) {
+        tried.push(id.to_owned());
+        drop(tried);
+        RECHECK.store(true, Ordering::Release);
+        spawn_install_sdk(id, cfg.runtime_dir.clone(), Arc::clone(worker));
+    }
 }
 
 #[cfg(test)]
@@ -936,5 +1032,73 @@ mod tests {
         assert_eq!(find_spec("dlss-nr").unwrap().subdir, "dlss-nr");
 
         let _ = std::fs::remove_dir_all(&rt);
+    }
+
+    fn notice(id: &str, auto: bool) -> SdkUpdateNotice {
+        SdkUpdateNotice {
+            id: id.into(),
+            name: id.into(),
+            installed_ver: "a".into(),
+            latest_ver: "b".into(),
+            can_auto_update: auto,
+            release_url: String::new(),
+        }
+    }
+
+    #[test]
+    fn auto_update_takes_only_opted_in_pinned_builds_once_and_never_in_game() {
+        let n = [notice("streamline", false), notice("dlss", true), notice("mfg", true)];
+        let opted = vec!["streamline".to_owned(), "mfg".to_owned()];
+        assert_eq!(pick_auto_update(&n, &opted, &[]), Some("mfg"));
+        assert_eq!(pick_auto_update(&n, &opted, &["mfg".to_owned()]), None);
+        assert_eq!(pick_auto_update(&n, &[], &[]), None);
+        assert!(may_auto_update(true, false, ActiveTask::Idle));
+        assert!(!may_auto_update(false, false, ActiveTask::Idle));
+        assert!(!may_auto_update(true, true, ActiveTask::InstallingSdk));
+        assert!(!may_auto_update(true, false, ActiveTask::GameRunning));
+    }
+
+    #[test]
+    fn the_github_query_is_due_once_a_day_and_a_bad_stamp_counts_as_due() {
+        let now = 1_000_000;
+        assert!(online_due(None, now));
+        assert!(online_due(Some("garbage"), now));
+        assert!(online_due(Some(&(now + 60).to_string()), now));
+        assert!(!online_due(Some(&(now - 60).to_string()), now));
+        assert!(!online_due(Some(&format!(" {}\r\n", now - ONLINE_EVERY_SECS + 1)), now));
+        assert!(online_due(Some(&(now - ONLINE_EVERY_SECS).to_string()), now));
+    }
+
+    #[test]
+    fn a_local_check_keeps_github_notices_and_a_mismatch_replaces_them() {
+        let prev = [notice("streamline", false), notice("dlss", true)];
+        let merged = merge_notices(vec![notice("mfg", true)], None, &prev);
+        let ids: Vec<_> = merged.iter().map(|n| (n.id.as_str(), n.can_auto_update)).collect();
+        assert_eq!(ids, [("mfg", true), ("streamline", false)]);
+        let merged = merge_notices(vec![notice("streamline", true)], None, &prev);
+        assert_eq!(merged.len(), 1);
+        assert!(merged[0].can_auto_update);
+        let merged = merge_notices(Vec::new(), Some(vec![notice("mfg", false)]), &prev);
+        assert_eq!(merged.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["mfg"]);
+    }
+
+    #[test]
+    fn a_failed_swap_leaves_the_installed_files_untouched() {
+        let root = std::env::temp_dir().join(format!("mivc-sdk-swap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (stage, dest) = (root.join("stage"), root.join("dest"));
+        std::fs::create_dir_all(stage.join("sub")).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(dest.join("a.dll"), b"old").unwrap();
+        std::fs::write(stage.join("a.dll"), b"new").unwrap();
+        assert!(swap_in(&stage, &dest, &["a.dll", "missing.dll"]).is_err());
+        assert_eq!(std::fs::read(dest.join("a.dll")).unwrap(), b"old");
+        assert!(!dest.join("a.dll.mivc-new").exists());
+        std::fs::write(stage.join("sub/b.dll"), b"b").unwrap();
+        swap_in(&stage, &dest, &["a.dll", "sub/b.dll"]).unwrap();
+        assert_eq!(std::fs::read(dest.join("a.dll")).unwrap(), b"new");
+        assert_eq!(std::fs::read(dest.join("sub/b.dll")).unwrap(), b"b");
+        assert!(!dest.join("a.dll.mivc-new").exists() && !dest.join("sub/b.dll.mivc-new").exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

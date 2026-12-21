@@ -92,7 +92,8 @@ const LAYOUT: &[(&str, &str, &[(&str, &str, &[&str])])] = &[
         "Upscaling",
         &[
             ("look.section.upscaler", "Super Resolution", &["upscaler", "scaling_mode", "upscaler_mode", "upscaler_sharpening"]),
-            ("look.section.detail", "Detail & Preset", &["taa", "texture_detail", "+graphics_preset"]),
+            ("look.section.dlss_fx", "DLSS 5 & Ray Reconstruction", &["ray_reconstruction", "neural_rendering", "neural_rendering_scale", "neural_rendering_intensity"]),
+            ("look.section.detail", "Detail & Preset", &["taa", "+graphics_preset"]),
         ],
     ),
     (
@@ -101,7 +102,7 @@ const LAYOUT: &[(&str, &str, &[(&str, &str, &[&str])])] = &[
         &[
             ("look.section.generation", "Frame Generation", &["frame_generation", "frame_generator", "+fg_backend"]),
             ("look.section.compat", "Compatibility", &["+mfg_unlocker"]),
-            ("look.section.latency", "Low Latency", &["reflex"]),
+            ("look.section.latency", "Low Latency", &["reflex", "frame_warp", "frame_warp_reach"]),
             ("look.section.blur", "Motion Blur", &["motion_blur", "motion_blur_limit", "motion_blur_scale"]),
         ],
     ),
@@ -124,7 +125,7 @@ const LAYOUT: &[(&str, &str, &[(&str, &str, &[&str])])] = &[
     (
         "look.tab.memory",
         "Memory",
-        &[("look.section.memory", "Memory & Driver Heap", &["+stream_budget", "+card_budget", "*heap", "nvapi_cvv"])],
+        &[("look.section.memory", "Memory & Driver Heap", &["texture_detail", "+stream_budget", "+card_budget", "*heap", "nvapi_cvv"])],
     ),
     (
         "look.tab.mods",
@@ -696,7 +697,31 @@ struct View {
     see: u8,
     text: f32,
     hw: HardwareSnapshot,
+    pipeline: perf::PipelineSummary,
     words: Words,
+}
+
+fn impact_hint(key: &str) -> Option<&'static str> {
+    match key {
+        "resolution" | "scaling_mode" | "upscaler_mode" => Some("Impact: High GPU · Medium VRAM"),
+        "texture_detail" | "tex_lod_scale_global" | "tex_lod_scale_hd" | "ped_max_texture_quality" | "vehicle_max_texture_quality" => {
+            Some("Impact: High VRAM · Low CPU")
+        }
+        "draw_scale" | "lod_scale" | "grass_lod" | "small_cull_threshold" => Some("Impact: High CPU · Medium GPU"),
+        "crowd_density" | "traffic_density" => Some("Impact: High CPU · Medium RAM"),
+        "frame_generation" | "frame_generator" => Some("Impact: Medium VRAM · Adds generated FPS"),
+        "ray_reconstruction" => Some("Impact: Medium GPU · Medium VRAM"),
+        "neural_rendering" | "neural_rendering_scale" => Some("Impact: High GPU · High VRAM"),
+        "neural_rendering_intensity" => Some("Impact: No extra VRAM (strength only)"),
+        "directional_shadow_quality" | "local_shadow_quality" | "rt_directional_shadows" | "rt_local_shadows" | "global_illumination_quality" => {
+            Some("Impact: High GPU · Medium VRAM")
+        }
+        "reflection_quality" | "mirror_quality" | "water_quality" | "volumetrics_quality" => Some("Impact: Medium-High GPU"),
+        "frame_warp" | "frame_warp_reach" => Some("Impact: Low GPU · Cuts camera latency"),
+        "reflex" => Some("Impact: Low CPU overhead · Cuts latency"),
+        "nvapi_cvv" => Some("Impact: RAM/VRAM upload path (restart)"),
+        _ => None,
+    }
 }
 
 #[derive(Clone)]
@@ -925,7 +950,7 @@ fn view(s: &State) -> View {
                                 Some(i) if texts == ["off", "on"] => Control::Switch(i == 1),
                                 _ => Control::Choice,
                             };
-                            let pending = opt.wanted != opt.running && matches!(opt.when(s.live), When::Start(_));
+                            let pending = opt.wanted != opt.running;
                             pending_any |= pending;
                             let values: Vec<String> = values
                                 .into_iter()
@@ -1178,6 +1203,9 @@ fn view(s: &State) -> View {
             if s.manager.is_none() && opt.def.target.in_block() {
                 notes.push(t("menu.status.no_hooks").to_owned());
             }
+            if let Some(impact) = impact_hint(opt.def.key) {
+                notes.insert(0, impact.to_owned());
+            }
             (
                 menu::setting_label(opt.def).to_owned(),
                 menu::setting_about(opt.def).to_owned(),
@@ -1202,8 +1230,8 @@ fn view(s: &State) -> View {
 
     View {
         chinese,
-        title: "MIAMIVICE SETTINGS".to_owned(),
-        subtitle: "Display modes, upscaling, frame generation, controls, HUD, and memory settings.".to_owned(),
+        title: t_or("look.title", "MIAMIVICE SETTINGS").to_owned(),
+        subtitle: t_or("look.subtitle", "Display modes, upscaling, DLSS 5, frame generation, controls, HUD, and memory settings.").to_owned(),
         tabs: tabs.iter().map(|t_| upper(t_or(t_.name, t_.fallback), chinese)).collect(),
         tab,
         lines,
@@ -1222,10 +1250,19 @@ fn view(s: &State) -> View {
         see: menu::see(s),
         text: text_size(s).2,
         hw: perf::hardware_snapshot(),
+        pipeline: perf::pipeline_summary(),
         words: Words {
             options: t("look.options").to_owned(),
-            reset_tab_btn: if s.menu.look.pad { "Reset Tab [Y]".to_owned() } else { "Reset Tab [F]".to_owned() },
-            apply_close_btn: if s.menu.look.pad { "Apply / Close [B]".to_owned() } else { "Apply / Close [Esc]".to_owned() },
+            reset_tab_btn: if s.menu.look.pad {
+                t_or("look.btn.reset_tab_pad", "Reset Tab [Y]").to_owned()
+            } else {
+                t_or("look.btn.reset_tab", "Reset Tab [F]").to_owned()
+            },
+            apply_close_btn: if s.menu.look.pad {
+                t_or("look.btn.apply_close_pad", "Apply / Close [B]").to_owned()
+            } else {
+                t_or("look.btn.apply_close", "Apply / Close [Esc]").to_owned()
+            },
             reset_title: upper(t("look.reset.title"), chinese),
             reset_text: t("look.reset.text").to_owned(),
             yes: upper(t("look.reset.yes"), chinese),
@@ -1586,17 +1623,17 @@ pub(crate) fn compute_card_rect(w: u32, h: u32, hud_rect: Option<(u32, u32, u32,
         1.0
     };
 
-    let def_w = 1460.0f32;
-    let def_h = 860.0f32;
+    let def_w = 1160.0f32;
+    let def_h = 690.0f32;
     let y0 = (1080.0 - def_h) * 0.5;
     let y1 = y0 + def_h;
-    let mut min_x = 28.0f32;
+    let mut min_x = 20.0f32;
     if let Some((hx, _hy, hw, _hh)) = hud_rect {
         let hud_right_unsqueezed = (hx + hw) as f32 / fx;
         let hud_right_ref = (hud_right_unsqueezed - ox) / k;
-        min_x = min_x.max(hud_right_ref + 20.0);
+        min_x = min_x.max(hud_right_ref + 16.0);
     }
-    let max_x1 = 1920.0 - 28.0;
+    let max_x1 = 1920.0 - 20.0;
     let avail_w = (max_x1 - min_x).max(640.0);
     let card_w = def_w.min(avail_w);
     let x0 = if hud_rect.is_some() {
@@ -1654,8 +1691,8 @@ fn draw_row_control(
 
     match control {
         Control::Switch(on) => {
-            let wd = geo.s(50.0);
-            let ht = geo.s(24.0);
+            let wd = geo.s(40.0);
+            let ht = geo.s(19.0);
             let sx = right_edge - wd;
             let track = if on { palette::TOGGLE_PINK } else { palette::TOGGLE_OFF };
             c.capsule(sx, mid - ht * 0.5, wd, ht, track, 1.0);
@@ -1713,7 +1750,7 @@ fn draw_row_control(
 }
 
 fn draw_progress_bar(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, frac: f32, fill: Rgb, radius: f32) {
-    c.rounded_rect(x, y, x + w, y + h, radius, palette::BG_SIDEBAR, 0.95);
+    c.rounded_rect(x, y, x + w, y + h, radius, palette::BG_SIDEBAR, 0.38);
     c.rounded_outline(x, y, x + w, y + h, radius, 1.0, palette::BORDER, 0.45);
     let fw = (w * frac.clamp(0.0, 1.0)).max(if frac > 0.01 { h } else { 0.0 });
     if fw >= 2.0 {
@@ -1735,40 +1772,42 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
         text: v.text,
     };
 
-    // 1. Translucent outer backdrop (#1D0E34).
-    let alpha = (255.0 * (1.0 - f32::from(v.see) / 100.0)).round().clamp(0.0, 255.0) as u8;
+    // 1. Translucent outer backdrop + panel opacity driven by `v.see` (default 80 => 20% opacity).
+    let panel_alpha = (1.0 - f32::from(v.see) / 100.0).clamp(0.12, 0.96);
+    let alpha = (panel_alpha * 0.65 * 255.0).round().clamp(0.0, 255.0) as u8;
     c.fill_rgba(palette::BG_BASE, alpha);
 
     // 2. Main container bounds shifted clear of the top-left HUD when visible.
     let hud_rect = mivc_gpu::overlay::corner_rect().or_else(|| perf::estimated_corner_rect(w, h));
     let (rx0, ry0, rx1, ry1) = compute_card_rect(w, h, hud_rect);
     let (cx0, cy0, cx1, cy1) = (geo.x(rx0), geo.y(ry0), geo.x(rx1), geo.y(ry1));
-    let card_r = geo.s(10.0);
-    let stroke_1 = geo.s(1.2).max(1.0);
+    let card_r = geo.s(9.0);
+    let stroke_1 = geo.s(1.1).max(1.0);
 
-    c.rounded_rect(cx0, cy0, cx1, cy1, card_r, palette::CARD, 0.97);
-    c.rounded_outline(cx0, cy0, cx1, cy1, card_r, stroke_1, palette::BORDER, 0.90);
+    c.rounded_rect(cx0, cy0, cx1, cy1, card_r, palette::CARD, panel_alpha);
+    c.rounded_outline(cx0, cy0, cx1, cy1, card_r, stroke_1, palette::BORDER, 0.65);
 
-    // 3. Top header strip (#210F3A) + action buttons.
-    let topbar_h = 84.0;
-    c.rounded_rect(cx0 + 1.0, cy0 + 1.0, cx1 - 1.0, geo.y(ry0 + topbar_h), card_r, palette::BG_TOPBAR, 0.98);
-    c.rect(cx0 + 1.0, geo.y(ry0 + topbar_h - card_r), cx1 - 1.0, geo.y(ry0 + topbar_h), palette::BG_TOPBAR, 0.98);
-    c.line((cx0 + 1.0, geo.y(ry0 + topbar_h)), (cx1 - 1.0, geo.y(ry0 + topbar_h)), stroke_1, palette::BORDER, 0.55);
+    // 3. Top header strip + action buttons.
+    let topbar_h = 60.0;
+    let topbar_alpha = (panel_alpha + 0.05).min(0.96);
+    c.rounded_rect(cx0 + 1.0, cy0 + 1.0, cx1 - 1.0, geo.y(ry0 + topbar_h), card_r, palette::BG_TOPBAR, topbar_alpha);
+    c.rect(cx0 + 1.0, geo.y(ry0 + topbar_h - card_r), cx1 - 1.0, geo.y(ry0 + topbar_h), palette::BG_TOPBAR, topbar_alpha);
+    c.line((cx0 + 1.0, geo.y(ry0 + topbar_h)), (cx1 - 1.0, geo.y(ry0 + topbar_h)), stroke_1, palette::BORDER, 0.45);
 
-    let pad_x = 28.0;
-    let title_font = (TITLE_FACE, geo.px(28.0), 700);
-    let sub_font = (BODY_FACE, geo.px(15.0), 400);
-    c.text(geo.x(rx0 + pad_x), geo.y(ry0 + 30.0), &v.title, title_font, palette::TEXT);
-    let sub_fit = c.fitted(&v.subtitle, sub_font, geo.s((rx1 - rx0) - 460.0));
-    c.text(geo.x(rx0 + pad_x), geo.y(ry0 + 58.0), &sub_fit, sub_font, palette::TEXT_MUTED);
+    let pad_x = 18.0;
+    let title_font = (TITLE_FACE, geo.px(21.0), 700);
+    let sub_font = (BODY_FACE, geo.px(12.5), 400);
+    c.text(geo.x(rx0 + pad_x), geo.y(ry0 + 21.0), &v.title, title_font, palette::TEXT);
+    let sub_fit = c.fitted(&v.subtitle, sub_font, geo.s((rx1 - rx0) - 340.0));
+    c.text(geo.x(rx0 + pad_x), geo.y(ry0 + 42.0), &sub_fit, sub_font, palette::TEXT_MUTED);
 
-    let btn_font = (TITLE_FACE, geo.px(15.5), 700);
-    let btn_h = geo.s(36.0);
-    let btn_y = geo.y(ry0 + 24.0);
-    let apply_w = (c.width(&v.words.apply_close_btn, btn_font) + geo.s(30.0)).max(geo.s(154.0));
-    let reset_w = (c.width(&v.words.reset_tab_btn, btn_font) + geo.s(30.0)).max(geo.s(136.0));
+    let btn_font = (TITLE_FACE, geo.px(12.5), 700);
+    let btn_h = geo.s(28.0);
+    let btn_y = geo.y(ry0 + 16.0);
+    let apply_w = (c.width(&v.words.apply_close_btn, btn_font) + geo.s(22.0)).max(geo.s(118.0));
+    let reset_w = (c.width(&v.words.reset_tab_btn, btn_font) + geo.s(22.0)).max(geo.s(104.0));
     let apply_x = cx1 - geo.s(pad_x) - apply_w;
-    let reset_x = apply_x - geo.s(12.0) - reset_w;
+    let reset_x = apply_x - geo.s(10.0) - reset_w;
 
     draw_pill_button(
         &mut c,
@@ -1800,17 +1839,17 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     );
 
     // 4. Tab pills row inside the container.
-    let tab_y0 = ry0 + topbar_h + 16.0;
-    let tab_h = 34.0;
+    let tab_y0 = ry0 + topbar_h + 10.0;
+    let tab_h = 27.0;
     let tab_mid = geo.y(tab_y0 + tab_h * 0.5);
-    let tab_font = (TITLE_FACE, geo.px(15.5), 700);
-    let hint_font = (TITLE_FACE, geo.px(13.0), 700);
+    let tab_font = (TITLE_FACE, geo.px(12.5), 700);
+    let hint_font = (TITLE_FACE, geo.px(11.0), 700);
     let (key_l, key_r) = if v.pad { ("LB", "RB") } else { ("Q", "E") };
-    let key_w = geo.s(34.0);
-    let key_h = geo.s(26.0);
+    let key_w = geo.s(28.0);
+    let key_h = geo.s(22.0);
 
-    let tabs_x0 = rx0 + pad_x + 42.0;
-    let tabs_x1 = rx1 - pad_x - 42.0;
+    let tabs_x0 = rx0 + pad_x + 34.0;
+    let tabs_x1 = rx1 - pad_x - 34.0;
     draw_pill_button(
         &mut c,
         geo.x(rx0 + pad_x),
@@ -1840,8 +1879,8 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
         palette::TEXT_MUTED,
     );
 
-    let pill_pad = geo.s(14.0);
-    let pill_gap = geo.s(8.0);
+    let pill_pad = geo.s(10.0);
+    let pill_gap = geo.s(6.0);
     let pill_widths: Vec<f32> = v.tabs.iter().map(|n| c.width(n, tab_font) + pill_pad * 2.0).collect();
     let mut starts = Vec::with_capacity(pill_widths.len());
     let mut cur_x = 0.0f32;
@@ -1864,23 +1903,23 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
         let py0 = geo.y(tab_y0);
         let py1 = py0 + geo.s(tab_h);
         if active {
-            c.rounded_rect(px0, py0, px1, py1, geo.s(6.0), palette::TEXT, 1.0);
+            c.rounded_rect(px0, py0, px1, py1, geo.s(5.0), palette::TEXT, 0.95);
             c.text_center((px0 + px1) * 0.5, tab_mid, name, tab_font, palette::SELECTED_INK);
         } else {
-            c.rounded_rect(px0, py0, px1, py1, geo.s(6.0), palette::CARD_ALT, 0.95);
-            c.rounded_outline(px0, py0, px1, py1, geo.s(6.0), stroke_1, palette::BORDER, 0.55);
+            c.rounded_rect(px0, py0, px1, py1, geo.s(5.0), palette::CARD_ALT, (panel_alpha + 0.10).min(0.90));
+            c.rounded_outline(px0, py0, px1, py1, geo.s(5.0), stroke_1, palette::BORDER, 0.50);
             c.text_center((px0 + px1) * 0.5, tab_mid, name, tab_font, palette::TEXT_MUTED);
         }
     }
 
     // 5. Two-column body region.
-    let body_y0 = tab_y0 + tab_h + 18.0;
-    let footer_h = 48.0;
-    let body_y1 = ry1 - footer_h - 10.0;
+    let body_y0 = tab_y0 + tab_h + 12.0;
+    let footer_h = 34.0;
+    let body_y1 = ry1 - footer_h - 8.0;
     let inner_x0 = rx0 + pad_x;
     let inner_x1 = rx1 - pad_x;
     let inner_w = inner_x1 - inner_x0;
-    let col_gap = 24.0;
+    let col_gap = 16.0;
     let left_w = (inner_w - col_gap) * 0.58;
     let lx0 = inner_x0;
     let lx1 = lx0 + left_w;
@@ -1888,13 +1927,13 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     let rx_col1 = inner_x1;
 
     // 5A. Left column list card.
-    c.rounded_rect(geo.x(lx0), geo.y(body_y0), geo.x(lx1), geo.y(body_y1), geo.s(8.0), palette::BG_SIDEBAR, 0.38);
-    c.rounded_outline(geo.x(lx0), geo.y(body_y0), geo.x(lx1), geo.y(body_y1), geo.s(8.0), stroke_1, palette::BORDER, 0.40);
+    c.rounded_rect(geo.x(lx0), geo.y(body_y0), geo.x(lx1), geo.y(body_y1), geo.s(7.0), palette::BG_SIDEBAR, (panel_alpha * 0.85).clamp(0.12, 0.45));
+    c.rounded_outline(geo.x(lx0), geo.y(body_y0), geo.x(lx1), geo.y(body_y1), geo.s(7.0), stroke_1, palette::BORDER, 0.38);
 
-    let list_top = body_y0 + 14.0;
-    let list_bot = body_y1 - 14.0;
-    let row_h = 46.0;
-    let head_h = 34.0;
+    let list_top = body_y0 + 10.0;
+    let list_bot = body_y1 - 10.0;
+    let row_h = 34.0;
+    let head_h = 25.0;
 
     let mut ys = Vec::with_capacity(v.lines.len());
     let mut y = list_top;
@@ -1928,11 +1967,11 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     }
     scroll = scroll.clamp(0.0, (content_end - list_bot).max(0.0));
 
-    let heading_font = (TITLE_FACE, geo.px(15.0), 700);
-    let label_font = (BODY_FACE, geo.px(17.5), 600);
+    let heading_font = (TITLE_FACE, geo.px(12.5), 700);
+    let label_font = (BODY_FACE, geo.px(14.5), 600);
     let yes_no = (t("menu.choice.on"), t("menu.choice.off"));
-    let row_lx0 = lx0 + 14.0;
-    let row_lx1 = lx1 - 22.0;
+    let row_lx0 = lx0 + 10.0;
+    let row_lx1 = lx1 - 16.0;
     let mut counter = (0usize, 0usize);
 
     for (i, (line, &(y0, y1))) in v.lines.iter().zip(&ys).enumerate() {
@@ -2017,48 +2056,49 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     }
 
     // 5B. Right column: Top Info Card + Bottom Hardware Card.
-    let hw_card_h = 166.0;
-    let card_gap = 16.0;
+    let hw_card_h = 154.0;
+    let card_gap = 10.0;
     let info_y0 = body_y0;
     let info_y1 = body_y1 - hw_card_h - card_gap;
     let hw_y0 = info_y1 + card_gap;
     let hw_y1 = body_y1;
-    let r_card = geo.s(8.0);
+    let r_card = geo.s(7.0);
+    let card_alpha = (panel_alpha * 0.95).clamp(0.14, 0.48);
 
     // Top Info Card
-    c.rounded_rect(geo.x(rx_col0), geo.y(info_y0), geo.x(rx_col1), geo.y(info_y1), r_card, palette::CARD_ALT, 0.42);
-    c.rounded_outline(geo.x(rx_col0), geo.y(info_y0), geo.x(rx_col1), geo.y(info_y1), r_card, stroke_1, palette::BORDER, 0.75);
+    c.rounded_rect(geo.x(rx_col0), geo.y(info_y0), geo.x(rx_col1), geo.y(info_y1), r_card, palette::CARD_ALT, card_alpha);
+    c.rounded_outline(geo.x(rx_col0), geo.y(info_y0), geo.x(rx_col1), geo.y(info_y1), r_card, stroke_1, palette::BORDER, 0.55);
 
-    let ic_x0 = rx_col0 + 20.0;
-    let ic_x1 = rx_col1 - 20.0;
+    let ic_x0 = rx_col0 + 14.0;
+    let ic_x1 = rx_col1 - 14.0;
     let ic_w = ic_x1 - ic_x0;
-    let mut iy = info_y0 + 26.0;
+    let mut iy = info_y0 + 19.0;
 
-    let help_head_font = (TITLE_FACE, geo.px(20.0), 700);
-    let help_body_font = (BODY_FACE, geo.px(16.0), 400);
-    let help_strong_font = (BODY_FACE, geo.px(16.0), 600);
-    let badge_font = (TITLE_FACE, geo.px(13.0), 700);
+    let help_head_font = (TITLE_FACE, geo.px(16.0), 700);
+    let help_body_font = (BODY_FACE, geo.px(13.0), 400);
+    let help_strong_font = (BODY_FACE, geo.px(13.0), 600);
+    let badge_font = (TITLE_FACE, geo.px(11.0), 700);
 
     let title_fit = c.fitted(&v.help_title, help_head_font, geo.s(ic_w));
     c.text(geo.x(ic_x0), geo.y(iy), &title_fit, help_head_font, palette::TEXT);
-    iy += 24.0;
+    iy += 18.0;
 
-    // Inset #170A2A summary box inside top info card.
+    // Inset summary box inside top info card.
     let sum_y0 = iy;
-    let sum_h = 84.0;
-    c.rounded_rect(geo.x(ic_x0), geo.y(sum_y0), geo.x(ic_x1), geo.y(sum_y0 + sum_h), geo.s(6.0), palette::BG_SIDEBAR, 0.94);
-    c.rounded_outline(geo.x(ic_x0), geo.y(sum_y0), geo.x(ic_x1), geo.y(sum_y0 + sum_h), geo.s(6.0), stroke_1, palette::BORDER, 0.55);
+    let sum_h = 66.0;
+    c.rounded_rect(geo.x(ic_x0), geo.y(sum_y0), geo.x(ic_x1), geo.y(sum_y0 + sum_h), geo.s(5.0), palette::BG_SIDEBAR, (panel_alpha + 0.12).min(0.92));
+    c.rounded_outline(geo.x(ic_x0), geo.y(sum_y0), geo.x(ic_x1), geo.y(sum_y0 + sum_h), geo.s(5.0), stroke_1, palette::BORDER, 0.45);
 
     let active_fit = c.fitted(&v.active_badge, badge_font, geo.s(ic_w * 0.48));
-    let bw = (c.width(&active_fit, badge_font) + geo.s(20.0)).max(geo.s(64.0));
-    let bh = geo.s(24.0);
+    let bw = (c.width(&active_fit, badge_font) + geo.s(16.0)).max(geo.s(54.0));
+    let bh = geo.s(20.0);
     draw_pill_button(
         &mut c,
-        geo.x(ic_x0 + 12.0),
-        geo.y(sum_y0 + 10.0),
+        geo.x(ic_x0 + 10.0),
+        geo.y(sum_y0 + 8.0),
         bw,
         bh,
-        geo.s(5.0),
+        geo.s(4.0),
         palette::CARD_ALT,
         palette::CYAN,
         stroke_1,
@@ -2068,7 +2108,7 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     );
     if let Some((tag_txt, is_now)) = &v.when_tag {
         let tag_col = if *is_now { palette::CYAN } else { palette::PEACH };
-        c.text_right(geo.x(ic_x1 - 12.0), geo.y(sum_y0 + 22.0), tag_txt, badge_font, tag_col);
+        c.text_right(geo.x(ic_x1 - 10.0), geo.y(sum_y0 + 18.0), tag_txt, badge_font, tag_col);
     }
     let bar_frac = if v.options.len() > 1 {
         let cur_idx = v.options.iter().position(|o| o.1).unwrap_or(0);
@@ -2076,34 +2116,32 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     } else {
         1.0
     };
-    draw_progress_bar(&mut c, geo.x(ic_x0 + 12.0), geo.y(sum_y0 + 44.0), geo.s(ic_w - 24.0), geo.s(7.0), bar_frac, palette::PINK, geo.s(3.5));
-    let sum_line = c.fitted(&v.running_summary, (BODY_FACE, geo.px(13.5), 400), geo.s(ic_w - 24.0));
-    c.text(geo.x(ic_x0 + 12.0), geo.y(sum_y0 + 67.0), &sum_line, (BODY_FACE, geo.px(13.5), 400), palette::TEXT_MUTED);
-    iy = sum_y0 + sum_h + 18.0;
+    draw_progress_bar(&mut c, geo.x(ic_x0 + 10.0), geo.y(sum_y0 + 35.0), geo.s(ic_w - 20.0), geo.s(5.5), bar_frac, palette::PINK, geo.s(2.7));
+    let sum_line = c.fitted(&v.running_summary, (BODY_FACE, geo.px(11.5), 400), geo.s(ic_w - 20.0));
+    c.text(geo.x(ic_x0 + 10.0), geo.y(sum_y0 + 53.0), &sum_line, (BODY_FACE, geo.px(11.5), 400), palette::TEXT_MUTED);
+    iy = sum_y0 + sum_h + 14.0;
 
-    // Description copy
     for line in c.wrap(&v.help_text, help_body_font, geo.s(ic_w)) {
-        if iy > info_y1 - 16.0 {
+        if iy > info_y1 - 12.0 {
             break;
         }
         c.text(geo.x(ic_x0), geo.y(iy), &line, help_body_font, palette::TEXT_MUTED);
-        iy += 23.0;
+        iy += 18.0;
     }
 
-    // Choice list (highlighted when Enter opened selection, or compact options preview)
-    if v.options.len() > 1 && iy < info_y1 - 44.0 {
-        iy += 8.0;
+    if v.options.len() > 1 && iy < info_y1 - 36.0 {
+        iy += 6.0;
         c.text(geo.x(ic_x0), geo.y(iy), &upper(&v.words.options, v.chinese), badge_font, palette::PEACH);
-        iy += 22.0;
+        iy += 17.0;
         for (idx, (opt_label, current)) in v.options.iter().enumerate() {
-            if iy > info_y1 - 18.0 {
+            if iy > info_y1 - 14.0 {
                 break;
             }
             let choosing_here = v.choosing == Some(idx);
             if choosing_here {
-                c.rounded_rect(geo.x(ic_x0), geo.y(iy - 12.0), geo.x(ic_x1), geo.y(iy + 12.0), geo.s(4.0), palette::SELECTED_BG, 1.0);
+                c.rounded_rect(geo.x(ic_x0), geo.y(iy - 9.0), geo.x(ic_x1), geo.y(iy + 9.0), geo.s(3.5), palette::SELECTED_BG, 0.90);
             } else if *current {
-                c.rect(geo.x(ic_x0), geo.y(iy - 9.0), geo.x(ic_x0 + 3.5), geo.y(iy + 9.0), palette::PINK, 0.95);
+                c.rect(geo.x(ic_x0), geo.y(iy - 7.0), geo.x(ic_x0 + 3.0), geo.y(iy + 7.0), palette::PINK, 0.95);
             }
             let col = if choosing_here {
                 palette::SELECTED_INK
@@ -2112,34 +2150,34 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
             } else {
                 palette::TEXT_MUTED
             };
-            let fit_opt = c.fitted(opt_label, if *current { help_strong_font } else { help_body_font }, geo.s(ic_w - 18.0));
-            c.text(geo.x(ic_x0 + 12.0), geo.y(iy), &fit_opt, if *current { help_strong_font } else { help_body_font }, col);
-            iy += 24.0;
-        }
-    }
-
-    for note in &v.notes {
-        if iy > info_y1 - 16.0 {
-            break;
-        }
-        for l in c.wrap(note, (BODY_FACE, geo.px(13.5), 400), geo.s(ic_w)) {
-            if iy > info_y1 - 14.0 {
-                break;
-            }
-            c.text(geo.x(ic_x0), geo.y(iy), &l, (BODY_FACE, geo.px(13.5), 400), palette::PEACH);
+            let fit_opt = c.fitted(opt_label, if *current { help_strong_font } else { help_body_font }, geo.s(ic_w - 14.0));
+            c.text(geo.x(ic_x0 + 10.0), geo.y(iy), &fit_opt, if *current { help_strong_font } else { help_body_font }, col);
             iy += 19.0;
         }
     }
 
+    for note in &v.notes {
+        if iy > info_y1 - 12.0 {
+            break;
+        }
+        for l in c.wrap(note, (BODY_FACE, geo.px(11.5), 400), geo.s(ic_w)) {
+            if iy > info_y1 - 10.0 {
+                break;
+            }
+            c.text(geo.x(ic_x0), geo.y(iy), &l, (BODY_FACE, geo.px(11.5), 400), palette::PEACH);
+            iy += 15.0;
+        }
+    }
+
     // Bottom Hardware Card
-    c.rounded_rect(geo.x(rx_col0), geo.y(hw_y0), geo.x(rx_col1), geo.y(hw_y1), r_card, palette::CARD_ALT, 0.42);
-    c.rounded_outline(geo.x(rx_col0), geo.y(hw_y0), geo.x(rx_col1), geo.y(hw_y1), r_card, stroke_1, palette::BORDER, 0.75);
+    c.rounded_rect(geo.x(rx_col0), geo.y(hw_y0), geo.x(rx_col1), geo.y(hw_y1), r_card, palette::CARD_ALT, card_alpha);
+    c.rounded_outline(geo.x(rx_col0), geo.y(hw_y0), geo.x(rx_col1), geo.y(hw_y1), r_card, stroke_1, palette::BORDER, 0.55);
 
     let hw_x0 = geo.x(ic_x0);
     let hw_x1 = geo.x(ic_x1);
     let hw_w = hw_x1 - hw_x0;
-    let hw_lbl_f = (TITLE_FACE, geo.px(13.5), 700);
-    let hw_val_f = (TITLE_FACE, geo.px(13.5), 700);
+    let hw_lbl_f = (TITLE_FACE, geo.px(11.5), 700);
+    let hw_val_f = (TITLE_FACE, geo.px(11.5), 700);
 
     let vram_pct = if v.hw.vram_budget_mb > 0 {
         (v.hw.vram_used_mb as f32 / v.hw.vram_budget_mb as f32).clamp(0.0, 1.0)
@@ -2151,25 +2189,46 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     } else {
         t("overlay.na").to_owned()
     };
-    c.text(hw_x0, geo.y(hw_y0 + 24.0), t("overlay.hw.vram"), hw_lbl_f, palette::TEXT_MUTED);
-    c.text_right(hw_x1, geo.y(hw_y0 + 24.0), &vram_txt, hw_val_f, palette::VRAM_GOLD);
-    draw_progress_bar(&mut c, hw_x0, geo.y(hw_y0 + 40.0), hw_w, geo.s(10.0), vram_pct, palette::VRAM_GOLD, geo.s(5.0));
+    c.text(hw_x0, geo.y(hw_y0 + 16.0), t("overlay.hw.vram"), hw_lbl_f, palette::TEXT_MUTED);
+    c.text_right(hw_x1, geo.y(hw_y0 + 16.0), &vram_txt, hw_val_f, palette::VRAM_GOLD);
+    draw_progress_bar(&mut c, hw_x0, geo.y(hw_y0 + 28.0), hw_w, geo.s(7.0), vram_pct, palette::VRAM_GOLD, geo.s(3.5));
+
+    let ram_txt = if v.hw.ram_used_mb > 0 {
+        format!("{:.2} GB", v.hw.ram_used_mb as f32 / 1024.0)
+    } else {
+        t("overlay.na").to_owned()
+    };
+    c.text(hw_x0, geo.y(hw_y0 + 48.0), "RAM", hw_lbl_f, palette::TEXT_MUTED);
+    c.text_right(hw_x1, geo.y(hw_y0 + 48.0), &ram_txt, hw_val_f, palette::PINK);
 
     let cpu_pct = (v.hw.cpu_percent / 100.0).clamp(0.0, 1.0);
-    c.text(hw_x0, geo.y(hw_y0 + 78.0), t("overlay.hw.cpu"), hw_lbl_f, palette::TEXT_MUTED);
-    c.text_right(hw_x1, geo.y(hw_y0 + 78.0), &load_with_temp(v.hw.cpu_percent, v.hw.cpu_temp_c), hw_val_f, palette::TEXT);
-    draw_progress_bar(&mut c, hw_x0, geo.y(hw_y0 + 92.0), hw_w * 0.85, geo.s(8.0), cpu_pct, palette::PINK, geo.s(4.0));
+    c.text(hw_x0, geo.y(hw_y0 + 70.0), t("overlay.hw.cpu"), hw_lbl_f, palette::TEXT_MUTED);
+    c.text_right(hw_x1, geo.y(hw_y0 + 70.0), &load_with_temp(v.hw.cpu_percent, v.hw.cpu_temp_c), hw_val_f, palette::TEXT);
+    draw_progress_bar(&mut c, hw_x0, geo.y(hw_y0 + 82.0), hw_w, geo.s(6.5), cpu_pct, palette::MANGO_BLUE, geo.s(3.2));
 
     let gpu_pct = (v.hw.gpu_percent / 100.0).clamp(0.0, 1.0);
-    c.text(hw_x0, geo.y(hw_y0 + 124.0), t("overlay.hw.gpu"), hw_lbl_f, palette::TEXT_MUTED);
-    c.text_right(hw_x1, geo.y(hw_y0 + 124.0), &load_with_temp(v.hw.gpu_percent, v.hw.gpu_temp_c), hw_val_f, palette::TEXT);
-    draw_progress_bar(&mut c, hw_x0, geo.y(hw_y0 + 138.0), hw_w * 0.85, geo.s(8.0), gpu_pct, palette::CYAN, geo.s(4.0));
+    c.text(hw_x0, geo.y(hw_y0 + 102.0), t("overlay.hw.gpu"), hw_lbl_f, palette::TEXT_MUTED);
+    c.text_right(hw_x1, geo.y(hw_y0 + 102.0), &load_with_temp(v.hw.gpu_percent, v.hw.gpu_temp_c), hw_val_f, palette::TEXT);
+    draw_progress_bar(&mut c, hw_x0, geo.y(hw_y0 + 114.0), hw_w, geo.s(6.5), gpu_pct, palette::CYAN, geo.s(3.2));
+
+    let fps_lbl = match (v.hw.fps, v.hw.shown_fps) {
+        (Some(raw), Some(shown)) if shown > raw + 0.5 => format!("{raw:.0} (+{:.0} = {shown:.0}) FPS", shown - raw),
+        (Some(raw), _) => format!("{raw:.0} FPS"),
+        _ => "-- FPS".to_owned(),
+    };
+    let status_f = (BODY_FACE, geo.px(10.5), 600);
+    let pipe_txt = format!("{} · FG {} · {}", v.pipeline.upscaler, v.pipeline.fg, v.pipeline.reflex_fw);
+    let fps_f = (TITLE_FACE, geo.px(11.5), 700);
+    let fps_w = c.width(&fps_lbl, fps_f);
+    c.text(hw_x0, geo.y(hw_y0 + 136.0), &fps_lbl, fps_f, palette::MANGO_GREEN);
+    let pipe_fit = c.fitted(&pipe_txt, status_f, (hw_w - fps_w - geo.s(10.0)).max(geo.s(60.0)));
+    c.text_right(hw_x1, geo.y(hw_y0 + 136.0), &pipe_fit, status_f, palette::TEXT_MUTED);
 
     // 6. Footer bar.
     let foot_y = ry1 - footer_h;
     c.line((cx0 + 1.0, geo.y(foot_y)), (cx1 - 1.0, geo.y(foot_y)), stroke_1, palette::BORDER, 0.45);
     let foot_mid = geo.y(foot_y + footer_h * 0.5);
-    let foot_f = (BODY_FACE, geo.px(14.0), 400);
+    let foot_f = (BODY_FACE, geo.px(11.5), 400);
     let hints = if v.pad {
         t("look.hints.pad")
     } else {
@@ -2270,8 +2329,8 @@ mod tests {
                 let s = (h as f32 / 1080.0).clamp(0.65, 2.5);
                 let inset = ((16.0 * (h as f32 / 1080.0)).round().clamp(8.0, 48.0)) as u32;
                 let (hw, hh) = match mode {
-                    perf::Mode::Compact => ((296.0 * s).ceil() as u32, (248.0 * s).ceil() as u32),
-                    perf::Mode::Detailed => ((324.0 * s).ceil() as u32, (560.0 * s).ceil() as u32),
+                    perf::Mode::Compact => ((328.0 * s).ceil() as u32, (368.0 * s).ceil() as u32),
+                    perf::Mode::Detailed => ((356.0 * s).ceil() as u32, (684.0 * s).ceil() as u32),
                     perf::Mode::Hidden => unreachable!(),
                 };
                 let (rx0, _ry0, rx1, _ry1) = compute_card_rect(w, h, Some((inset, inset, hw, hh)));
@@ -2323,15 +2382,24 @@ mod tests {
             foot_note: Some("pending".into()),
             pad: false,
             ask_reset,
-            see: 20,
+            see: 80,
             text: 1.0,
             hw: HardwareSnapshot {
                 vram_used_mb: 5800,
                 vram_budget_mb: 9100,
+                ram_used_mb: 6420,
                 cpu_percent: 34.0,
                 gpu_percent: 54.0,
                 gpu_temp_c: Some(60),
                 cpu_temp_c: Some(55),
+                fps: Some(11.0),
+                shown_fps: Some(44.0),
+            },
+            pipeline: perf::PipelineSummary {
+                upscaler: "DLSS Quality (0.67)".into(),
+                dlss_fx: "RR Off · NR Off".into(),
+                fg: "DLSS 4x SL".into(),
+                reflex_fw: "On".into(),
             },
             words: Words {
                 options: "Options".into(),
@@ -2343,6 +2411,20 @@ mod tests {
                 no: "NO".into(),
             },
         }
+    }
+
+    #[test]
+    fn dlss_fx_and_frame_warp_live_in_proper_tabs() {
+        let up = LAYOUT.iter().find(|(t, _, _)| *t == "look.tab.upscaling").unwrap();
+        for k in ["ray_reconstruction", "neural_rendering", "neural_rendering_scale", "neural_rendering_intensity"] {
+            assert!(up.2.iter().any(|(_, _, items)| items.contains(&k)), "{k} missing from upscaling tab");
+        }
+        let fr = LAYOUT.iter().find(|(t, _, _)| *t == "look.tab.frames").unwrap();
+        for k in ["frame_warp", "frame_warp_reach"] {
+            assert!(fr.2.iter().any(|(_, _, items)| items.contains(&k)), "{k} missing from frames tab");
+        }
+        let mem = LAYOUT.iter().find(|(t, _, _)| *t == "look.tab.memory").unwrap();
+        assert!(mem.2.iter().any(|(_, _, items)| items.contains(&"texture_detail")));
     }
 
     #[test]

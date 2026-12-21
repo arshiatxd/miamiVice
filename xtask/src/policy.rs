@@ -628,7 +628,7 @@ mod tests {
             "@@ -0,0 +1,3 @@",
             "+//! What this module does,",
             "+//! in two lines.",
-            "+// Adapted from vodka (skuza-oss/vodka, GPL-3.0-or-later), translate/t.rs.",
+            "+// Adapted from someone/repo (GPL-3.0-or-later), translate/t.rs.",
         ];
         assert!(long_comments(&after_docs.join("\n")).is_empty());
     }
