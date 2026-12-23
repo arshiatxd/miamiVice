@@ -58,7 +58,7 @@
     "tour.next": "بعدی",
     "tour.optimize.body": "روی «{0}» کلیک کنید تا رزولوشن، افزایش‌دهنده کیفیت، تولید فریم (2x-4x)، نورپردازی و جمعیت متناسب با پردازنده، کارت گرافیک، حافظه و دیسک این کامپیوتر تنظیم شود.",
     "tour.optimize.title": "بهینه‌سازی خودکار",
-    "tour.play.body": "«{0}» را بزنید. در بازی، F1 یا F10 منوی تنظیمات را باز می‌کند و F3 نمایشگر عملکرد را نشان می‌دهد.",
+    "tour.play.body": "«{0}» را بزنید. در بازی، F1 منوی تنظیمات را باز می‌کند و F3 نمایشگر عملکرد را نشان می‌دهد.",
     "tour.play.title": "بازی",
     "tour.step": "مرحله {0} از {1}"
   },
@@ -603,6 +603,13 @@
     "Desktop shortcut, F2 Mod Menu toggle, guided tour, diagnostics, and runtime logs.": "میانبر دسکتاپ، کلید منوی ماد F2، راهنما، عیب‌یابی و گزارش‌های اجرا.",
     "SHVI + mivc_coop.asi Ready": "SHVI + mivc_coop.asi آماده",
     "mivc_coop.asi missing": "فایل mivc_coop.asi یافت نشد",
-    "Low-Latency Immediate Present": "نمایش فوری با تأخیر کم"
+    "Low-Latency Immediate Present": "نمایش فوری با تأخیر کم",
+    "Live file tracking active": "ردیابی زنده فایل‌ها فعال است",
+    "Live folder watch": "پایش زنده پوشه",
+    "Check Mod Updates": "بررسی به‌روزرسانی مادها",
+    "Checking Mods...": "در حال بررسی مادها...",
+    "Custom build": "نسخه سفارشی",
+    "Modified on disk": "تغییریافته روی دیسک",
+    "Untracked": "ردیابی‌نشده"
   }
 }

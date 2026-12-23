@@ -1772,7 +1772,7 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
         text: v.text,
     };
 
-    // 1. Translucent outer backdrop + panel opacity driven by `v.see` (default 80 => 20% opacity).
+    // 1. Translucent outer backdrop + panel opacity driven by `v.see` (default 65 => 35% opacity).
     let panel_alpha = (1.0 - f32::from(v.see) / 100.0).clamp(0.12, 0.96);
     let alpha = (panel_alpha * 0.65 * 255.0).round().clamp(0.0, 255.0) as u8;
     c.fill_rgba(palette::BG_BASE, alpha);
@@ -2212,7 +2212,7 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
     draw_progress_bar(&mut c, hw_x0, geo.y(hw_y0 + 114.0), hw_w, geo.s(6.5), gpu_pct, palette::CYAN, geo.s(3.2));
 
     let fps_lbl = match (v.hw.fps, v.hw.shown_fps) {
-        (Some(raw), Some(shown)) if shown > raw + 0.5 => format!("{raw:.0} (+{:.0} = {shown:.0}) FPS", shown - raw),
+        (Some(raw), Some(shown)) if shown > raw + 0.5 => format!("{raw:.0} ({shown:.0}) FPS"),
         (Some(raw), _) => format!("{raw:.0} FPS"),
         _ => "-- FPS".to_owned(),
     };
@@ -2382,7 +2382,7 @@ mod tests {
             foot_note: Some("pending".into()),
             pad: false,
             ask_reset,
-            see: 80,
+            see: 65,
             text: 1.0,
             hw: HardwareSnapshot {
                 vram_used_mb: 5800,

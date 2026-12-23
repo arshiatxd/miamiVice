@@ -138,7 +138,10 @@ pub fn draw_others_panel(
 
         ui.add_space(8.0);
         let shortcut_res = worker.lock().unwrap_or_else(|e| e.into_inner()).shortcut_result.clone();
-        let upd_status = updater.lock().map(|g| g.status.clone()).unwrap_or(UpdateStatus::Idle);
+        let (upd_status, upd_last_checked) = updater
+            .lock()
+            .map(|g| (g.status.clone(), g.last_checked))
+            .unwrap_or((UpdateStatus::Idle, None));
         let is_checking = matches!(upd_status, UpdateStatus::Checking);
         ui.horizontal_wrapped(|ui| {
             if ui.add(soft_btn("Create Desktop Shortcut", pal)).clicked() {
@@ -251,12 +254,18 @@ pub fn draw_others_panel(
             }
             UpdateStatus::UpToDate => {
                 ui.add_space(6.0);
-                ui.label(RichText::new(format!("You are on the latest version (v{}).", env!("CARGO_PKG_VERSION"))).size(12.0).color(pal.cyan));
+                let age = upd_last_checked
+                    .map(|t| format!(" (checked {})", crate::file_track::human_age(t)))
+                    .unwrap_or_default();
+                ui.label(RichText::new(format!("You are on the latest version (v{}){age}.", env!("CARGO_PKG_VERSION"))).size(12.0).color(pal.cyan));
             }
             UpdateStatus::Available(release) => {
                 ui.add_space(6.0);
+                let age = upd_last_checked
+                    .map(|t| format!(" (checked {})", crate::file_track::human_age(t)))
+                    .unwrap_or_default();
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(format!("Update v{} available!", release.version)).size(12.0).color(pal.peach));
+                    ui.label(RichText::new(format!("Update v{} available{age}!", release.version)).size(12.0).color(pal.peach));
                     if ui.add(soft_btn("View on GitHub", pal)).clicked() {
                         open_url(&release.html_url);
                     }
@@ -283,7 +292,16 @@ pub fn draw_others_panel(
                 ui.add_space(6.0);
                 ui.label(RichText::new(crate::updater::sanitize_ui_text(&err)).size(11.5).color(pal.coral));
             }
-            UpdateStatus::Idle => {}
+            UpdateStatus::Idle => {
+                if let Some(t) = upd_last_checked {
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!("Last checked: {}", crate::file_track::human_age(t)))
+                            .size(11.0)
+                            .color(pal.text_muted),
+                    );
+                }
+            }
         }
     });
 

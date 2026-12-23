@@ -1494,7 +1494,7 @@ impl LauncherConfig {
             self.water_quality = 0;
             self.ray_tracing = false;
             self.motion_blur = false;
-            self.anisotropic = 4;
+            self.anisotropic = 16;
         } else if hw.gpu_tier == GpuTier::Mid || hw.gpu_tier == GpuTier::Entry {
             let base = if vram_tier >= VramTier::Gb8 && !constrain_to_series_s {
                 HardwarePreset::XboxSeriesX
@@ -1524,7 +1524,7 @@ impl LauncherConfig {
             self.water_quality = 1;
             self.ray_tracing = false;
             self.motion_blur = true;
-            self.anisotropic = 8;
+            self.anisotropic = 16;
         } else {
             let base = if constrain_to_series_s {
                 HardwarePreset::XboxSeriesS
@@ -2719,21 +2719,21 @@ pub const PRESETS: [PresetValues; 6] = [
         upscale_quality: UpscaleQuality::Balanced, sharpening: 0.10, ray_tracing: false, rt_min_vram_mb: 0,
         shadow_quality: 2, reflection_quality: 2, water_quality: 1, motion_blur: true, cpu_draw_boost: false,
         lod_scale: 0.75, grass_lod: 0.55, small_cull_threshold: 1.25,
-        texture_max_dim: 2048, mip_lod_bias: -1.5, anisotropic: 8, dstorage_staging_mb: 128, pipeline_workers: [2, 4, 4, 4],
+        texture_max_dim: 2048, mip_lod_bias: -1.5, anisotropic: 16, dstorage_staging_mb: 128, pipeline_workers: [2, 4, 4, 4],
     },
     PresetValues {
         preset: HardwarePreset::LowMaxFps, series_x: false, resolution: (1280, 720), frame_lock: FRAME_LOCK_UNLIMITED,
         upscale_quality: UpscaleQuality::Performance, sharpening: 0.15, ray_tracing: false, rt_min_vram_mb: 0,
         shadow_quality: 1, reflection_quality: 1, water_quality: 0, motion_blur: false, cpu_draw_boost: true,
         lod_scale: 0.45, grass_lod: 0.15, small_cull_threshold: 3.5,
-        texture_max_dim: 1024, mip_lod_bias: -1.0, anisotropic: 4, dstorage_staging_mb: 128, pipeline_workers: [2, 2, 2, 2],
+        texture_max_dim: 1024, mip_lod_bias: -1.0, anisotropic: 16, dstorage_staging_mb: 128, pipeline_workers: [2, 2, 2, 2],
     },
     PresetValues {
         preset: HardwarePreset::Medium, series_x: true, resolution: (1920, 1080), frame_lock: FRAME_LOCK_UNLIMITED,
         upscale_quality: UpscaleQuality::Balanced, sharpening: 0.10, ray_tracing: false, rt_min_vram_mb: 0,
         shadow_quality: 2, reflection_quality: 2, water_quality: 1, motion_blur: true, cpu_draw_boost: false,
         lod_scale: 0.8, grass_lod: 0.55, small_cull_threshold: 1.25,
-        texture_max_dim: 2048, mip_lod_bias: -1.5, anisotropic: 8, dstorage_staging_mb: 256, pipeline_workers: [2, 4, 4, 4],
+        texture_max_dim: 2048, mip_lod_bias: -1.5, anisotropic: 16, dstorage_staging_mb: 256, pipeline_workers: [2, 4, 4, 4],
     },
     PresetValues {
         preset: HardwarePreset::High, series_x: true, resolution: (1920, 1080), frame_lock: FRAME_LOCK_UNLIMITED,

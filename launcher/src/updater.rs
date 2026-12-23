@@ -53,6 +53,7 @@ pub enum UpdateStatus {
 pub struct UpdateState {
     pub status: UpdateStatus,
     pub dismissed: bool,
+    pub last_checked: Option<std::time::Instant>,
 }
 
 /// Deserialized GitHub latest release API payload.
@@ -241,6 +242,7 @@ pub fn spawn_update_check(
 
         let Ok(out) = output else {
             let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            st.last_checked = Some(std::time::Instant::now());
             st.status = if manual {
                 UpdateStatus::Failed("Could not check GitHub for updates - check your connection.".into())
             } else {
@@ -252,6 +254,7 @@ pub fn spawn_update_check(
         };
         if !out.status.success() {
             let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            st.last_checked = Some(std::time::Instant::now());
             st.status = if manual {
                 UpdateStatus::Failed("Could not check GitHub for updates - check your connection.".into())
             } else {
@@ -263,6 +266,7 @@ pub fn spawn_update_check(
         }
         if let Some(msg) = api_error(&out.stdout) {
             let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            st.last_checked = Some(std::time::Instant::now());
             st.status = if manual { UpdateStatus::Failed(msg) } else { UpdateStatus::Idle };
             drop(st);
             wake(&ctx);
@@ -270,6 +274,7 @@ pub fn spawn_update_check(
         }
         let Ok(rel) = serde_json::from_slice::<GhRelease>(&out.stdout) else {
             let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            st.last_checked = Some(std::time::Instant::now());
             st.status = if manual {
                 UpdateStatus::Failed("Could not parse GitHub release metadata.".into())
             } else {
@@ -281,6 +286,7 @@ pub fn spawn_update_check(
         };
 
         let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+        st.last_checked = Some(std::time::Instant::now());
         if is_newer_version(&rel.tag_name, CURRENT_VERSION) {
             let best_asset = rel
                 .assets
@@ -325,6 +331,25 @@ pub fn spawn_update_check(
         drop(st);
         wake(&ctx);
     });
+}
+
+/// Periodically refreshes launcher release status every 4 hours when idle.
+pub fn tick_periodic_check(state: &Arc<Mutex<UpdateState>>, ctx: &egui::Context) {
+    static PREVIEW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *PREVIEW.get_or_init(|| std::env::var_os("MIVC_PREVIEW_STATE").is_some()) {
+        return;
+    }
+    let due = {
+        let st = state.lock().unwrap_or_else(|e| e.into_inner());
+        let busy = matches!(
+            st.status,
+            UpdateStatus::Checking | UpdateStatus::Downloading { .. } | UpdateStatus::ReadyToApply { .. }
+        );
+        !busy && st.last_checked.is_some_and(|t| t.elapsed() >= std::time::Duration::from_secs(4 * 3600))
+    };
+    if due {
+        spawn_update_check(Arc::clone(state), Some(ctx.clone()), false);
+    }
 }
 
 /// Resolves the active MiamiVice installation directory from the running exe or configured runtime folder.

@@ -35,7 +35,7 @@ MiamiVice is a Windows / DirectX 12 compatibility runtime (`MiamiViceRuntime.exe
 **Performance, Streaming & SDKs**
 - Built-in shader translator with separate NVIDIA and AMD caches, live background shader/PSO counters, floating bottom-corner mini progress overlay, pipeline warm-up before play, and Pause / Resume / Cancel for every job.
 - Pinned **Upscaler SDKs** manager with SHA-256 verification, multi-select batch Install / Delete, realtime download progress events, optional auto-update, non-blocking cached inspection, `···` per-SDK actions, and automatic **SDK Update Notifier** badge and banner.
-- Compact in-game overlays: **F3 Performance Overlay** (`248×266` compact / `272×510` detailed) shows live real + generated FPS, active DLSS preset/RR/NR, FG engine/mult/backend (e.g. `DLSS 4x SL·sm86`), and Reflex/Frame Warp status; **F1/F10 Settings Menu** (`1160×690`, 80% transparent default) adds live-apply hints, VRAM/RAM/CPU/GPU impact badges, and launcher→in-game language sync.
+- Compact in-game overlays: **F3 Performance Overlay** (`248×266` compact / `272×510` detailed) shows live real + generated FPS, active DLSS preset/RR/NR, FG engine/mult/backend (e.g. `DLSS 4x SL·sm86`), and Reflex/Frame Warp status; **F1 Settings Menu** (`1160×690`, 65% transparent default) adds live-apply hints, VRAM/RAM/CPU/GPU impact badges, and launcher→in-game language sync.
 - HDD sequential streaming mode: sweeps reads in disk order during loading, isolates audio and cutscene/Bink reads ahead of world textures with sequential read-ahead, and supports optional HDD layout & **Pipelines On SSD**.
 - Client-preflight advisor: dismissible (`F9`) in-game banner and launcher Home strip warn with exact fixes for small page files, missing upscaler/FG DLLs, NVIDIA shader heap below 2048 MiB, outdated GPU drivers, cache on HDD, or stray proxy DLLs.
 
@@ -43,7 +43,7 @@ MiamiVice is a Windows / DirectX 12 compatibility runtime (`MiamiViceRuntime.exe
 - **Steam-style Play / Running / Close Game button:** shows **Running** while the game is active and smoothly turns into a dark-red **Close Game** stop button on hover.
 - **Launcher Window Behavior:** unified control in **Others** (`Keep Open` / `Minimize on Launch` / `Minimize to Tray`) with smooth hide/restore animations (`Open MiamiVice` / `Exit Launcher` tray menu).
 - **PlayStation DualSense / DualShock 4 Customization:** a topbar PlayStation controller shortcut and dedicated customization card appear automatically when a PS4/PS5 controller is connected, featuring a Drift-Lift-inspired HSV RGB LED color wheel, preset swatches, Light Sensitivity/Brightness slider, Adaptive Triggers + Trigger Strength (`Strong (PS5) | Medium | Weak | Off`), PlayStation Input (`Auto | Native HID | SDL3`), and wired USB Haptics (`MIVC_DS_HAPTICS_USB`).
-- **Localization:** Full 11-language launcher localization (English, German, Spanish, French, Polish, Portuguese (Brazil), Turkish, Simplified Chinese, Traditional Chinese, **Persian (`fa`)**, and **Arabic (`ar`)**) with RTL mirroring, contextual glyph shaping, and automatic launcher → in-game F1/F10/HUD language sync.
+- **Localization:** Full 11-language launcher localization (English, German, Spanish, French, Polish, Portuguese (Brazil), Turkish, Simplified Chinese, Traditional Chinese, **Persian (`fa`)**, and **Arabic (`ar`)**) with RTL mirroring, contextual glyph shaping, and automatic launcher → in-game F1/HUD language sync.
 - **Controls & Remapping:** DualSense, DualShock 4, Xbox Series, Xbox 360, and RDR2 + GTA V hybrid PC keyboard & mouse defaults with tap/hold triggers, dual binds, and matching on-screen prompt overlays.
 - **Native 2-PC UDP Co-op:** built-in LAN/direct-UDP free-roam sync (`mivc_coop.asi` via ScriptHook VI `v0.8.1`) accessible from the in-game **F1 Settings → Co-op** tab and Mod Manager.
 - **Save Manager:** Save editor, bidirectional **PS5 ↔ Xbox Series ↔ MiamiVice (v2)** save converter, one-click backups/restore, and experimental Xbox cloud saves.
@@ -54,7 +54,7 @@ MiamiVice is a Windows / DirectX 12 compatibility runtime (`MiamiViceRuntime.exe
 
 ## Quick Start
 
-1. Download `MiamiVice-Setup-v1.2.0.exe` or `MiamiVice-v1.2.0-win64.zip` from [Releases](https://github.com/arshiatxd/miamiVice/releases) and install it, preferably on an SSD.
+1. Download `MiamiVice-Setup-v1.2.1.exe` or `MiamiVice-v1.2.1-win64.zip` from [Releases](https://github.com/arshiatxd/miamiVice/releases) and install it, preferably on an SSD.
 2. Start `MiamiVice.exe`. A short tour shows where everything is.
 3. Click **Play** and pick the folder with `game_scarlett_master.exe`. Cache and save folders default to your fastest SSD unless you choose others.
 4. *(Optional)* In **Performance > Upscaler SDKs**, install Core SDKs (NVIDIA DLSS, NVIDIA Streamline, Universal MFG-Unlocker) or Optional SDKs (DLSS Ray Reconstruction, Reflex 2 Frame Warp, DLSS 5, DLSS INT8, AMD FidelityFX, Intel XeSS, SDL3).
@@ -82,7 +82,7 @@ The runtime is `target\release\MiamiViceRuntime.exe`; the launcher, setup, and u
 
 | Key | What it does |
 | :--- | :--- |
-| `F1` (or `F10`) | MiamiVice settings menu: display, upscaling & frame generation, frames, controls (KB/M & Gamepad), Co-op, HUD, memory, loaded mods |
+| `F1` | MiamiVice settings menu: display, upscaling & frame generation, frames, controls (KB/M & Gamepad), Co-op, HUD, memory, loaded mods |
 | `F3` (or `F9`) | Performance overlay: frame rate, frame times, CPU, GPU, video memory, and controller status |
 | `F7` | First-person view (when the First-Person mod is on) |
 | `F8` | Vehicle camera auto-center on or off |
@@ -100,14 +100,14 @@ The Mod Manager's **Script Hooks & Mods** card installs these from their officia
 
 | Mod | What it is | Needs | Key | License |
 | :--- | :--- | :--- | :--- | :--- |
-| [ScriptHook VI](https://github.com/jamubc/ScriptHookVI/releases) by modpapi / jamubc | Script hook and native SDK for `.asi` script mods (manual alternative release page; required for `mivc_coop.asi`) | - | F4 | GPL-3.0 |
 | [ViceHook](https://github.com/0x000NULL/vicehook) by 0x000NULL | Active script hook, `.asi` loader, ViceMenu, and Lua/Luau/JS runtime (`v0.28.1`) | - | - | MIT |
 | [Kerosene](https://github.com/ACDevkit/Kerosene) by ACDevkit | Story-mode mod menu and trainer (includes ViceHook) | - | F2 | MIT |
-| [VISE](https://github.com/letilav0/VISE) by letilav0 | Script extender for C++ and Luau plugins, with menu and KB/M plugin | - | F4 | MIT |
+| [VISE](https://github.com/letilav0/VISE) by letilav0 | Script extender for C++ and Luau plugins, with menu and KB/M plugin (`v0.9.5`; pad chord auto-off when Kerosene is on) | - | F10 | MIT |
+| [VI Emotes](https://github.com/skicarver522/VI-Emotes) by skicarver522 | 157 Fortnite-style emotes and dances with custom poses, music, and NPC party sync (`v2.0.1`, ~594 MB) | VISE (`v0.9.5+`) | B | MIT |
+| [GTA VI Spotify Radio](https://github.com/c4k3ss/GTA-VI-Spotify-Radio) by c4k3ss | Live Spotify station on the in-game radio wheel (`v0.3.3`, Spotify desktop app required) | - | Radio wheel | MIT |
 | [Modmee Character Editor](https://github.com/Modmee/modmee-character-editor) by Modmee | Character editor: body, hair, clothes, and full looks | VISE | F5 | GPL-3.0 |
-| [No Top Gradient](https://gta6-mods.fr/en/no-top-gradient/) by SCRAT | Removes the dark gradient at the top of the screen | - | - | not stated |
 
-Other `.zip`, `.dll`, and `.asi` mods can be added via **Install Mod** or drag-and-drop. For Smooth Motion on RTX 30, see [NVSmooth30](https://www.nexusmods.com/site/mods/2344). Close the game before installing, switching, or removing a mod.
+Other `.zip`, `.dll`, and `.asi` mods can be added via **Install Mod** or drag-and-drop. Close the game before installing, switching, or removing a mod.
 
 ---
 
@@ -138,7 +138,7 @@ Windows 10/11 64-bit and a DirectX 12 graphics card are needed on every tier. Th
 
 ## Release Notes
 
-Patch notes for each version are on the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (latest: [v1.2.0 release notes](docs/release-notes/v1.2.0.md), archive in [docs/release-notes](docs/release-notes)).
+Patch notes for each version are on the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (latest: [v1.2.1 release notes](docs/release-notes/v1.2.1.md), archive in [docs/release-notes](docs/release-notes)).
 
 ### Verified Hardware Benchmark (Ryzen 5 3600X 6C/12T · 16 GB RAM · RTX 3080 10 GB · 7200 RPM HDD)
 

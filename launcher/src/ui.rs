@@ -177,6 +177,9 @@ pub struct MiamiViceApp {
     worker: Arc<Mutex<WorkerState>>,
     updater: Arc<Mutex<UpdateState>>,
     sdk_updates: Arc<Mutex<SdkUpdateState>>,
+    mod_updates: Arc<Mutex<crate::modcatalog::ModUpdateState>>,
+    fs_watcher: crate::file_track::FsWatcher,
+    runtime_info: crate::file_track::RuntimeBinaryInfo,
     bg_raw_frames: Vec<ColorImage>,
     bg_tex: Option<TextureHandle>,
     bg_blend_buf: Vec<Color32>,
@@ -257,13 +260,13 @@ impl MiamiViceApp {
                     if let Ok(mut st) = updater.lock() {
                         st.dismissed = false;
                         st.status = crate::updater::UpdateStatus::Available(crate::updater::UpdateRelease {
-                            version: "1.2.0".into(),
+                            version: "1.2.1".into(),
                             html_url: "https://github.com/arshiatxd/miamiVice/releases/latest".into(),
-                            download_url: Some("https://github.com/arshiatxd/miamiVice/releases/download/v1.2.0/MiamiVice-Setup-v1.2.0.exe".into()),
-                            asset_name: Some("MiamiVice-Setup-v1.2.0.exe".into()),
+                            download_url: Some("https://github.com/arshiatxd/miamiVice/releases/download/v1.2.1/MiamiVice-Setup-v1.2.1.exe".into()),
+                            asset_name: Some("MiamiVice-Setup-v1.2.1.exe".into()),
                             asset_size: 29_900_000,
                             sha256: None,
-                            notes: "What's New in v1.2.0\n\n- Wired DLSS Ray Reconstruction, DLSS 5 Neural Rendering (signed NGX + openNR), and NVIDIA Reflex 2 Frame Warp end-to-end\n- Added customizable Keep Drawn Pipelines & Pipeline RAM Floor controls in Performance\n- Added multi-select batch Install / Delete for SDKs and realtime download progress updates\n- Overhauled VRAM/CPU/GPU usage estimators for RR, NR, Frame Warp, and pipeline RAM policies".into(),
+                            notes: "What's New in v1.2.1\n\n- Fixed SDK updater GitHub fetching, dynamic updates, and live installed version titles\n- Added VISE v0.9.5, VI Emotes v2.0.1, and GTA VI Spotify Radio v0.3.3; removed manual-only mods\n- DLSS preset selection by GPU generation (RTX 20/30 keep K), RR driver <580 guard, and 16x AF default\n- HDR10 SDR fallback, idle shadow pruning, SDL 16ms idle poll, F1 65% opacity, F10 freed, raw (total) FPS".into(),
                         });
                     }
                 }
@@ -444,6 +447,7 @@ impl MiamiViceApp {
                 latest_ver: "v2.14.16".into(),
                 can_auto_update: true,
                 release_url: "https://github.com/NVIDIA-RTX/Streamline/releases".into(),
+                resolved: None,
             });
         } else if preview_mode.is_none() {
             spawn_sdk_update_check(cfg.runtime_dir.clone(), Arc::clone(&sdk_updates));
@@ -529,6 +533,14 @@ impl MiamiViceApp {
         if preview_mode.is_none() {
             crate::tray::init(&cc.egui_ctx);
         }
+        crate::download::set_context(&cc.egui_ctx);
+        let mod_updates = Arc::new(Mutex::new(crate::modcatalog::ModUpdateState::default()));
+        if preview_mode.is_none() {
+            crate::modcatalog::spawn_mod_local_check(cfg.runtime_dir.clone(), Arc::clone(&mod_updates));
+        }
+        let mut fs_watcher = crate::file_track::FsWatcher::new();
+        fs_watcher.sync_paths(&cfg.runtime_dir, &cfg.cache_root, &cfg.data_root, &cfg.game_exe);
+        let runtime_info = crate::file_track::inspect_runtime_binary(&runtime_exe_path(&cfg));
 
         Self {
             last_dark_applied: Some(cfg.dark_mode),
@@ -571,6 +583,9 @@ impl MiamiViceApp {
             worker: Arc::new(Mutex::new(worker_state)),
             updater,
             sdk_updates,
+            mod_updates,
+            fs_watcher,
+            runtime_info,
             bg_raw_frames,
             bg_tex,
             bg_blend_buf,
@@ -749,13 +764,13 @@ impl MiamiViceApp {
         self.set_toast(crate::i18n::translate_ui("Reverted unsaved changes."));
     }
 
-    /// Polls shader/PSO cache folders asynchronously every 1.5s for live counter updates.
+    /// Polls shader/PSO cache folders asynchronously every 5s (or immediately on watcher events).
     fn poll_live_cache_stats(&mut self, ctx: &egui::Context) {
         if let Some((nv, amd)) = self.cache_poll_result.lock().unwrap_or_else(|e| e.into_inner()).take() {
             self.nvidia_stats = nv;
             self.amd_stats = amd;
         }
-        if self.last_cache_poll.elapsed() < Duration::from_millis(1500) {
+        if self.last_cache_poll.elapsed() < Duration::from_millis(5000) {
             return;
         }
         self.last_cache_poll = Instant::now();
@@ -783,6 +798,11 @@ impl MiamiViceApp {
     /// Returns count of pending SDK updates detected from GitHub or hash mismatches.
     fn sdk_update_count(&self) -> usize {
         self.sdk_updates.lock().unwrap_or_else(|e| e.into_inner()).notices.len()
+    }
+
+    /// Returns count of pending catalog mod updates detected locally or from GitHub.
+    fn mod_update_count(&self) -> usize {
+        self.mod_updates.lock().unwrap_or_else(|e| e.into_inner()).notices.len()
     }
 
     /// Triggers animated minimize-to-tray when enabled, or closes the launcher normally (title-bar X).
@@ -1085,6 +1105,7 @@ impl MiamiViceApp {
         }
         let target_w = 196.0 * width_t;
         let sdk_upd = self.sdk_update_count();
+        let mod_upd = self.mod_update_count();
         let lang = self.cfg.launcher_language.clone();
         let panel = if rtl {
             egui::SidePanel::right("sidebar")
@@ -1142,6 +1163,18 @@ impl MiamiViceApp {
                                 format!("{sdk_upd}"),
                                 FontId::proportional(10.0),
                                 pal.cyan,
+                            );
+                        }
+                        if t == Tab::Mods && mod_upd > 0 {
+                            let badge_x = if rtl { rect.left() + 14.0 } else { rect.right() - 14.0 };
+                            let br = Rect::from_center_size(Pos2::new(badge_x, rect.center().y), Vec2::new(18.0, 16.0));
+                            ui.painter().rect_filled(br, CornerRadius::same(8), pal.peach.gamma_multiply(0.26));
+                            ui.painter().text(
+                                br.center(),
+                                egui::Align2::CENTER_CENTER,
+                                format!("{mod_upd}"),
+                                FontId::proportional(10.0),
+                                pal.peach,
                             );
                         }
                         if resp.clicked() {
@@ -1450,9 +1483,34 @@ impl eframe::App for MiamiViceApp {
         if stats_dirty {
             self.refresh_cache_stats();
         }
+        self.fs_watcher.sync_paths(&self.cfg.runtime_dir, &self.cfg.cache_root, &self.cfg.data_root, &self.cfg.game_exe);
+        let fs_dirty = self.fs_watcher.take_dirty();
+        if fs_dirty.sdks {
+            crate::sdks::invalidate_inspection_cache();
+            crate::sdks::spawn_sdk_update_check(self.cfg.runtime_dir.clone(), Arc::clone(&self.sdk_updates));
+        }
+        if fs_dirty.mods {
+            crate::modcatalog::invalidate_inspection_cache();
+            self.external_mods = scan_external_mods(&self.cfg.runtime_dir);
+            crate::modcatalog::spawn_mod_local_check(self.cfg.runtime_dir.clone(), Arc::clone(&self.mod_updates));
+        }
+        if fs_dirty.saves && !self.save_draft.loading {
+            self.refresh_saves();
+        }
+        if fs_dirty.caches {
+            self.last_cache_poll = Instant::now() - Duration::from_secs(10);
+            self.poll_live_cache_stats(ctx);
+        }
+        if fs_dirty.game {
+            self.game_val = validate_game_path(&self.cfg.game_exe);
+        }
+        if fs_dirty.runtime {
+            self.runtime_info = crate::file_track::inspect_runtime_binary(&runtime_exe_path(&self.cfg));
+        }
         if matches!(self.tab, Tab::Performance | Tab::Home) || self.game_running() {
             self.poll_live_cache_stats(ctx);
         }
+        crate::updater::tick_periodic_check(&self.updater, ctx);
         if self.tab == Tab::Home && !self.bg_raw_frames.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
@@ -1588,6 +1646,7 @@ impl eframe::App for MiamiViceApp {
                                         &self.amd_stats,
                                         &self.worker,
                                         &self.sdk_updates,
+                                        self.fs_watcher.is_active(),
                                         self.tommy_tex.as_ref(),
                                         self.frame_tick,
                                         self.demo_progress,
@@ -1614,6 +1673,7 @@ impl eframe::App for MiamiViceApp {
                                         &mut self.cfg,
                                         &self.hw,
                                         &self.game_val,
+                                        &self.runtime_info,
                                         &heap_now,
                                         &mut fix_heap,
                                         &mut self.tour_anchors,
@@ -1677,6 +1737,8 @@ impl eframe::App for MiamiViceApp {
                                     &mut self.cfg,
                                     &self.hw,
                                     &mut self.external_mods,
+                                    &self.mod_updates,
+                                    self.fs_watcher.is_active(),
                                     &mut self.mods_focus_key,
                                     &mut do_save,
                                     &mut toast_msg,

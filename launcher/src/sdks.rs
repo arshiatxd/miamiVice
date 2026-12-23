@@ -27,6 +27,15 @@ pub enum SdkStatus {
     UpdateAvailable,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SdkIntegrity {
+    VerifiedPinned,
+    VerifiedManifest,
+    ModifiedOnDisk,
+    Partial,
+    NotInstalled,
+}
+
 #[derive(Clone, Debug)]
 pub struct PinnedFile {
     pub archive_entry: &'static str,
@@ -52,12 +61,38 @@ pub struct SdkSpec {
     pub files: &'static [PinnedFile],
 }
 
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct InstalledSdkRecord {
+    pub version: String,
+    pub release_tag: String,
+    #[serde(default)]
+    pub installed_at_secs: u64,
+    pub files: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedDownload {
+    pub version: String,
+    pub release_tag: String,
+    pub archive_url: Option<String>,
+    pub archive_sha256: Option<String>,
+    pub file_urls: Vec<(String, String)>,
+}
+
 #[derive(Clone, Debug)]
 pub struct SdkInspection {
     pub status: SdkStatus,
+    pub integrity: SdkIntegrity,
     pub missing: Vec<String>,
     pub mismatched: Vec<String>,
     pub installed_bytes: u64,
+    pub installed_version: Option<String>,
+    pub installed_tag: Option<String>,
+    pub detected_pe_version: Option<String>,
+    pub present_files: usize,
+    pub total_files: usize,
+    pub last_modified_secs: Option<u64>,
+    pub file_hashes: BTreeMap<String, String>,
     pub folder: PathBuf,
 }
 
@@ -69,12 +104,14 @@ pub struct SdkUpdateNotice {
     pub latest_ver: String,
     pub can_auto_update: bool,
     pub release_url: String,
+    pub resolved: Option<ResolvedDownload>,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct SdkUpdateState {
     pub checking: bool,
     pub checked_once: bool,
+    pub last_checked_at: Option<Instant>,
     pub notices: Vec<SdkUpdateNotice>,
     pub error: Option<String>,
 }
@@ -207,7 +244,7 @@ pub const CATALOG: [SdkSpec; 11] = [
         section: SdkSection::Core,
         subdir: "dlss",
         repo: "NVIDIA/DLSS",
-        release_tag: "",
+        release_tag: "v310.9.16",
         archive_url: None,
         archive_sha256: None,
         files: &DLSS_FILES,
@@ -222,7 +259,7 @@ pub const CATALOG: [SdkSpec; 11] = [
         section: SdkSection::Optional,
         subdir: "dlss",
         repo: "NVIDIA/DLSS",
-        release_tag: "",
+        release_tag: "v310.9.16",
         archive_url: None,
         archive_sha256: None,
         files: &DLSS_RR_FILES,
@@ -275,7 +312,7 @@ pub const CATALOG: [SdkSpec; 11] = [
     SdkSpec {
         id: "dlss-nr",
         name: "DLSS 5 Neural Rendering",
-        version: "310.9.16",
+        version: "NR-v0.10.11",
         tag_suffix: "(RTX 50, NVIDIA-signed)",
         summary: "Optional experimental DLL isolated in dlss-nr\\ (prepared for upcoming integration).",
         experimental: true,
@@ -290,7 +327,7 @@ pub const CATALOG: [SdkSpec; 11] = [
     SdkSpec {
         id: "dlss-nr-compat",
         name: "DLSS 5 Neural Rendering",
-        version: "310.9.16",
+        version: "NR-v0.10.11",
         tag_suffix: "(RTX 20/30/40, unsigned openNR)",
         summary: "Experimental · Unsigned openNR kept separate in dlss-nr-compat\\.",
         experimental: true,
@@ -327,7 +364,7 @@ pub const CATALOG: [SdkSpec; 11] = [
         section: SdkSection::Optional,
         subdir: "fsr",
         repo: "GPUOpen-LibrariesAndSDKs/FidelityFX-SDK",
-        release_tag: "",
+        release_tag: "v2.4.0",
         archive_url: None,
         archive_sha256: None,
         files: &FSR_FILES,
@@ -386,12 +423,6 @@ fn quiet(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
-struct CachedHashEntry {
-    len: u64,
-    modified: Option<SystemTime>,
-    sha256: String,
-}
-
 struct SdkInspectSnapshot {
     runtime_dir: String,
     updated_at: Instant,
@@ -399,55 +430,129 @@ struct SdkInspectSnapshot {
     map: BTreeMap<&'static str, SdkInspection>,
 }
 
-static FILE_HASH_CACHE: Mutex<BTreeMap<PathBuf, CachedHashEntry>> = Mutex::new(BTreeMap::new());
 static SDK_INSPECT_CACHE: Mutex<Option<SdkInspectSnapshot>> = Mutex::new(None);
 static SDK_INSPECT_REFRESHING: AtomicBool = AtomicBool::new(false);
 
-fn cached_sha256_file(path: &Path) -> Result<String, String> {
-    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
-    let len = meta.len();
-    let modified = meta.modified().ok();
-    if let Some(hit) = FILE_HASH_CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(path)
-        && hit.len == len
-        && hit.modified == modified
-    {
-        return Ok(hit.sha256.clone());
+fn primary_pe_file(spec: &SdkSpec) -> Option<&'static str> {
+    match spec.id {
+        "dlss" => Some("nvngx_dlss.dll"),
+        "dlss-rr" => Some("nvngx_dlssd.dll"),
+        "dlss-latewarp" => Some("nvngx_latewarp.dll"),
+        "streamline" => Some("sl.interposer.dll"),
+        "mfg" => Some("MFGUnlocker.dll"),
+        "dlss-nr" | "dlss-nr-compat" => Some("nvngx_dlssnr.dll"),
+        "fsr" => Some("amd_fidelityfx_upscaler_dx12.dll"),
+        "xess" => Some("libxess.dll"),
+        "sdl3" => Some("SDL3.dll"),
+        "dlss-int8" => Some("dlssg_sm86/runtime/nvngx_dlssg.dll"),
+        _ => None,
     }
-    let sha = sha256_file(path).map_err(|e| e.to_string())?;
-    FILE_HASH_CACHE.lock().unwrap_or_else(|e| e.into_inner()).insert(
-        path.to_path_buf(),
-        CachedHashEntry {
-            len,
-            modified,
-            sha256: sha.clone(),
-        },
-    );
-    Ok(sha)
 }
 
-/// Invalidates the UI SDK inspection cache so the next frame refreshes SHA-256 statuses off-thread.
+fn pe_matches_release(spec_id: &str) -> bool {
+    matches!(spec_id, "dlss" | "dlss-rr" | "dlss-latewarp" | "streamline" | "mfg" | "sdl3")
+}
+
+fn tag_for_pe_version(spec_id: &str, ver: &str) -> String {
+    match spec_id {
+        "sdl3" => format!("release-{ver}"),
+        "dlss-latewarp" => format!("latewarp-{ver}"),
+        _ => format!("v{ver}"),
+    }
+}
+
+fn mtime_secs(meta: &std::fs::Metadata) -> Option<u64> {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+}
+
+/// Invalidates the UI SDK inspection cache and file hash/PE caches so fresh files re-verify.
 pub fn invalidate_inspection_cache() {
+    crate::file_track::clear_caches();
     if let Some(snap) = SDK_INSPECT_CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         snap.invalidated = true;
     }
 }
 
+fn manifest_path(runtime_dir: &str) -> PathBuf {
+    Path::new(runtime_dir).join("miamivice_sdk_versions.json")
+}
+
+fn load_manifest(runtime_dir: &str) -> BTreeMap<String, InstalledSdkRecord> {
+    std::fs::read_to_string(manifest_path(runtime_dir))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_manifest_record(runtime_dir: &str, id: &str, rec: InstalledSdkRecord) {
+    let mut map = load_manifest(runtime_dir);
+    map.insert(id.to_owned(), rec);
+    if let Ok(json) = serde_json::to_string_pretty(&map) {
+        let _ = std::fs::write(manifest_path(runtime_dir), json);
+    }
+}
+
+fn remove_manifest_record(runtime_dir: &str, id: &str) {
+    let mut map = load_manifest(runtime_dir);
+    if map.remove(id).is_some()
+        && let Ok(json) = serde_json::to_string_pretty(&map)
+    {
+        let _ = std::fs::write(manifest_path(runtime_dir), json);
+    }
+}
+
 /// Fast metadata-only existence inspection for immediate first-frame UI render without stalling on disk I/O.
 fn inspect_all_fast(runtime_dir: &str) -> BTreeMap<&'static str, SdkInspection> {
+    let manifest = load_manifest(runtime_dir);
     CATALOG
         .iter()
         .map(|spec| {
             let folder = sdk_folder(spec, runtime_dir);
-            let exists = match spec.id {
-                "dlss-int8" => crate::sm86::NEEDED.iter().all(|f| crate::sm86::dir(runtime_dir).join(f).is_file()),
-                "xess" => crate::xess::FILES.iter().all(|(_, f)| crate::xess::dir(runtime_dir).join(f).is_file()),
-                _ => spec.files.iter().all(|f| folder.join(f.target_name).is_file()),
+            let (present, total, missing): (usize, usize, Vec<String>) = match spec.id {
+                "dlss-int8" => {
+                    let d = crate::sm86::dir(runtime_dir);
+                    let req: Vec<String> = crate::sm86::NEEDED.iter().filter(|f| !d.join(f).is_file()).map(|f| (*f).to_owned()).collect();
+                    let p = crate::sm86::NEEDED.len() - req.len() + crate::sm86::SR_FILES.iter().filter(|f| d.join(f).is_file()).count();
+                    let t = crate::sm86::NEEDED.len() + crate::sm86::SR_FILES.len();
+                    (p, t, req)
+                }
+                "xess" => {
+                    let d = crate::xess::dir(runtime_dir);
+                    let req: Vec<String> = crate::xess::FILES.iter().filter(|(_, f)| !d.join(f).is_file()).map(|(_, f)| (*f).to_owned()).collect();
+                    let t = crate::xess::FILES.len();
+                    (t - req.len(), t, req)
+                }
+                _ => {
+                    let req: Vec<String> = spec.files.iter().filter(|f| !folder.join(f.target_name).is_file()).map(|f| f.target_name.to_owned()).collect();
+                    let t = spec.files.len();
+                    (t - req.len(), t, req)
+                }
             };
+            let exists = missing.is_empty();
+            let integrity = if exists {
+                SdkIntegrity::VerifiedPinned
+            } else if present == 0 {
+                SdkIntegrity::NotInstalled
+            } else {
+                SdkIntegrity::Partial
+            };
+            let rec = manifest.get(spec.id);
             let insp = SdkInspection {
                 status: if exists { SdkStatus::Verified } else { SdkStatus::NotInstalled },
-                missing: if exists { Vec::new() } else { spec.files.iter().map(|f| f.target_name.to_owned()).collect() },
+                integrity,
+                missing,
                 mismatched: Vec::new(),
                 installed_bytes: 0,
+                installed_version: if exists { rec.map(|r| r.version.clone()) } else { None },
+                installed_tag: if exists { rec.map(|r| r.release_tag.clone()) } else { None },
+                detected_pe_version: None,
+                present_files: present,
+                total_files: total,
+                last_modified_secs: None,
+                file_hashes: BTreeMap::new(),
                 folder,
             };
             (spec.id, insp)
@@ -455,7 +560,7 @@ fn inspect_all_fast(runtime_dir: &str) -> BTreeMap<&'static str, SdkInspection> 
         .collect()
 }
 
-/// Non-blocking cached SDK inspection for 60 FPS UI rendering; triggers SHA-256 verification off-thread when stale.
+/// Non-blocking cached SDK inspection for 60 FPS UI rendering; refreshes off-thread when stale or invalidated.
 pub fn inspect_all_cached(runtime_dir: &str, ctx: Option<&egui::Context>) -> BTreeMap<&'static str, SdkInspection> {
     let mut initial_snapshot = None;
     {
@@ -463,7 +568,7 @@ pub fn inspect_all_cached(runtime_dir: &str, ctx: Option<&egui::Context>) -> BTr
         if let Some(snap) = guard.as_ref()
             && snap.runtime_dir == runtime_dir
         {
-            if !snap.invalidated && snap.updated_at.elapsed() < Duration::from_secs(3) {
+            if !snap.invalidated && snap.updated_at.elapsed() < Duration::from_secs(5) {
                 return snap.map.clone();
             }
             initial_snapshot = Some(snap.map.clone());
@@ -484,6 +589,8 @@ pub fn inspect_all_cached(runtime_dir: &str, ctx: Option<&egui::Context>) -> BTr
             SDK_INSPECT_REFRESHING.store(false, Ordering::Release);
             if let Some(c) = ctx_c {
                 c.request_repaint();
+            } else {
+                crate::download::request_repaint();
             }
         });
     }
@@ -493,47 +600,121 @@ pub fn inspect_all_cached(runtime_dir: &str, ctx: Option<&egui::Context>) -> BTr
 
 /// Inspects on-disk presence and SHA-256 verification for every SDK in the catalog.
 pub fn inspect_all(runtime_dir: &str) -> BTreeMap<&'static str, SdkInspection> {
-    CATALOG.iter().map(|s| (s.id, inspect_one(s, runtime_dir))).collect()
+    let manifest = load_manifest(runtime_dir);
+    CATALOG.iter().map(|s| (s.id, inspect_one_with_manifest(s, runtime_dir, &manifest))).collect()
 }
 
 pub fn inspect_one(spec: &SdkSpec, runtime_dir: &str) -> SdkInspection {
-    if spec.id == "dlss-int8" {
-        let dir = crate::sm86::dir(runtime_dir);
-        let mut missing = Vec::new();
-        let mut bytes = 0u64;
-        for f in crate::sm86::NEEDED {
-            let p = dir.join(f);
-            if let Ok(m) = std::fs::metadata(&p) {
-                bytes += m.len();
-            } else {
-                missing.push((*f).to_owned());
-            }
-        }
-        return SdkInspection {
-            status: if missing.is_empty() { SdkStatus::Verified } else { SdkStatus::NotInstalled },
-            missing,
-            mismatched: Vec::new(),
-            installed_bytes: bytes,
-            folder: dir,
+    let manifest = load_manifest(runtime_dir);
+    inspect_one_with_manifest(spec, runtime_dir, &manifest)
+}
+
+fn inspect_one_with_manifest(
+    spec: &SdkSpec,
+    runtime_dir: &str,
+    manifest: &BTreeMap<String, InstalledSdkRecord>,
+) -> SdkInspection {
+    let rec = manifest.get(spec.id);
+    if spec.id == "dlss-int8" || spec.id == "xess" {
+        let dir = if spec.id == "dlss-int8" {
+            crate::sm86::dir(runtime_dir)
+        } else {
+            crate::xess::dir(runtime_dir)
         };
-    }
-    if spec.id == "xess" {
-        let dir = crate::xess::dir(runtime_dir);
+        let required: Vec<&str> = if spec.id == "dlss-int8" {
+            crate::sm86::NEEDED.to_vec()
+        } else {
+            crate::xess::FILES.iter().map(|(_, f)| *f).collect()
+        };
+        let optional: Vec<&str> = if spec.id == "dlss-int8" {
+            crate::sm86::SR_FILES.to_vec()
+        } else {
+            Vec::new()
+        };
         let mut missing = Vec::new();
+        let mut mismatched = Vec::new();
+        let mut file_hashes = BTreeMap::new();
         let mut bytes = 0u64;
-        for (_, f) in crate::xess::FILES {
+        let mut present = 0usize;
+        let mut newest: Option<u64> = None;
+        let mut checked_manifest = false;
+        for f in required.iter().copied() {
             let p = dir.join(f);
             if let Ok(m) = std::fs::metadata(&p) {
+                present += 1;
                 bytes += m.len();
+                if let Some(ts) = mtime_secs(&m) {
+                    newest = Some(newest.map_or(ts, |cur| cur.max(ts)));
+                }
+                if let Ok(got) = crate::file_track::cached_sha256(&p) {
+                    if let Some(want) = rec.and_then(|r| r.files.get(f)) {
+                        checked_manifest = true;
+                        if !got.eq_ignore_ascii_case(want) {
+                            mismatched.push(f.to_owned());
+                        }
+                    }
+                    file_hashes.insert(f.to_owned(), got);
+                }
             } else {
-                missing.push((*f).to_owned());
+                missing.push(f.to_owned());
             }
         }
+        for f in optional.iter().copied() {
+            let p = dir.join(f);
+            if let Ok(m) = std::fs::metadata(&p) {
+                present += 1;
+                bytes += m.len();
+                if let Some(ts) = mtime_secs(&m) {
+                    newest = Some(newest.map_or(ts, |cur| cur.max(ts)));
+                }
+                if let Ok(got) = crate::file_track::cached_sha256(&p) {
+                    if let Some(want) = rec.and_then(|r| r.files.get(f))
+                        && !got.eq_ignore_ascii_case(want)
+                    {
+                        mismatched.push(f.to_owned());
+                    }
+                    file_hashes.insert(f.to_owned(), got);
+                }
+            }
+        }
+        let detected_pe_version = primary_pe_file(spec)
+            .map(|rel| dir.join(rel))
+            .filter(|p| p.is_file())
+            .and_then(|p| crate::file_track::cached_pe_version(&p))
+            .map(|v| v.preferred().to_owned());
+        let total_files = required.len() + optional.len();
+        let integrity = if missing.len() == required.len() && present == 0 {
+            SdkIntegrity::NotInstalled
+        } else if !missing.is_empty() {
+            SdkIntegrity::Partial
+        } else if !mismatched.is_empty() {
+            SdkIntegrity::ModifiedOnDisk
+        } else if checked_manifest {
+            SdkIntegrity::VerifiedManifest
+        } else {
+            SdkIntegrity::VerifiedPinned
+        };
+        let status = if !missing.is_empty() {
+            SdkStatus::NotInstalled
+        } else if !mismatched.is_empty() {
+            SdkStatus::UpdateAvailable
+        } else {
+            SdkStatus::Verified
+        };
+        let ok = missing.is_empty();
         return SdkInspection {
-            status: if missing.is_empty() { SdkStatus::Verified } else { SdkStatus::NotInstalled },
+            status,
+            integrity,
             missing,
-            mismatched: Vec::new(),
+            mismatched,
             installed_bytes: bytes,
+            installed_version: if ok { rec.map(|r| r.version.clone()) } else { None },
+            installed_tag: if ok { rec.map(|r| r.release_tag.clone()) } else { None },
+            detected_pe_version,
+            present_files: present,
+            total_files,
+            last_modified_secs: newest,
+            file_hashes,
             folder: dir,
         };
     }
@@ -547,8 +728,13 @@ pub fn inspect_one(spec: &SdkSpec, runtime_dir: &str) -> SdkInspection {
 
     let mut missing = Vec::new();
     let mut mismatched = Vec::new();
+    let mut file_hashes = BTreeMap::new();
     let mut bytes = 0u64;
+    let mut present = 0usize;
+    let mut newest: Option<u64> = None;
     let mut active_folder = primary.clone();
+    let mut all_match_manifest = rec.is_some_and(|r| !r.files.is_empty());
+    let mut all_match_pinned = true;
 
     for f in spec.files {
         let p_primary = primary.join(f.target_name);
@@ -561,32 +747,102 @@ pub fn inspect_one(spec: &SdkSpec, runtime_dir: &str) -> SdkInspection {
             leg.join(f.target_name)
         } else {
             missing.push(f.target_name.to_owned());
+            all_match_manifest = false;
+            all_match_pinned = false;
             continue;
         };
 
+        present += 1;
         if let Ok(m) = std::fs::metadata(&path) {
             bytes += m.len();
+            if let Some(ts) = mtime_secs(&m) {
+                newest = Some(newest.map_or(ts, |cur| cur.max(ts)));
+            }
         }
-        if let Ok(got) = cached_sha256_file(&path)
-            && !got.eq_ignore_ascii_case(f.sha256)
-        {
-            mismatched.push(f.target_name.to_owned());
+        let manifest_sha = rec.and_then(|r| r.files.get(f.target_name)).map(String::as_str);
+        if let Ok(got) = crate::file_track::cached_sha256(&path) {
+            if let Some(want) = manifest_sha {
+                if !got.eq_ignore_ascii_case(want) {
+                    all_match_manifest = false;
+                }
+            } else {
+                all_match_manifest = false;
+            }
+            if !got.eq_ignore_ascii_case(f.sha256) {
+                all_match_pinned = false;
+            }
+            let expected_sha = manifest_sha.unwrap_or(f.sha256);
+            if !got.eq_ignore_ascii_case(expected_sha) {
+                mismatched.push(f.target_name.to_owned());
+            }
+            file_hashes.insert(f.target_name.to_owned(), got);
+        } else {
+            all_match_manifest = false;
+            all_match_pinned = false;
         }
     }
 
-    let status = if !missing.is_empty() {
-        SdkStatus::NotInstalled
-    } else if !mismatched.is_empty() {
-        SdkStatus::UpdateAvailable
+    let detected_pe_version = primary_pe_file(spec)
+        .map(|rel| active_folder.join(rel))
+        .filter(|p| p.is_file())
+        .and_then(|p| crate::file_track::cached_pe_version(&p))
+        .map(|v| v.preferred().to_owned());
+
+    let integrity = if present == 0 {
+        SdkIntegrity::NotInstalled
+    } else if !missing.is_empty() {
+        SdkIntegrity::Partial
+    } else if all_match_manifest {
+        SdkIntegrity::VerifiedManifest
+    } else if all_match_pinned {
+        SdkIntegrity::VerifiedPinned
     } else {
-        SdkStatus::Verified
+        SdkIntegrity::ModifiedOnDisk
+    };
+
+    let custom_newer_or_equal = integrity == SdkIntegrity::ModifiedOnDisk
+        && pe_matches_release(spec.id)
+        && detected_pe_version
+            .as_deref()
+            .is_some_and(|pe| crate::file_track::compare_versions(pe, spec.version) != std::cmp::Ordering::Less);
+
+    let (status, installed_version, installed_tag) = match integrity {
+        SdkIntegrity::NotInstalled | SdkIntegrity::Partial => (SdkStatus::NotInstalled, None, None),
+        SdkIntegrity::VerifiedManifest => (
+            SdkStatus::Verified,
+            rec.map(|r| r.version.clone()),
+            rec.map(|r| r.release_tag.clone()),
+        ),
+        SdkIntegrity::VerifiedPinned => (
+            SdkStatus::Verified,
+            rec.map(|r| r.version.clone()).or_else(|| Some(spec.version.to_owned())),
+            rec.map(|r| r.release_tag.clone()).or_else(|| Some(spec.release_tag.to_owned())),
+        ),
+        SdkIntegrity::ModifiedOnDisk => {
+            let pe_ver = pe_matches_release(spec.id).then(|| detected_pe_version.clone()).flatten();
+            let pe_tag = pe_ver.as_deref().map(|v| tag_for_pe_version(spec.id, v));
+            if custom_newer_or_equal {
+                mismatched.clear();
+                (SdkStatus::Verified, pe_ver, pe_tag)
+            } else {
+                (SdkStatus::UpdateAvailable, pe_ver, pe_tag)
+            }
+        }
     };
 
     SdkInspection {
         status,
+        integrity,
         missing,
         mismatched,
         installed_bytes: bytes,
+        installed_version,
+        installed_tag,
+        detected_pe_version,
+        present_files: present,
+        total_files: spec.files.len(),
+        last_modified_secs: newest,
+        file_hashes,
         folder: active_folder,
     }
 }
@@ -594,8 +850,18 @@ pub fn inspect_one(spec: &SdkSpec, runtime_dir: &str) -> SdkInspection {
 /// Removes only the pinned files owned by `spec` (preserving shared folders such as `dlss\`).
 pub fn remove_sdk(id: &str, runtime_dir: &str) -> Result<(), String> {
     match id {
-        "dlss-int8" => return crate::sm86::remove(runtime_dir),
-        "xess" => return crate::xess::remove(runtime_dir),
+        "dlss-int8" => {
+            crate::sm86::remove(runtime_dir)?;
+            remove_manifest_record(runtime_dir, id);
+            invalidate_inspection_cache();
+            return Ok(());
+        }
+        "xess" => {
+            crate::xess::remove(runtime_dir)?;
+            remove_manifest_record(runtime_dir, id);
+            invalidate_inspection_cache();
+            return Ok(());
+        }
         _ => {}
     }
     let spec = find_spec(id).ok_or_else(|| format!("Unknown SDK: {id}"))?;
@@ -609,53 +875,190 @@ pub fn remove_sdk(id: &str, runtime_dir: &str) -> Result<(), String> {
     if !spec.subdir.is_empty() && folder.is_dir() && std::fs::read_dir(&folder).is_ok_and(|mut r| r.next().is_none()) {
         let _ = std::fs::remove_dir(&folder);
     }
+    remove_manifest_record(runtime_dir, id);
     invalidate_inspection_cache();
     Ok(())
 }
 
+fn has_pe_header(path: &Path) -> bool {
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 2];
+    std::io::Read::read_exact(&mut f, &mut magic).is_ok() && magic == *b"MZ"
+}
+
 /// Fetches, checks and stages `spec` in a temp folder, then swaps it in; a failure keeps the old files.
-fn install_blocking(spec: &SdkSpec, runtime_dir: &str, job: &mut Job) -> Result<String, String> {
+fn install_spec_blocking(
+    spec: &SdkSpec,
+    resolved: Option<&ResolvedDownload>,
+    runtime_dir: &str,
+    job: &mut Job,
+) -> Result<String, String> {
+    if spec.id == "dlss-int8" {
+        let (url, sha, ver, tag) = if let Some(r) = resolved
+            && let Some(u) = r.archive_url.as_deref()
+        {
+            (u, r.archive_sha256.as_deref(), r.version.as_str(), r.release_tag.as_str())
+        } else {
+            (crate::sm86::URL, Some(crate::sm86::SHA256), spec.version, spec.release_tag)
+        };
+        let msg = crate::sm86::install_from(runtime_dir, url, sha, ver, job)?;
+        let d = crate::sm86::dir(runtime_dir);
+        let mut files = BTreeMap::new();
+        for f in crate::sm86::NEEDED.iter().chain(crate::sm86::SR_FILES.iter()) {
+            let p = d.join(f);
+            if p.is_file()
+                && let Ok(h) = sha256_file(&p)
+            {
+                files.insert((*f).to_owned(), h);
+            }
+        }
+        save_manifest_record(
+            runtime_dir,
+            spec.id,
+            InstalledSdkRecord {
+                version: ver.to_owned(),
+                release_tag: tag.to_owned(),
+                installed_at_secs: now_secs(),
+                files,
+            },
+        );
+        return Ok(msg);
+    }
+    if spec.id == "xess" {
+        let (url, sha, ver, tag) = if let Some(r) = resolved
+            && let Some(u) = r.archive_url.as_deref()
+        {
+            (u, r.archive_sha256.as_deref(), r.version.as_str(), r.release_tag.as_str())
+        } else {
+            (crate::xess::URL, Some(crate::xess::SHA256), spec.version, spec.release_tag)
+        };
+        let msg = crate::xess::install_from(runtime_dir, url, sha, ver, job)?;
+        let d = crate::xess::dir(runtime_dir);
+        let mut files = BTreeMap::new();
+        for (_, f) in crate::xess::FILES {
+            let p = d.join(f);
+            if p.is_file()
+                && let Ok(h) = sha256_file(&p)
+            {
+                files.insert(f.to_owned(), h);
+            }
+        }
+        save_manifest_record(
+            runtime_dir,
+            spec.id,
+            InstalledSdkRecord {
+                version: ver.to_owned(),
+                release_tag: tag.to_owned(),
+                installed_at_secs: now_secs(),
+                files,
+            },
+        );
+        return Ok(msg);
+    }
     let tmp = std::env::temp_dir().join(format!("MiamiViceSdk_{}", spec.id));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).map_err(|e| format!("Creating {}: {e}", tmp.display()))?;
-    let result = stage_and_swap(spec, &sdk_folder(spec, runtime_dir), &tmp, job);
+    let result = stage_and_swap(spec, &sdk_folder(spec, runtime_dir), &tmp, resolved, job);
+    if let Ok((ref _msg, ref rec)) = result {
+        save_manifest_record(runtime_dir, spec.id, rec.clone());
+    }
     let _ = std::fs::remove_dir_all(&tmp);
-    result
+    result.map(|(msg, _)| msg)
 }
 
-fn stage_and_swap(spec: &SdkSpec, dest: &Path, tmp: &Path, job: &mut Job) -> Result<String, String> {
+fn stage_and_swap(
+    spec: &SdkSpec,
+    dest: &Path,
+    tmp: &Path,
+    resolved: Option<&ResolvedDownload>,
+    job: &mut Job,
+) -> Result<(String, InstalledSdkRecord), String> {
     let stage = tmp.join("stage");
     std::fs::create_dir_all(&stage).map_err(|e| format!("Creating {}: {e}", stage.display()))?;
-    if let (Some(url), Some(zip_sha)) = (spec.archive_url, spec.archive_sha256) {
-        let zip = tmp.join("sdk.zip");
-        job.fetch(url, &zip, 0)?;
-        job.verify(&zip, zip_sha)?;
-        job.check()?;
-        job.stage(Stage::Extract, format!("{} files", spec.files.len()));
-        extract(spec, &zip, &stage)?;
+    let (target_ver, target_tag) = if let Some(r) = resolved {
+        (r.version.clone(), r.release_tag.clone())
     } else {
-        for f in spec.files {
-            let url = f.url.ok_or_else(|| format!("Missing download URL for {}", f.target_name))?;
-            let staged = stage.join(f.target_name);
-            if let Some(dir) = staged.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| format!("Creating {}: {e}", dir.display()))?;
+        (spec.version.to_owned(), spec.release_tag.to_owned())
+    };
+    let mut recorded_files = BTreeMap::new();
+
+    if let Some(res) = resolved {
+        if let Some(url) = res.archive_url.as_deref() {
+            let zip = tmp.join("sdk.zip");
+            job.fetch(url, &zip, 0)?;
+            if let Some(zip_sha) = res.archive_sha256.as_deref() {
+                job.verify(&zip, zip_sha)?;
             }
-            job.fetch(url, &staged, 0)?;
+            job.check()?;
+            job.stage(Stage::Extract, format!("{} files", spec.files.len()));
+            extract(spec, &zip, &stage)?;
+        } else {
+            if res.file_urls.is_empty() {
+                return Err(format!("No downloadable files resolved for {} {}.", spec.name, res.version));
+            }
+            for (target_name, url) in &res.file_urls {
+                let staged = stage.join(target_name);
+                if let Some(dir) = staged.parent() {
+                    std::fs::create_dir_all(dir).map_err(|e| format!("Creating {}: {e}", dir.display()))?;
+                }
+                job.fetch(url, &staged, 0)?;
+            }
+            if res.file_urls.len() == 1
+                && let Some(expected_sha) = res.archive_sha256.as_deref()
+            {
+                job.verify(&stage.join(&res.file_urls[0].0), expected_sha)?;
+            }
+            job.stage(Stage::Verify, "checking files");
         }
-        job.stage(Stage::Verify, "SHA-256");
-    }
-    for f in spec.files {
-        let staged = stage.join(f.target_name);
-        let got = sha256_file(&staged).map_err(|e| format!("Reading {}: {e}", f.target_name))?;
-        if !got.eq_ignore_ascii_case(f.sha256) {
-            return Err(format!("{} ({}) SHA-256 mismatch (got {got}); nothing was changed.", spec.name, f.target_name));
+        for f in spec.files {
+            let staged = stage.join(f.target_name);
+            if f.target_name.to_ascii_lowercase().ends_with(".dll") && !has_pe_header(&staged) {
+                return Err(format!("{} ({}) is not a valid DLL; nothing was changed.", spec.name, f.target_name));
+            }
+            let got = sha256_file(&staged).map_err(|e| format!("Reading {}: {e}", f.target_name))?;
+            recorded_files.insert(f.target_name.to_owned(), got);
+        }
+    } else {
+        if let (Some(url), Some(zip_sha)) = (spec.archive_url, spec.archive_sha256) {
+            let zip = tmp.join("sdk.zip");
+            job.fetch(url, &zip, 0)?;
+            job.verify(&zip, zip_sha)?;
+            job.check()?;
+            job.stage(Stage::Extract, format!("{} files", spec.files.len()));
+            extract(spec, &zip, &stage)?;
+        } else {
+            for f in spec.files {
+                let url = f.url.ok_or_else(|| format!("Missing download URL for {}", f.target_name))?;
+                let staged = stage.join(f.target_name);
+                if let Some(dir) = staged.parent() {
+                    std::fs::create_dir_all(dir).map_err(|e| format!("Creating {}: {e}", dir.display()))?;
+                }
+                job.fetch(url, &staged, 0)?;
+            }
+            job.stage(Stage::Verify, "SHA-256");
+        }
+        for f in spec.files {
+            let staged = stage.join(f.target_name);
+            let got = sha256_file(&staged).map_err(|e| format!("Reading {}: {e}", f.target_name))?;
+            if !got.eq_ignore_ascii_case(f.sha256) {
+                return Err(format!("{} ({}) SHA-256 mismatch (got {got}); nothing was changed.", spec.name, f.target_name));
+            }
+            recorded_files.insert(f.target_name.to_owned(), got);
         }
     }
     job.check()?;
     job.stage(Stage::Install, format!("{} files", spec.files.len()));
     let names: Vec<&str> = spec.files.iter().map(|f| f.target_name).collect();
     swap_in(&stage, dest, &names)?;
-    Ok(format!("{} {} installed & verified.", spec.name, spec.version))
+    let rec = InstalledSdkRecord {
+        version: target_ver.clone(),
+        release_tag: target_tag,
+        installed_at_secs: now_secs(),
+        files: recorded_files,
+    };
+    Ok((format!("{} {} installed & verified.", spec.name, target_ver), rec))
 }
 
 fn extract(spec: &SdkSpec, zip: &Path, stage: &Path) -> Result<(), String> {
@@ -671,7 +1074,13 @@ fn extract(spec: &SdkSpec, zip: &Path, stage: &Path) -> Result<(), String> {
          $z = [IO.Compression.ZipFile]::OpenRead('{}'); \
          try {{ foreach ($p in @({pairs})) {{ \
          $n, $f = $p -split '\\|', 2; \
-         $e = $z.GetEntry($n); if (-not $e) {{ exit 5 }}; \
+         $e = $z.GetEntry($n); \
+         if (-not $e) {{ $norm = $n -replace '\\\\','/'; $leaf = [IO.Path]::GetFileName($f); \
+           $e = $z.Entries | Where-Object {{ $ep = $_.FullName -replace '\\\\','/'; \
+             $ep -notmatch '(?i)(arm64|aarch64|/x86/)' -and ($ep -ieq $norm -or $ep.EndsWith('/' + $norm, [StringComparison]::OrdinalIgnoreCase)) }} | Select-Object -First 1; \
+           if (-not $e) {{ $e = $z.Entries | Where-Object {{ $ep = $_.FullName -replace '\\\\','/'; \
+             $ep -notmatch '(?i)(arm64|aarch64|/x86/)' -and ([IO.Path]::GetFileName($ep) -ieq $leaf) }} | Select-Object -First 1 }} }} \
+         if (-not $e) {{ exit 5 }}; \
          $out = Join-Path '{}' $f; \
          [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($out)); \
          [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $out, $true) }} }} \
@@ -713,65 +1122,92 @@ fn swap_in(stage: &Path, dest: &Path, names: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-/// Downloads, verifies SHA-256 checksums, and installs a single catalog SDK.
-pub fn spawn_install_sdk(id: &'static str, runtime_dir: String, worker: Arc<Mutex<WorkerState>>) {
-    if id == "dlss-int8" {
-        crate::sm86::spawn_fetch(runtime_dir, worker);
-        return;
-    }
-    if id == "xess" {
-        crate::xess::spawn_fetch(runtime_dir, worker);
-        return;
-    }
+/// Downloads, verifies, and installs or updates a single catalog SDK.
+pub fn spawn_install_sdk(
+    id: &'static str,
+    resolved: Option<ResolvedDownload>,
+    runtime_dir: String,
+    worker: Arc<Mutex<WorkerState>>,
+    sdk_updates: Option<Arc<Mutex<SdkUpdateState>>>,
+) {
     let Some(spec) = find_spec(id) else {
         return;
     };
-    let label = format!("{} {}", spec.name, spec.version);
+    let ver_label = resolved.as_ref().map_or(spec.version, |r| r.version.as_str());
+    let label = format!("{} {ver_label}", spec.name);
     if !crate::download::claim_worker(&worker, &label) {
         return;
     }
     std::thread::spawn(move || {
         let mut job = crate::download::worker_job(&label, &worker);
-        let r = install_blocking(spec, &runtime_dir, &mut job);
+        let r = install_spec_blocking(spec, resolved.as_ref(), &runtime_dir, &mut job);
         let msg = match job.finish(r) {
-            Ok(m) | Err(m) => m,
+            Ok(m) => {
+                if let Some(ref st) = sdk_updates {
+                    st.lock().unwrap_or_else(|e| e.into_inner()).notices.retain(|n| n.id != spec.id);
+                }
+                m
+            }
+            Err(e) => e,
         };
         invalidate_inspection_cache();
         worker.lock().unwrap_or_else(|e| e.into_inner()).toast_pending = Some(msg.clone());
         crate::download::release_worker(&worker, "sdk", &msg);
+        crate::download::request_repaint();
     });
 }
 
 /// Installs or refreshes all Core SDKs in sequence, one job card each; a cancel stops the rest.
-pub fn spawn_install_core_sdks(runtime_dir: String, worker: Arc<Mutex<WorkerState>>) {
-    let ids: Vec<&'static str> = CATALOG
+pub fn spawn_install_core_sdks(
+    runtime_dir: String,
+    worker: Arc<Mutex<WorkerState>>,
+    sdk_updates: Option<Arc<Mutex<SdkUpdateState>>>,
+) {
+    let items: Vec<(&'static str, Option<ResolvedDownload>)> = CATALOG
         .iter()
         .filter(|s| s.section == SdkSection::Core)
-        .map(|s| s.id)
+        .map(|s| {
+            let res = sdk_updates
+                .as_ref()
+                .and_then(|st| st.lock().unwrap_or_else(|e| e.into_inner()).notices.iter().find(|n| n.id == s.id).and_then(|n| n.resolved.clone()));
+            (s.id, res)
+        })
         .collect();
-    spawn_install_sdks(ids, runtime_dir, worker);
+    spawn_install_sdks(items, runtime_dir, worker, sdk_updates);
 }
 
-/// Installs or refreshes the selected SDKs in sequence, one job card each; a cancel stops the rest.
-pub fn spawn_install_sdks(ids: Vec<&'static str>, runtime_dir: String, worker: Arc<Mutex<WorkerState>>) {
-    if ids.is_empty() || !crate::download::claim_worker(&worker, "Selected SDKs") {
+/// Installs or updates the selected SDKs in sequence, one job card each; a cancel stops the rest.
+pub fn spawn_install_sdks(
+    items: Vec<(&'static str, Option<ResolvedDownload>)>,
+    runtime_dir: String,
+    worker: Arc<Mutex<WorkerState>>,
+    sdk_updates: Option<Arc<Mutex<SdkUpdateState>>>,
+) {
+    if items.is_empty() || !crate::download::claim_worker(&worker, "Selected SDKs") {
         return;
     }
     std::thread::spawn(move || {
-        let specs: Vec<&'static SdkSpec> = CATALOG.iter().filter(|s| ids.contains(&s.id)).collect();
         let mut ok_count = 0usize;
+        let total = items.len();
         let mut errs = Vec::new();
-        for spec in &specs {
-            if inspect_one(spec, &runtime_dir).status == SdkStatus::Verified {
+        for (id, resolved) in items {
+            let Some(spec) = find_spec(id) else {
+                continue;
+            };
+            if resolved.is_none() && inspect_one(spec, &runtime_dir).status == SdkStatus::Verified {
                 ok_count += 1;
                 continue;
             }
-            let mut job = crate::download::worker_job(&format!("{} {}", spec.name, spec.version), &worker);
-            let r = install_blocking(spec, &runtime_dir, &mut job);
+            let ver_label = resolved.as_ref().map_or(spec.version, |r| r.version.as_str());
+            let mut job = crate::download::worker_job(&format!("{} {ver_label}", spec.name), &worker);
+            let r = install_spec_blocking(spec, resolved.as_ref(), &runtime_dir, &mut job);
             let stop = job.stopped();
             match job.finish(r) {
                 Ok(m) => {
                     ok_count += 1;
+                    if let Some(ref st) = sdk_updates {
+                        st.lock().unwrap_or_else(|e| e.into_inner()).notices.retain(|n| n.id != spec.id);
+                    }
                     worker.lock().unwrap_or_else(|e| e.into_inner()).push_log(format!("[sdk] {m}"));
                 }
                 Err(e) => {
@@ -784,48 +1220,242 @@ pub fn spawn_install_sdks(ids: Vec<&'static str>, runtime_dir: String, worker: A
             }
         }
         let summary = if errs.is_empty() {
-            format!("All {ok_count} Core SDKs verified.")
+            format!("All {ok_count} SDK(s) updated & verified.")
         } else {
-            format!("{ok_count}/{} SDKs ready · {}", specs.len(), errs[0])
+            format!("{ok_count}/{total} SDKs ready · {}", errs[0])
         };
         invalidate_inspection_cache();
         worker.lock().unwrap_or_else(|e| e.into_inner()).toast_pending = Some(summary.clone());
         crate::download::release_worker(&worker, "sdk", &summary);
+        crate::download::request_repaint();
     });
 }
 
-fn fetch_latest_tag(repo: &str) -> Option<(String, String)> {
-    let api = format!("https://api.github.com/repos/{repo}/releases/latest");
+fn fetch_github_json(url: &str) -> Option<serde_json::Value> {
     let out = quiet(
         Command::new("curl.exe")
             .args([
                 "-sSL",
+                "--retry",
+                "1",
+                "--retry-delay",
+                "1",
                 "--max-time",
-                "6",
+                "8",
                 "-H",
                 concat!("User-Agent: MiamiViceLauncher/", env!("CARGO_PKG_VERSION")),
                 "-H",
                 "Accept: application/vnd.github+json",
             ])
-            .arg(&api),
+            .arg(url),
     )
     .output()
     .ok()?;
     if !out.status.success() {
         return None;
     }
-    let val: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    let tag = val.get("tag_name")?.as_str()?.trim().to_owned();
-    let html_url = val
-        .get("html_url")
-        .and_then(|u| u.as_str())
-        .unwrap_or("")
-        .to_owned();
-    Some((tag, html_url))
+    serde_json::from_slice(&out.stdout).ok()
+}
+
+fn fetch_repo_releases(repo: &str) -> Option<serde_json::Value> {
+    fetch_github_json(&format!("https://api.github.com/repos/{repo}/releases?per_page=8"))
+}
+
+fn fetch_repo_tags(repo: &str) -> Option<serde_json::Value> {
+    fetch_github_json(&format!("https://api.github.com/repos/{repo}/tags?per_page=8"))
 }
 
 fn normalize_tag(t: &str) -> &str {
     t.trim().trim_start_matches(['v', 'V'])
+}
+
+fn display_version_from_tag(spec_id: &str, tag: &str) -> String {
+    let t = tag.trim();
+    if matches!(spec_id, "dlss-nr" | "dlss-nr-compat") {
+        return t.to_owned();
+    }
+    if let Some(rest) = t.strip_prefix("release-") {
+        return normalize_tag(rest).to_owned();
+    }
+    if let Some(rest) = t.strip_prefix("latewarp-") {
+        return normalize_tag(rest).to_owned();
+    }
+    normalize_tag(t).to_owned()
+}
+
+fn parse_digest(asset: &serde_json::Value) -> Option<String> {
+    asset
+        .get("digest")
+        .and_then(|d| d.as_str())
+        .and_then(|s| s.strip_prefix("sha256:"))
+        .filter(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(str::to_owned)
+}
+
+fn resolve_release_for_spec(
+    spec: &SdkSpec,
+    releases_json: Option<&serde_json::Value>,
+    tags_json: Option<&serde_json::Value>,
+) -> Option<(ResolvedDownload, String)> {
+    if matches!(spec.id, "dlss" | "dlss-rr") {
+        let arr = tags_json?.as_array()?;
+        let tag = arr
+            .iter()
+            .filter_map(|item| {
+                let name = item.get("name")?.as_str()?.trim();
+                let low = name.to_ascii_lowercase();
+                (low.starts_with('v') && !low.contains("rc") && !low.contains("beta") && !low.contains("alpha"))
+                    .then_some(name.to_owned())
+            })
+            .max_by(|a, b| crate::file_track::compare_versions(a, b))?;
+        let file_urls = spec
+            .files
+            .iter()
+            .map(|f| {
+                (
+                    f.target_name.to_owned(),
+                    format!("https://github.com/NVIDIA/DLSS/raw/{tag}/lib/Windows_x86_64/rel/{}", f.target_name),
+                )
+            })
+            .collect();
+        let html_url = format!("https://github.com/{}/releases/tag/{tag}", spec.repo);
+        return Some((
+            ResolvedDownload {
+                version: display_version_from_tag(spec.id, &tag),
+                release_tag: tag,
+                archive_url: None,
+                archive_sha256: None,
+                file_urls,
+            },
+            html_url,
+        ));
+    }
+
+    if spec.id == "fsr" {
+        let tag = releases_json
+            .and_then(|v| v.as_array())
+            .and_then(|arr| {
+                arr.iter()
+                    .filter_map(|r| {
+                        if r.get("draft").and_then(|b| b.as_bool()).unwrap_or(false)
+                            || r.get("prerelease").and_then(|b| b.as_bool()).unwrap_or(false)
+                        {
+                            return None;
+                        }
+                        r.get("tag_name").and_then(|t| t.as_str()).map(|s| s.trim().to_owned())
+                    })
+                    .max_by(|a, b| crate::file_track::compare_versions(a, b))
+            })
+            .or_else(|| {
+                tags_json?
+                    .as_array()?
+                    .iter()
+                    .filter_map(|t| {
+                        let name = t.get("name")?.as_str()?.trim();
+                        name.to_ascii_lowercase().starts_with('v').then_some(name.to_owned())
+                    })
+                    .max_by(|a, b| crate::file_track::compare_versions(a, b))
+            })?;
+        let file_urls = spec
+            .files
+            .iter()
+            .map(|f| {
+                (
+                    f.target_name.to_owned(),
+                    format!("https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/{tag}/Kits/FidelityFX/signedbin/{}", f.target_name),
+                )
+            })
+            .collect();
+        let html_url = format!("https://github.com/{}/releases/tag/{tag}", spec.repo);
+        return Some((
+            ResolvedDownload {
+                version: display_version_from_tag(spec.id, &tag),
+                release_tag: tag,
+                archive_url: None,
+                archive_sha256: None,
+                file_urls,
+            },
+            html_url,
+        ));
+    }
+
+    let arr = releases_json?.as_array()?;
+    let mut best: Option<(ResolvedDownload, String)> = None;
+    for rel in arr {
+        if rel.get("draft").and_then(|b| b.as_bool()).unwrap_or(false)
+            || rel.get("prerelease").and_then(|b| b.as_bool()).unwrap_or(false)
+        {
+            continue;
+        }
+        let Some(tag) = rel.get("tag_name").and_then(|t| t.as_str()).map(str::trim) else {
+            continue;
+        };
+        let prefix_ok = match spec.id {
+            "dlss-nr" | "dlss-nr-compat" => tag.starts_with("NR-"),
+            "sdl3" => tag.starts_with("release-"),
+            "dlss-latewarp" => tag.starts_with("latewarp-"),
+            _ => true,
+        };
+        if !prefix_ok {
+            continue;
+        }
+        let Some(assets) = rel.get("assets").and_then(|a| a.as_array()) else {
+            continue;
+        };
+        let matched = assets.iter().find(|a| {
+            let Some(name) = a.get("name").and_then(|n| n.as_str()) else {
+                return false;
+            };
+            let low = name.to_ascii_lowercase();
+            match spec.id {
+                "streamline" => low.ends_with(".zip") && low.contains("streamline-sdk") && !low.contains("aarch64") && !low.contains("arm64"),
+                "mfg" => low.ends_with(".zip") && low.contains("mfgunlocker"),
+                "dlss-nr" | "dlss-nr-compat" => low.ends_with(".zip") && low.contains("standalone"),
+                "dlss-int8" => low.ends_with("-x64.zip"),
+                "xess" => low.ends_with(".zip") && low.contains("xess_sdk"),
+                "sdl3" => low.ends_with("-win32-x64.zip"),
+                "dlss-latewarp" => low == "nvngx_latewarp.dll",
+                _ => false,
+            }
+        });
+        let Some(asset) = matched else {
+            continue;
+        };
+        let Some(dl_url) = asset.get("browser_download_url").and_then(|u| u.as_str()) else {
+            continue;
+        };
+        let html_url = rel
+            .get("html_url")
+            .and_then(|u| u.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("https://github.com/{}/releases/tag/{tag}", spec.repo));
+        let digest = parse_digest(asset);
+        let resolved = if spec.id == "dlss-latewarp" {
+            ResolvedDownload {
+                version: display_version_from_tag(spec.id, tag),
+                release_tag: tag.to_owned(),
+                archive_url: None,
+                archive_sha256: digest,
+                file_urls: vec![("nvngx_latewarp.dll".to_owned(), dl_url.to_owned())],
+            }
+        } else {
+            ResolvedDownload {
+                version: display_version_from_tag(spec.id, tag),
+                release_tag: tag.to_owned(),
+                archive_url: Some(dl_url.to_owned()),
+                archive_sha256: digest,
+                file_urls: Vec::new(),
+            }
+        };
+        let replace = best
+            .as_ref()
+            .is_none_or(|(cur, _)| crate::file_track::is_newer_tag(&resolved.version, &cur.version));
+        if replace {
+            best = Some((resolved, html_url));
+        }
+    }
+    best
 }
 
 const ONLINE_EVERY_SECS: u64 = 24 * 3600;
@@ -868,18 +1498,29 @@ fn spawn_check(runtime_dir: String, state: Arc<Mutex<SdkUpdateState>>, online: b
         st.checking = true;
         st.error = None;
     }
+    crate::download::request_repaint();
     std::thread::spawn(move || {
         let inspections = inspect_all(&runtime_dir);
         let local = local_notices(&inspections);
-        let remote = online.then(|| {
-            let r = remote_notices(&inspections);
-            let _ = std::fs::write(stamp_path(&runtime_dir), now_secs().to_string());
-            r
-        });
+        let (remote, remote_err) = if online {
+            let (r, e) = remote_notices(&inspections);
+            if e.is_none() {
+                let _ = std::fs::write(stamp_path(&runtime_dir), now_secs().to_string());
+            }
+            (Some(r), e)
+        } else {
+            (None, None)
+        };
         let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
         st.notices = merge_notices(local, remote, &st.notices);
+        st.error = remote_err;
+        if online && st.error.is_none() || st.last_checked_at.is_none() {
+            st.last_checked_at = Some(Instant::now());
+        }
         st.checked_once = true;
         st.checking = false;
+        drop(st);
+        crate::download::request_repaint();
     });
     true
 }
@@ -896,34 +1537,79 @@ fn local_notices(inspections: &BTreeMap<&'static str, SdkInspection>) -> Vec<Sdk
             latest_ver: spec.version.to_owned(),
             can_auto_update: true,
             release_url: format!("https://github.com/{}/releases", spec.repo),
+            resolved: None,
         })
         .collect()
 }
 
-/// Newer GitHub tags than the pinned one; never auto-installed, since no verified hash exists.
-fn remote_notices(inspections: &BTreeMap<&'static str, SdkInspection>) -> Vec<SdkUpdateNotice> {
-    let mut checked: BTreeMap<&'static str, Option<(String, String)>> = BTreeMap::new();
+/// Newer GitHub releases/tags for installed SDKs, resolved to downloadable assets.
+fn remote_notices(inspections: &BTreeMap<&'static str, SdkInspection>) -> (Vec<SdkUpdateNotice>, Option<String>) {
+    let mut rel_cache: BTreeMap<&'static str, Option<serde_json::Value>> = BTreeMap::new();
+    let mut tag_cache: BTreeMap<&'static str, Option<serde_json::Value>> = BTreeMap::new();
     let mut out = Vec::new();
+    let mut queried = 0usize;
+    let mut succeeded = 0usize;
     for spec in &CATALOG {
-        let verified = inspections.get(spec.id).is_some_and(|i| i.status == SdkStatus::Verified);
-        if !verified || spec.release_tag.is_empty() {
+        let Some(insp) = inspections.get(spec.id) else {
+            continue;
+        };
+        if insp.status == SdkStatus::NotInstalled {
             continue;
         }
-        let latest = checked.entry(spec.repo).or_insert_with(|| fetch_latest_tag(spec.repo));
-        if let Some((tag, url)) = latest
-            && !normalize_tag(tag).eq_ignore_ascii_case(normalize_tag(spec.release_tag))
-        {
+        let needs_tags = matches!(spec.id, "dlss" | "dlss-rr" | "fsr");
+        let needs_rels = !matches!(spec.id, "dlss" | "dlss-rr");
+        let rels = if needs_rels {
+            let entry = rel_cache.entry(spec.repo).or_insert_with(|| {
+                queried += 1;
+                let v = fetch_repo_releases(spec.repo);
+                if v.is_some() {
+                    succeeded += 1;
+                }
+                v
+            });
+            entry.as_ref()
+        } else {
+            None
+        };
+        let tags = if needs_tags {
+            let entry = tag_cache.entry(spec.repo).or_insert_with(|| {
+                queried += 1;
+                let v = fetch_repo_tags(spec.repo);
+                if v.is_some() {
+                    succeeded += 1;
+                }
+                v
+            });
+            entry.as_ref()
+        } else {
+            None
+        };
+        let Some((resolved, url)) = resolve_release_for_spec(spec, rels, tags) else {
+            continue;
+        };
+        let cur_ver = insp
+            .installed_version
+            .clone()
+            .or_else(|| insp.installed_tag.clone())
+            .unwrap_or_else(|| spec.version.to_owned());
+        if crate::file_track::is_newer_tag(&resolved.version, &cur_ver) {
             out.push(SdkUpdateNotice {
                 id: spec.id.to_owned(),
                 name: spec.name.to_owned(),
-                installed_ver: spec.version.to_owned(),
-                latest_ver: tag.clone(),
-                can_auto_update: false,
-                release_url: url.clone(),
+                installed_ver: cur_ver,
+                latest_ver: resolved.version.clone(),
+                can_auto_update: true,
+                release_url: url,
+                resolved: Some(resolved),
             });
         }
     }
-    out
+    let err = if queried > 0 && succeeded == 0 {
+        Some("Could not reach GitHub API to check SDK updates.".to_owned())
+    } else {
+        None
+    };
+    (out, err)
 }
 
 /// A local-only check keeps the last GitHub notices; a local mismatch replaces a remote one.
@@ -932,7 +1618,7 @@ fn merge_notices(
     remote: Option<Vec<SdkUpdateNotice>>,
     previous: &[SdkUpdateNotice],
 ) -> Vec<SdkUpdateNotice> {
-    let mut kept = remote.unwrap_or_else(|| previous.iter().filter(|n| !n.can_auto_update).cloned().collect());
+    let mut kept = remote.unwrap_or_else(|| previous.iter().filter(|n| n.resolved.is_some() || !n.can_auto_update).cloned().collect());
     kept.retain(|n| !local.iter().any(|l| l.id == n.id));
     let mut out = local;
     out.extend(kept);
@@ -943,13 +1629,12 @@ fn may_auto_update(master: bool, busy: bool, task: ActiveTask) -> bool {
     master && !busy && task != ActiveTask::GameRunning
 }
 
-/// The next opted-in, hash-pinned update not yet tried this session.
-fn pick_auto_update(notices: &[SdkUpdateNotice], opted: &[String], tried: &[String]) -> Option<&'static str> {
+/// The next opted-in update not yet tried this session.
+fn pick_auto_update(notices: &[SdkUpdateNotice], opted: &[String], tried: &[String]) -> Option<(&'static str, Option<ResolvedDownload>)> {
     notices
         .iter()
         .filter(|n| n.can_auto_update && opted.contains(&n.id) && !tried.contains(&n.id))
-        .find_map(|n| find_spec(&n.id))
-        .map(|s| s.id)
+        .find_map(|n| find_spec(&n.id).map(|s| (s.id, n.resolved.clone())))
 }
 
 /// Every frame: asks GitHub at most once a day, then installs opted-in verified updates one at a time.
@@ -986,11 +1671,11 @@ pub fn tick_auto_update(cfg: &LauncherConfig, worker: &Arc<Mutex<WorkerState>>, 
         st.notices.clone()
     };
     let mut tried = AUTO_TRIED.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(id) = pick_auto_update(&notices, &cfg.sdk_auto_update_ids, &tried) {
+    if let Some((id, resolved)) = pick_auto_update(&notices, &cfg.sdk_auto_update_ids, &tried) {
         tried.push(id.to_owned());
         drop(tried);
         RECHECK.store(true, Ordering::Release);
-        spawn_install_sdk(id, cfg.runtime_dir.clone(), Arc::clone(worker));
+        spawn_install_sdk(id, resolved, cfg.runtime_dir.clone(), Arc::clone(worker), Some(Arc::clone(state)));
     }
 }
 
@@ -1042,6 +1727,7 @@ mod tests {
             latest_ver: "b".into(),
             can_auto_update: auto,
             release_url: String::new(),
+            resolved: None,
         }
     }
 
@@ -1049,13 +1735,77 @@ mod tests {
     fn auto_update_takes_only_opted_in_pinned_builds_once_and_never_in_game() {
         let n = [notice("streamline", false), notice("dlss", true), notice("mfg", true)];
         let opted = vec!["streamline".to_owned(), "mfg".to_owned()];
-        assert_eq!(pick_auto_update(&n, &opted, &[]), Some("mfg"));
+        assert_eq!(pick_auto_update(&n, &opted, &[]).map(|(id, _)| id), Some("mfg"));
         assert_eq!(pick_auto_update(&n, &opted, &["mfg".to_owned()]), None);
         assert_eq!(pick_auto_update(&n, &[], &[]), None);
         assert!(may_auto_update(true, false, ActiveTask::Idle));
         assert!(!may_auto_update(false, false, ActiveTask::Idle));
         assert!(!may_auto_update(true, true, ActiveTask::InstallingSdk));
         assert!(!may_auto_update(true, false, ActiveTask::GameRunning));
+    }
+
+    #[test]
+    fn resolves_github_releases_and_tags_for_sdks() {
+        let nr_rels: serde_json::Value = serde_json::from_str(
+            r#"[
+              {"tag_name":"NR-v0.10.16","draft":false,"prerelease":false,"html_url":"https://github.com/ShyVortex/dlss-unlocked/releases/tag/NR-v0.10.16",
+               "assets":[
+                 {"name":"dlss-unlocked-core-NR-v0.10.16.zip","browser_download_url":"https://example.invalid/core.zip"},
+                 {"name":"dlss-unlocked-standalone-NR-v0.10.16.zip","digest":"sha256:ed1e6a98a686144f419e8b03765d93b50da5c6324c7618eaf00109b3fa6f48af","browser_download_url":"https://example.invalid/standalone.zip"}
+               ]}
+            ]"#,
+        ).unwrap();
+        let (nr_res, _) = resolve_release_for_spec(find_spec("dlss-nr").unwrap(), Some(&nr_rels), None).unwrap();
+        assert_eq!(nr_res.version, "NR-v0.10.16");
+        assert_eq!(nr_res.archive_url.as_deref(), Some("https://example.invalid/standalone.zip"));
+        assert_eq!(nr_res.archive_sha256.as_deref(), Some("ed1e6a98a686144f419e8b03765d93b50da5c6324c7618eaf00109b3fa6f48af"));
+
+        let sdl_rels: serde_json::Value = serde_json::from_str(
+            r#"[
+              {"tag_name":"preview-3.5.2","draft":false,"prerelease":true,"assets":[{"name":"SDL3-3.5.2-win32-x64.zip","browser_download_url":"https://example.invalid/pre.zip"}]},
+              {"tag_name":"release-3.4.22","draft":false,"prerelease":false,"assets":[
+                 {"name":"SDL3-3.4.22-win32-arm64.zip","browser_download_url":"https://example.invalid/arm.zip"},
+                 {"name":"SDL3-3.4.22-win32-x64.zip","browser_download_url":"https://example.invalid/x64.zip"}
+              ]}
+            ]"#,
+        ).unwrap();
+        let (sdl_res, _) = resolve_release_for_spec(find_spec("sdl3").unwrap(), Some(&sdl_rels), None).unwrap();
+        assert_eq!(sdl_res.version, "3.4.22");
+        assert_eq!(sdl_res.release_tag, "release-3.4.22");
+        assert_eq!(sdl_res.archive_url.as_deref(), Some("https://example.invalid/x64.zip"));
+
+        let dlss_tags: serde_json::Value = serde_json::from_str(r#"[{"name":"v310.10.0-beta"},{"name":"v310.9.18"}]"#).unwrap();
+        let (dlss_res, _) = resolve_release_for_spec(find_spec("dlss").unwrap(), None, Some(&dlss_tags)).unwrap();
+        assert_eq!(dlss_res.version, "310.9.18");
+        assert_eq!(dlss_res.file_urls[0].0, "nvngx_dlss.dll");
+    }
+
+    #[test]
+    fn manifest_verifies_updated_sdk_and_reports_installed_version() {
+        let rt = std::env::temp_dir().join(format!("mivc-sdk-manifest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&rt);
+        let rt_s = rt.display().to_string();
+        let sdl_dir = rt.clone();
+        std::fs::create_dir_all(&sdl_dir).unwrap();
+        std::fs::write(sdl_dir.join("SDL3.dll"), b"new-sdl").unwrap();
+        std::fs::write(sdl_dir.join("sdl3-license.txt"), b"lic").unwrap();
+        let mut files = BTreeMap::new();
+        files.insert("SDL3.dll".into(), sha256_file(&sdl_dir.join("SDL3.dll")).unwrap());
+        files.insert("sdl3-license.txt".into(), sha256_file(&sdl_dir.join("sdl3-license.txt")).unwrap());
+        save_manifest_record(&rt_s, "sdl3", InstalledSdkRecord {
+            version: "3.4.22".into(),
+            release_tag: "release-3.4.22".into(),
+            installed_at_secs: 0,
+            files,
+        });
+        invalidate_inspection_cache();
+        let insp = inspect_one(find_spec("sdl3").unwrap(), &rt_s);
+        assert_eq!(insp.status, SdkStatus::Verified);
+        assert_eq!(insp.installed_version.as_deref(), Some("3.4.22"));
+        assert_eq!(insp.installed_tag.as_deref(), Some("release-3.4.22"));
+        remove_sdk("sdl3", &rt_s).unwrap();
+        assert!(!manifest_path(&rt_s).exists() || !load_manifest(&rt_s).contains_key("sdl3"));
+        let _ = std::fs::remove_dir_all(&rt);
     }
 
     #[test]

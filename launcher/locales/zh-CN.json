@@ -58,7 +58,7 @@
     "tour.next": "下一步",
     "tour.optimize.body": "点击“{0}”，按这台电脑的 CPU、显卡、内存和硬盘设置分辨率、超分、帧生成（2x-4x）、光照和人群密度。",
     "tour.optimize.title": "自动优化",
-    "tour.play.body": "按“{0}”。游戏中按 F1 或 F10 打开设置菜单，按 F3 显示性能监视器。",
+    "tour.play.body": "按“{0}”。游戏中按 F1 打开设置菜单，按 F3 显示性能监视器。",
     "tour.play.title": "开始游戏",
     "tour.step": "第 {0} 步，共 {1} 步"
   },
@@ -603,6 +603,13 @@
     "Desktop shortcut, F2 Mod Menu toggle, guided tour, diagnostics, and runtime logs.": "桌面快捷方式、F2 模组菜单开关、引导教程、诊断与运行日志。",
     "SHVI + mivc_coop.asi Ready": "SHVI + mivc_coop.asi 就绪",
     "mivc_coop.asi missing": "缺少 mivc_coop.asi",
-    "Low-Latency Immediate Present": "低延迟立即呈现"
+    "Low-Latency Immediate Present": "低延迟立即呈现",
+    "Live file tracking active": "实时文件追踪已启用",
+    "Live folder watch": "实时文件夹监控",
+    "Check Mod Updates": "检查模组更新",
+    "Checking Mods...": "正在检查模组...",
+    "Custom build": "自定义版本",
+    "Modified on disk": "磁盘文件已修改",
+    "Untracked": "未追踪"
   }
 }

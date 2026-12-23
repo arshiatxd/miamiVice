@@ -58,7 +58,7 @@
     "tour.next": "التالي",
     "tour.optimize.body": "انقر على «{0}» لضبط الدقة والمكبر وتوليد الإطارات (2x-4x) والإضاءة والحشود وفق المعالج وبطاقة الرسوميات والذاكرة والقرص في هذا الحاسوب.",
     "tour.optimize.title": "التحسين التلقائي",
-    "tour.play.body": "اضغط «{0}». داخل اللعبة يفتح F1 أو F10 قائمة الإعدادات ويعرض F3 مراقب الأداء.",
+    "tour.play.body": "اضغط «{0}». داخل اللعبة يفتح F1 قائمة الإعدادات ويعرض F3 مراقب الأداء.",
     "tour.play.title": "اللعب",
     "tour.step": "الخطوة {0} من {1}"
   },
@@ -603,6 +603,13 @@
     "Desktop shortcut, F2 Mod Menu toggle, guided tour, diagnostics, and runtime logs.": "اختصار سطح المكتب وتبديل قائمة المودات F2 والجولة والتشخيص والسجلات.",
     "SHVI + mivc_coop.asi Ready": "SHVI + mivc_coop.asi جاهز",
     "mivc_coop.asi missing": "ملف mivc_coop.asi مفقود",
-    "Low-Latency Immediate Present": "عرض فوري بزمن استجابة منخفض"
+    "Low-Latency Immediate Present": "عرض فوري بزمن استجابة منخفض",
+    "Live file tracking active": "تتبع الملفات المباشر نشط",
+    "Live folder watch": "مراقبة المجلد المباشرة",
+    "Check Mod Updates": "التحقق من تحديثات المودات",
+    "Checking Mods...": "جاري التحقق من المودات...",
+    "Custom build": "بناء مخصص",
+    "Modified on disk": "معدّل على القرص",
+    "Untracked": "غير متتبع"
   }
 }

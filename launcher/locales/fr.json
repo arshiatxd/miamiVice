@@ -58,7 +58,7 @@
     "tour.next": "SUIVANT",
     "tour.optimize.body": "Cliquez sur {0} pour régler la résolution, l'upscaler, la génération d'images (2x-4x), l'éclairage et la foule selon le processeur, la carte graphique, la mémoire et le disque de ce PC.",
     "tour.optimize.title": "Optimisation automatique",
-    "tour.play.body": "Appuyez sur {0}. En jeu, F1 ou F10 ouvre le menu des réglages et F3 affiche le moniteur de performances.",
+    "tour.play.body": "Appuyez sur {0}. En jeu, F1 ouvre le menu des réglages et F3 affiche le moniteur de performances.",
     "tour.play.title": "Jouer",
     "tour.step": "Étape {0} sur {1}"
   },
@@ -603,6 +603,13 @@
     "Desktop shortcut, F2 Mod Menu toggle, guided tour, diagnostics, and runtime logs.": "Raccourci bureau, menu mods F2, visite guidée, diagnostics et journaux.",
     "SHVI + mivc_coop.asi Ready": "SHVI + mivc_coop.asi prêt",
     "mivc_coop.asi missing": "mivc_coop.asi manquant",
-    "Low-Latency Immediate Present": "Affichage immédiat à faible latence"
+    "Low-Latency Immediate Present": "Affichage immédiat à faible latence",
+    "Live file tracking active": "Suivi des fichiers en temps réel actif",
+    "Live folder watch": "Surveillance de dossier en direct",
+    "Check Mod Updates": "Vérifier les mises à jour de mods",
+    "Checking Mods...": "Vérification des mods...",
+    "Custom build": "Version personnalisée",
+    "Modified on disk": "Modifié sur le disque",
+    "Untracked": "Non suivi"
   }
 }

@@ -58,7 +58,7 @@
     "tour.next": "NEXT",
     "tour.optimize.body": "Click {0} to set resolution, upscaler, frame generation (2x-4x), lighting and crowds for this PC's CPU, graphics card, memory and drive.",
     "tour.optimize.title": "Auto-Optimize",
-    "tour.play.body": "Press {0}. In game, F1 or F10 opens the settings menu and F3 shows the performance overlay.",
+    "tour.play.body": "Press {0}. In game, F1 opens the settings menu and F3 shows the performance overlay.",
     "tour.play.title": "Play",
     "tour.step": "Step {0} of {1}"
   },
@@ -603,6 +603,13 @@
     "Desktop shortcut, F2 Mod Menu toggle, guided tour, diagnostics, and runtime logs.": "Desktop shortcut, F2 Mod Menu toggle, guided tour, diagnostics, and runtime logs.",
     "SHVI + mivc_coop.asi Ready": "SHVI + mivc_coop.asi Ready",
     "mivc_coop.asi missing": "mivc_coop.asi missing",
-    "Low-Latency Immediate Present": "Low-Latency Immediate Present"
+    "Low-Latency Immediate Present": "Low-Latency Immediate Present",
+    "Live file tracking active": "Live file tracking active",
+    "Live folder watch": "Live folder watch",
+    "Check Mod Updates": "Check Mod Updates",
+    "Checking Mods...": "Checking Mods...",
+    "Custom build": "Custom build",
+    "Modified on disk": "Modified on disk",
+    "Untracked": "Untracked"
   }
 }

@@ -233,7 +233,7 @@ pub fn draw_coop_card(
                 let (badge, col) = match (shvi_ok, asi_ok) {
                     (true, true) => ("SHVI + mivc_coop.asi Ready", pal.cyan),
                     (true, false) => ("mivc_coop.asi missing", pal.peach),
-                    (false, _) => ("Install ScriptHook VI v0.8.1 below", pal.peach),
+                    (false, _) => ("Requires ScriptHookVI.dll in scripthook\\shvi\\", pal.peach),
                 };
                 ui.label(RichText::new(crate::i18n::translate_ui(badge)).size(11.5).strong().color(col));
             });

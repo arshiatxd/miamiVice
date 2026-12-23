@@ -6,6 +6,7 @@ mod controller;
 mod descriptions;
 mod download;
 mod embedded;
+mod file_track;
 mod gpu;
 mod i18n;
 mod icons;

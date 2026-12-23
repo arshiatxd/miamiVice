@@ -282,6 +282,9 @@ pub struct ExternalMod {
     pub folder: String,
     pub path: PathBuf,
     pub enabled: bool,
+    pub size_bytes: u64,
+    pub modified_secs: u64,
+    pub pe_version: Option<String>,
 }
 
 pub fn mods_dir(runtime_dir: &str) -> PathBuf {
@@ -307,26 +310,33 @@ pub fn scan_external_mods(runtime_dir: &str) -> Vec<ExternalMod> {
             }
             let name = e.file_name().to_string_lossy().into_owned();
             let lower = name.to_ascii_lowercase();
-            if lower.ends_with(".dll") || lower.ends_with(".asi") {
-                out.push(ExternalMod {
-                    display_name: name,
-                    folder: folder.to_owned(),
-                    path: p,
-                    enabled: true,
-                });
-            } else if let Some(stem) = lower
+            let (display_name, enabled) = if lower.ends_with(".dll") || lower.ends_with(".asi") {
+                (name, true)
+            } else if lower
                 .strip_suffix(".disabled")
-                .filter(|s| s.ends_with(".dll") || s.ends_with(".asi"))
+                .is_some_and(|s| s.ends_with(".dll") || s.ends_with(".asi"))
             {
-                let _ = stem;
-                let orig_name = name[..name.len() - ".disabled".len()].to_owned();
-                out.push(ExternalMod {
-                    display_name: orig_name,
-                    folder: folder.to_owned(),
-                    path: p,
-                    enabled: false,
-                });
-            }
+                (name[..name.len() - ".disabled".len()].to_owned(), false)
+            } else {
+                continue;
+            };
+            let meta = std::fs::metadata(&p).ok();
+            let size_bytes = meta.as_ref().map_or(0, std::fs::Metadata::len);
+            let modified_secs = meta
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs());
+            let pe_version = crate::file_track::cached_pe_version(&p)
+                .map(|v| v.preferred().to_owned());
+            out.push(ExternalMod {
+                display_name,
+                folder: folder.to_owned(),
+                path: p,
+                enabled,
+                size_bytes,
+                modified_secs,
+                pe_version,
+            });
         }
     }
     out.sort_by(|a, b| {
@@ -895,6 +905,7 @@ pub fn build_launch_env(
     env.insert("MIVC_COOP_SYNC_WORLD".into(), if cfg.coop_sync_world { "1" } else { "0" }.into());
     env.insert("MIVC_COOP_FRIENDLY_FIRE".into(), if cfg.coop_friendly_fire { "1" } else { "0" }.into());
     let _ = crate::modcatalog::apply_kerosene_keys(&cfg.runtime_dir);
+    let _ = crate::modcatalog::apply_vise_menu_settings(&cfg.runtime_dir);
     if !cfg.mod_loader_enabled {
         env.insert("MIVC_NO_MODS".into(), "1".into());
     }

@@ -996,10 +996,10 @@ pub(super) fn paint_perf(snap: &PerfSnapshot, out_w: u32, out_h: u32) -> Option<
     {
         let mid = y + row_h * 0.5;
         c.text(x_left, mid, "MIVC", metric_font, palette::CORAL);
-        c.text(x_left, mid + 13.0 * s, "1.2.0", sub_font, palette::TEXT_MUTED);
+        c.text(x_left, mid + 13.0 * s, "1.2.1", sub_font, palette::TEXT_MUTED);
         let fps_str = match (snap.fps, snap.shown_fps, snap.fg_gen_fps) {
-            (Some(fps), Some(_shown), Some(gen_fps)) if gen_fps >= 0.5 => {
-                format!("{fps:.0} (+{gen_fps:.0})")
+            (Some(fps), Some(shown), Some(gen_fps)) if gen_fps >= 0.5 => {
+                format!("{fps:.0} ({shown:.0})")
             }
             (Some(fps), Some(shown), _) if (shown - fps).abs() >= 1.0 => {
                 format!("{fps:.0} ({shown:.0})")

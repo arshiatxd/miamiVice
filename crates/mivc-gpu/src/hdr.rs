@@ -2,7 +2,7 @@
 //! via `IDXGIOutput6::GetDesc1` for `XDisplayTryEnableHdrMode` and configures
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
@@ -13,7 +13,11 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::core::Interface;
 
-static HDR_ACTIVE: AtomicBool = AtomicBool::new(false);
+const PENDING: u8 = 0;
+const NOT_TEN_BIT: u8 = 1;
+const REFUSED: u8 = 2;
+const ACTIVE: u8 = 3;
+static SWAP_CHAIN: AtomicU8 = AtomicU8::new(PENDING);
 
 /// Whether HDR10 output was opted in via `MIVC_HDR=1`.
 pub fn hdr_enabled() -> bool {
@@ -26,7 +30,26 @@ pub fn hdr_enabled() -> bool {
 
 /// Whether the swap chain is currently presenting in HDR10 (PQ / BT.2020).
 pub fn hdr_active() -> bool {
-    HDR_ACTIVE.load(Ordering::Relaxed)
+    SWAP_CHAIN.load(Ordering::Relaxed) == ACTIVE
+}
+
+/// HDR10 display info for the title, hidden after the swap chain refused HDR10.
+pub fn title_display_info() -> Option<[f32; 3]> {
+    title_info(display_info()?, SWAP_CHAIN.load(Ordering::Relaxed))
+}
+
+fn title_info(info: [f32; 3], state: u8) -> Option<[f32; 3]> {
+    (state != REFUSED).then_some(info)
+}
+
+fn chain_after(before: u8, display: bool, ten_bit: bool, ok: bool) -> u8 {
+    match (display, ten_bit, ok) {
+        (false, ..) => PENDING,
+        (true, true, true) => ACTIVE,
+        (true, true, false) => REFUSED,
+        (true, false, _) if before == REFUSED => REFUSED,
+        (true, false, _) => NOT_TEN_BIT,
+    }
 }
 
 /// SDR UI paper white brightness in nits on an HDR10 output (`MIVC_HDR_PAPER_WHITE`, 80..=500, default 150).
@@ -110,19 +133,47 @@ pub fn display_info() -> Option<[f32; 3]> {
 /// Configures the swap chain color space for HDR10 when `MIVC_HDR=1` is active
 /// and the back buffer is 10-bit (`DXGI_FORMAT_R10G10B10A2_UNORM`).
 pub(crate) fn apply_swap_chain(swap_chain: &IDXGISwapChain3, format: DXGI_FORMAT) {
-    let want_hdr = display_info().is_some() && format == DXGI_FORMAT_R10G10B10A2_UNORM;
+    let display = display_info();
+    let ten_bit = format == DXGI_FORMAT_R10G10B10A2_UNORM;
+    let want_hdr = display.is_some() && ten_bit;
     let cs = if want_hdr {
         DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
     } else {
         DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709
     };
     let ok = unsafe { swap_chain.SetColorSpace1(cs) }.is_ok();
-    HDR_ACTIVE.store(want_hdr && ok, Ordering::Relaxed);
+    let before = SWAP_CHAIN.load(Ordering::Relaxed);
+    SWAP_CHAIN.store(chain_after(before, display.is_some(), ten_bit, ok), Ordering::Relaxed);
     if want_hdr {
         if ok {
             tracing::info!("swap chain: HDR10 (DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020) active");
         } else {
             tracing::warn!("swap chain: SetColorSpace1(HDR10) failed; presenting SDR");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_holds_until_a_ten_bit_picture_asks_again() {
+        let info = [0.001, 1000.0, 400.0];
+        assert_eq!(title_info(info, PENDING), Some(info));
+        let startup = chain_after(PENDING, true, false, true);
+        assert_eq!(startup, NOT_TEN_BIT);
+        assert_eq!(title_info(info, startup), Some(info));
+
+        let refused = chain_after(startup, true, true, false);
+        assert_eq!(title_info(info, refused), None);
+        let fallback = chain_after(refused, true, false, true);
+        assert_eq!(title_info(info, fallback), None);
+        let recovered = chain_after(fallback, true, true, true);
+        assert_eq!(recovered, ACTIVE);
+        assert_eq!(title_info(info, recovered), Some(info));
+        assert_eq!(chain_after(recovered, true, true, false), REFUSED);
+        assert_eq!(chain_after(recovered, true, false, true), NOT_TEN_BIT);
+        assert_eq!(chain_after(refused, false, true, true), PENDING);
     }
 }

@@ -383,10 +383,9 @@ fn capture_marker_dir() -> Option<&'static std::path::PathBuf> {
 /// a single poll.
 fn menu_poll_state(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> (u32, u32, Vec<u8>) {
     use crate::settings as menu;
-    // Virtual keys: F1/F10 (settings), F7 (first-person), arrows, Enter, Escape, Tab, Page Up/Down, Q/E, Space/F.
-    const KEYS: [(u8, u32); 16] = [
+    // Virtual keys: F1 (settings), F7 (first-person), arrows, Enter, Escape, Tab, Page Up/Down, Q/E, Space/F.
+    const KEYS: [(u8, u32); 15] = [
         (0x70, menu::TOGGLE),
-        (0x79, menu::TOGGLE),
         (0x76, menu::FIRST_PERSON),
         (0x26, menu::UP),
         (0x28, menu::DOWN),

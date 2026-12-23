@@ -1,4 +1,5 @@
-use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText, Stroke, Ui, Vec2};
+use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Ui, Vec2};
+use std::sync::{Arc, Mutex};
 
 use crate::config::LauncherConfig;
 use crate::descriptions::describe_setting;
@@ -47,6 +48,8 @@ pub fn draw_mods_panel(
     cfg: &mut LauncherConfig,
     hw: &HardwareInfo,
     external_mods: &mut Vec<ExternalMod>,
+    mod_updates: &Arc<Mutex<crate::modcatalog::ModUpdateState>>,
+    live_watch: bool,
     focus_key: &mut String,
     on_save_apply: &mut bool,
     toast_out: &mut Option<String>,
@@ -136,7 +139,7 @@ pub fn draw_mods_panel(
     crate::ui_coop::draw_coop_card(ui, pal, cfg, toast_out);
 
     ui.add_space(12.0);
-    draw_catalog(ui, pal, cfg);
+    draw_catalog(ui, pal, cfg, mod_updates, live_watch);
 
     ui.add_space(12.0);
     rounded_card(ui, pal, |ui| {
@@ -312,16 +315,6 @@ pub fn draw_mods_panel(
                 .size(11.0)
                 .color(pal.text_muted),
         );
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(crate::i18n::translate_ui("Smooth Motion on RTX 30 (NVSmooth30 by ItsAdeline, MIT): download it from Nexus Mods, add its version.dll with Install Mod (renamed, for example nvsmooth30.dll), and turn on Smooth Motion for MiamiViceRuntime.exe in NVIDIA Profile Inspector. The game skips it while MiamiVice frame generation is on."))
-                    .size(11.0)
-                    .color(pal.text_muted),
-            );
-            if ui.add(soft_btn("Open NVSmooth30 Page", pal)).clicked() {
-                crate::updater::open_url("https://www.nexusmods.com/site/mods/2344");
-            }
-        });
         let mut tab = MOD_TAB.load(std::sync::atomic::Ordering::Relaxed).min(crate::modlib::CATEGORIES.len() - 1);
         console_subtabs(ui, pal, &crate::modlib::CATEGORIES, &mut tab);
         MOD_TAB.store(tab, std::sync::atomic::Ordering::Relaxed);
@@ -397,16 +390,37 @@ pub fn draw_mods_panel(
                             };
                             ui.label(RichText::new(short_dir).size(10.5).color(pal.cyan));
                             ui.label(RichText::new(&cat).size(10.5).color(pal.text_muted));
-                            if let Some(i) = &info {
-                                if !i.version.is_empty() {
-                                    ui.label(RichText::new(format!("v{}", i.version)).size(10.5).color(pal.text_muted));
-                                }
-                                if !i.extra_files.is_empty() {
-                                    ui.label(RichText::new(format!("+{} files", i.extra_files.len())).size(10.5).color(pal.peach));
-                                }
-                                if !i.scan.is_empty() {
-                                    ui.label(RichText::new(&i.scan).size(10.5).color(pal.text_muted));
-                                }
+                            if entry.size_bytes > 0 {
+                                ui.label(RichText::new(crate::download::human_bytes(entry.size_bytes)).size(10.5).color(pal.text_muted));
+                            }
+                            let lib_status = crate::modlib::inspect_entry(&cfg.runtime_dir, &entry.path, info.as_ref());
+                            if let Some(ref pe) = entry.pe_version {
+                                ui.label(RichText::new(format!("v{pe}")).size(10.5).color(pal.text_muted));
+                            } else if let Some(i) = &info
+                                && !i.version.is_empty()
+                            {
+                                ui.label(RichText::new(format!("v{}", i.version)).size(10.5).color(pal.text_muted));
+                            }
+                            if let Some(ok) = lib_status.hash_verified {
+                                let (htxt, hcol) = if ok {
+                                    ("Verified".to_owned(), Color32::from_rgb(55, 214, 122))
+                                } else {
+                                    (crate::i18n::translate_ui("Modified on disk"), pal.peach)
+                                };
+                                ui.label(RichText::new(htxt).size(10.5).color(hcol));
+                            }
+                            if lib_status.total_extras > 0 {
+                                let ecol = if lib_status.present_extras == lib_status.total_extras {
+                                    pal.text_muted
+                                } else {
+                                    Color32::from_rgb(232, 178, 56)
+                                };
+                                ui.label(RichText::new(format!("+{}/{} files", lib_status.present_extras, lib_status.total_extras)).size(10.5).color(ecol));
+                            }
+                            if let Some(i) = &info
+                                && !i.scan.is_empty()
+                            {
+                                ui.label(RichText::new(&i.scan).size(10.5).color(pal.text_muted));
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let btn = egui::Button::new(RichText::new(crate::i18n::translate_ui("Uninstall")).color(egui::Color32::WHITE)).fill(purple);
@@ -441,23 +455,121 @@ pub fn draw_mods_panel(
 }
 
 // --- Script Hooks & Mods (catalog) ---
-/// The catalog's hooks and mods: install, on/off, uninstall, and the hook each one needs.
-fn draw_catalog(ui: &mut Ui, pal: &Palette, cfg: &LauncherConfig) {
-    use crate::modcatalog::{CATALOG, State, blocked_by, set_enabled, state, uninstall};
+/// The catalog's hooks and mods: install, on/off, uninstall, live tracking, and GitHub update checks.
+fn draw_catalog(
+    ui: &mut Ui,
+    pal: &Palette,
+    cfg: &LauncherConfig,
+    mod_updates: &Arc<Mutex<crate::modcatalog::ModUpdateState>>,
+    live_watch: bool,
+) {
+    use crate::modcatalog::{
+        CATALOG, ModIntegrity, State, blocked_by, inspect_all_cached, set_enabled,
+        spawn_mod_online_check, state, uninstall,
+    };
     use std::sync::atomic::Ordering;
 
+    let inspections = inspect_all_cached(&cfg.runtime_dir, Some(ui.ctx()));
+    let upd_snapshot = mod_updates.lock().unwrap_or_else(|e| e.into_inner()).clone();
     rounded_card(ui, pal, |ui| {
-        ui.label(RichText::new(crate::i18n::translate_ui("Script Hooks & Mods")).size(14.5).strong().color(pal.pink));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(crate::i18n::translate_ui("Script Hooks & Mods")).size(14.5).strong().color(pal.pink));
+            let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
+            let dot_c = if live_watch { Color32::from_rgb(55, 214, 122) } else { pal.text_muted };
+            ui.painter().circle_filled(dot_r.center(), 3.6, dot_c);
+            let watch_lbl = if live_watch {
+                crate::i18n::translate_ui("Live folder watch")
+            } else {
+                crate::i18n::translate_ui("Untracked")
+            };
+            ui.label(RichText::new(watch_lbl).size(11.0).color(if live_watch { pal.cyan } else { pal.text_muted }));
+            if let Some(at) = upd_snapshot.last_checked_at {
+                ui.label(
+                    RichText::new(format!("· Last checked: {}", crate::file_track::human_age(at)))
+                        .size(11.0)
+                        .color(pal.text_muted),
+                );
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let lbl = if upd_snapshot.checking {
+                    crate::i18n::translate_ui("Checking Mods...")
+                } else {
+                    crate::i18n::translate_ui("Check Mod Updates")
+                };
+                if ui.add_enabled(!upd_snapshot.checking, soft_btn(&lbl, pal)).clicked() {
+                    spawn_mod_online_check(cfg.runtime_dir.clone(), Arc::clone(mod_updates));
+                }
+            });
+        });
         ui.label(
             RichText::new(crate::i18n::translate_ui("Each one is downloaded from its GitHub release, checked against the SHA-256 pinned here and scanned with Windows Defender. Off renames its files to .disabled. Close the game before changing them."))
                 .size(11.0)
                 .color(pal.text_muted),
         );
-        ui.add_space(6.0);
+        if let Some(ref err) = upd_snapshot.error {
+            ui.add_space(4.0);
+            ui.label(RichText::new(err).size(11.0).color(pal.peach));
+        }
         let busy = JOB_BUSY.load(Ordering::Acquire);
+        if !upd_snapshot.notices.is_empty() {
+            ui.add_space(6.0);
+            Frame::new()
+                .fill(pal.peach.gamma_multiply(0.12))
+                .stroke(Stroke::new(1.0_f32, pal.peach.gamma_multiply(0.55)))
+                .corner_radius(CornerRadius::same(7))
+                .inner_margin(Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Mod Updates · {} available",
+                                upd_snapshot.notices.len()
+                            ))
+                            .size(12.0)
+                            .strong()
+                            .color(pal.peach),
+                        );
+                        for n in &upd_snapshot.notices {
+                            ui.label(
+                                RichText::new(format!("· {} (v{} -> v{})", n.name, n.installed_ver, n.latest_ver))
+                                    .size(11.0)
+                                    .color(pal.text_muted),
+                            );
+                        }
+                        if ui.add_enabled(!busy, crate::theme::primary_btn("Update All", pal)).clicked() {
+                            let rt = cfg.runtime_dir.clone();
+                            let notices = upd_snapshot.notices.clone();
+                            let upd_arc = Arc::clone(mod_updates);
+                            run_mod_job(move || {
+                                let mut ok = 0usize;
+                                let mut errs = Vec::new();
+                                for n in notices {
+                                    if let Some(cm) = crate::modcatalog::find(&n.id) {
+                                        match crate::modcatalog::install_resolved(&rt, cm, Some(&n.resolved)) {
+                                            Ok(_) => {
+                                                ok += 1;
+                                                upd_arc.lock().unwrap_or_else(|e| e.into_inner()).notices.retain(|x| x.id != n.id);
+                                            }
+                                            Err(e) => errs.push(e),
+                                        }
+                                    }
+                                }
+                                if errs.is_empty() {
+                                    Ok(format!("Updated {ok} mod(s)."))
+                                } else {
+                                    Err(format!("Updated {ok} mod(s) · {}", errs[0]))
+                                }
+                            });
+                        }
+                    });
+                });
+        }
+        ui.add_space(6.0);
         let warn = egui::Color32::from_rgb(0xE0, 0xA0, 0x40);
         for m in CATALOG {
-            let st = state(&cfg.runtime_dir, m);
+            let insp = inspections.get(m.id);
+            let st = insp.map_or_else(|| state(&cfg.runtime_dir, m), |i| i.state);
+            let notice = upd_snapshot.notices.iter().find(|n| n.id == m.id);
             let blocked = blocked_by(&cfg.runtime_dir, m);
             Frame::new()
                 .fill(pal.card_alt.gamma_multiply(0.5))
@@ -470,19 +582,55 @@ fn draw_catalog(ui: &mut Ui, pal: &Palette, cfg: &LauncherConfig) {
                     ui.horizontal_wrapped(|ui| {
                         let title = RichText::new(m.name).size(13.0).strong();
                         ui.label(if dim { title.color(pal.text_muted) } else { title });
-                        if !m.version.is_empty() {
-                            ui.label(RichText::new(format!("v{}", m.version)).size(11.0).color(pal.text_muted));
-                        }
+                        let ver_txt = match (st, insp.and_then(|i| i.installed_version.as_deref())) {
+                            (State::Missing, _) => format!("v{}", m.version),
+                            (_, Some(v)) => format!("v{v}"),
+                            (_, None) => format!("v{} ({})", m.version, crate::i18n::translate_ui("Untracked")),
+                        };
+                        ui.label(RichText::new(ver_txt).size(11.0).color(pal.text_muted));
                         ui.label(RichText::new(format!("{} · {}", m.author, m.license)).size(11.0).color(pal.text_muted));
                         let (txt, col) = match st {
                             State::On => ("On", pal.cyan),
                             State::Off => ("Off", pal.text_muted),
-                            State::Missing if m.url.is_none() => ("Manual download", pal.text_muted),
                             State::Missing => ("Not installed", pal.text_muted),
                         };
                         ui.label(RichText::new(txt).size(11.0).color(col));
+                        if let Some(i) = insp
+                            && i.integrity != ModIntegrity::NotInstalled
+                        {
+                            let (itxt, icol) = match i.integrity {
+                                ModIntegrity::Verified => ("Verified".to_owned(), Color32::from_rgb(55, 214, 122)),
+                                ModIntegrity::ModifiedOnDisk => (crate::i18n::translate_ui("Modified on disk"), pal.peach),
+                                ModIntegrity::Partial => (format!("Partial ({}/{})", i.present_owned, i.total_owned), warn),
+                                ModIntegrity::NotInstalled => (String::new(), pal.text_muted),
+                            };
+                            ui.label(RichText::new(itxt).size(10.5).color(icol));
+                            if i.total_owned > 0 && i.installed_bytes > 0 {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{}/{} files · {}",
+                                        i.present_owned,
+                                        i.total_owned,
+                                        crate::download::human_bytes(i.installed_bytes)
+                                    ))
+                                    .size(10.5)
+                                    .color(pal.text_muted),
+                                );
+                            }
+                        }
+                        if let Some(n) = notice {
+                            ui.label(
+                                RichText::new(format!("v{} -> v{}", n.installed_ver, n.latest_ver))
+                                    .size(10.5)
+                                    .strong()
+                                    .color(pal.peach),
+                            );
+                        }
                     });
                     ui.label(RichText::new(crate::i18n::translate_ui(m.about)).size(11.0).color(pal.text_muted));
+                    if !m.note.is_empty() {
+                        ui.label(RichText::new(crate::i18n::translate_ui(m.note)).size(9.5).color(pal.text_muted.gamma_multiply(0.85)));
+                    }
                     if let Some(req) = blocked {
                         ui.label(
                             RichText::new(format!("Needs {}: install it and switch it on first.", req.name))
@@ -496,7 +644,14 @@ fn draw_catalog(ui: &mut Ui, pal: &Palette, cfg: &LauncherConfig) {
                             State::Missing if m.url.is_some() => {
                                 let btn = egui::Button::new(RichText::new(crate::i18n::translate_ui("Install")).color(egui::Color32::WHITE)).fill(pal.pink);
                                 if ui.add_enabled(!busy && blocked.is_none(), btn).clicked() {
-                                    run_mod_job(move || crate::modcatalog::install(&rt, m));
+                                    let upd_arc = Arc::clone(mod_updates);
+                                    run_mod_job(move || {
+                                        let r = crate::modcatalog::install(&rt, m);
+                                        if r.is_ok() {
+                                            upd_arc.lock().unwrap_or_else(|e| e.into_inner()).notices.retain(|x| x.id != m.id);
+                                        }
+                                        r
+                                    });
                                 }
                             }
                             State::Missing => {}
@@ -507,12 +662,28 @@ fn draw_catalog(ui: &mut Ui, pal: &Palette, cfg: &LauncherConfig) {
                                     let rt = rt.clone();
                                     run_mod_job(move || set_enabled(&rt, m, on));
                                 }
-                                if ui.add_enabled(!busy, soft_btn("Update", pal)).clicked() {
+                                let upd_lbl = if notice.is_some() { "Update" } else { "Update" };
+                                if ui.add_enabled(!busy, soft_btn(upd_lbl, pal)).clicked() {
                                     let rt = rt.clone();
-                                    run_mod_job(move || crate::modcatalog::install(&rt, m));
+                                    let res_opt = notice.map(|n| n.resolved.clone());
+                                    let upd_arc = Arc::clone(mod_updates);
+                                    run_mod_job(move || {
+                                        let r = crate::modcatalog::install_resolved(&rt, m, res_opt.as_ref());
+                                        if r.is_ok() {
+                                            upd_arc.lock().unwrap_or_else(|e| e.into_inner()).notices.retain(|x| x.id != m.id);
+                                        }
+                                        r
+                                    });
                                 }
                                 if ui.add_enabled(!busy, soft_btn("Uninstall", pal)).clicked() {
-                                    run_mod_job(move || uninstall(&rt, m));
+                                    let upd_arc = Arc::clone(mod_updates);
+                                    run_mod_job(move || {
+                                        let r = uninstall(&rt, m);
+                                        if r.is_ok() {
+                                            upd_arc.lock().unwrap_or_else(|e| e.into_inner()).notices.retain(|x| x.id != m.id);
+                                        }
+                                        r
+                                    });
                                 }
                             }
                         }

@@ -157,18 +157,25 @@ pub fn spawn_fetch(runtime_dir: String, worker: Arc<Mutex<WorkerState>>) {
 
 /// Fetches, verifies and unpacks the release through `job`; the staging folder never outlives it.
 pub fn install(runtime_dir: &str, job: &mut Job) -> Result<String, String> {
+    install_from(runtime_dir, URL, Some(SHA256), RELEASE, job)
+}
+
+/// Fetches an arbitrary verified or dynamically resolved release package through `job`.
+pub fn install_from(runtime_dir: &str, url: &str, sha256: Option<&str>, version: &str, job: &mut Job) -> Result<String, String> {
     let tmp = std::env::temp_dir().join("MiamiViceSm86");
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).map_err(|e| format!("Creating {}: {e}", tmp.display()))?;
-    let result = unpack(runtime_dir, &tmp, job);
+    let result = unpack(runtime_dir, &tmp, url, sha256, version, job);
     let _ = std::fs::remove_dir_all(&tmp);
     result
 }
 
-fn unpack(runtime_dir: &str, tmp: &Path, job: &mut Job) -> Result<String, String> {
-    let zip = tmp.join(format!("dlssg-release-{RELEASE}-x64.zip"));
-    job.fetch(URL, &zip, ZIP_BYTES)?;
-    job.verify(&zip, SHA256)?;
+fn unpack(runtime_dir: &str, tmp: &Path, url: &str, sha256: Option<&str>, version: &str, job: &mut Job) -> Result<String, String> {
+    let zip = tmp.join(format!("dlssg-release-{version}-x64.zip"));
+    job.fetch(url, &zip, if sha256 == Some(SHA256) { ZIP_BYTES } else { 0 })?;
+    if let Some(expected) = sha256 {
+        job.verify(&zip, expected)?;
+    }
     let dest = dir(runtime_dir);
     std::fs::create_dir_all(&dest).map_err(|e| format!("Creating {}: {e}", dest.display()))?;
     job.check()?;
@@ -195,7 +202,7 @@ fn unpack(runtime_dir: &str, tmp: &Path, job: &mut Job) -> Result<String, String
         return Err(format!("Some dlssg_sm86 files are missing in {} after unpacking.", dest.display()));
     }
     Ok(format!(
-        "dlssg_sm86 {RELEASE} installed in {}: DLSS frame generation and the DLSS upscaler speed-up on RTX 20/30 cards.",
+        "dlssg_sm86 {version} installed in {}: DLSS frame generation and the DLSS upscaler speed-up on RTX 20/30 cards.",
         dest.display()
     ))
 }

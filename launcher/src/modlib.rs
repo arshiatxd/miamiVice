@@ -56,6 +56,38 @@ pub fn load(runtime_dir: &str) -> Library {
         .unwrap_or_default()
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct ModLibStatus {
+    pub hash_verified: Option<bool>,
+    pub present_extras: usize,
+    pub total_extras: usize,
+}
+
+/// Checks a library mod's hash and tracked companion files without blocking UI on unchanged files.
+pub fn inspect_entry(runtime_dir: &str, entry_path: &Path, info: Option<&LibraryEntry>) -> ModLibStatus {
+    let Some(info) = info else {
+        return ModLibStatus::default();
+    };
+    let hash_verified = if info.sha256.len() == 64 && entry_path.is_file() {
+        crate::file_track::cached_sha256(entry_path)
+            .ok()
+            .map(|got| got.eq_ignore_ascii_case(&info.sha256))
+    } else {
+        None
+    };
+    let rt = Path::new(runtime_dir);
+    let total_extras = info.extra_files.len();
+    let present_extras = info
+        .extra_files
+        .iter()
+        .filter(|rel| {
+            let clean = rel.replace('/', "\\");
+            !clean.contains("..") && rt.join(clean).is_file()
+        })
+        .count();
+    ModLibStatus { hash_verified, present_extras, total_extras }
+}
+
 fn save(runtime_dir: &str, lib: &Library) -> Result<(), String> {
     let dir = mods_dir(runtime_dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("Creating {}: {e}", dir.display()))?;
@@ -112,6 +144,11 @@ fn install_with(
         }
     };
     entry.sha256 = sha.clone();
+    if entry.version.is_empty()
+        && let Some(pe) = crate::file_track::cached_pe_version(&dir.join(&name))
+    {
+        entry.version = pe.preferred().to_owned();
+    }
     entry.scan = scanned.clone();
     entry.installed = true;
     let cat = entry.category.clone();
@@ -433,6 +470,11 @@ pub fn install_zip(
                 };
                 entry.target = primary_folder.clone();
                 entry.sha256 = primary_sha;
+                if entry.version.is_empty()
+                    && let Some(pe) = crate::file_track::cached_pe_version(&target_dir(runtime_dir, &primary_folder).join(&primary))
+                {
+                    entry.version = pe.preferred().to_owned();
+                }
                 entry.scan = last_scan.clone();
                 entry.installed = true;
                 entry.extra_files = recorded_extras;
@@ -466,11 +508,11 @@ pub fn parse_repo(raw: &str) -> Option<String> {
     (ok(owner) && ok(repo) && owner != ".." && repo != "..").then(|| format!("{owner}/{repo}"))
 }
 
-/// Asks GitHub for the repository's latest release and compares its tag with the mod's version.
+/// Asks GitHub for the repository's newest release and compares its tag with the mod's version.
 pub fn check_update(entry: &LibraryEntry) -> Result<String, String> {
     let repo = parse_repo(&entry.update_repo)
         .ok_or_else(|| format!("{}: no GitHub repository is set to check.", entry.file))?;
-    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=8");
     let mut cmd = Command::new("curl.exe");
     cmd.args(["-s", "-L", "--proto", "=https", "--max-time", "20", "-H", "User-Agent: MiamiVice-Launcher", "-H", "Accept: application/vnd.github+json", &url]);
     #[cfg(windows)]
@@ -487,12 +529,22 @@ pub fn check_update(entry: &LibraryEntry) -> Result<String, String> {
             format!("{repo}: {msg}")
         });
     }
-    let tag = v.get("tag_name").and_then(|t| t.as_str()).unwrap_or_default();
-    let page = v.get("html_url").and_then(|t| t.as_str()).unwrap_or_default();
-    if tag.is_empty() {
+    let Some(arr) = v.as_array() else {
+        return Err(format!("{repo} has no release list."));
+    };
+    let best = arr
+        .iter()
+        .filter(|r| !r.get("draft").and_then(|b| b.as_bool()).unwrap_or(false))
+        .filter_map(|r| {
+            let tag = r.get("tag_name").and_then(|t| t.as_str())?;
+            let page = r.get("html_url").and_then(|t| t.as_str()).unwrap_or_default();
+            Some((tag, page))
+        })
+        .max_by(|(a, _), (b, _)| crate::file_track::compare_versions(a, b));
+    let Some((tag, page)) = best else {
         return Err(format!("{repo} has no release."));
-    }
-    if entry.version.trim().is_empty() || crate::updater::is_newer_version(tag, &entry.version) {
+    };
+    if entry.version.trim().is_empty() || crate::file_track::is_newer_tag(tag, &entry.version) {
         if page.starts_with("https://github.com/") {
             crate::updater::open_url(page);
         }

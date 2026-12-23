@@ -246,9 +246,9 @@ pub(super) fn console_fixed() -> bool {
 }
 
 /// The see-through choices of the new look's background, in percent.
-pub(super) const SEES: [u8; 10] = [0, 10, 15, 20, 30, 40, 50, 60, 70, 80];
-/// Outer backdrop default (~85% opaque over the game).
-pub(super) const SEE_DEFAULT: u8 = 80;
+pub(super) const SEES: [u8; 11] = [0, 10, 15, 20, 30, 40, 50, 60, 65, 70, 80];
+/// Outer backdrop default (65% transparent / 35% opaque over the game).
+pub(super) const SEE_DEFAULT: u8 = 65;
 
 /// How much of the game shows through the new look, in percent.
 pub(super) fn see(s: &State) -> u8 {
@@ -383,9 +383,9 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
                 raw_vks
                     .iter()
                     .copied()
-                    .find(|&vk| vk != 0x79 && !is_modifier(vk))
+                    .find(|&vk| vk != 0x70 && !is_modifier(vk))
             })
-            .or_else(|| raw_vks.iter().copied().find(|&vk| vk != 0x79));
+            .or_else(|| raw_vks.iter().copied().find(|&vk| vk != 0x70));
         if let Some(vk) = key_vk {
             s.menu.rebind = None;
             mouse::set_capturing_rebind(false);
@@ -1376,7 +1376,7 @@ fn show_controls(s: &State) {
     } else if s.menu.edit.is_some() {
         "Left/Right choose   A/Enter set   B/Esc cancel"
     } else {
-        "Up/Down move  Left/Right tab  Enter edit/rebind  Esc close  F10 hide"
+        "Up/Down move  Left/Right tab  Enter edit/rebind  Esc close  F1 hide"
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
     overlay::show(Panel {

@@ -1402,21 +1402,20 @@ fn let_go_idle_from<T, F: Fn(&T) -> bool>(
     prepare: impl FnOnce() -> F,
     retire: impl FnOnce(Vec<Arc<T>>),
 ) {
-    // Skip memory queries on an empty sweep and keep them outside the map lock.
-    if loose.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
-        return;
+    let has_loose = !loose.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+    if has_loose {
+        let idle = prepare();
+        let gone: Vec<_> = {
+            let mut map = loose.lock().unwrap_or_else(|e| e.into_inner());
+            map.extract_if(.., |_, s| Arc::strong_count(s) == 1 && idle(s))
+                .map(|(_, s)| s)
+                .collect()
+        };
+        if !gone.is_empty() {
+            retire(gone);
+        }
     }
-    let idle = prepare();
-    let gone: Vec<_> = {
-        let mut map = loose.lock().unwrap_or_else(|e| e.into_inner());
-        map.extract_if(.., |_, s| Arc::strong_count(s) == 1 && idle(s))
-            .map(|(_, s)| s)
-            .collect()
-    };
-    if !gone.is_empty() {
-        retire(gone);
-    }
-    // Prune expired Weak<Shadow> entries even when no loose window evicted.
+    // Prune expired Weak<Shadow> entries even when no loose window exists.
     if let Ok(mut carded) = carded.try_lock() {
         carded.retain(|weak| weak.strong_count() > 0);
     }
@@ -4760,5 +4759,25 @@ mod grid_start_tests {
     #[test]
     fn no_element_no_grid() {
         assert_eq!(grid_start(100, 0, LEAD), None);
+    }
+
+    #[test]
+    fn empty_window_sweep_skips_prepare_and_prunes_dead_cards() {
+        use std::collections::BTreeMap;
+        use std::sync::{Arc, Mutex};
+        let loose = Mutex::new(BTreeMap::<(u64, u64), Arc<()>>::new());
+        let live = Arc::new(());
+        let dead = Arc::new(());
+        let carded = Mutex::new(vec![Arc::downgrade(&dead), Arc::downgrade(&live)]);
+        drop(dead);
+        super::let_go_idle_from(
+            &loose,
+            &carded,
+            || -> fn(&()) -> bool { panic!("prepare should not run when loose is empty") },
+            |_| panic!("retired an empty batch"),
+        );
+        let cards = carded.lock().unwrap();
+        assert_eq!(cards.len(), 1);
+        assert!(cards[0].ptr_eq(&Arc::downgrade(&live)));
     }
 }

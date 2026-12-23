@@ -220,7 +220,8 @@ pub(crate) fn hud_line() -> String {
     };
     match up {
         DLSS => {
-            let p = preset_for(quality, preset());
+            let without_fp8 = NGX.get().is_some_and(|n| n.without_fp8);
+            let p = preset_for(quality, preset(), without_fp8);
             format!("DLSS {mode} ({scale:.2}) · P{}", preset_name(p).chars().next().unwrap_or('K'))
         }
         FSR => match crate::fsr::version(crate::ffx::Library::Amd) {
@@ -351,17 +352,44 @@ const PRESET_M: u32 = 13;
 /// No preset asked: each mode's own ([`preset_for`]).
 const AUTO: u32 = 0;
 
-/// The preset a feature of perf-quality `quality` is given: `asked` when one
-/// was asked, else that mode's own.
-fn preset_for(quality: i32, asked: u32) -> u32 {
+/// Whether the adapter lacks hardware FP8 (RTX 20/30 keep preset K on Performance/Ultra Performance).
+fn adapter_without_fp8(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    [
+        "rtx 20", "rtx 30", "titan rtx", "quadro rtx", "rtx a2000", "rtx a3000",
+        "rtx a4000", "rtx a4500", "rtx a5000", "rtx a5500", "rtx a6000",
+    ]
+    .iter()
+    .any(|p| low.contains(p))
+}
+
+/// The preset for `quality`: `asked` when explicit, else K on Turing/Ampere and K/M/L on FP8 GPUs.
+fn preset_for(quality: i32, asked: u32, without_fp8: bool) -> u32 {
     if asked != AUTO {
         return asked;
     }
     match quality {
-        0 => PRESET_M,
-        3 => PRESET_L,
+        0 if !without_fp8 => PRESET_M,
+        3 if !without_fp8 => PRESET_L,
         _ => PRESET_K,
     }
+}
+
+/// NvAPI_SYS_GetDriverAndBranchVersion, in hundredths (580.00 = 58000).
+pub(crate) fn driver_version() -> Option<u32> {
+    let query = crate::reflex::interface().ok()?;
+    // SAFETY: NvAPI's initialized query interface, no reference taken.
+    let ptr = unsafe { query(0x2926_AAAD) };
+    if ptr.is_null() {
+        return None;
+    }
+    let mut version = 0;
+    let mut branch = [0u8; 64];
+    // SAFETY: NvU32* and NvAPI_ShortString outputs of this query.
+    let get: unsafe extern "C" fn(*mut u32, *mut u8) -> i32 = unsafe { std::mem::transmute(ptr) };
+    // SAFETY: both outputs have the sizes declared by NVAPI.
+    let status = unsafe { get(&mut version, branch.as_mut_ptr()) };
+    (status == 0 && version != 0).then_some(version)
 }
 
 /// `NVSDK_NGX_SUCCEED`.
@@ -736,6 +764,7 @@ pub(crate) struct Ngx {
     pub(crate) model_dir: Option<String>,
     pub(crate) extra_dirs: Vec<String>,
     preset: u32,
+    without_fp8: bool,
     negate_jitter: bool,
     rr_available: bool,
 }
@@ -934,21 +963,26 @@ fn preset_name(preset: u32) -> String {
 
 #[cfg(test)]
 mod preset_tests {
-    use super::{preset_for, preset_name, AUTO, PRESET_K, PRESET_L, PRESET_M};
+    use super::{adapter_without_fp8, preset_for, preset_name, AUTO, PRESET_K, PRESET_L, PRESET_M};
 
     #[test]
     fn auto_gives_each_mode_its_own_preset_and_an_asked_one_wins() {
-        // DLAA, Quality, Balanced, Ultra Quality: K.
         for q in [5, 2, 1, 4] {
-            assert_eq!(preset_for(q, AUTO), PRESET_K);
+            assert_eq!(preset_for(q, AUTO, false), PRESET_K);
+            assert_eq!(preset_for(q, AUTO, true), PRESET_K);
         }
-        assert_eq!(preset_for(0, AUTO), PRESET_M);
-        assert_eq!(preset_for(3, AUTO), PRESET_L);
-        // An asked preset applies to every mode.
-        assert_eq!(preset_for(5, PRESET_M), PRESET_M);
-        assert_eq!(preset_for(3, 10), 10);
+        assert_eq!(preset_for(0, AUTO, false), PRESET_M);
+        assert_eq!(preset_for(3, AUTO, false), PRESET_L);
+        assert_eq!(preset_for(0, AUTO, true), PRESET_K);
+        assert_eq!(preset_for(3, AUTO, true), PRESET_K);
+        assert_eq!(preset_for(5, PRESET_M, true), PRESET_M);
+        assert_eq!(preset_for(3, 10, false), 10);
         assert_eq!(preset_name(PRESET_K), "K");
         assert!(preset_name(AUTO).starts_with("auto"));
+        assert!(adapter_without_fp8("NVIDIA GeForce RTX 3080"));
+        assert!(adapter_without_fp8("NVIDIA GeForce RTX 2080 Ti"));
+        assert!(!adapter_without_fp8("NVIDIA GeForce RTX 4080"));
+        assert!(!adapter_without_fp8("NVIDIA GeForce RTX 5090"));
     }
 }
 
@@ -1084,6 +1118,7 @@ fn rr_runtime_present(model: Option<&str>) -> bool {
         ));
     }
     let preset = preset();
+    let without_fp8 = host.adapter_name().as_deref().is_some_and(adapter_without_fp8);
     let negate_jitter = mivc_core::env("MIVC_DLSS_JITTER").as_deref() == Ok("negate");
     let _ = NGX.set(Ngx {
         capability: get_capability,
@@ -1096,6 +1131,7 @@ fn rr_runtime_present(model: Option<&str>) -> bool {
         model_dir: model.clone(),
         extra_dirs,
         preset,
+        without_fp8,
         negate_jitter,
         rr_available,
     });
@@ -1750,9 +1786,9 @@ fn make_feature(ngx: &Ngx, _ctx: &Context, list: *mut c_void, request: FeatureRe
             (c"DLSS.Hint.Render.Preset.UltraPerformance", 3),
             (c"DLSS.Hint.Render.Preset.UltraQuality", 4),
         ] {
-            map.set_u32(hint, preset_for(mode, ngx.preset));
+            map.set_u32(hint, preset_for(mode, ngx.preset, ngx.without_fp8));
         }
-        (NGX_FEATURE_SUPER_SAMPLING, preset_for(quality, ngx.preset))
+        (NGX_FEATURE_SUPER_SAMPLING, preset_for(quality, ngx.preset, ngx.without_fp8))
     };
     let mut handle = std::ptr::null_mut();
     // (What the feature takes of the card is in no pool of the account:

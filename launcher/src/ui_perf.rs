@@ -21,9 +21,9 @@ use crate::runner::{
     spawn_preload, stop_worker_process,
 };
 use crate::sdks::{
-    CATALOG as SDK_CATALOG, SdkInspection, SdkSection, SdkStatus, SdkUpdateState, inspect_all_cached,
-    invalidate_inspection_cache, remove_sdk, spawn_install_core_sdks, spawn_install_sdk,
-    spawn_sdk_online_check, spawn_sdk_update_check,
+    CATALOG as SDK_CATALOG, SdkInspection, SdkIntegrity, SdkSection, SdkStatus, SdkUpdateState,
+    inspect_all_cached, invalidate_inspection_cache, remove_sdk, spawn_install_core_sdks,
+    spawn_install_sdk, spawn_sdk_online_check, spawn_sdk_update_check,
 };
 use crate::theme::{
     Palette, console_section_label, console_segmented_row, console_select_row,
@@ -139,6 +139,7 @@ pub fn draw_performance_panel(
     amd_stats: &CacheStats,
     worker: &Arc<Mutex<WorkerState>>,
     sdk_updates: &Arc<Mutex<SdkUpdateState>>,
+    live_watch: bool,
     tommy_tex: Option<&TextureHandle>,
     frame_tick: u32,
     demo_progress: Option<f32>,
@@ -239,7 +240,7 @@ pub fn draw_performance_panel(
                 on_start_task,
             ),
             1 => draw_streaming_subtab(ui, pal, cfg, hw, worker, focus_key),
-            _ => draw_sdk_subtab(ui, pal, cfg, hw, worker, sdk_updates, toast_out),
+            _ => draw_sdk_subtab(ui, pal, cfg, hw, worker, sdk_updates, live_watch, toast_out),
         }
     });
 }
@@ -1452,6 +1453,7 @@ fn draw_sdk_subtab(
     hw: &HardwareInfo,
     worker: &Arc<Mutex<WorkerState>>,
     sdk_updates: &Arc<Mutex<SdkUpdateState>>,
+    live_watch: bool,
     toast_out: &mut Option<String>,
 ) {
     let busy = worker.lock().unwrap_or_else(|e| e.into_inner()).busy;
@@ -1469,7 +1471,7 @@ fn draw_sdk_subtab(
             .on_hover_text(crate::i18n::translate_ui("Downloads and SHA-256 verifies NVIDIA DLSS, Streamline, and Universal MFG-Unlocker."))
             .clicked()
         {
-            spawn_install_core_sdks(cfg.runtime_dir.clone(), Arc::clone(worker));
+            spawn_install_core_sdks(cfg.runtime_dir.clone(), Arc::clone(worker), Some(Arc::clone(sdk_updates)));
         }
         if ui
             .add_enabled(!upd_snapshot.checking, soft_btn(if upd_snapshot.checking { "Checking SDKs..." } else { "Check SDK Updates" }, pal))
@@ -1488,6 +1490,33 @@ fn draw_sdk_subtab(
                 open_folder(&cfg.effective_cache_dir(hw));
             }
         });
+    });
+
+    let installed_count = SDK_CATALOG
+        .iter()
+        .filter(|sp| inspections.get(sp.id).is_some_and(|i| i.integrity != SdkIntegrity::NotInstalled))
+        .count();
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
+        let dot_c = if live_watch { Color32::from_rgb(55, 214, 122) } else { pal.text_muted };
+        ui.painter().circle_filled(dot_r.center(), 3.6, dot_c);
+        let watch_txt = if live_watch {
+            crate::i18n::translate_ui("Live file tracking active")
+        } else {
+            crate::i18n::translate_ui("Untracked")
+        };
+        ui.label(RichText::new(watch_txt).size(11.0).color(if live_watch { pal.cyan } else { pal.text_muted }));
+        ui.label(RichText::new("·").size(11.0).color(pal.text_muted));
+        ui.label(RichText::new(format!("{installed_count}/{} installed", SDK_CATALOG.len())).size(11.0).color(pal.text_muted));
+        if let Some(at) = upd_snapshot.last_checked_at {
+            ui.label(RichText::new("·").size(11.0).color(pal.text_muted));
+            ui.label(
+                RichText::new(format!("Last checked: {}", crate::file_track::human_age(at)))
+                    .size(11.0)
+                    .color(pal.text_muted),
+            );
+        }
     });
 
     static SELECTED_SDKS: std::sync::OnceLock<Mutex<std::collections::BTreeSet<String>>> = std::sync::OnceLock::new();
@@ -1510,11 +1539,18 @@ fn draw_sdk_subtab(
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format!("{selected_count} selected:")).size(12.0).color(pal.cyan));
             if ui.add_enabled(!busy, primary_btn("Install Selected", pal)).clicked() {
-                let picked: Vec<&'static str> = {
+                let picked: Vec<(&'static str, Option<crate::sdks::ResolvedDownload>)> = {
                     let s = sel_lock.lock().unwrap_or_else(|e| e.into_inner());
-                    SDK_CATALOG.iter().filter(|sp| s.contains(sp.id)).map(|sp| sp.id).collect()
+                    SDK_CATALOG
+                        .iter()
+                        .filter(|sp| s.contains(sp.id))
+                        .map(|sp| {
+                            let res = upd_snapshot.notices.iter().find(|n| n.id == sp.id).and_then(|n| n.resolved.clone());
+                            (sp.id, res)
+                        })
+                        .collect()
                 };
-                crate::sdks::spawn_install_sdks(picked, cfg.runtime_dir.clone(), Arc::clone(worker));
+                crate::sdks::spawn_install_sdks(picked, cfg.runtime_dir.clone(), Arc::clone(worker), Some(Arc::clone(sdk_updates)));
             }
             if ui.add_enabled(!busy, soft_btn("Delete Selected", pal)).clicked() {
                 let picked: Vec<String> = sel_lock.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect();
@@ -1524,6 +1560,7 @@ fn draw_sdk_subtab(
                         removed += 1;
                     }
                 }
+                sdk_updates.lock().unwrap_or_else(|e| e.into_inner()).notices.retain(|n| !picked.contains(&n.id));
                 sel_lock.lock().unwrap_or_else(|e| e.into_inner()).clear();
                 invalidate_inspection_cache();
                 *toast_out = Some(format!("Removed {removed} SDK(s)"));
@@ -1532,6 +1569,11 @@ fn draw_sdk_subtab(
                 sel_lock.lock().unwrap_or_else(|e| e.into_inner()).clear();
             }
         });
+    }
+
+    if let Some(ref err) = upd_snapshot.error {
+        ui.add_space(6.0);
+        ui.label(RichText::new(err).size(11.5).color(pal.peach));
     }
 
     if !upd_snapshot.notices.is_empty() {
@@ -1560,21 +1602,41 @@ fn draw_sdk_subtab(
                                 .color(pal.text_muted),
                         );
                     }
+                    let updatable: Vec<(&'static str, Option<crate::sdks::ResolvedDownload>)> = upd_snapshot
+                        .notices
+                        .iter()
+                        .filter(|n| n.can_auto_update)
+                        .filter_map(|n| crate::sdks::find_spec(&n.id).map(|sp| (sp.id, n.resolved.clone())))
+                        .collect();
+                    if !updatable.is_empty() && ui.add_enabled(!busy, primary_btn("Update All", pal)).clicked() {
+                        crate::sdks::spawn_install_sdks(updatable, cfg.runtime_dir.clone(), Arc::clone(worker), Some(Arc::clone(sdk_updates)));
+                    }
                 });
             });
     }
 
     let mut draw_sdk_row = |ui: &mut Ui, spec: &'static crate::sdks::SdkSpec, insp: &SdkInspection, has_remote_upd: Option<&crate::sdks::SdkUpdateNotice>| {
-        let dot_color = match (insp.status, has_remote_upd.is_some()) {
-            (SdkStatus::Verified, false) => Color32::from_rgb(55, 214, 122),
-            (SdkStatus::UpdateAvailable, _) | (_, true) => pal.peach,
-            (SdkStatus::NotInstalled, _) => pal.text_muted.gamma_multiply(0.6),
+        let dot_color = match (insp.integrity, insp.status, has_remote_upd.is_some()) {
+            (SdkIntegrity::VerifiedPinned | SdkIntegrity::VerifiedManifest, _, false) => Color32::from_rgb(55, 214, 122),
+            (SdkIntegrity::ModifiedOnDisk, SdkStatus::Verified, false) => pal.cyan,
+            (SdkIntegrity::Partial, _, _) => Color32::from_rgb(232, 178, 56),
+            (_, SdkStatus::UpdateAvailable, _) | (_, _, true) => pal.peach,
+            _ => pal.text_muted.gamma_multiply(0.6),
         };
-        let status_label = match (insp.status, has_remote_upd) {
-            (SdkStatus::Verified, None) => ("Verified", Color32::from_rgb(55, 214, 122)),
-            (SdkStatus::UpdateAvailable, _) => ("Update available", pal.peach),
-            (SdkStatus::Verified, Some(_)) => ("Newer release", pal.peach),
-            (SdkStatus::NotInstalled, _) => ("Not installed", pal.text_muted),
+        let status_label = match (insp.integrity, insp.status, has_remote_upd) {
+            (SdkIntegrity::VerifiedPinned | SdkIntegrity::VerifiedManifest, _, None) => {
+                ("Verified".to_owned(), Color32::from_rgb(55, 214, 122))
+            }
+            (SdkIntegrity::ModifiedOnDisk, SdkStatus::Verified, None) => {
+                (crate::i18n::translate_ui("Custom build"), pal.cyan)
+            }
+            (SdkIntegrity::Partial, _, _) => (
+                format!("Partial ({}/{})", insp.present_files, insp.total_files),
+                Color32::from_rgb(232, 178, 56),
+            ),
+            (_, SdkStatus::UpdateAvailable, _) => ("Update available".to_owned(), pal.peach),
+            (_, SdkStatus::Verified, Some(_)) => ("Newer release".to_owned(), pal.peach),
+            _ => ("Not installed".to_owned(), pal.text_muted),
         };
 
         Frame::new()
@@ -1603,12 +1665,18 @@ fn draw_sdk_subtab(
                             } else {
                                 ui.painter().circle_stroke(dot_rect.center(), 4.0, Stroke::new(1.3_f32, dot_color));
                             }
+                            let display_ver = insp.installed_version.as_deref().unwrap_or(spec.version);
                             let title = if spec.tag_suffix.is_empty() {
-                                format!("{} {}", spec.name, spec.version)
+                                format!("{} {}", spec.name, display_ver)
                             } else {
-                                format!("{} {} {}", spec.name, spec.version, spec.tag_suffix)
+                                format!("{} {} {}", spec.name, display_ver, spec.tag_suffix)
                             };
                             ui.label(RichText::new(title).size(13.0).strong().color(pal.text));
+                            if let Some(ref pe) = insp.detected_pe_version
+                                && pe != display_ver
+                            {
+                                ui.label(RichText::new(format!("DLL v{pe}")).size(10.5).color(pal.cyan));
+                            }
                         });
                         let sub_col = if spec.experimental { pal.text_muted } else { pal.text_muted };
                         ui.label(RichText::new(spec.summary).size(11.0).color(sub_col));
@@ -1626,12 +1694,13 @@ fn draw_sdk_subtab(
                             );
                         } else if let Some(upd) = has_remote_upd {
                             ui.horizontal_wrapped(|ui| {
+                                let cur_ver = insp.installed_version.as_deref().unwrap_or(spec.version);
                                 ui.label(
-                                    RichText::new(format!("GitHub latest: {} (pinned {})", upd.latest_ver, spec.version))
+                                    RichText::new(format!("GitHub latest: {} (installed {})", upd.latest_ver, cur_ver))
                                         .size(10.5)
                                         .color(pal.peach),
                                 );
-                                if !upd.can_auto_update && !upd.release_url.is_empty() {
+                                if !upd.release_url.is_empty() {
                                     ui.hyperlink_to(RichText::new(crate::i18n::translate_ui("Release notes")).size(10.5), &upd.release_url);
                                 }
                             });
@@ -1650,14 +1719,17 @@ fn draw_sdk_subtab(
                                 && ui.add_enabled(!busy, egui::Button::new("Re-verify / Reinstall")).clicked()
                             {
                                 invalidate_inspection_cache();
-                                spawn_install_sdk(spec.id, cfg.runtime_dir.clone(), Arc::clone(worker));
+                                spawn_install_sdk(spec.id, None, cfg.runtime_dir.clone(), Arc::clone(worker), Some(Arc::clone(sdk_updates)));
                                 ui.close_menu();
                             }
                             if insp.status != SdkStatus::NotInstalled
                                 && ui.add_enabled(!busy, egui::Button::new("Uninstall SDK")).clicked()
                             {
                                 match remove_sdk(spec.id, &cfg.runtime_dir) {
-                                    Ok(()) => *toast_out = Some(format!("Removed {}", spec.name)),
+                                    Ok(()) => {
+                                        sdk_updates.lock().unwrap_or_else(|e| e.into_inner()).notices.retain(|n| n.id != spec.id);
+                                        *toast_out = Some(format!("Removed {}", spec.name));
+                                    }
                                     Err(e) => *toast_out = Some(e),
                                 }
                                 invalidate_inspection_cache();
@@ -1665,29 +1737,47 @@ fn draw_sdk_subtab(
                             }
                         });
 
-                        if insp.status != SdkStatus::Verified {
-                            let btn_lbl = if insp.status == SdkStatus::UpdateAvailable {
+                        if insp.status != SdkStatus::Verified || has_remote_upd.is_some() {
+                            let is_update = insp.status == SdkStatus::UpdateAvailable || has_remote_upd.is_some();
+                            let btn_lbl = if is_update {
                                 "⬇ Update"
                             } else {
                                 "⬇ Install"
                             };
                             if ui
                                 .add_enabled(!busy, primary_btn(btn_lbl, pal))
-                                .on_hover_text(format!("Downloads {} from github.com/{} and verifies SHA-256.", spec.name, spec.repo))
+                                .on_hover_text(format!("Downloads {} from github.com/{} and installs it.", spec.name, spec.repo))
                                 .clicked()
                             {
-                                spawn_install_sdk(spec.id, cfg.runtime_dir.clone(), Arc::clone(worker));
+                                let res = has_remote_upd.and_then(|u| u.resolved.clone());
+                                spawn_install_sdk(spec.id, res, cfg.runtime_dir.clone(), Arc::clone(worker), Some(Arc::clone(sdk_updates)));
                             }
                         }
 
                         ui.label(RichText::new(status_label.0).size(11.5).strong().color(status_label.1));
-                        if insp.installed_bytes > 0 {
+                        if insp.total_files > 0 && insp.present_files > 0 {
+                            let meta_txt = if insp.installed_bytes > 0 {
+                                format!("{}/{} files · {}", insp.present_files, insp.total_files, crate::download::human_bytes(insp.installed_bytes))
+                            } else {
+                                format!("{}/{} files", insp.present_files, insp.total_files)
+                            };
+                            let lbl = ui.label(RichText::new(meta_txt).size(10.5).color(pal.text_muted));
+                            if !insp.file_hashes.is_empty() {
+                                let tip = insp
+                                    .file_hashes
+                                    .iter()
+                                    .map(|(f, h)| format!("{f}: {}", &h[..8.min(h.len())]))
+                                    .collect::<Vec<_>>()
+                                    .join("\n");
+                                lbl.on_hover_text(tip);
+                            }
+                        } else if insp.installed_bytes > 0 {
                             let size = crate::download::human_bytes(insp.installed_bytes);
                             ui.label(RichText::new(size).size(10.5).color(pal.text_muted));
                         }
-                        if insp.status != SdkStatus::NotInstalled && !matches!(spec.id, "dlss-int8" | "xess") {
+                        if insp.status != SdkStatus::NotInstalled {
                             let mut on = cfg.sdk_auto_update_ids.iter().any(|i| i == spec.id);
-                            let tip = "Keep this SDK on the launcher's newest hash-verified build (needs the switch above).";
+                            let tip = "Keep this SDK updated automatically (needs the switch above).";
                             if ui.checkbox(&mut on, tr(&cfg.launcher_language, "sdk.auto_update")).on_hover_text(tip).changed() {
                                 cfg.sdk_auto_update_ids.retain(|i| i != spec.id);
                                 if on {

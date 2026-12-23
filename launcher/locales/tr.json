@@ -58,7 +58,7 @@
     "tour.next": "İLERİ",
     "tour.optimize.body": "Çözünürlüğü, ölçekleyiciyi, kare oluşturmayı (2x-4x), aydınlatmayı ve kalabalıkları bu bilgisayarın işlemcisine, ekran kartına, belleğine ve diskine göre ayarlamak için {0} düğmesine tıklayın.",
     "tour.optimize.title": "Otomatik optimizasyon",
-    "tour.play.body": "{0} düğmesine basın. Oyunda F1 veya F10 ayarlar menüsünü açar, F3 performans göstergesini gösterir.",
+    "tour.play.body": "{0} düğmesine basın. Oyunda F1 ayarlar menüsünü açar, F3 performans göstergesini gösterir.",
     "tour.play.title": "Oyna",
     "tour.step": "Adım {0}/{1}"
   },
@@ -603,6 +603,13 @@
     "Desktop shortcut, F2 Mod Menu toggle, guided tour, diagnostics, and runtime logs.": "Masaüstü kısayolu, F2 mod menüsü, rehberli tur, tanılama ve günlükler.",
     "SHVI + mivc_coop.asi Ready": "SHVI + mivc_coop.asi hazır",
     "mivc_coop.asi missing": "mivc_coop.asi eksik",
-    "Low-Latency Immediate Present": "Düşük Gecikmeli Anında Sunum"
+    "Low-Latency Immediate Present": "Düşük Gecikmeli Anında Sunum",
+    "Live file tracking active": "Canlı dosya takibi etkin",
+    "Live folder watch": "Canlı klasör izleme",
+    "Check Mod Updates": "Mod Güncellemelerini Kontrol Et",
+    "Checking Mods...": "Modlar kontrol ediliyor...",
+    "Custom build": "Özel sürüm",
+    "Modified on disk": "Diskte değiştirildi",
+    "Untracked": "Takip edilmiyor"
   }
 }

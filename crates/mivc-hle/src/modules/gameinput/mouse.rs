@@ -2098,21 +2098,13 @@ pub fn handle_window_message(
             }
             false
         }
-        wm::WM_SYSKEYDOWN => {
-            // On Windows, F10 delivers WM_SYSKEYDOWN rather than WM_KEYDOWN.
-            // Release capture when opening the menu and mark it to re-capture on close.
-            if wparam == 0x79 /* VK_F10 */ && CAPTURED.load(Ordering::Relaxed) && !menu_open {
-                set_capture(hwnd, false);
-                MENU_CAPTURE.store(MENU_CAP_F10_PENDING, Ordering::Relaxed);
-            }
-            false
-        }
+        wm::WM_SYSKEYDOWN => false,
         wm::WM_KEYDOWN => {
-            // F1/F10/F2 release mouse capture cleanly (and re-capture on close);
+            // F1/F2 release mouse capture cleanly (and re-capture on close);
             // F5 toggles force on-foot mode, F6 toggles cursor capture, F8 cycles
             // vehicle camera auto-center when hooked, and '[' / ']' adjust sensitivity live.
             let is_repeat = (lparam & (1 << 30)) != 0;
-            if matches!(wparam, 0x79 | 0x70 | 0x71) {
+            if matches!(wparam, 0x70 | 0x71) {
                 if CAPTURED.load(Ordering::Relaxed) && !menu_open {
                     set_capture(hwnd, false);
                     MENU_CAPTURE.store(MENU_CAP_F10_PENDING, Ordering::Relaxed);
@@ -3417,8 +3409,16 @@ mod tests {
         assert!(mouse_captured());
         assert_eq!(MENU_CAPTURE.load(Ordering::Relaxed), MENU_CAP_IDLE);
 
-        // Windows delivers F10 via WM_SYSKEYDOWN: releases capture and arms handoff.
+        // F10 is ignored and must leave mouse capture intact.
         assert!(!handle_window_message(hwnd, wm::WM_SYSKEYDOWN, 0x79, 0));
+        assert!(mouse_captured());
+        assert_eq!(MENU_CAPTURE.load(Ordering::Relaxed), MENU_CAP_IDLE);
+        assert!(!handle_window_message(hwnd, wm::WM_KEYDOWN, 0x79, 0));
+        assert!(mouse_captured());
+        assert_eq!(MENU_CAPTURE.load(Ordering::Relaxed), MENU_CAP_IDLE);
+
+        // F1 releases capture and arms handoff.
+        assert!(!handle_window_message(hwnd, wm::WM_KEYDOWN, 0x70, 0));
         assert!(!mouse_captured());
         assert_eq!(MENU_CAPTURE.load(Ordering::Relaxed), MENU_CAP_F10_PENDING);
 
@@ -3438,9 +3438,9 @@ mod tests {
         assert!(mouse_captured());
         assert_eq!(MENU_CAPTURE.load(Ordering::Relaxed), MENU_CAP_IDLE);
 
-        // If capture was already off before F10 (e.g. F6), opening/closing does not hijack it.
+        // If capture was already off before F1 (e.g. F6), opening/closing does not hijack it.
         CAPTURED.store(false, Ordering::Relaxed);
-        assert!(!handle_window_message(hwnd, wm::WM_KEYDOWN, 0x79, 0));
+        assert!(!handle_window_message(hwnd, wm::WM_KEYDOWN, 0x70, 0));
         crate::settings::set_menu_open_for_test(true);
         assert!(!handle_window_message(hwnd, wm::WM_MOUSEMOVE, 0, 0));
         crate::settings::set_menu_open_for_test(false);
@@ -3449,7 +3449,7 @@ mod tests {
 
         // Losing focus while the menu is open cancels pending re-capture.
         CAPTURED.store(true, Ordering::Relaxed);
-        assert!(!handle_window_message(hwnd, wm::WM_SYSKEYDOWN, 0x79, 0));
+        assert!(!handle_window_message(hwnd, wm::WM_KEYDOWN, 0x70, 0));
         crate::settings::set_menu_open_for_test(true);
         assert!(!handle_window_message(hwnd, wm::WM_MOUSEMOVE, 0, 0));
         assert!(!handle_window_message(hwnd, wm::WM_KILLFOCUS, 0, 0));

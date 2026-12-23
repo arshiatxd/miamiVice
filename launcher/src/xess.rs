@@ -56,17 +56,24 @@ fn quiet(cmd: &mut Command) -> &mut Command {
 
 /// Fetches, verifies and unpacks the SDK through `job`; the staging folder never outlives it.
 pub fn install(runtime_dir: &str, job: &mut Job) -> Result<String, String> {
+    install_from(runtime_dir, URL, Some(SHA256), RELEASE, job)
+}
+
+/// Fetches an arbitrary verified or dynamically resolved XeSS SDK package through `job`.
+pub fn install_from(runtime_dir: &str, url: &str, sha256: Option<&str>, version: &str, job: &mut Job) -> Result<String, String> {
     let tmp = std::env::temp_dir().join("MiamiViceXess");
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).map_err(|e| format!("Creating {}: {e}", tmp.display()))?;
-    let result = unpack(runtime_dir, &tmp.join("xess.zip"), job);
+    let result = unpack(runtime_dir, &tmp.join("xess.zip"), url, sha256, version, job);
     let _ = std::fs::remove_dir_all(&tmp);
     result
 }
 
-fn unpack(runtime_dir: &str, zip: &Path, job: &mut Job) -> Result<String, String> {
-    job.fetch(URL, zip, 0)?;
-    job.verify(zip, SHA256)?;
+fn unpack(runtime_dir: &str, zip: &Path, url: &str, sha256: Option<&str>, version: &str, job: &mut Job) -> Result<String, String> {
+    job.fetch(url, zip, 0)?;
+    if let Some(expected) = sha256 {
+        job.verify(zip, expected)?;
+    }
     let dest = dir(runtime_dir);
     std::fs::create_dir_all(&dest).map_err(|e| format!("Creating {}: {e}", dest.display()))?;
     job.check()?;
@@ -83,7 +90,7 @@ fn unpack(runtime_dir: &str, zip: &Path, job: &mut Job) -> Result<String, String
         .map_err(|e| format!("Unpacking the XeSS SDK: {e}"))?;
     job.stage(Stage::Install, "checking files");
     match status.code() {
-        Some(0) if installed(runtime_dir) => Ok(format!("Intel XeSS SDK {RELEASE} installed in {}: XeSS upscaler and frame generation.", dest.display())),
+        Some(0) if installed(runtime_dir) => Ok(format!("Intel XeSS SDK {version} installed in {}: XeSS upscaler and frame generation.", dest.display())),
         Some(5) => Err("The XeSS SDK does not hold the files expected; nothing was installed.".to_owned()),
         _ => Err("Unpacking the XeSS SDK failed (close the game first).".to_owned()),
     }

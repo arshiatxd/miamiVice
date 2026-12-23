@@ -5,7 +5,6 @@ use egui::{Align, Color32, CornerRadius, Layout, Margin, Pos2, Rect, RichText, S
 use crate::config::LauncherConfig;
 use crate::gpu::{GameValidation, HardwareInfo, drive_space_gb, locate_game_exe_in_dir};
 use crate::nvheap::{FIX_MB, HeapStatus};
-use crate::runner::runtime_exe_path;
 use crate::theme::{Palette, helper_text, preflight_pill, primary_btn, rounded_card, save_apply_btn, soft_btn};
 use crate::tour::TourAnchors;
 
@@ -17,6 +16,7 @@ pub fn draw_game_panel(
     cfg: &mut LauncherConfig,
     hw: &HardwareInfo,
     game_val: &GameValidation,
+    runtime_info: &crate::file_track::RuntimeBinaryInfo,
     heap: &HeapStatus,
     on_fix_heap: &mut bool,
     anchors: &mut TourAnchors,
@@ -113,7 +113,7 @@ pub fn draw_game_panel(
 
         let vram_gb = (hw.vram_mb as f64 / 1024.0).round() as u64;
         let ram_gb = (hw.total_ram_mb as f64 / 1024.0).round() as u64;
-        let runtime_ok = runtime_exe_path(cfg).is_file();
+        let runtime_ok = runtime_info.exists;
         let pagefile_small = hw.page_file_small(cfg.effective_console_series_x());
 
         ui.columns(3, |cols| {
@@ -211,11 +211,24 @@ pub fn draw_game_panel(
                 &game_files_txt,
                 game_val.exe_found && game_val.shaders_rpf_found,
             );
+            let rt_label = if runtime_ok {
+                let sz = crate::download::human_bytes(runtime_info.size_bytes);
+                let mut parts = vec![sz];
+                if let Some(ref pe) = runtime_info.pe_version {
+                    parts.push(format!("v{pe}"));
+                }
+                if !runtime_info.sha256_short.is_empty() {
+                    parts.push(format!("SHA {}", runtime_info.sha256_short));
+                }
+                parts.join(" · ")
+            } else {
+                "MiamiViceRuntime.exe missing".into()
+            };
             preflight_pill(
                 &mut cols[2],
                 pal,
                 "Runtime Binary",
-                if runtime_ok { "MiamiViceRuntime.exe ready" } else { "MiamiViceRuntime.exe missing" },
+                &rt_label,
                 runtime_ok,
             );
         });

@@ -105,6 +105,13 @@ pub fn set_context(ctx: &egui::Context) {
     *lock(&hub().ctx) = Some(ctx.clone());
 }
 
+/// Wakes an idle launcher window from any background thread.
+pub fn request_repaint() {
+    if let Some(c) = lock(&hub().ctx).as_ref() {
+        c.request_repaint();
+    }
+}
+
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 static CANCELS: Mutex<Vec<(u64, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
 

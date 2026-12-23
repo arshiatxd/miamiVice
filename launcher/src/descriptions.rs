@@ -633,7 +633,7 @@ pub fn describe_setting(
             value_detail: match cfg.reflex_frame_warp {
                 TriState::On => "Actively warps frames using depth and camera rotation (adds slight GPU/CPU cost).".into(),
                 TriState::Off => "Disabled for lowest overhead.".into(),
-                TriState::Auto => "Follows the runtime default and F1/F10 in-game menu.".into(),
+                TriState::Auto => "Follows the runtime default and F1 in-game menu.".into(),
             },
             warning: None,
             preview_kind: "display",

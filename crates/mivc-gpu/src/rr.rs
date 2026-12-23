@@ -94,9 +94,22 @@ pub fn status() -> String {
     }
 }
 
-/// DLSS Ray Reconstruction preset F.
-pub(crate) const fn preset() -> u32 {
-    6
+const MIN_PRESET_F_DRIVER: u32 = 58000;
+const PRESET_D: u32 = 4;
+const PRESET_F: u32 = 6;
+
+fn preset_for_driver(driver: Option<u32>) -> u32 {
+    if driver.is_some_and(|v| v < MIN_PRESET_F_DRIVER) {
+        PRESET_D
+    } else {
+        PRESET_F
+    }
+}
+
+/// DLSS Ray Reconstruction preset (D on drivers below 580.00, else F).
+pub(crate) fn preset() -> u32 {
+    static PRESET: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *PRESET.get_or_init(|| preset_for_driver(crate::dlss::driver_version()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -663,5 +676,13 @@ mod tests {
         for (actual, expected) in transformed.iter().zip([0.0f32, 0.0, 0.0, 1.0]) {
             assert!((actual - expected).abs() < 1e-5, "got {transformed:?}");
         }
+    }
+
+    #[test]
+    fn preset_guards_drivers_below_580() {
+        assert_eq!(preset_for_driver(Some(57600)), PRESET_D);
+        assert_eq!(preset_for_driver(Some(57999)), PRESET_D);
+        assert_eq!(preset_for_driver(Some(58000)), PRESET_F);
+        assert_eq!(preset_for_driver(None), PRESET_F);
     }
 }
