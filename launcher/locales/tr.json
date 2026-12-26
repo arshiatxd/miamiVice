@@ -610,6 +610,9 @@
     "Checking Mods...": "Modlar kontrol ediliyor...",
     "Custom build": "Özel sürüm",
     "Modified on disk": "Diskte değiştirildi",
-    "Untracked": "Takip edilmiyor"
+    "Untracked": "Takip edilmiyor",
+    "FSR Upscaler Version": "FSR Upscaler Sürümü",
+    "FSR FG Version": "FSR FG Sürümü",
+    "FSR Auto Exposure": "FSR Otomatik Pozlama"
   }
 }

@@ -610,6 +610,9 @@
     "Checking Mods...": "正在检查模组...",
     "Custom build": "自定义版本",
     "Modified on disk": "磁盘文件已修改",
-    "Untracked": "未追踪"
+    "Untracked": "未追踪",
+    "FSR Upscaler Version": "FSR 超分版本",
+    "FSR FG Version": "FSR 帧生成版本",
+    "FSR Auto Exposure": "FSR 自动曝光"
   }
 }

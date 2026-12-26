@@ -610,6 +610,9 @@
     "Checking Mods...": "正在檢查模組...",
     "Custom build": "自訂版本",
     "Modified on disk": "磁碟檔案已修改",
-    "Untracked": "未追蹤"
+    "Untracked": "未追蹤",
+    "FSR Upscaler Version": "FSR 超解析版本",
+    "FSR FG Version": "FSR 影格產生版本",
+    "FSR Auto Exposure": "FSR 自動曝光"
   }
 }

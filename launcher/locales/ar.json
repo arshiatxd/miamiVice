@@ -610,6 +610,9 @@
     "Checking Mods...": "جاري التحقق من المودات...",
     "Custom build": "بناء مخصص",
     "Modified on disk": "معدّل على القرص",
-    "Untracked": "غير متتبع"
+    "Untracked": "غير متتبع",
+    "FSR Upscaler Version": "إصدار محسن FSR",
+    "FSR FG Version": "إصدار توليد إطارات FSR",
+    "FSR Auto Exposure": "التعريض التلقائي FSR"
   }
 }

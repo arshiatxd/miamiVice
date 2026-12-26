@@ -41,6 +41,9 @@ fn has_graphics_changes(cfg: &LauncherConfig, saved: &LauncherConfig) -> bool {
         || cfg.frame_warp_reach != saved.frame_warp_reach
         || cfg.amd_antilag2 != saved.amd_antilag2
         || cfg.amd_fsr_fg_proxy != saved.amd_fsr_fg_proxy
+        || cfg.amd_fsr_version != saved.amd_fsr_version
+        || cfg.amd_fsr_fg_version != saved.amd_fsr_fg_version
+        || cfg.amd_fsr_auto_exposure != saved.amd_fsr_auto_exposure
         || cfg.shadow_quality != saved.shadow_quality
         || cfg.reflection_quality != saved.reflection_quality
         || cfg.water_quality != saved.water_quality
@@ -344,6 +347,11 @@ fn draw_display_tab(
 
     // AMD-only options, shown only when an AMD card is detected.
     if hw.vendor == GpuVendor::Amd {
+        let gen_label = hw
+            .amd_generation_label()
+            .map(|g| format!("AMD Radeon · {g}"))
+            .unwrap_or_else(|| "AMD Radeon".to_owned());
+        console_section_label(ui, pal, &gen_label);
         let mod_al = cfg.amd_antilag2 != saved_cfg.amd_antilag2;
         let (_, f_al, al_rev) = console_toggle_row_ex(
             ui,
@@ -375,6 +383,76 @@ fn draw_display_tab(
         }
         if px_rev {
             cfg.amd_fsr_fg_proxy = saved_cfg.amd_fsr_fg_proxy;
+        }
+        let fsr_vers = ["auto", "3.1", "4.0"];
+        let fsr_labels = ["Auto", "FSR 3.1", "FSR 4.0"];
+        let mut fv_idx = fsr_vers
+            .iter()
+            .position(|v| cfg.amd_fsr_version.eq_ignore_ascii_case(v))
+            .unwrap_or(0);
+        let (fv_chg, f_fv, fv_rev) = console_segmented_row(
+            ui,
+            pal,
+            focus_key == "amd_fsr_version",
+            false,
+            "FSR Upscaler Version",
+            &fsr_labels,
+            &mut fv_idx,
+            cfg.amd_fsr_version != saved_cfg.amd_fsr_version,
+        );
+        if f_fv {
+            *focus_key = "amd_fsr_version".into();
+        }
+        if fv_rev {
+            cfg.amd_fsr_version = saved_cfg.amd_fsr_version.clone();
+        } else if fv_chg {
+            cfg.amd_fsr_version = fsr_vers[fv_idx].to_owned();
+        }
+        let mut ffg_idx = fsr_vers
+            .iter()
+            .position(|v| cfg.amd_fsr_fg_version.eq_ignore_ascii_case(v))
+            .unwrap_or(0);
+        let (ffg_chg, f_ffg, ffg_rev) = console_segmented_row(
+            ui,
+            pal,
+            focus_key == "amd_fsr_fg_version",
+            false,
+            "FSR FG Version",
+            &fsr_labels,
+            &mut ffg_idx,
+            cfg.amd_fsr_fg_version != saved_cfg.amd_fsr_fg_version,
+        );
+        if f_ffg {
+            *focus_key = "amd_fsr_fg_version".into();
+        }
+        if ffg_rev {
+            cfg.amd_fsr_fg_version = saved_cfg.amd_fsr_fg_version.clone();
+        } else if ffg_chg {
+            cfg.amd_fsr_fg_version = fsr_vers[ffg_idx].to_owned();
+        }
+        let ae_opts = [TriState::Auto, TriState::On, TriState::Off];
+        let ae_labels = ["Auto", "On", "Off"];
+        let mut ae_idx = ae_opts
+            .iter()
+            .position(|v| *v == cfg.amd_fsr_auto_exposure)
+            .unwrap_or(0);
+        let (ae_chg, f_ae, ae_rev) = console_segmented_row(
+            ui,
+            pal,
+            focus_key == "amd_fsr_auto_exposure",
+            false,
+            "FSR Auto Exposure",
+            &ae_labels,
+            &mut ae_idx,
+            cfg.amd_fsr_auto_exposure != saved_cfg.amd_fsr_auto_exposure,
+        );
+        if f_ae {
+            *focus_key = "amd_fsr_auto_exposure".into();
+        }
+        if ae_rev {
+            cfg.amd_fsr_auto_exposure = saved_cfg.amd_fsr_auto_exposure;
+        } else if ae_chg {
+            cfg.amd_fsr_auto_exposure = ae_opts[ae_idx];
         }
     }
 

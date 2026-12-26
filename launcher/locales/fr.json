@@ -610,6 +610,9 @@
     "Checking Mods...": "Vérification des mods...",
     "Custom build": "Version personnalisée",
     "Modified on disk": "Modifié sur le disque",
-    "Untracked": "Non suivi"
+    "Untracked": "Non suivi",
+    "FSR Upscaler Version": "Version FSR Upscaler",
+    "FSR FG Version": "Version FSR FG",
+    "FSR Auto Exposure": "Exposition auto FSR"
   }
 }

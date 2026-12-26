@@ -54,7 +54,7 @@ MiamiVice is a Windows / DirectX 12 compatibility runtime (`MiamiViceRuntime.exe
 
 ## Quick Start
 
-1. Download `MiamiVice-Setup-v1.2.1.exe` or `MiamiVice-v1.2.1-win64.zip` from [Releases](https://github.com/arshiatxd/miamiVice/releases) and install it, preferably on an SSD.
+1. Download `MiamiVice-Setup-v1.2.2.exe` or `MiamiVice-v1.2.2-win64.zip` from [Releases](https://github.com/arshiatxd/miamiVice/releases) and install it, preferably on an SSD.
 2. Start `MiamiVice.exe`. A short tour shows where everything is.
 3. Click **Play** and pick the folder with `game_scarlett_master.exe`. Cache and save folders default to your fastest SSD unless you choose others.
 4. *(Optional)* In **Performance > Upscaler SDKs**, install Core SDKs (NVIDIA DLSS, NVIDIA Streamline, Universal MFG-Unlocker) or Optional SDKs (DLSS Ray Reconstruction, Reflex 2 Frame Warp, DLSS 5, DLSS INT8, AMD FidelityFX, Intel XeSS, SDL3).
@@ -138,7 +138,7 @@ Windows 10/11 64-bit and a DirectX 12 graphics card are needed on every tier. Th
 
 ## Release Notes
 
-Patch notes for each version are on the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (latest: [v1.2.1 release notes](docs/release-notes/v1.2.1.md), archive in [docs/release-notes](docs/release-notes)).
+Patch notes for each version are on the [Releases](https://github.com/arshiatxd/miamiVice/releases) page (latest: [v1.2.2 release notes](docs/release-notes/v1.2.2.md), archive in [docs/release-notes](docs/release-notes)).
 
 ### Verified Hardware Benchmark (Ryzen 5 3600X 6C/12T · 16 GB RAM · RTX 3080 10 GB · 7200 RPM HDD)
 

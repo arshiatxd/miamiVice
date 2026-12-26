@@ -16,6 +16,10 @@ fn default_pipeline_smooth() -> String {
     "auto".into()
 }
 
+fn default_auto() -> String {
+    "auto".into()
+}
+
 fn default_legacy_config_revision() -> u32 {
     0
 }
@@ -819,6 +823,15 @@ pub struct LauncherConfig {
     pub amd_antilag2: bool,
     /// FSR frame generation through AMD's own swap chain (`MIVC_FSR_FG_PROXY`); sent only on an AMD card.
     pub amd_fsr_fg_proxy: bool,
+    /// Pinned AMD FSR upscaler version (`auto`, `3.1`, `4.0` -> `MIVC_FSR_VERSION`).
+    #[serde(default = "default_auto")]
+    pub amd_fsr_version: String,
+    /// Pinned AMD FSR frame generation version (`auto`, `3.1`, `4.0` -> `MIVC_FSR_FG_VERSION`).
+    #[serde(default = "default_auto")]
+    pub amd_fsr_fg_version: String,
+    /// AMD FSR automatic exposure override (`MIVC_FSR_AUTO_EXPOSURE`).
+    #[serde(default)]
+    pub amd_fsr_auto_exposure: TriState,
 
     pub ray_tracing: bool,
     pub shader_replace_enabled: bool,
@@ -1073,6 +1086,9 @@ impl Default for LauncherConfig {
             reflex_mode: "on".into(),
             amd_antilag2: false,
             amd_fsr_fg_proxy: false,
+            amd_fsr_version: "auto".into(),
+            amd_fsr_fg_version: "auto".into(),
+            amd_fsr_auto_exposure: TriState::Auto,
             ray_tracing: false,
             shader_replace_enabled: true,
             shadow_quality: 2,
@@ -1724,9 +1740,16 @@ impl LauncherConfig {
             // Blur smears generated frames.
             self.motion_blur = false;
         }
-        // AMD: Anti-Lag 2 where no frames are generated; AMD FG swap-chain proxy stays opt-in.
-        self.amd_antilag2 = hw.vendor == GpuVendor::Amd && !fg.active;
+        // AMD: Anti-Lag 2 works natively and with FSR FG (paused only for XeSS FG); pin FSR FG 3.1 off RDNA 4.
+        self.amd_antilag2 = hw.vendor == GpuVendor::Amd && fg.engine_name != "XeSS FG";
         self.amd_fsr_fg_proxy = false;
+        self.amd_fsr_version = "auto".into();
+        self.amd_fsr_fg_version = if hw.vendor == GpuVendor::Amd && !hw.is_rdna4() {
+            "3.1".into()
+        } else {
+            "auto".into()
+        };
+        self.amd_fsr_auto_exposure = TriState::Auto;
         let fg_desc = if fg.active {
             format!("{} {}x", fg.engine_name, fg.effective_mult)
         } else {

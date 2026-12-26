@@ -519,12 +519,41 @@ impl HardwareInfo {
         u.contains("RTX 20") || u.contains("RTX 30") || u.contains("TITAN RTX") || u.contains("QUADRO RTX") || u.contains("RTX A")
     }
 
+    /// True on discrete AMD RDNA 2 (RX 6000) GPUs matching `amdgen.rs`.
+    pub fn is_rdna2(&self) -> bool {
+        self.vendor == GpuVendor::Amd && matches!(self.device_id, 0x73A0..=0x73FF | 0x7420..=0x743F)
+    }
+
+    /// True on discrete AMD RDNA 4 (RX 9000) GPUs matching `amdgen.rs`.
+    pub fn is_rdna4(&self) -> bool {
+        self.vendor == GpuVendor::Amd && (0x7500..=0x75FF).contains(&self.device_id)
+    }
+
+    /// Human-readable AMD RDNA generation label from PCI device ID.
+    pub fn amd_generation_label(&self) -> Option<&'static str> {
+        amd_generation_label(self.vendor, self.device_id)
+    }
+
     pub fn supports_dlss_fg(&self) -> bool {
         if self.vendor != GpuVendor::Nvidia {
             return false;
         }
         let u = self.gpu_name.to_ascii_uppercase();
         u.contains("RTX 40") || u.contains("RTX 50")
+    }
+}
+
+/// Human-readable AMD RDNA generation label matching `crates/mivc-gpu/src/amdgen.rs`.
+pub fn amd_generation_label(vendor: GpuVendor, device_id: u32) -> Option<&'static str> {
+    if vendor != GpuVendor::Amd {
+        return None;
+    }
+    match device_id {
+        0x7310..=0x737F => Some("RDNA 1 (RX 5000)"),
+        0x73A0..=0x73FF | 0x7420..=0x743F => Some("RDNA 2 (RX 6000)"),
+        0x7440..=0x749F => Some("RDNA 3 (RX 7000)"),
+        0x7500..=0x75FF => Some("RDNA 4 (RX 9000)"),
+        _ => None,
     }
 }
 
@@ -688,6 +717,7 @@ pub fn classify_gpu(name: &str, vram_mb: u64) -> GpuTier {
         || has_model_token(&u, "RX 6850M")
         || has_model_token(&u, "RX 7600")
         || has_model_token(&u, "RX 7600S")
+        || has_model_token(&u, "RX 7650")
         || has_model_token(&u, "RX 7700")
         || has_model_token(&u, "RX 7700S")
         || has_model_token(&u, "RX 9060")

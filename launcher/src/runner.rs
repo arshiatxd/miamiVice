@@ -775,6 +775,19 @@ pub fn build_launch_env(
         env.insert("MIVC_ANTILAG2".into(), if cfg.amd_antilag2 { "1" } else { "0" }.into());
         env.insert("MIVC_FSR_FG_PROXY".into(), if cfg.amd_fsr_fg_proxy { "1" } else { "0" }.into());
     }
+    if hw.vendor == crate::gpu::GpuVendor::Amd || up_arg == "fsr" {
+        let fsr_ver = cfg.amd_fsr_version.trim();
+        if !fsr_ver.is_empty() && !fsr_ver.eq_ignore_ascii_case("auto") {
+            env.insert("MIVC_FSR_VERSION".into(), fsr_ver.to_owned());
+        }
+        let fsr_fg_ver = cfg.amd_fsr_fg_version.trim();
+        if !fsr_fg_ver.is_empty() && !fsr_fg_ver.eq_ignore_ascii_case("auto") {
+            env.insert("MIVC_FSR_FG_VERSION".into(), fsr_fg_ver.to_owned());
+        }
+        if let Some(v) = cfg.amd_fsr_auto_exposure.env_flag() {
+            env.insert("MIVC_FSR_AUTO_EXPOSURE".into(), v.into());
+        }
+    }
     env.insert(
         "MIVC_TEXTURE_DETAIL".into(),
         ["full", "1 level down", "2 levels down"][usize::from(crate::config::texture_detail_levels(cfg.texture_max_dim))]

@@ -260,13 +260,13 @@ impl MiamiViceApp {
                     if let Ok(mut st) = updater.lock() {
                         st.dismissed = false;
                         st.status = crate::updater::UpdateStatus::Available(crate::updater::UpdateRelease {
-                            version: "1.2.1".into(),
+                            version: "1.2.2".into(),
                             html_url: "https://github.com/arshiatxd/miamiVice/releases/latest".into(),
-                            download_url: Some("https://github.com/arshiatxd/miamiVice/releases/download/v1.2.1/MiamiVice-Setup-v1.2.1.exe".into()),
-                            asset_name: Some("MiamiVice-Setup-v1.2.1.exe".into()),
+                            download_url: Some("https://github.com/arshiatxd/miamiVice/releases/download/v1.2.2/MiamiVice-Setup-v1.2.2.exe".into()),
+                            asset_name: Some("MiamiVice-Setup-v1.2.2.exe".into()),
                             asset_size: 29_900_000,
                             sha256: None,
-                            notes: "What's New in v1.2.1\n\n- Fixed SDK updater GitHub fetching, dynamic updates, and live installed version titles\n- Added VISE v0.9.5, VI Emotes v2.0.1, and GTA VI Spotify Radio v0.3.3; removed manual-only mods\n- DLSS preset selection by GPU generation (RTX 20/30 keep K), RR driver <580 guard, and 16x AF default\n- HDR10 SDR fallback, idle shadow pruning, SDL 16ms idle poll, F1 65% opacity, F10 freed, raw (total) FPS".into(),
+                            notes: "What's New in v1.2.2\n\n- Improved AMD Radeon support: RDNA 1-4 generation detection and RX 7650 Mid-tier classification\n- Auto-Optimize keeps AMD Anti-Lag 2 enabled with FSR Frame Generation (paused only for XeSS FG)\n- Added FSR Upscaler Version, FSR FG Version, and FSR Auto Exposure controls (Auto-Optimize pins FSR FG 3.1 off RDNA 4)\n- Translated all new AMD FSR controls across all 11 launcher languages".into(),
                         });
                     }
                 }

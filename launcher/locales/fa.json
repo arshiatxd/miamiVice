@@ -610,6 +610,9 @@
     "Checking Mods...": "در حال بررسی مادها...",
     "Custom build": "نسخه سفارشی",
     "Modified on disk": "تغییریافته روی دیسک",
-    "Untracked": "ردیابی‌نشده"
+    "Untracked": "ردیابی‌نشده",
+    "FSR Upscaler Version": "نسخه FSR Upscaler",
+    "FSR FG Version": "نسخه FSR FG",
+    "FSR Auto Exposure": "نوردهی خودکار FSR"
   }
 }

@@ -436,10 +436,10 @@ pub fn describe_setting(
         },
         "amd_antilag2" => SettingDoc {
             title: "AMD Anti-Lag 2".into(),
-            summary: "Less delay between your input and the screen. AMD Radeon cards only; shown only on an AMD card.".into(),
+            summary: "Less delay between your input and the screen. Works on AMD Radeon cards natively and with FSR Frame Generation (paused only for XeSS FG).".into(),
             value_name: if cfg.amd_antilag2 { "On" } else { "Off" }.into(),
             value_detail: if cfg.amd_antilag2 {
-                "The driver holds each frame's start back so input is read as late as possible.".into()
+                "The driver holds each frame's start back so input is read as late as possible, sending end-of-frame marks with FSR FG.".into()
             } else {
                 "Off; standard frame timing.".into()
             },
@@ -457,6 +457,42 @@ pub fn describe_setting(
             },
             warning: None,
             preview_kind: "fg",
+        },
+        "amd_fsr_version" => SettingDoc {
+            title: "FSR Upscaler Version".into(),
+            summary: "Selects which FidelityFX Super Resolution version the AMD runtime loads (MIVC_FSR_VERSION).".into(),
+            value_name: match cfg.amd_fsr_version.as_str() {
+                "3.1" => "FSR 3.1",
+                "4.0" => "FSR 4.0",
+                _ => "Auto",
+            }.into(),
+            value_detail: "Auto lets the FidelityFX runtime choose the newest supported version. Pin FSR 3.1 on RDNA 2/3 or older drivers for stability, or FSR 4.0 on RDNA 4 (RX 9000).".into(),
+            warning: None,
+            preview_kind: "upscaler",
+        },
+        "amd_fsr_fg_version" => SettingDoc {
+            title: "FSR Frame Generation Version".into(),
+            summary: "Selects which FidelityFX Frame Generation version is requested (MIVC_FSR_FG_VERSION).".into(),
+            value_name: match cfg.amd_fsr_fg_version.as_str() {
+                "3.1" => "FSR 3.1",
+                "4.0" => "FSR 4.0",
+                _ => "Auto",
+            }.into(),
+            value_detail: "Auto-Optimize pins FSR 3.1 off RDNA 4 to avoid crashes on older architectures while letting RDNA 4 (RX 9000) pick automatically.".into(),
+            warning: None,
+            preview_kind: "fg",
+        },
+        "amd_fsr_auto_exposure" => SettingDoc {
+            title: "FSR Auto Exposure".into(),
+            summary: "Controls FidelityFX automatic exposure adjustment (MIVC_FSR_AUTO_EXPOSURE).".into(),
+            value_name: match cfg.amd_fsr_auto_exposure {
+                TriState::On => "On",
+                TriState::Off => "Off",
+                TriState::Auto => "Auto",
+            }.into(),
+            value_detail: "Auto uses the game's default exposure flags. Turn Off if bright/dark transitions flicker with FSR upscaling.".into(),
+            warning: None,
+            preview_kind: "upscaler",
         },
         "reflex" => SettingDoc {
             title: "NVIDIA Reflex Low Latency".into(),
